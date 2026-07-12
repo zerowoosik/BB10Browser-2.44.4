@@ -1,5 +1,6 @@
 /staging/
 /*.bar
 /.bb10-build/
+/.device/
 /arm/o.le-v7*/
 /x86/o*/
