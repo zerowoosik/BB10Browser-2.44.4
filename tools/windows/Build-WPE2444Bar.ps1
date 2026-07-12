@@ -1,6 +1,7 @@
 param(
     [string]$BerryRoot = 'C:\bb10dev\berrybrowser-wpe',
-    [string]$OutputBar = 'BB10Browser44-WPE2444-Device-Debug.bar'
+    [string]$OutputBar = 'BB10Browser44-WPE2444-Rooted.bar',
+    [switch]$DevMode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,7 +87,9 @@ Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {
 Push-Location $root
 try {
     if (Test-Path $barPath) { Remove-Item -Force $barPath }
-    & blackberry-nativepackager -package $barPath bar-descriptor.xml -devMode
+    $packageArgs = @('-package', $barPath, 'bar-descriptor.xml')
+    if ($DevMode) { $packageArgs += '-devMode' }
+    & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
 }
 finally {

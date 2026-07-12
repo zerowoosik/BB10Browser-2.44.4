@@ -11,6 +11,7 @@ Build on Windows:
 ```powershell
 Set-Location C:\bb10dev\BB10Browser44
 .\tools\windows\Build-WPE2444Bar.ps1
+.\tools\windows\Install-Rooted.ps1
 ```
 
 The build uses the dedicated `bb10browser44-runtime-r1` named volume and rejects

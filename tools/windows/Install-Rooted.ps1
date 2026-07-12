@@ -1,5 +1,5 @@
 param(
-    [string]$BarRel = 'BB10Browser44-WPE2444-Device-Debug.bar',
+    [string]$BarRel = 'BB10Browser44-WPE2444-Rooted.bar',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
     [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
