@@ -20,8 +20,7 @@ foreach ($required in @(
     if (-not (Test-Path $required)) { throw "Required input not found: $required" }
 }
 
-docker volume inspect $runtimeVolume *> $null
-if ($LASTEXITCODE -ne 0) {
+if (-not (docker volume ls --format '{{.Name}}' | Select-String -SimpleMatch $runtimeVolume)) {
     docker volume create $runtimeVolume | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not create volume: $runtimeVolume" }
 }
