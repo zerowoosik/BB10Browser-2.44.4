@@ -1,0 +1,86 @@
+param(
+    [string]$BarRel = 'BB10Browser44-WPE2444-Rooted.bar'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$staging = Join-Path $root 'staging'
+$bar = Join-Path $root $BarRel
+$readelf = (Get-Command ntoarmv7-readelf.exe).Source
+
+foreach ($required in @($staging, $bar, (Join-Path $staging 'BB10Browser44'))) {
+    if (-not (Test-Path $required)) { throw "Audit input missing: $required" }
+}
+
+$provided = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+Get-ChildItem (Join-Path $staging 'lib') -Recurse -File | ForEach-Object {
+    [void]$provided.Add($_.Name)
+}
+
+$systemRoots = @(
+    'C:\bbndk_api\target_10_3_1_995\qnx6\armle-v7\lib',
+    'C:\bbndk_api\target_10_3_1_995\qnx6\armle-v7\usr\lib',
+    'C:\bbndk_api\target_10_3_1_995\target-override\armle-v7\lib',
+    'C:\bbndk_api\target_10_3_1_995\target-override\armle-v7\usr\lib'
+)
+
+$elfFiles = @(
+    (Get-Item (Join-Path $staging 'BB10Browser44'))
+) + @(
+    Get-ChildItem (Join-Path $staging 'lib') -Recurse -File
+) + @(
+    Get-ChildItem (Join-Path $staging 'libexec') -Recurse -File
+)
+
+$missing = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$neededCount = 0
+$elfCount = 0
+foreach ($file in $elfFiles) {
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $header = & $readelf -h $file.FullName 2>$null
+    $headerExit = $LASTEXITCODE
+    $ErrorActionPreference = $oldPreference
+    if ($headerExit -ne 0) { continue }
+
+    $elfCount++
+    $dynamic = & $readelf -d $file.FullName
+    if ($LASTEXITCODE -ne 0) { throw "readelf dynamic audit failed: $($file.FullName)" }
+    foreach ($line in $dynamic) {
+        if ($line -notmatch 'Shared library: \[([^\]]+)\]') { continue }
+        $needed = $Matches[1]
+        $neededCount++
+        if ($provided.Contains($needed)) { continue }
+
+        $resolvedBySystem = $false
+        foreach ($systemRoot in $systemRoots) {
+            if (Test-Path (Join-Path $systemRoot $needed)) {
+                $resolvedBySystem = $true
+                break
+            }
+        }
+        if (-not $resolvedBySystem) { [void]$missing.Add($needed) }
+    }
+}
+
+if ($missing.Count) {
+    $missing | Sort-Object | ForEach-Object { Write-Host "MISSING_NEEDED=$_" }
+    throw "Runtime dependency closure failed with $($missing.Count) missing libraries"
+}
+
+. C:\bb10dev\_scripts\bb10-env.ps1
+$manifest = & blackberry-nativepackager -listManifest $bar
+if ($LASTEXITCODE -ne 0) { throw 'BAR manifest audit command failed' }
+$manifestText = $manifest -join "`n"
+if ($manifestText -notmatch 'native/BB10Browser44') {
+    throw 'BAR entry binary is missing from manifest'
+}
+foreach ($forbidden in @('native/launcher', 'native/berrybrowser-wpe')) {
+    if ($manifestText -match [regex]::Escape($forbidden)) {
+        throw "Forbidden Berry shell entry remains in BAR: $forbidden"
+    }
+}
+
+$hash = (Get-FileHash -Algorithm SHA256 $bar).Hash
+"AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
+"BAR_SHA256=$hash"

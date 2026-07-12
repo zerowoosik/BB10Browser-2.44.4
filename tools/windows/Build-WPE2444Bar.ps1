@@ -88,6 +88,7 @@ try {
     if ($DevMode) { $packageArgs += '-devMode' }
     & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
+    & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') -BarRel $OutputBar
 }
 finally {
     Pop-Location
