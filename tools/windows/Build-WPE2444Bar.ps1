@@ -79,7 +79,7 @@ Copy-Item (Join-Path $BerryRoot 'native\etc\fonts\fonts.conf') (Join-Path $stagi
 $manifest = Join-Path $staging 'runtime-windows-sha256.txt'
 Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {
     $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
-    $relative = $_.FullName.Substring($staging.Path.Length + 1).Replace('\', '/')
+    $relative = $_.FullName.Substring($staging.Length + 1).Replace('\', '/')
     "$hash  $relative"
 } | Set-Content -Encoding ASCII $manifest
 
