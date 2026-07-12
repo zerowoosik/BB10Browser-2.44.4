@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b4-crashpc"
+#define APP_VERSION "b5-single-target"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -7103,12 +7103,9 @@ static void run_wpe_loader_smoke(app_state_t *state)
 
     void *handle = NULL;
     void *core_handle = NULL;
-    void *backend = NULL;
-    void *target = NULL;
     const char *last_error = NULL;
     const char *loaded_backend = NULL;
     char error[256];
-    int renderer_fd = -1;
     size_t i;
     WPELoaderInitFn wpe_loader_init_fn = NULL;
     WPELoaderGetLoadedImplementationLibraryNameFn wpe_loader_get_loaded_fn = NULL;
@@ -7238,65 +7235,18 @@ static void run_wpe_loader_smoke(app_state_t *state)
             loaded_backend ? loaded_backend : "unknown");
     flush_runtime_logs_if_due(true);
 
-    app_log("GATE0_WPE_LOADER stage=renderer-client-enter");
-    flush_runtime_logs_if_due(true);
-    renderer_fd = wpe_renderer_host_create_client_fn();
-    if (renderer_fd < 0) {
-        set_wpe_status(state, false, "wpe_renderer_host_create_client failed");
-        dlclose(core_handle);
-        dlclose(handle);
-        return;
-    }
-    app_log("GATE0_WPE_LOADER stage=renderer-client-return fd=%d", renderer_fd);
+    /* The product path below creates exactly one renderer target through the
+     * WebView. A disposable create/initialize/destroy preflight used to make
+     * a second QNX Screen window here; WPE 2.44 reaches SIGBUS while tearing
+     * that target down, before WebKit can create its context. Loader symbols
+     * and the backend implementation are already validated above, so avoid
+     * the redundant lifetime and let the real WebView own the only target. */
+    app_log("GATE0_WPE_LOADER stage=preflight-target-skipped reason=production-single-target");
     flush_runtime_logs_if_due(true);
 
-    app_log("GATE0_WPE_LOADER stage=backend-objects-enter fd=%d", renderer_fd);
-    flush_runtime_logs_if_due(true);
-    backend = wpe_renderer_backend_egl_create_fn(renderer_fd);
-    target = wpe_renderer_backend_egl_target_create_fn(renderer_fd);
-    if (!backend || !target) {
-        set_wpe_status(state, false, "backend object create failed backend=%p target=%p", backend, target);
-        if (target) {
-            wpe_renderer_backend_egl_target_destroy_fn(target);
-        }
-        if (backend) {
-            wpe_renderer_backend_egl_destroy_fn(backend);
-        }
-        close(renderer_fd);
-        dlclose(core_handle);
-        dlclose(handle);
-        return;
-    }
-    app_log("GATE0_WPE_LOADER stage=backend-objects-return backend=%p target=%p",
-            backend, target);
-    flush_runtime_logs_if_due(true);
-
-    app_log("GATE0_WPE_LOADER stage=target-initialize-enter");
-    flush_runtime_logs_if_due(true);
-    wpe_renderer_backend_egl_target_initialize_fn(target, backend,
-            (uint32_t)(BROWSER_DEFAULT_VIEW_WIDTH * 100 / g_render_scale_pct),
-            (uint32_t)(BROWSER_DEFAULT_VIEW_HEIGHT * 100 / g_render_scale_pct));
-    app_log("wpe backend egl display=%p window=%p",
-            (void *)wpe_renderer_backend_egl_get_native_display_fn(backend),
-            (void *)wpe_renderer_backend_egl_target_get_native_window_fn(target));
-    app_log("GATE0_WPE_LOADER stage=target-initialize-return");
-    flush_runtime_logs_if_due(true);
-
-    app_log("GATE0_WPE_LOADER stage=target-destroy-enter target=%p", target);
-    flush_runtime_logs_if_due(true);
-    wpe_renderer_backend_egl_target_destroy_fn(target);
-    app_log("GATE0_WPE_LOADER stage=target-destroy-return");
-    flush_runtime_logs_if_due(true);
-    app_log("GATE0_WPE_LOADER stage=backend-destroy-enter backend=%p", backend);
-    flush_runtime_logs_if_due(true);
-    wpe_renderer_backend_egl_destroy_fn(backend);
-    app_log("GATE0_WPE_LOADER stage=backend-destroy-return");
-    flush_runtime_logs_if_due(true);
-    close(renderer_fd);
-
-    set_wpe_status(state, true, "WPE_LOAD_OK symbols=%u backend=%s fd=%d",
+    set_wpe_status(state, true, "WPE_LOAD_OK symbols=%u backend=%s preflight=skipped",
             (unsigned)(sizeof(required_symbols) / sizeof(required_symbols[0])),
-            loaded_backend ? loaded_backend : "unknown", renderer_fd);
+            loaded_backend ? loaded_backend : "unknown");
     g_wpe_library_handle = handle;
     g_wpe_core_handle = core_handle;
     app_log("wpe dlopen handle retained=%p", g_wpe_library_handle);
