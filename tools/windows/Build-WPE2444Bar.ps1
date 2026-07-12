@@ -1,6 +1,7 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
     [string]$OutputBar = 'BB10Browser44-WPE2444-Rooted.bar',
+    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-alignment-fix-r1',
     [switch]$DevMode
 )
 
@@ -8,7 +9,6 @@ $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $container = 'bb10browser44-runtime-assemble'
 $runtimeVolume = 'bb10browser44-runtime-core-native-r1'
-$artifactVolume = 'bb10browser-2444-artifacts-alignment-fix-r1'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
 $barPath = Join-Path $root $OutputBar
