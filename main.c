@@ -1421,8 +1421,10 @@ static const char *package_name_from_home(const char *home)
  * factor (1-4) or a percent (100-400). */
 /* b88: native-resolution profile. The 720x720 panel reserves 80px for the
  * native toolbar, leaving a pixel-exact 720x640 WebKit surface. */
-static int g_render_scale_pct = 100;
-static float g_device_scale_factor = 1.0f;
+/* Match the proven Q20 Berry/BB10Browser density-aware half-resolution
+ * profile for the first remote-page gate. Both remain file-overridable. */
+static int g_render_scale_pct = 200;
+static float g_device_scale_factor = 2.0f;
 /* One worker uses the second Krait core without Berry's fully serialized
  * painting or an unbounded automatic thread count. */
 static int g_nicosia_painting_threads = 1;
