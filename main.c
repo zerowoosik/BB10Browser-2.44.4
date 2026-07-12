@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b5-single-target"
+#define APP_VERSION "b6-abort-stack"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -804,12 +804,14 @@ static char *crash_append_dec3(char *out, unsigned value)
 
 static void crash_signal_handler(int signal_number, siginfo_t *info, void *context)
 {
-    char line[160];
+    char line[768];
     char *out = line;
     uintptr_t fault_address = info ? (uintptr_t)info->si_addr : 0;
     uintptr_t pc = 0;
     uintptr_t lr = 0;
     uintptr_t sp = 0;
+    uintptr_t fp7 = 0;
+    uintptr_t fp11 = 0;
     unsigned code = info ? (unsigned)info->si_code : 0;
     ucontext_t *ucontext = (ucontext_t *)context;
 
@@ -818,6 +820,8 @@ static void crash_signal_handler(int signal_number, siginfo_t *info, void *conte
         pc = ucontext->uc_mcontext.cpu.gpr[ARM_REG_PC];
         lr = ucontext->uc_mcontext.cpu.gpr[ARM_REG_LR];
         sp = ucontext->uc_mcontext.cpu.gpr[ARM_REG_SP];
+        fp7 = ucontext->uc_mcontext.cpu.gpr[7];
+        fp11 = ucontext->uc_mcontext.cpu.gpr[11];
     }
 #endif
 
@@ -833,6 +837,22 @@ static void crash_signal_handler(int signal_number, siginfo_t *info, void *conte
     out = crash_append_hex32(out, lr);
     out = crash_append_text(out, " sp=0x");
     out = crash_append_hex32(out, sp);
+    out = crash_append_text(out, " fp7=0x");
+    out = crash_append_hex32(out, fp7);
+    out = crash_append_text(out, " fp11=0x");
+    out = crash_append_hex32(out, fp11);
+    if (sp && !(sp & (sizeof(uintptr_t) - 1))) {
+        const volatile uintptr_t *stack_words = (const volatile uintptr_t *)sp;
+        unsigned i;
+
+        out = crash_append_text(out, " stack=");
+        for (i = 0; i < 48; ++i) {
+            if (i) {
+                *out++ = ',';
+            }
+            out = crash_append_hex32(out, stack_words[i]);
+        }
+    }
     *out++ = '\n';
 
     if (g_crash_shared_fd >= 0) {
@@ -6693,7 +6713,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     g_wpe_html_smoke.width = (uint32_t)state->browser_view_width;
     g_wpe_html_smoke.height = (uint32_t)state->browser_view_height;
     app_log("wpe html renderer host client deferred");
+    flush_runtime_logs_if_due(true);
 
+    app_log("GATE0_WPE_HTML stage=view-backend-create-enter");
+    flush_runtime_logs_if_due(true);
     g_wpe_view_backend = wpe_view_backend_create_with_backend_interface_fn(
             &g_bb10_wpe_view_backend_interface, &g_wpe_html_smoke);
     if (!g_wpe_view_backend) {
@@ -6703,6 +6726,7 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         return false;
     }
     app_log("wpe html view backend=%p", g_wpe_view_backend);
+    flush_runtime_logs_if_due(true);
 
     wpe_view_backend_dispatch_set_device_scale_factor_fn(g_wpe_view_backend,
             g_device_scale_factor);
@@ -6715,7 +6739,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
             state->browser_view_height);
     wpe_view_backend_add_activity_state_fn(g_wpe_view_backend, activity_state);
     app_log("wpe html activity set flags=%u", activity_state);
+    flush_runtime_logs_if_due(true);
 
+    app_log("GATE0_WPE_HTML stage=webkit-backend-create-enter");
+    flush_runtime_logs_if_due(true);
     g_webkit_view_backend = webkit_web_view_backend_new_fn(g_wpe_view_backend, NULL, NULL);
     if (!g_webkit_view_backend) {
         wpe_view_backend_destroy_fn(g_wpe_view_backend);
@@ -6726,9 +6753,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         return false;
     }
     app_log("wpe html webkit backend=%p", g_webkit_view_backend);
+    flush_runtime_logs_if_due(true);
 
     app_log("wpe html context create call mode=default optional_ephemeral=%p",
             (void *)webkit_web_context_new_ephemeral_fn);
+    app_log("GATE0_WPE_HTML stage=context-settings-enter");
+    flush_runtime_logs_if_due(true);
     {
         /* Let the WebProcess trim its own memory (caches, GC, compositor
          * texture pool) against the budget, but never let the pressure
@@ -6755,7 +6785,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
                 g_gobject_handle &&
                 resolve_jsc_symbol(g_gobject_handle, "g_object_new",
                     (void **)&gobject_new_fn, error, sizeof(error))) {
+            app_log("GATE0_WPE_HTML stage=pressure-settings-new-enter");
+            flush_runtime_logs_if_due(true);
             void *pressure_settings = mps_new_fn();
+            app_log("GATE0_WPE_HTML stage=pressure-settings-new-return value=%p",
+                    pressure_settings);
+            flush_runtime_logs_if_due(true);
 
             if (pressure_settings) {
                 int kill_disabled = 0;
@@ -6791,11 +6826,14 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
                     mps_set_poll_fn(pressure_settings, 30.0);
                     poll_set = 1;
                 }
+                app_log("GATE0_WPE_HTML stage=gobject-context-new-enter");
+                flush_runtime_logs_if_due(true);
                 g_webkit_context = gobject_new_fn(context_get_type_fn(),
                         "memory-pressure-settings", pressure_settings, NULL);
                 app_log("GATE7_MEMPRESSURE_CONTEXT limit_mb=%d kill_disabled=%d poll_30s=%d context=%p",
                         limit_mb, kill_disabled, poll_set,
                         g_webkit_context);
+                flush_runtime_logs_if_due(true);
             } else {
                 app_log("GATE7_MEMPRESSURE_UNAVAILABLE reason=settings-new-null");
             }
@@ -6804,13 +6842,19 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         }
     }
     if (!g_webkit_context) {
+        app_log("GATE0_WPE_HTML stage=default-context-new-enter");
+        flush_runtime_logs_if_due(true);
         g_webkit_context = webkit_web_context_new_fn();
+        app_log("GATE0_WPE_HTML stage=default-context-new-return value=%p",
+                g_webkit_context);
+        flush_runtime_logs_if_due(true);
     }
     if (!g_webkit_context) {
         set_wpe_status(state, false, "WPE_HTML_FAIL webkit_web_context_new returned NULL");
         return false;
     }
     app_log("wpe html context=%p", g_webkit_context);
+    flush_runtime_logs_if_due(true);
     browser_configure_language_and_cookies();
     g_browser_cache_model = browser_configured_cache_model();
     if (g_webkit_web_context_set_cache_model_fn) {
@@ -7247,6 +7291,7 @@ static void run_wpe_loader_smoke(app_state_t *state)
     set_wpe_status(state, true, "WPE_LOAD_OK symbols=%u backend=%s preflight=skipped",
             (unsigned)(sizeof(required_symbols) / sizeof(required_symbols[0])),
             loaded_backend ? loaded_backend : "unknown");
+    flush_runtime_logs_if_due(true);
     g_wpe_library_handle = handle;
     g_wpe_core_handle = core_handle;
     app_log("wpe dlopen handle retained=%p", g_wpe_library_handle);
