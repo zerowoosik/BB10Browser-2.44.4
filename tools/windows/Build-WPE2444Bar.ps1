@@ -33,7 +33,7 @@ docker create --name $container `
     --mount type=volume,src=bb10browser-2444-deps-r1,dst=/deps,readonly `
     --mount type=volume,src=bb10browser-2444-artifacts-r1,dst=/artifacts,readonly `
     --mount type=volume,src=$runtimeVolume,dst=/runtime `
-    $image bash /project/tools/runtime/assemble-runtime.sh | Out-Null
+    $image bash -lc "sed -i 's/\r$//' /project/tools/runtime/assemble-runtime.sh && bash /project/tools/runtime/assemble-runtime.sh" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not create runtime assembly container' }
 
 try {
