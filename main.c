@@ -38,13 +38,14 @@
 #include <sys/keycodes.h>
 #include <sys/types.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include "bbutil.h"
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b3-alignfix"
+#define APP_VERSION "b4-crashpc"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -771,23 +772,74 @@ static void copy_shared_debug_tail_to_path(const char *path)
     close(in_fd);
 }
 
-static void crash_signal_handler(int signal_number)
+static char *crash_append_text(char *out, const char *text)
 {
-    char line[] = "APP CRASH_SIGNAL signal=000\n";
-    const size_t digit_offset = sizeof("APP CRASH_SIGNAL signal=") - 1;
-    unsigned value = signal_number >= 0 ? (unsigned)signal_number : 0;
+    while (*text) {
+        *out++ = *text++;
+    }
+    return out;
+}
 
+static char *crash_append_hex32(char *out, uintptr_t value)
+{
+    static const char digits[] = "0123456789abcdef";
+    int shift;
+
+    for (shift = 28; shift >= 0; shift -= 4) {
+        *out++ = digits[(value >> shift) & 0xfu];
+    }
+    return out;
+}
+
+static char *crash_append_dec3(char *out, unsigned value)
+{
     if (value > 999) {
         value = 999;
     }
-    line[digit_offset] = (char)('0' + ((value / 100) % 10));
-    line[digit_offset + 1] = (char)('0' + ((value / 10) % 10));
-    line[digit_offset + 2] = (char)('0' + (value % 10));
+    *out++ = (char)('0' + ((value / 100) % 10));
+    *out++ = (char)('0' + ((value / 10) % 10));
+    *out++ = (char)('0' + (value % 10));
+    return out;
+}
+
+static void crash_signal_handler(int signal_number, siginfo_t *info, void *context)
+{
+    char line[160];
+    char *out = line;
+    uintptr_t fault_address = info ? (uintptr_t)info->si_addr : 0;
+    uintptr_t pc = 0;
+    uintptr_t lr = 0;
+    uintptr_t sp = 0;
+    unsigned code = info ? (unsigned)info->si_code : 0;
+    ucontext_t *ucontext = (ucontext_t *)context;
+
+#if defined(__ARM__)
+    if (ucontext) {
+        pc = ucontext->uc_mcontext.cpu.gpr[ARM_REG_PC];
+        lr = ucontext->uc_mcontext.cpu.gpr[ARM_REG_LR];
+        sp = ucontext->uc_mcontext.cpu.gpr[ARM_REG_SP];
+    }
+#endif
+
+    out = crash_append_text(out, "APP CRASH_SIGNAL signal=");
+    out = crash_append_dec3(out, signal_number >= 0 ? (unsigned)signal_number : 0);
+    out = crash_append_text(out, " code=0x");
+    out = crash_append_hex32(out, code);
+    out = crash_append_text(out, " addr=0x");
+    out = crash_append_hex32(out, fault_address);
+    out = crash_append_text(out, " pc=0x");
+    out = crash_append_hex32(out, pc);
+    out = crash_append_text(out, " lr=0x");
+    out = crash_append_hex32(out, lr);
+    out = crash_append_text(out, " sp=0x");
+    out = crash_append_hex32(out, sp);
+    *out++ = '\n';
+
     if (g_crash_shared_fd >= 0) {
-        write(g_crash_shared_fd, line, sizeof(line) - 1);
+        write(g_crash_shared_fd, line, (size_t)(out - line));
     }
     if (g_crash_sandbox_fd >= 0) {
-        write(g_crash_sandbox_fd, line, sizeof(line) - 1);
+        write(g_crash_sandbox_fd, line, (size_t)(out - line));
     }
 
     /* b77: only async-signal-safe write calls here. The old handler opened
@@ -797,15 +849,21 @@ static void crash_signal_handler(int signal_number)
 
 static void install_crash_signal_handlers(void)
 {
-    signal(SIGABRT, crash_signal_handler);
-    signal(SIGBUS, crash_signal_handler);
-    signal(SIGFPE, crash_signal_handler);
-    signal(SIGHUP, crash_signal_handler);
-    signal(SIGILL, crash_signal_handler);
-    signal(SIGQUIT, crash_signal_handler);
-    signal(SIGSEGV, crash_signal_handler);
-    signal(SIGTERM, crash_signal_handler);
-    signal(SIGTRAP, crash_signal_handler);
+    static const int signals[] = {
+        SIGABRT, SIGBUS, SIGFPE, SIGHUP, SIGILL,
+        SIGQUIT, SIGSEGV, SIGTERM, SIGTRAP
+    };
+    struct sigaction action;
+    size_t i;
+
+    memset(&action, 0, sizeof(action));
+    sigemptyset(&action.sa_mask);
+    action.sa_sigaction = crash_signal_handler;
+    action.sa_flags = SA_SIGINFO | SA_RESETHAND;
+
+    for (i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i) {
+        sigaction(signals[i], &action, NULL);
+    }
 }
 
 static long long now_ms(void)
@@ -7224,8 +7282,16 @@ static void run_wpe_loader_smoke(app_state_t *state)
     app_log("GATE0_WPE_LOADER stage=target-initialize-return");
     flush_runtime_logs_if_due(true);
 
+    app_log("GATE0_WPE_LOADER stage=target-destroy-enter target=%p", target);
+    flush_runtime_logs_if_due(true);
     wpe_renderer_backend_egl_target_destroy_fn(target);
+    app_log("GATE0_WPE_LOADER stage=target-destroy-return");
+    flush_runtime_logs_if_due(true);
+    app_log("GATE0_WPE_LOADER stage=backend-destroy-enter backend=%p", backend);
+    flush_runtime_logs_if_due(true);
     wpe_renderer_backend_egl_destroy_fn(backend);
+    app_log("GATE0_WPE_LOADER stage=backend-destroy-return");
+    flush_runtime_logs_if_due(true);
     close(renderer_fd);
 
     set_wpe_status(state, true, "WPE_LOAD_OK symbols=%u backend=%s fd=%d",
