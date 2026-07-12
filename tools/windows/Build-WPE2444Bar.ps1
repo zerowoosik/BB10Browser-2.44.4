@@ -1,5 +1,5 @@
 param(
-    [string]$BerryRoot = 'C:\bb10dev\berrybrowser-wpe',
+    [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
     [string]$OutputBar = 'BB10Browser44-WPE2444-Rooted.bar',
     [switch]$DevMode
 )
@@ -7,21 +7,28 @@ param(
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $container = 'bb10browser44-runtime-assemble'
-$runtimeVolume = 'bb10browser44-runtime-r1'
+$runtimeVolume = 'bb10browser44-runtime-core-native-r1'
+$artifactVolume = 'bb10browser-2444-artifacts-alignment-fix-r1'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
 $barPath = Join-Path $root $OutputBar
 
 foreach ($required in @(
-    (Join-Path $BerryRoot 'native\launcher'),
-    (Join-Path $BerryRoot 'native\berrybrowser-wpe'),
-    (Join-Path $BerryRoot 'native\gpu-probe'),
-    'C:\bb10dev\BB10Browser_2444\artifacts\bootstrap-20260713-000311\install\lib\libWPEWebKit-2.0.so.1.3.5'
+    (Join-Path $TlsRuntimeRoot 'lib\gio\modules\libgioopenssl.so'),
+    (Join-Path $TlsRuntimeRoot 'lib\libssl.so.1.1'),
+    (Join-Path $TlsRuntimeRoot 'lib\libcrypto.so.1.1'),
+    (Join-Path $TlsRuntimeRoot 'lib\libintl.so.1'),
+    (Join-Path $TlsRuntimeRoot 'cacert.pem')
 )) {
     if (-not (Test-Path $required)) { throw "Required input not found: $required" }
 }
 
-if (-not (docker volume ls --format '{{.Name}}' | Select-String -SimpleMatch $runtimeVolume)) {
+$volumeNames = @(docker volume ls --format '{{.Name}}')
+if ($artifactVolume -notin $volumeNames) {
+    throw "Alignment-fix artifact volume is missing: $artifactVolume"
+}
+
+if ($runtimeVolume -notin $volumeNames) {
     docker volume create $runtimeVolume | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not create volume: $runtimeVolume" }
 }
@@ -32,7 +39,7 @@ if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) 
 docker create --name $container `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=bb10browser-2444-deps-r1,dst=/deps,readonly `
-    --mount type=volume,src=bb10browser-2444-artifacts-r1,dst=/artifacts,readonly `
+    --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
     --mount type=volume,src=$runtimeVolume,dst=/runtime `
     $image bash -lc "sed -i 's/\r$//' /project/tools/runtime/assemble-runtime.sh && bash /project/tools/runtime/assemble-runtime.sh" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not create runtime assembly container' }
@@ -58,23 +65,13 @@ finally {
     docker rm -f $container | Out-Null
 }
 
-New-Item -ItemType Directory -Force `
-    (Join-Path $staging 'lib\gio\modules'), `
-    (Join-Path $staging 'share\berrybrowser'), `
-    (Join-Path $staging 'etc\fonts') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $staging 'lib\gio\modules') | Out-Null
 
-Copy-Item (Join-Path $BerryRoot 'native\launcher') $staging
-Copy-Item (Join-Path $BerryRoot 'native\berrybrowser-wpe') $staging
-Copy-Item (Join-Path $BerryRoot 'native\gpu-probe') $staging
-Copy-Item (Join-Path $BerryRoot 'native\lib\libWPEBackend-screen.so.1') (Join-Path $staging 'lib')
-Copy-Item (Join-Path $BerryRoot 'native\lib\libWPEBackend-default.so') (Join-Path $staging 'lib')
-Copy-Item (Join-Path $BerryRoot 'native\lib\gio\modules\libgioopenssl.so') (Join-Path $staging 'lib\gio\modules')
+Copy-Item (Join-Path $TlsRuntimeRoot 'lib\gio\modules\libgioopenssl.so') (Join-Path $staging 'lib\gio\modules')
 foreach ($library in @('libssl.so.1.1', 'libcrypto.so.1.1', 'libintl.so.1')) {
-    Copy-Item (Join-Path $BerryRoot "native\lib\$library") (Join-Path $staging 'lib')
+    Copy-Item (Join-Path $TlsRuntimeRoot "lib\$library") (Join-Path $staging 'lib')
 }
-Copy-Item (Join-Path $BerryRoot 'native\cacert.pem') $staging
-Copy-Item (Join-Path $root 'resources\homepage.html') (Join-Path $staging 'share\berrybrowser\homepage.html')
-Copy-Item (Join-Path $BerryRoot 'native\etc\fonts\fonts.conf') (Join-Path $staging 'etc\fonts\fonts.conf')
+Copy-Item (Join-Path $TlsRuntimeRoot 'cacert.pem') (Join-Path $staging 'lib\cacert.pem')
 
 $manifest = Join-Path $staging 'runtime-windows-sha256.txt'
 Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {

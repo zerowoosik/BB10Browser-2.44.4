@@ -51,6 +51,14 @@ void bbutil_terminate();
 void bbutil_swap();
 
 /**
+ * Returns the default bbutil screen window.
+ */
+screen_window_t bbutil_screen_window(void);
+
+/** Returns the Screen context used by the default bbutil window. */
+screen_context_t bbutil_screen_context(void);
+
+/**
  * Loads the font from the specified font file.
  * NOTE: should be called after a successful return from bbutil_init() or bbutil_init_egl() call
  * @param font_file string indicating the absolute path of the font file
@@ -61,10 +69,23 @@ void bbutil_swap();
 font_t* bbutil_load_font(const char* font_file, int point_size, int dpi);
 
 /**
+ * Loads the normal ASCII atlas and maps one extra Unicode glyph to byte 0x7f.
+ * This keeps the tiny native overlay renderer byte-oriented while allowing a
+ * single system-font status glyph such as Korean "han" to be rendered.
+ */
+font_t* bbutil_load_font_with_extra_glyph(const char* font_file, int point_size,
+        int dpi, unsigned long extra_codepoint);
+
+/**
  * Destroys the passed font
  * @param font to be destroyed
  */
 void bbutil_destroy_font(font_t* font);
+
+/** Renders byte-oriented atlas text centered in the supplied rectangle. */
+void bbutil_render_text_centered(font_t* font, const char* msg,
+        float x, float y, float width, float height,
+        float r, float g, float b, float a);
 
 /**
  * Renders the specified message using current font starting from the specified

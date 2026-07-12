@@ -123,23 +123,24 @@ get_window_group_id()
 int
 bbutil_init_egl(screen_context_t ctx) {
     int usage;
-    int format = SCREEN_FORMAT_RGBX8888;
+    int format = SCREEN_FORMAT_RGBA8888;
     EGLint interval = 1;
     int rc, num_configs;
 
     EGLint attrib_list[]= { EGL_RED_SIZE,        8,
                             EGL_GREEN_SIZE,      8,
                             EGL_BLUE_SIZE,       8,
+                            EGL_ALPHA_SIZE,      8,
                             EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
                             EGL_RENDERABLE_TYPE, 0,
                             EGL_NONE};
 
 #ifdef USING_GL11
     usage = SCREEN_USAGE_OPENGL_ES1 | SCREEN_USAGE_ROTATION;
-    attrib_list[9] = EGL_OPENGL_ES_BIT;
+    attrib_list[11] = EGL_OPENGL_ES_BIT;
 #elif defined(USING_GL20)
     usage = SCREEN_USAGE_OPENGL_ES2 | SCREEN_USAGE_ROTATION;
-    attrib_list[9] = EGL_OPENGL_ES2_BIT;
+    attrib_list[11] = EGL_OPENGL_ES2_BIT;
     EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 #else
     fprintf(stderr, "bbutil should be compiled with either USING_GL11 or USING_GL20 -D flags\n");
@@ -223,25 +224,25 @@ bbutil_init_egl(screen_context_t ctx) {
         return EXIT_FAILURE;
     }
 
-    const char *env = getenv("WIDTH");
-
-    if (0 == env) {
-        perror("failed getenv for WIDTH");
+    int display_size[2] = { 0, 0 };
+    rc = screen_get_display_property_iv(screen_disp, SCREEN_PROPERTY_SIZE, display_size);
+    if (rc) {
+        perror("screen_get_display_property_iv(SCREEN_PROPERTY_SIZE)");
         bbutil_terminate();
         return EXIT_FAILURE;
     }
 
-    int width = atoi(env);
+    const char *env = getenv("WIDTH");
+    int width = env ? atoi(env) : display_size[0];
 
     env = getenv("HEIGHT");
+    int height = env ? atoi(env) : display_size[1];
 
-    if (0 == env) {
-        perror("failed getenv for HEIGHT");
+    if (width <= 0 || height <= 0) {
+        fprintf(stderr, "Invalid screen size %dx%d\n", width, height);
         bbutil_terminate();
         return EXIT_FAILURE;
     }
-
-    int height = atoi(env);
     int size[2] = { width, height };
 
     rc = screen_set_window_property_iv(screen_win, SCREEN_PROPERTY_BUFFER_SIZE, size);
@@ -317,6 +318,16 @@ bbutil_swap() {
     }
 }
 
+screen_window_t
+bbutil_screen_window(void) {
+    return screen_win;
+}
+
+screen_context_t
+bbutil_screen_context(void) {
+    return screen_ctx;
+}
+
 /* Finds the next power of 2 */
 static inline int
 nextp2(int x)
@@ -326,7 +337,8 @@ nextp2(int x)
     return val;
 }
 
-font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
+static font_t* bbutil_load_font_internal(const char* path, int point_size, int dpi,
+        unsigned long extra_codepoint) {
     FT_Library library;
     FT_Face face;
     int c;
@@ -357,6 +369,14 @@ font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
         return NULL;
     }
 
+    if (extra_codepoint && FT_Get_Char_Index(face, extra_codepoint) == 0) {
+        fprintf(stderr, "Font %s is missing requested glyph U+%04lx\n",
+                path, extra_codepoint);
+        FT_Done_Face(face);
+        FT_Done_FreeType(library);
+        return NULL;
+    }
+
     font = (font_t*) malloc(sizeof(font_t));
 
     if (!font) {
@@ -380,7 +400,8 @@ font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
 
     //First calculate the max width and height of a character in a passed font
     for(c = 0; c < 128; c++) {
-        if(FT_Load_Char(face, c, FT_LOAD_RENDER)) {
+        unsigned long codepoint = c == 127 && extra_codepoint ? extra_codepoint : (unsigned long)c;
+        if(FT_Load_Char(face, codepoint, FT_LOAD_RENDER)) {
             fprintf(stderr, "FT_Load_Char failed\n");
             free(font);
             return NULL;
@@ -416,7 +437,8 @@ font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
 
     // Fill font texture bitmap with individual bmp data and record appropriate size, texture coordinates and offsets for every glyph
     for(c = 0; c < 128; c++) {
-        if(FT_Load_Char(face, c, FT_LOAD_RENDER)) {
+        unsigned long codepoint = c == 127 && extra_codepoint ? extra_codepoint : (unsigned long)c;
+        if(FT_Load_Char(face, codepoint, FT_LOAD_RENDER)) {
             fprintf(stderr, "FT_Load_Char failed\n");
             free(font);
             return NULL;
@@ -467,6 +489,15 @@ font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
     return font;
 }
 
+font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
+    return bbutil_load_font_internal(path, point_size, dpi, 0);
+}
+
+font_t* bbutil_load_font_with_extra_glyph(const char* path, int point_size,
+        int dpi, unsigned long extra_codepoint) {
+    return bbutil_load_font_internal(path, point_size, dpi, extra_codepoint);
+}
+
 void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r, float g, float b, float a) {
     int i, c;
     GLfloat *vertices;
@@ -497,7 +528,7 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
     indices = (GLushort*) malloc(sizeof(GLushort) * 6 * msg_len);
 
     for(i = 0; i < msg_len; ++i) {
-        c = msg[i];
+        c = (unsigned char)msg[i];
 
         vertices[8 * i + 0] = x + pen_x + font->offset_x[c];
         vertices[8 * i + 1] = y + font->offset_y[c];
@@ -718,6 +749,40 @@ void bbutil_destroy_font(font_t* font) {
     free(font);
 }
 
+void bbutil_render_text_centered(font_t* font, const char* msg,
+        float x, float y, float width, float height,
+        float r, float g, float b, float a) {
+    float pen_x = 0.0f;
+    float min_x = 0.0f;
+    float min_y = 0.0f;
+    float max_x = 0.0f;
+    float max_y = 0.0f;
+    int first = 1;
+    int i;
+
+    if (!font || !msg || !msg[0]) {
+        return;
+    }
+    for (i = 0; msg[i]; ++i) {
+        int c = (unsigned char)msg[i];
+        float left = pen_x + font->offset_x[c];
+        float bottom = font->offset_y[c];
+        float right = left + font->width[c];
+        float top = bottom + font->height[c];
+
+        if (first || left < min_x) min_x = left;
+        if (first || bottom < min_y) min_y = bottom;
+        if (first || right > max_x) max_x = right;
+        if (first || top > max_y) max_y = top;
+        first = 0;
+        pen_x += font->advance[c];
+    }
+    bbutil_render_text(font, msg,
+            x + (width - (max_x - min_x)) * 0.5f - min_x,
+            y + (height - (max_y - min_y)) * 0.5f - min_y,
+            r, g, b, a);
+}
+
 void bbutil_measure_text(font_t* font, const char* msg, float* width, float* height) {
     int i, c;
 
@@ -732,7 +797,7 @@ void bbutil_measure_text(font_t* font, const char* msg, float* width, float* hei
         *width = 0.0f;
 
         for(i = 0; i < msg_len; ++i) {
-            c = msg[i];
+            c = (unsigned char)msg[i];
             *width += font->advance[c];
         }
     }
@@ -742,7 +807,7 @@ void bbutil_measure_text(font_t* font, const char* msg, float* width, float* hei
         *height = 0.0f;
 
         for(i = 0; i < msg_len; ++i) {
-            c = msg[i];
+            c = (unsigned char)msg[i];
 
             if (*height < font->height[c]) {
                 *height = font->height[c];
@@ -1037,4 +1102,3 @@ int bbutil_rotate_screen_surface(int angle) {
 
     return EXIT_SUCCESS;
 }
-

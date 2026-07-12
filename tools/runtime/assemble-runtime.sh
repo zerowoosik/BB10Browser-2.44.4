@@ -5,11 +5,25 @@ runtime=/runtime
 deps=/deps/prefix
 artifacts=/artifacts/bootstrap/install
 toolchain=/toolchain/qnx800
+qnx_target="$toolchain/arm-blackberry-qnx8eabi"
+qnx_host="$toolchain/x86_64-linux"
+gcc_lib="$qnx_host/arm-blackberry-qnx8eabi/lib64/gcc/arm-blackberry-qnx8eabi/9.3.0"
+cc="$toolchain/bin/arm-blackberry-qnx8eabi-gcc"
 readelf="$toolchain/bin/arm-blackberry-qnx8eabi-readelf"
-export LD_LIBRARY_PATH="$toolchain/x86_64-linux/arm-blackberry-qnx8eabi/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+export QNX_HOST="$qnx_host"
+export QNX_TARGET="$qnx_target"
+export QNX_PREBUILT="$qnx_host/arm-blackberry-qnx8eabi"
+export QNX_PREBUILT_GCCLIB="$gcc_lib"
+export QNX_INC="$toolchain/include"
+export LD_LIBRARY_PATH="$qnx_host/arm-blackberry-qnx8eabi/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PATH="$toolchain/bin:$PATH"
 
 find "$runtime" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-mkdir -p "$runtime/lib" "$runtime/libexec"
+mkdir -p \
+    "$runtime/lib" \
+    "$runtime/lib/wpe-webkit-2.0/injected-bundle" \
+    "$runtime/libexec/wpe-webkit-2.0"
 
 copy_soname() {
     local source=$1
@@ -27,15 +41,80 @@ for library in "$deps"/lib/*.so*; do
     fi
 done
 
-copy_soname "$toolchain/arm-blackberry-qnx8eabi/usr/lib/libz.so.2"
-copy_soname "$toolchain/x86_64-linux/arm-blackberry-qnx8eabi/lib64/gcc/arm-blackberry-qnx8eabi/9.3.0/libstdc++.so.6"
-copy_soname "$toolchain/x86_64-linux/arm-blackberry-qnx8eabi/lib64/gcc/arm-blackberry-qnx8eabi/9.3.0/libgcc_s.so.1"
+copy_soname "$qnx_target/usr/lib/libz.so.2"
+copy_soname "$gcc_lib/libstdc++.so.6"
+copy_soname "$gcc_lib/libgcc_s.so.1"
 copy_soname "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5"
 
-cp -L "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" "$runtime/libexec/WPEWebProcess"
-cp -L "$artifacts/libexec/wpe-webkit-2.0/WPENetworkProcess" "$runtime/libexec/WPENetworkProcess"
-cp -L "$artifacts/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so" "$runtime/lib/libWPEInjectedBundle.so"
-chmod 755 "$runtime/libexec/WPEWebProcess" "$runtime/libexec/WPENetworkProcess"
+cp -L "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" \
+    "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
+cp -L "$artifacts/libexec/wpe-webkit-2.0/WPENetworkProcess" \
+    "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
+cp -L "$artifacts/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so" \
+    "$runtime/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
+if [[ -f "$artifacts/lib/wpe-webkit-2.0/libWPEWebInspectorResources.so" ]]; then
+    cp -L "$artifacts/lib/wpe-webkit-2.0/libWPEWebInspectorResources.so" \
+        "$runtime/lib/wpe-webkit-2.0/libWPEWebInspectorResources.so"
+fi
+
+common_flags=(
+    --sysroot="$qnx_target"
+    -march=armv7-a -mthumb -mfpu=neon -mfloat-abi=softfp
+    -fPIC
+)
+link_paths=(
+    -L"$deps/lib"
+    -L"$qnx_target/usr/lib"
+    -L"$qnx_target/lib"
+    -Wl,-rpath-link,"$deps/lib"
+    -Wl,-rpath-link,"$qnx_target/usr/lib"
+)
+
+"$cc" -std=gnu11 -O2 -Wall -Wextra "${common_flags[@]}" \
+    /project/tools/runtime/wpe-process-env-wrapper.c \
+    -o "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess"
+cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
+    "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess"
+
+"$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -shared "${common_flags[@]}" \
+    -I"$deps/include/wpe-1.0" \
+    -I"$toolchain/include" \
+    /project/tools/runtime/wpe-bb10-backend.c \
+    -o "$runtime/lib/libWPEBackend-bb10.so" \
+    "${link_paths[@]}" -lwpe-1.0 -lscreen -lEGL -lsocket
+
+"$cc" -std=gnu11 -O2 -g -Wall -Wextra "${common_flags[@]}" \
+    -DUSING_GL20 \
+    -I/project \
+    -I"$deps/include" \
+    -I"$deps/include/glib-2.0" \
+    -I"$deps/lib/glib-2.0/include" \
+    -I"$deps/include/freetype2" \
+    -I"$toolchain/include" \
+    /project/main.c /project/bbutil.c /project/hangul.c \
+    -o "$runtime/BB10Browser44" \
+    "${link_paths[@]}" \
+    -Wl,-z,relro -Wl,-z,now \
+    -lbps -lscreen -lEGL -lGLESv2 \
+    "$deps/lib/libfreetype.so" \
+    "$deps/lib/libpng16.so" \
+    "$deps/lib/libgobject-2.0.so" \
+    "$deps/lib/libglib-2.0.so" \
+    "$deps/lib/libffi.so" \
+    "$deps/lib/libpcre2-8.so" \
+    "$deps/lib/libintl.so" \
+    -lsocket -lm
+
+chmod 755 \
+    "$runtime/BB10Browser44" \
+    "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
+    "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess" \
+    "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess.bin" \
+    "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
+
+"$readelf" -h "$runtime/BB10Browser44"
+"$readelf" -d "$runtime/BB10Browser44"
+"$readelf" -sW "$runtime/lib/libWPEBackend-bb10.so" | grep _wpe_loader_interface
 
 (
     cd "$runtime"

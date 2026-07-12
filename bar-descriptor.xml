@@ -3,19 +3,16 @@
     <id>com.example.BB10Browser44</id>
     <name>BB10Browser44</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>2</buildId>
-    <description>WPE WebKit 2.44.4 browser for BlackBerry 10</description>
+    <buildId>3</buildId>
+    <description>Core Native WPE WebKit 2.44.4 browser for BlackBerry 10</description>
     <author>Example Inc.</author>
 
-    <asset path="staging/launcher" entry="true" type="Qnx/Elf">launcher</asset>
-    <asset path="staging/berrybrowser-wpe" type="Qnx/Elf">berrybrowser-wpe</asset>
-    <asset path="staging/gpu-probe" type="Qnx/Elf">gpu-probe</asset>
-    <asset path="staging/libexec/WPEWebProcess" type="Qnx/Elf">libexec/WPEWebProcess</asset>
-    <asset path="staging/libexec/WPENetworkProcess" type="Qnx/Elf">libexec/WPENetworkProcess</asset>
+    <asset path="assets/content-blocker.json">assets/content-blocker.json</asset>
+    <asset path="assets/input-bridge.js">assets/input-bridge.js</asset>
+    <asset path="assets/webfont-blocker.json">assets/webfont-blocker.json</asset>
     <asset path="staging/lib">lib</asset>
-    <asset path="staging/share">share</asset>
-    <asset path="staging/etc">etc</asset>
-    <asset path="staging/cacert.pem">cacert.pem</asset>
+    <asset path="staging/libexec">libexec</asset>
+    <asset path="staging/BB10Browser44" entry="true" type="Qnx/Elf">BB10Browser44</asset>
     <asset path="icon.png">icon.png</asset>
 
     <icon>
@@ -30,19 +27,7 @@
     <permission system="true">run_native</permission>
     <permission>access_internet</permission>
     <permission>access_shared</permission>
+    <permission>access_invoke_manager</permission>
 
-    <env var="BERRY_TEST_PROFILE" value="nojit"/>
-    <env var="BERRY_JSC_JIT" value="0"/>
-    <env var="JSC_useJIT" value="false"/>
-    <env var="JSC_useConcurrentJIT" value="false"/>
-    <env var="JSC_useBaselineJIT" value="false"/>
-    <env var="JSC_useDFGJIT" value="false"/>
-    <env var="JSC_useFTLJIT" value="false"/>
-    <env var="WPE_QNX_STOCK" value="1"/>
-    <env var="WPE_QNX_SYNC_COMMIT" value="0"/>
-    <env var="WPE_QNX_TAP_AS_MOUSE" value="1"/>
-    <env var="WPE_QNX_VKB_ON_TAP" value="1"/>
-    <env var="WPE_RENDER_DOWNSCALE" value="2"/>
-    <env var="WPE_MAX_FPS" value="60"/>
-    <env var="LD_LIBRARY_PATH" value="app/native/lib:app/native"/>
+    <env var="LD_LIBRARY_PATH" value="app/native/lib"/>
 </qnx>
