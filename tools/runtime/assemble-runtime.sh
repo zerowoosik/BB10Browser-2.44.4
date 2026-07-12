@@ -6,6 +6,7 @@ deps=/deps/prefix
 artifacts=/artifacts/bootstrap/install
 toolchain=/toolchain/qnx800
 readelf="$toolchain/bin/arm-blackberry-qnx8eabi-readelf"
+export LD_LIBRARY_PATH="$toolchain/x86_64-linux/arm-blackberry-qnx8eabi/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 find "$runtime" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 mkdir -p "$runtime/lib" "$runtime/libexec"
