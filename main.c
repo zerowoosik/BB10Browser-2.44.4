@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b16-motion-first"
+#define APP_VERSION "b17-motion-first"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -9100,10 +9100,13 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
     state->browser_scroll_pending_x = 0;
     state->browser_scroll_pending_y = 0;
     state->browser_scroll_last_dispatch_ms = now;
+    /* Publish before dispatch: the axis event can wake the compositor
+     * immediately, so its very first scene commit must already see the
+     * direct-motion zero-upload budget. */
+    browser_publish_scroll_motion(now);
     browser_dispatch_scroll(state->browser_scroll_dispatch_x,
             state->browser_scroll_dispatch_y, delta_x, delta_y,
             (uint32_t)(now & 0xffffffffu));
-    browser_publish_scroll_motion(now);
 }
 
 static void browser_start_kinetic_scroll(app_state_t *state)
