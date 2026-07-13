@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b22-retention-prepaint-trackpad"
+#define APP_VERSION "b23-retention-upload-fix-trackpad-session"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -563,6 +563,7 @@ typedef struct {
 } app_state_t;
 
 static screen_context_t g_screen_context;
+static screen_session_t g_trackpad_pointer_session;
 static font_t *g_font;
 static font_t *g_indicator_font;
 static app_state_t g_state;
@@ -7632,6 +7633,70 @@ static void configure_native_overlay_window(void)
     g_native_surface_check_pending = true;
 }
 
+/* BlackBerry Classic/Q20 trackpad motion is not delivered to a plain Native
+ * Screen window automatically. Cascades creates a dedicated input session
+ * behind TrackpadHandler; create the equivalent pointer session here and ask
+ * Screen for raw relative displacement. Failure is non-fatal so touch input
+ * remains available on devices without the 10.3.1 trackpad path. */
+static void configure_trackpad_pointer_session(const app_state_t *state)
+{
+    screen_window_t window = bbutil_screen_window();
+    void *window_value = (void *)window;
+    int mode = SCREEN_INPUT_MODE_RAW;
+    int gesture_recognition = 1;
+    int sensitivity = SCREEN_SENSITIVITY_ALWAYS;
+    int visible = 1;
+    int zorder = 2;
+    int position[2] = { 0, 0 };
+    int size[2] = { state ? state->screen_width : 720,
+        state ? state->screen_height : 720 };
+    int create_rc;
+    int window_rc;
+    int mode_rc;
+    int gesture_rc;
+    int sensitivity_rc;
+    int position_rc;
+    int size_rc;
+    int zorder_rc;
+    int visible_rc;
+    int flush_rc;
+
+    if (!g_screen_context || !window || g_trackpad_pointer_session)
+        return;
+
+    errno = 0;
+    create_rc = screen_create_session_type(&g_trackpad_pointer_session,
+            g_screen_context, SCREEN_EVENT_POINTER);
+    if (create_rc != 0 || !g_trackpad_pointer_session) {
+        app_log("GATE9_TRACKPAD_SESSION available=0 create_rc=%d errno=%d %s",
+                create_rc, errno, strerror(errno));
+        g_trackpad_pointer_session = NULL;
+        return;
+    }
+
+    window_rc = screen_set_session_property_pv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_WINDOW, &window_value);
+    mode_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_MODE, &mode);
+    gesture_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_GESTURE_RECOGNITION, &gesture_recognition);
+    sensitivity_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
+    position_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_POSITION, position);
+    size_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_SIZE, size);
+    zorder_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_ZORDER, &zorder);
+    visible_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_VISIBLE, &visible);
+    flush_rc = screen_flush_context(g_screen_context, 0);
+
+    app_log("GATE9_TRACKPAD_SESSION available=1 type=pointer mode=raw window_rc=%d mode_rc=%d gesture_rc=%d sensitivity_rc=%d position_rc=%d size_rc=%d zorder_rc=%d visible_rc=%d flush_rc=%d size=%dx%d",
+            window_rc, mode_rc, gesture_rc, sensitivity_rc, position_rc,
+            size_rc, zorder_rc, visible_rc, flush_rc, size[0], size[1]);
+}
+
 static void draw_line(const char *text, int x, int y, float r, float g, float b)
 {
     if (g_font) {
@@ -7872,6 +7937,8 @@ static const char *screen_event_type_name(int type)
         return "MTOUCH_RELEASE";
     case SCREEN_EVENT_POINTER:
         return "POINTER";
+    case SCREEN_EVENT_GESTURE:
+        return "GESTURE";
     case SCREEN_EVENT_KEYBOARD:
         return "KEYBOARD";
     default:
@@ -9610,6 +9677,9 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
     int displacement_rc = -1;
     int mouse_wheel = 0;
     int mouse_buttons = 0;
+    int event_flags = 0;
+    int event_device = 0;
+    long long event_duration = 0;
     int touch_id = -1;
     int touch_type = -1;
     int pressure = -1;
@@ -9676,9 +9746,26 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_pressure = pressure;
         browser_dispatch_content_touch(state, type, position[0], position[1], touch_id);
         break;
+    case SCREEN_EVENT_GESTURE:
+        displacement_rc = screen_get_event_property_iv(screen_event,
+                SCREEN_PROPERTY_DISPLACEMENT, displacement);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_FLAGS,
+                &event_flags);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_DEVICE,
+                &event_device);
+        screen_get_event_property_llv(screen_event, SCREEN_PROPERTY_DURATION,
+                &event_duration);
+        if (displacement_rc == 0)
+            browser_handle_trackpad_scroll(state, displacement, 0,
+                    position, position_rc);
+        break;
     case SCREEN_EVENT_POINTER:
         displacement_rc = screen_get_event_property_iv(screen_event,
                 SCREEN_PROPERTY_DISPLACEMENT, displacement);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_FLAGS,
+                &event_flags);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_DEVICE,
+                &event_device);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_MOUSE_WHEEL,
                 &mouse_wheel);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_BUTTONS,
@@ -9747,17 +9834,18 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             (type == SCREEN_EVENT_MTOUCH_MOVE &&
              (g_touch_move_last_log_ms <= 0 ||
               now_ms() - g_touch_move_last_log_ms >= 1000)) ||
-            (type == SCREEN_EVENT_POINTER &&
+            ((type == SCREEN_EVENT_POINTER || type == SCREEN_EVENT_GESTURE) &&
              (state->browser_trackpad_last_log_ms <= 0 ||
               now_ms() - state->browser_trackpad_last_log_ms >= 1000))) {
         if (type == SCREEN_EVENT_MTOUCH_MOVE) {
             g_touch_move_last_log_ms = now_ms();
         }
-        touch_log("type=%s(%d) pos_rc=%d raw=%d,%d gl=%d,%d displacement=%d,%d rc=%d wheel=%d buttons=%d touch_id=%d rc=%d touch_type=%d rc=%d pressure=%d rc=%d counts=%d/%d/%d gate=%s",
+        touch_log("type=%s(%d) pos_rc=%d raw=%d,%d gl=%d,%d displacement=%d,%d rc=%d wheel=%d buttons=%d flags=0x%x device=%d duration_ns=%lld touch_id=%d rc=%d touch_type=%d rc=%d pressure=%d rc=%d counts=%d/%d/%d gate=%s",
                 type_name, type, position_rc, position[0], position[1],
                 position[0], state->screen_height - position[1],
                 displacement[0], displacement[1], displacement_rc,
-                mouse_wheel, mouse_buttons,
+                mouse_wheel, mouse_buttons, event_flags, event_device,
+                event_duration,
                 touch_id, touch_id_rc, touch_type, touch_type_rc, pressure, pressure_rc,
                 state->touches, state->moves, state->releases, gate_name(state->gate));
     }
@@ -9816,6 +9904,7 @@ static int initialize_native_shell(app_state_t *state)
         return EXIT_FAILURE;
     }
     app_log("screen events requested");
+    configure_trackpad_pointer_session(state);
 
     if (navigator_request_events(0) != BPS_SUCCESS) {
         app_log("navigator_request_events failed");
@@ -9838,6 +9927,12 @@ static int initialize_native_shell(app_state_t *state)
 static void shutdown_native_shell(void)
 {
     app_log("shutdown start");
+    if (g_trackpad_pointer_session) {
+        int rc = screen_destroy_session(g_trackpad_pointer_session);
+        app_log("GATE9_TRACKPAD_SESSION_DESTROY rc=%d errno=%d", rc,
+                rc == 0 ? 0 : errno);
+        g_trackpad_pointer_session = NULL;
+    }
     screen_stop_events(g_screen_context);
 
     if (g_wpe_scroll_state_fd >= 0) {
