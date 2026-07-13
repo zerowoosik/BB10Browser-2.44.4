@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b29-vertical-touch-lock-native720-oom-guard"
+#define APP_VERSION "b29-touch-axis-lock-native720-oom-guard"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -422,6 +422,12 @@ typedef enum {
     BROWSER_MODE_SAFE_JS_OFF
 } browser_mode_t;
 
+typedef enum {
+    BROWSER_TOUCH_AXIS_UNDECIDED = 0,
+    BROWSER_TOUCH_AXIS_VERTICAL,
+    BROWSER_TOUCH_AXIS_HORIZONTAL
+} browser_touch_axis_t;
+
 typedef struct {
     int touches;
     int moves;
@@ -460,6 +466,7 @@ typedef struct {
     bool browser_ua_configured;
     bool browser_touch_active;
     bool browser_touch_moved;
+    browser_touch_axis_t browser_touch_axis;
     bool browser_trackpad_scroll_active;
     long long browser_trackpad_last_motion_ms;
     long long browser_trackpad_last_log_ms;
@@ -8703,6 +8710,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
 /* Tap classification uses physical Screen coordinates. Eight pixels filters
  * finger jitter without the old 20px dead zone and its first-frame jump. */
 #define BROWSER_TOUCH_TAP_SLOP_PX 8
+#define BROWSER_TOUCH_AXIS_DECISION_PX 24
 #define BROWSER_TOUCH_TAP_MAX_MS 350
 #define BROWSER_SCROLL_DISPATCH_MS 16
 #define BROWSER_TRACKPAD_SETTLE_IDLE_MS 90
@@ -8766,9 +8774,10 @@ static int browser_scroll_scale_percent(void)
 /* Mobile pages enlarged to 150% can expose a horizontally scrollable layout.
  * A nominally vertical finger swipe still carries tens of X pixels, and the
  * WPE 2D smooth-axis path accumulates them. On BB10 that leaves a persistent
- * empty tile column at the left edge. Keep ordinary touch scrolling vertical
- * by default; touch-horizontal-scroll.txt=on is the app-only rollback knob
- * for pages that genuinely require horizontal panning. */
+ * empty tile column at the left edge. Default to dominant-axis gesture locking
+ * so vertical page scrolls cannot drift sideways while clearly horizontal
+ * carousels still work. touch-horizontal-scroll.txt=on restores unrestricted
+ * 2D panning as an app-only rollback knob. */
 static bool browser_touch_horizontal_scroll_enabled(void)
 {
     static bool initialized;
@@ -9537,6 +9546,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         }
         state->browser_touch_active = true;
         state->browser_touch_moved = false;
+        state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_touch_start_x = web_x;
         state->browser_touch_start_y = web_y;
         state->browser_touch_start_screen_x = screen_x;
@@ -9556,6 +9566,11 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
     } else if (screen_event_type == SCREEN_EVENT_MTOUCH_MOVE) {
         int delta_x;
         int delta_y;
+        int total_x;
+        int total_y;
+        int absolute_x;
+        int absolute_y;
+        bool axis_just_decided = false;
         long long motion_ms;
         long long sample_ms;
 
@@ -9566,10 +9581,12 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             return false;
         delta_x = web_x - state->browser_touch_last_x;
         delta_y = web_y - state->browser_touch_last_y;
+        total_x = screen_x - state->browser_touch_start_screen_x;
+        total_y = screen_y - state->browser_touch_start_screen_y;
+        absolute_x = abs(total_x);
+        absolute_y = abs(total_y);
 
         if (!state->browser_touch_moved) {
-            int total_x = screen_x - state->browser_touch_start_screen_x;
-            int total_y = screen_y - state->browser_touch_start_screen_y;
             if (total_x * total_x + total_y * total_y <
                     BROWSER_TOUCH_TAP_SLOP_PX * BROWSER_TOUCH_TAP_SLOP_PX) {
                 state->browser_touch_last_x = web_x;
@@ -9581,11 +9598,51 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             browser_touch_highlight_clear(0);
         }
 
-        if (!browser_touch_horizontal_scroll_enabled())
+        if (!browser_touch_horizontal_scroll_enabled() &&
+                state->browser_touch_axis == BROWSER_TOUCH_AXIS_UNDECIDED) {
+            const char *decision = "dominant";
+
+            /* Lock only after one axis leads by at least 1.25x. A diagonal
+             * start remains undispatched until the direction becomes clear.
+             * At 24px, choose the larger axis so a perfectly diagonal finger
+             * does not leave the gesture permanently stuck; ties are vertical
+             * because ordinary browser navigation is vertically dominant. */
+            if (absolute_x * 4 >= absolute_y * 5)
+                state->browser_touch_axis = BROWSER_TOUCH_AXIS_HORIZONTAL;
+            else if (absolute_y * 4 >= absolute_x * 5)
+                state->browser_touch_axis = BROWSER_TOUCH_AXIS_VERTICAL;
+            else if (absolute_x >= BROWSER_TOUCH_AXIS_DECISION_PX ||
+                    absolute_y >= BROWSER_TOUCH_AXIS_DECISION_PX) {
+                decision = "distance-cap";
+                state->browser_touch_axis = absolute_x > absolute_y ?
+                    BROWSER_TOUCH_AXIS_HORIZONTAL : BROWSER_TOUCH_AXIS_VERTICAL;
+            } else {
+                /* Preserve the full displacement from touch-down for the
+                 * eventual chosen axis, but show no diagonal motion yet. */
+                state->browser_touch_last_x = web_x;
+                state->browser_touch_last_y = web_y;
+                return true;
+            }
+
+            axis_just_decided = true;
+            delta_x = web_x - state->browser_touch_start_x;
+            delta_y = web_y - state->browser_touch_start_y;
+            app_log("GATE9_TOUCH_AXIS_LOCK axis=%s decision=%s total=%d,%d threshold=%d ratio=5:4",
+                    state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL ?
+                        "horizontal" : "vertical",
+                    decision, total_x, total_y,
+                    BROWSER_TOUCH_AXIS_DECISION_PX);
+        }
+
+        if (state->browser_touch_axis == BROWSER_TOUCH_AXIS_VERTICAL)
             delta_x = 0;
+        else if (state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL)
+            delta_y = 0;
 
         motion_ms = now_ms();
-        sample_ms = motion_ms - state->browser_scroll_velocity_sample_ms;
+        sample_ms = motion_ms - (axis_just_decided ?
+                state->browser_touch_start_ms :
+                state->browser_scroll_velocity_sample_ms);
         if (sample_ms > 0 && sample_ms <= 100) {
             double instant_x = (double)delta_x / sample_ms;
             double instant_y = (double)delta_y / sample_ms;
@@ -9649,6 +9706,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             browser_publish_scroll_motion(0);
         }
         state->browser_touch_moved = false;
+        state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
     } else {
         return false;
     }
