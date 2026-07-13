@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b14-smooth-first"
+#define APP_VERSION "b15-direct-scroll"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -99,7 +99,7 @@ static char g_wpe_pacing_file[WPE_PACING_PATH_LEN];
 static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
 static bool g_smooth_first_enabled = true;
-static bool g_kinetic_scroll_enabled = true;
+static bool g_kinetic_scroll_enabled = false;
 #define CWD_LOG_DIR "logs"
 #define CWD_DEBUG_LOG_FILE CWD_LOG_DIR "/debug.log"
 #define BROWSER_DEFAULT_URL "https://m.naver.com/"
@@ -2622,7 +2622,11 @@ static void configure_wpe_child_environment(void)
         const char initial_state[] = "0\n";
 
         g_smooth_first_enabled = true;
-        g_kinetic_scroll_enabled = true;
+        /* Precise WPE wheel events already feed WebCore's kinetic controller
+         * when the zero-delta PhaseEnded event is dispatched. App-side
+         * momentum kept that gesture open for another 0.5-0.7s and then made
+         * WebCore start a second kinetic pass, so keep it rollback-only. */
+        g_kinetic_scroll_enabled = false;
         if (read_config_text(LOG_DIR "/smooth-first.txt", "data/smooth-first.txt",
                     smooth_buf, sizeof(smooth_buf), &smooth_source)) {
             g_smooth_first_enabled = browser_text_is_true(smooth_buf);
@@ -2657,7 +2661,7 @@ static void configure_wpe_child_environment(void)
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
                 smooth_source ? smooth_source : "default-on",
                 g_kinetic_scroll_enabled ? 1 : 0,
-                kinetic_source ? kinetic_source : "default-on");
+                kinetic_source ? kinetic_source : "default-off");
     }
     /* Compositor frame pacing (backend BB10_WPE_MIN_FRAME_MS): naver's
      * JS animation storm right after commit is the prime suspect for the
