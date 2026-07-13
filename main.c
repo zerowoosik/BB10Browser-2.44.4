@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b31-overlay-fullscreen-render80"
+#define APP_VERSION "b32-overlay-fullscreen-render90"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -2014,6 +2014,8 @@ static void configure_wpe_child_environment(void)
     char wpe_web_y[16];
     char wpe_web_width[16];
     char wpe_web_height[16];
+    char wpe_display_width[16];
+    char wpe_display_height[16];
     const char *active_locale;
     int tmp_mkdir_rc;
     int tmp_mkdir_errno;
@@ -2650,11 +2652,21 @@ static void configure_wpe_child_environment(void)
     snprintf(wpe_web_height, sizeof(wpe_web_height), "%d",
             (g_fullscreen_after_load_enabled ? BROWSER_DEFAULT_VIEW_WIDTH :
              BROWSER_DEFAULT_VIEW_HEIGHT) * 100 / g_render_scale_pct);
+    /* Keep the compositor rectangle pixel-exact when the reciprocal render
+     * scale does not divide evenly (90% render uses 648x648 internally, while
+     * 648 * 111 / 100 truncates to 719). */
+    snprintf(wpe_display_width, sizeof(wpe_display_width), "%d",
+            BROWSER_DEFAULT_VIEW_WIDTH);
+    snprintf(wpe_display_height, sizeof(wpe_display_height), "%d",
+            g_fullscreen_after_load_enabled ? BROWSER_DEFAULT_VIEW_WIDTH :
+            BROWSER_DEFAULT_VIEW_HEIGHT);
     setenv("BB10_WPE_WINDOW_GROUP", wpe_window_group, 1);
     setenv("BB10_WPE_WEB_X", wpe_web_x, 1);
     setenv("BB10_WPE_WEB_Y", wpe_web_y, 1);
     setenv("BB10_WPE_WEB_WIDTH", wpe_web_width, 1);
     setenv("BB10_WPE_WEB_HEIGHT", wpe_web_height, 1);
+    setenv("BB10_WPE_DISPLAY_WIDTH", wpe_display_width, 1);
+    setenv("BB10_WPE_DISPLAY_HEIGHT", wpe_display_height, 1);
     snprintf(g_wpe_pacing_file, sizeof(g_wpe_pacing_file),
             "/dev/shmem/bb10browser-pacing-%ld.txt", (long)getpid());
     setenv("BB10_WPE_PACING_FILE", g_wpe_pacing_file, 1);
@@ -2839,8 +2851,10 @@ static void configure_wpe_child_environment(void)
     setenv("GSETTINGS_BACKEND", "memory", 1);
     setenv("DBUS_SESSION_BUS_ADDRESS", dbus_session_address, 1);
     setenv("DBUS_SYSTEM_BUS_ADDRESS", dbus_system_address, 1);
-    app_log("GATE6_VISUAL_ENV group=%s position=%s,%s size=%sx%s",
-            wpe_window_group, wpe_web_x, wpe_web_y, wpe_web_width, wpe_web_height);
+    app_log("GATE6_VISUAL_ENV group=%s position=%s,%s buffer=%sx%s display=%sx%s",
+            wpe_window_group, wpe_web_x, wpe_web_y,
+            wpe_web_width, wpe_web_height,
+            wpe_display_width, wpe_display_height);
 
     errno = 0;
     tmp_mkdir_rc = mkdir_if_needed("/tmp");

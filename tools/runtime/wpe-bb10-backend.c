@@ -567,8 +567,14 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
             scale_pct = 400;
         size[0] = (int)width;
         size[1] = (int)height;
-        display_size[0] = (int)width * scale_pct / 100;
-        display_size[1] = (int)height * scale_pct / 100;
+        display_size[0] = bb10_env_int("BB10_WPE_DISPLAY_WIDTH",
+                (int)width * scale_pct / 100);
+        display_size[1] = bb10_env_int("BB10_WPE_DISPLAY_HEIGHT",
+                (int)height * scale_pct / 100);
+        if (display_size[0] <= 0)
+            display_size[0] = (int)width * scale_pct / 100;
+        if (display_size[1] <= 0)
+            display_size[1] = (int)height * scale_pct / 100;
         if (scale_pct != 100)
             bb10_trace("render-scale pct=%d buffer=%ux%u display=%dx%d",
                     scale_pct, width, height, display_size[0], display_size[1]);
@@ -669,8 +675,14 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
             scale_pct = 100;
         if (scale_pct > 400)
             scale_pct = 400;
-        display_size[0] = (int)width * scale_pct / 100;
-        display_size[1] = (int)height * scale_pct / 100;
+        display_size[0] = bb10_env_int("BB10_WPE_DISPLAY_WIDTH",
+                (int)width * scale_pct / 100);
+        display_size[1] = bb10_env_int("BB10_WPE_DISPLAY_HEIGHT",
+                (int)height * scale_pct / 100);
+        if (display_size[0] <= 0)
+            display_size[0] = (int)width * scale_pct / 100;
+        if (display_size[1] <= 0)
+            display_size[1] = (int)height * scale_pct / 100;
         if (screen_set_window_property_iv(target->screen_window, SCREEN_PROPERTY_BUFFER_SIZE, size) != 0)
             bb10_log("resize SCREEN_PROPERTY_BUFFER_SIZE failed %ux%u errno=%d %s",
                     width, height, errno, strerror(errno));
