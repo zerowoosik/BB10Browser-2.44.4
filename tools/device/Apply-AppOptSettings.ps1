@@ -1,9 +1,11 @@
 param(
-    [string]$Device = '169.254.0.1'
+    [string]$Device = '169.254.0.1',
+    [ValidateSet('appopt', 'fbo-diagnostic')]
+    [string]$Profile = 'appopt'
 )
 
 $ErrorActionPreference = 'Stop'
-$settings = Join-Path $PSScriptRoot 'appopt-settings'
+$settings = Join-Path $PSScriptRoot "$Profile-settings"
 $remote = '/accounts/1000/shared/misc/BB10Browser44'
 $plink = 'C:\bb10dev\bb10ssh\putty\PLINK.EXE'
 $pscp = 'C:\bb10dev\bb10ssh\putty\PSCP.EXE'
@@ -24,4 +26,4 @@ Get-ChildItem -LiteralPath $settings -File | Sort-Object Name | ForEach-Object {
 & $plink -batch -ssh "root@$Device" -i $key "ls -la $remote"
 if ($LASTEXITCODE -ne 0) { throw 'Could not verify BB10Browser44 settings' }
 
-"BB10BROWSER44_APPOPT_SETTINGS_OK source=$settings remote=$remote"
+"BB10BROWSER44_SETTINGS_OK profile=$Profile source=$settings remote=$remote"

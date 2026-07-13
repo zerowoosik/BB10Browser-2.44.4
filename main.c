@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b11-appopt-libs"
+#define APP_VERSION "b13-fbo-recovery"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -2050,6 +2050,28 @@ static void configure_wpe_child_environment(void)
     setenv("WEBKIT_EXEC_PATH", exec_dir, 1);
     setenv("WEBKIT_INJECTED_BUNDLE_PATH", injected_bundle_dir, 1);
     setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 0);
+    {
+        /* b13: backend frame timing plus WebCore FBO/error chronology is
+         * opt-in. Keep it off for normal 60fps use because per-frame logging
+         * changes the timing being measured; enable it for a bounded capture
+         * with diagnostic-trace.txt=on. */
+        char trace_buf[16];
+        const char *trace_source = NULL;
+        bool trace_enabled = false;
+
+        if (read_config_text(LOG_DIR "/diagnostic-trace.txt",
+                    "data/diagnostic-trace.txt",
+                    trace_buf, sizeof(trace_buf), &trace_source)) {
+            trace_enabled = trace_buf[0] == '1' ||
+                strcasecmp(trace_buf, "on") == 0 ||
+                strcasecmp(trace_buf, "yes") == 0 ||
+                strcasecmp(trace_buf, "true") == 0;
+        }
+        setenv("BB10_WPE_DIAGNOSTIC_TRACE", trace_enabled ? "1" : "0", 1);
+        app_log("GATE9_WPE_DIAGNOSTIC_TRACE enabled=%d source=%s",
+                trace_enabled ? 1 : 0,
+                trace_source ? trace_source : "default-off");
+    }
     /* The integrated 2.44.4 engine contains the ARM baseline and DFG tiers,
      * QNX icache invalidation, and the ARM OfflineASM path. Keep the proven
      * 2.40.5 production split: DFG/concurrent on, RegExp/FTL off. Every tier
