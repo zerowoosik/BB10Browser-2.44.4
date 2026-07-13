@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b26-30fps-texture128-guard300"
+#define APP_VERSION "b27-60fps-bounded-retention-trackpad-google"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -106,7 +106,8 @@ static bool g_idle_prepaint_ready = false;
 #define BROWSER_DEFAULT_URL "https://m.naver.com/"
 #define BROWSER_REMOTE_TEST_URL "https://m.naver.com/"
 #define BROWSER_NAVER_FALLBACK_URL "https://www.naver.com/"
-#define BROWSER_MOBILE_UA "Mozilla/5.0 (Linux; Android 10; K; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+#define BROWSER_MOBILE_UA "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
+#define BROWSER_CHROMIUM_UA "Mozilla/5.0 (Linux; Android 10; K; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 #define BROWSER_LEGACY_BB10_UA "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.10+ (KHTML, like Gecko) Version/10.3.3.3216 Mobile Safari/537.10+"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
@@ -565,7 +566,7 @@ typedef struct {
 } app_state_t;
 
 static screen_context_t g_screen_context;
-static screen_session_t g_trackpad_pointer_session;
+static screen_session_t g_trackpad_joystick_session;
 static font_t *g_font;
 static font_t *g_indicator_font;
 static app_state_t g_state;
@@ -2747,7 +2748,7 @@ static void configure_wpe_child_environment(void)
     {
         char prepaint_buf[32];
         const char *prepaint_source = NULL;
-        long prepaint_viewports = 12;
+        long prepaint_viewports = 6;
         static char prepaint_env[16];
 
         if (read_config_text(LOG_DIR "/idle-prepaint-viewports.txt",
@@ -2762,7 +2763,7 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS", prepaint_env, 1);
         app_log("GATE9_IDLE_PREPAINT viewports=%ld interval_ms=50-fixed source=%s",
                 prepaint_viewports,
-                prepaint_source ? prepaint_source : "default-12");
+                prepaint_source ? prepaint_source : "default-6");
     }
     setenv("LANG", "en_US.UTF-8", 1);
     setenv("LC_ALL", "en_US.UTF-8", 1);
@@ -3022,7 +3023,11 @@ static void browser_load_config(app_state_t *state)
             state->browser_ua[0] = '\0';
         } else if (strcasecmp(buffer, "bb10") == 0 || strcasecmp(buffer, "legacy-bb10") == 0) {
             snprintf(state->browser_ua, sizeof(state->browser_ua), "%s", BROWSER_LEGACY_BB10_UA);
-        } else if (strcasecmp(buffer, "android") == 0 || strcasecmp(buffer, "default") == 0) {
+        } else if (strcasecmp(buffer, "chromium") == 0 ||
+                strcasecmp(buffer, "chrome") == 0 ||
+                strcasecmp(buffer, "android") == 0) {
+            snprintf(state->browser_ua, sizeof(state->browser_ua), "%s", BROWSER_CHROMIUM_UA);
+        } else if (strcasecmp(buffer, "safari") == 0 || strcasecmp(buffer, "default") == 0) {
             snprintf(state->browser_ua, sizeof(state->browser_ua), "%s", BROWSER_MOBILE_UA);
         } else {
             snprintf(state->browser_ua, sizeof(state->browser_ua), "%s", buffer);
@@ -3885,17 +3890,26 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
 static bool browser_refresh_title(app_state_t *state)
 {
     const char *title = NULL;
+    char displayed_title[BROWSER_TITLE_LEN];
+    static long long last_poll_ms;
+    long long now = now_ms();
 
     if (!state || !g_webkit_view || !g_webkit_web_view_get_title_fn) {
         return false;
     }
+    if (last_poll_ms > 0 && now - last_poll_ms < 250)
+        return false;
+    last_poll_ms = now;
 
     title = g_webkit_web_view_get_title_fn(g_webkit_view);
-    if (!title || !title[0] || strcmp(title, state->browser_title) == 0) {
+    if (!title || !title[0]) {
         return false;
     }
+    snprintf(displayed_title, sizeof(displayed_title), "%s", title);
+    if (strcmp(displayed_title, state->browser_title) == 0)
+        return false;
 
-    snprintf(state->browser_title, sizeof(state->browser_title), "%s", title);
+    snprintf(state->browser_title, sizeof(state->browser_title), "%s", displayed_title);
     app_log("GATE5_TITLE_CHANGED title=%s", state->browser_title);
     return true;
 }
@@ -4885,6 +4899,16 @@ static void browser_install_document_start_policy(void)
         "var h='';try{h=String(n.href||n.action||n.getAttribute('data-href')||'');}catch(x){}"
         "if(/(?:logout|signout)/i.test(h)&&/^https?:\\/\\//i.test(h)){"
         "setTimeout(function(){if(document.documentElement.contains(n))topGo(h);},1500);}},true);})();";
+    static const char *google_basic_search_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10GoogleBasic)return;"
+        "if(!/(^|\\.)google\\.(com|co\\.kr)$/i.test(location.hostname))return;"
+        "window.__bb10GoogleBasic=1;document.addEventListener('submit',function(e){"
+        "var f=e.target,q=f&&f.querySelector&&f.querySelector(\"input[name='q']\");"
+        "if(!q||!String(q.value||'').trim())return;var a='';"
+        "try{a=String(f.action||'');}catch(x){}if(a&&a.indexOf('/search')<0)return;"
+        "e.preventDefault();e.stopImmediatePropagation();"
+        "location.assign('https://www.google.com/search?gbv=1&hl=ko&q='+encodeURIComponent(String(q.value).trim()));"
+        "},true);})();";
     char language_script[2200];
     char policy_buf[24];
     char preconnect_buf[24];
@@ -5053,6 +5077,18 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         app_log("GATE9_LOGOUT_FALLBACK installed=%d frames=all", content ? 1 : 0);
+    }
+
+    if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
+        content = NULL;
+        content = g_webkit_user_script_new_fn(google_basic_search_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE9_GOOGLE_BASIC_SEARCH installed=%d params=gbv1-hlko",
+                content ? 1 : 0);
     }
 
     if (policy_enabled && g_webkit_user_style_sheet_new_fn &&
@@ -5741,11 +5777,11 @@ static void browser_check_poisoned_session(app_state_t *state)
  * activity state (deep idle, memory governor) show a stale frozen frame:
  * WebKit dropped their tiles while hidden and repaints only on damage -
  * the b58 lesson. A hair's-width zoom toggle damages everything. */
-/* Touch/scroll-active interval defaults to 33ms (~30fps). The device knob can
- * still select 16ms for a controlled 60fps comparison. */
+/* Touch/scroll-active interval defaults to 16ms (~60fps). Idle and deep-idle
+ * pacing remain adaptive so 60fps interaction does not keep the GPU hot. */
 static int browser_active_frame_ms(void)
 {
-    static int cached = 33;
+    static int cached = 16;
     static long long last_read_ms;
 
     if (now_ms() - last_read_ms >= 5000) {
@@ -5763,11 +5799,10 @@ static int browser_active_frame_ms(void)
     return cached;
 }
 
-/* Loading remains 30fps by default. Set loading-frame-ms.txt=16 to test a
- * 60fps first-paint without also forcing deep-idle animation to stay hot. */
+/* Visible loading also targets 60fps; idle pacing still drops independently. */
 static int browser_loading_frame_ms(void)
 {
-    static int cached = 33;
+    static int cached = 16;
     static long long last_read_ms;
 
     if (now_ms() - last_read_ms >= 5000) {
@@ -7635,11 +7670,9 @@ static void configure_native_overlay_window(void)
     g_native_surface_check_pending = true;
 }
 
-/* BlackBerry Classic/Q20 trackpad motion is not delivered to a plain Native
- * Screen window automatically. Cascades creates a dedicated input session
- * behind TrackpadHandler; create the equivalent pointer session here and ask
- * Screen for relative pointer displacement. Failure is non-fatal so touch input
- * remains available on devices without the 10.3.1 trackpad path. */
+/* BlackBerry Classic/Q20 exposes the optical trackpad as a JOYSTICK Screen
+ * event, not as a POINTER event. Bind a matching input session to the native
+ * window; ordinary screen_request_events() remains the delivery path. */
 static int flush_trackpad_session_property(const char *stage, int set_rc,
         int *error_out)
 {
@@ -7659,54 +7692,22 @@ static int flush_trackpad_session_property(const char *stage, int set_rc,
     return flush_rc;
 }
 
-static void configure_trackpad_pointer_session(const app_state_t *state)
+static void configure_trackpad_joystick_session(const app_state_t *state)
 {
     screen_window_t window = bbutil_screen_window();
     void *window_value = (void *)window;
-    const int mode_candidates[] = {
-        SCREEN_INPUT_MODE_POINTER,
-        SCREEN_INPUT_MODE_NAVIGATION,
-        SCREEN_INPUT_MODE_SELECTION
-    };
-    const char *mode_names[] = { "pointer", "navigation", "selection" };
-    int mode = 0;
-    const char *mode_name = "default";
-    int mode_index;
-    int sensitivity = SCREEN_SENSITIVITY_ALWAYS;
-    int visible = 1;
-    int zorder = 2;
-    int position[2] = { 0, 0 };
-    int size[2] = { state ? state->screen_width : 720,
-        state ? state->screen_height : 720 };
     int create_rc;
     int window_rc;
-    int mode_rc;
-    int sensitivity_rc;
-    int position_rc;
-    int size_rc;
-    int zorder_rc;
-    int visible_rc;
     int flush_rc;
     int flush_errno;
     int stage_errno;
     int preflush_rc;
     int preflush_errno;
-    int actual_mode = -1;
-    int actual_sensitivity = -1;
-    int actual_position[2] = { -1, -1 };
-    int actual_size[2] = { -1, -1 };
-    int actual_zorder = -1;
-    int actual_visible = -1;
     void *actual_window = NULL;
     int read_window_rc;
-    int read_mode_rc;
-    int read_sensitivity_rc;
-    int read_position_rc;
-    int read_size_rc;
-    int read_zorder_rc;
-    int read_visible_rc;
 
-    if (!g_screen_context || !window || g_trackpad_pointer_session)
+    (void)state;
+    if (!g_screen_context || !window || g_trackpad_joystick_session)
         return;
 
     /* Flush pre-existing delayed window properties first so a later failure
@@ -7716,82 +7717,27 @@ static void configure_trackpad_pointer_session(const app_state_t *state)
     preflush_errno = preflush_rc == 0 ? 0 : errno;
 
     errno = 0;
-    create_rc = screen_create_session_type(&g_trackpad_pointer_session,
-            g_screen_context, SCREEN_EVENT_POINTER);
-    if (create_rc != 0 || !g_trackpad_pointer_session) {
-        app_log("GATE9_TRACKPAD_SESSION available=0 create_rc=%d errno=%d %s",
+    create_rc = screen_create_session_type(&g_trackpad_joystick_session,
+            g_screen_context, SCREEN_EVENT_JOYSTICK);
+    if (create_rc != 0 || !g_trackpad_joystick_session) {
+        app_log("GATE9_TRACKPAD_SESSION available=0 type=joystick create_rc=%d errno=%d %s",
                 create_rc, errno, strerror(errno));
-        g_trackpad_pointer_session = NULL;
+        g_trackpad_joystick_session = NULL;
         return;
     }
 
-    window_rc = screen_set_session_property_pv(g_trackpad_pointer_session,
+    window_rc = screen_set_session_property_pv(g_trackpad_joystick_session,
             SCREEN_PROPERTY_WINDOW, &window_value);
-    flush_trackpad_session_property("window", window_rc, &stage_errno);
-    mode_rc = -1;
-    for (mode_index = 0;
-            mode_index < (int)(sizeof(mode_candidates) / sizeof(mode_candidates[0]));
-            ++mode_index) {
-        int candidate = mode_candidates[mode_index];
-        int candidate_set_rc;
-        int candidate_flush_rc;
-
-        candidate_set_rc = screen_set_session_property_iv(
-                g_trackpad_pointer_session, SCREEN_PROPERTY_MODE, &candidate);
-        candidate_flush_rc = flush_trackpad_session_property(
-                mode_names[mode_index], candidate_set_rc, &stage_errno);
-        if (candidate_set_rc == 0 && candidate_flush_rc == 0) {
-            mode = candidate;
-            mode_name = mode_names[mode_index];
-            mode_rc = 0;
-            break;
-        }
-    }
-    sensitivity_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
-    flush_trackpad_session_property("sensitivity", sensitivity_rc,
-            &stage_errno);
-    position_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_POSITION, position);
-    flush_trackpad_session_property("position", position_rc, &stage_errno);
-    size_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_SIZE, size);
-    flush_trackpad_session_property("size", size_rc, &stage_errno);
-    zorder_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_ZORDER, &zorder);
-    flush_trackpad_session_property("zorder", zorder_rc, &stage_errno);
-    visible_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_VISIBLE, &visible);
-    flush_rc = flush_trackpad_session_property("visible", visible_rc,
+    flush_rc = flush_trackpad_session_property("joystick-window", window_rc,
             &flush_errno);
+    stage_errno = flush_errno;
 
-    read_window_rc = screen_get_session_property_pv(g_trackpad_pointer_session,
+    read_window_rc = screen_get_session_property_pv(g_trackpad_joystick_session,
             SCREEN_PROPERTY_WINDOW, &actual_window);
-    read_mode_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_MODE, &actual_mode);
-    read_sensitivity_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_SENSITIVITY, &actual_sensitivity);
-    read_position_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_POSITION, actual_position);
-    read_size_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_SIZE, actual_size);
-    read_zorder_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_ZORDER, &actual_zorder);
-    read_visible_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
-            SCREEN_PROPERTY_VISIBLE, &actual_visible);
 
-    app_log("GATE9_TRACKPAD_SESSION available=1 type=pointer mode=%s mode_value=%d preflush_rc=%d preflush_errno=%d window_rc=%d mode_rc=%d sensitivity_rc=%d position_rc=%d size_rc=%d zorder_rc=%d visible_rc=%d flush_rc=%d flush_errno=%d size=%dx%d",
-            mode_name, mode,
-            preflush_rc, preflush_errno,
-            window_rc, mode_rc, sensitivity_rc, position_rc,
-            size_rc, zorder_rc, visible_rc, flush_rc, flush_errno,
-            size[0], size[1]);
-    app_log("GATE9_TRACKPAD_SESSION_READBACK window_rc=%d match=%d mode_rc=%d mode=%d sensitivity_rc=%d sensitivity=%d position_rc=%d position=%d,%d size_rc=%d size=%d,%d zorder_rc=%d zorder=%d visible_rc=%d visible=%d",
-            read_window_rc, actual_window == window_value ? 1 : 0,
-            read_mode_rc, actual_mode, read_sensitivity_rc, actual_sensitivity,
-            read_position_rc, actual_position[0], actual_position[1],
-            read_size_rc, actual_size[0], actual_size[1],
-            read_zorder_rc, actual_zorder, read_visible_rc, actual_visible);
+    app_log("GATE9_TRACKPAD_SESSION available=1 type=joystick preflush_rc=%d preflush_errno=%d window_rc=%d flush_rc=%d flush_errno=%d read_window_rc=%d match=%d",
+            preflush_rc, preflush_errno, window_rc, flush_rc, stage_errno,
+            read_window_rc, actual_window == window_value ? 1 : 0);
 }
 
 static void draw_line(const char *text, int x, int y, float r, float g, float b)
@@ -8034,6 +7980,8 @@ static const char *screen_event_type_name(int type)
         return "MTOUCH_RELEASE";
     case SCREEN_EVENT_POINTER:
         return "POINTER";
+    case SCREEN_EVENT_JOYSTICK:
+        return "JOYSTICK";
     case SCREEN_EVENT_GESTURE:
         return "GESTURE";
     case SCREEN_EVENT_KEYBOARD:
@@ -9856,6 +9804,17 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             browser_handle_trackpad_scroll(state, displacement, 0,
                     position, position_rc);
         break;
+    case SCREEN_EVENT_JOYSTICK:
+        displacement_rc = screen_get_event_property_iv(screen_event,
+                SCREEN_PROPERTY_DISPLACEMENT, displacement);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_DEVICE,
+                &event_device);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_BUTTONS,
+                &mouse_buttons);
+        if (displacement_rc == 0)
+            browser_handle_trackpad_scroll(state, displacement, 0,
+                    position, position_rc);
+        break;
     case SCREEN_EVENT_POINTER:
         displacement_rc = screen_get_event_property_iv(screen_event,
                 SCREEN_PROPERTY_DISPLACEMENT, displacement);
@@ -9931,7 +9890,8 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             (type == SCREEN_EVENT_MTOUCH_MOVE &&
              (g_touch_move_last_log_ms <= 0 ||
               now_ms() - g_touch_move_last_log_ms >= 1000)) ||
-            ((type == SCREEN_EVENT_POINTER || type == SCREEN_EVENT_GESTURE) &&
+            ((type == SCREEN_EVENT_POINTER || type == SCREEN_EVENT_GESTURE ||
+              type == SCREEN_EVENT_JOYSTICK) &&
              (state->browser_trackpad_last_log_ms <= 0 ||
               now_ms() - state->browser_trackpad_last_log_ms >= 1000))) {
         if (type == SCREEN_EVENT_MTOUCH_MOVE) {
@@ -10001,7 +9961,7 @@ static int initialize_native_shell(app_state_t *state)
         return EXIT_FAILURE;
     }
     app_log("screen events requested");
-    configure_trackpad_pointer_session(state);
+    configure_trackpad_joystick_session(state);
 
     if (navigator_request_events(0) != BPS_SUCCESS) {
         app_log("navigator_request_events failed");
@@ -10024,11 +9984,11 @@ static int initialize_native_shell(app_state_t *state)
 static void shutdown_native_shell(void)
 {
     app_log("shutdown start");
-    if (g_trackpad_pointer_session) {
-        int rc = screen_destroy_session(g_trackpad_pointer_session);
+    if (g_trackpad_joystick_session) {
+        int rc = screen_destroy_session(g_trackpad_joystick_session);
         app_log("GATE9_TRACKPAD_SESSION_DESTROY rc=%d errno=%d", rc,
                 rc == 0 ? 0 : errno);
-        g_trackpad_pointer_session = NULL;
+        g_trackpad_joystick_session = NULL;
     }
     screen_stop_events(g_screen_context);
 

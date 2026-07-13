@@ -1,9 +1,9 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
-    [string]$OutputBar = 'BB10Browser44-WPE2444-RetentionV2-Rooted.bar',
-    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-v2-r1',
-    [string]$DepsVolume = 'bb10browser-2444-deps-retention-v2-r1',
-    [string]$RuntimeVolume = 'bb10browser44-runtime-retention-v2-r1',
+    [string]$OutputBar = 'BB10Browser44-WPE2444-RetentionV3-Rooted.bar',
+    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-v3-r1',
+    [string]$DepsVolume = 'bb10browser-2444-deps-retention-v3-r1',
+    [string]$RuntimeVolume = 'bb10browser44-runtime-retention-v3-r1',
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$DevMode
@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
-$container = 'bb10browser44-runtime-retention-v2-assemble'
+$container = 'bb10browser44-runtime-retention-v3-assemble'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
 $barPath = Join-Path $root $OutputBar
