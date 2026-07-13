@@ -10,6 +10,7 @@ qnx_host="$toolchain/x86_64-linux"
 gcc_lib="$qnx_host/arm-blackberry-qnx8eabi/lib64/gcc/arm-blackberry-qnx8eabi/9.3.0"
 cc="$toolchain/bin/arm-blackberry-qnx8eabi-gcc"
 readelf="$toolchain/bin/arm-blackberry-qnx8eabi-readelf"
+strip="$toolchain/bin/arm-blackberry-qnx8eabi-strip"
 
 export QNX_HOST="$qnx_host"
 export QNX_TARGET="$qnx_target"
@@ -64,6 +65,19 @@ copy_soname "$qnx_target/usr/lib/libz.so.2"
 copy_soname "$gcc_lib/libstdc++.so.6"
 copy_soname "$gcc_lib/libgcc_s.so.1"
 copy_soname "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5"
+
+# Strip only the runtime staging copy. The unstripped engine artifact remains
+# untouched in the read-only artifact volume for crash symbolization.
+webkit_runtime="$runtime/lib/libWPEWebKit-2.0.so.1"
+webkit_size_before=$(wc -c < "$webkit_runtime")
+"$strip" --strip-unneeded "$webkit_runtime"
+webkit_size_after=$(wc -c < "$webkit_runtime")
+if (( webkit_size_after >= webkit_size_before )); then
+    echo "WebKit runtime strip did not reduce the staging DSO: before=$webkit_size_before after=$webkit_size_after" >&2
+    exit 35
+fi
+"$readelf" -d "$webkit_runtime" | grep -Fq 'Library soname: [libWPEWebKit-2.0.so.1]'
+echo "WPE2444_RUNTIME_STRIP_OK before=$webkit_size_before after=$webkit_size_after file=$webkit_runtime"
 
 cp -L "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" \
     "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess.bin"

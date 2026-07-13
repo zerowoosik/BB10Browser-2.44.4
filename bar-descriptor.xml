@@ -3,13 +3,17 @@
     <id>com.example.BB10Browser44</id>
     <name>BB10Browser44</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>3</buildId>
+    <buildId>4</buildId>
     <description>Core Native WPE WebKit 2.44.4 browser for BlackBerry 10</description>
     <author>Example Inc.</author>
 
     <asset path="assets/content-blocker.json">assets/content-blocker.json</asset>
+    <asset path="assets/content-blocker-fallback.json">assets/content-blocker-fallback.json</asset>
+    <asset path="assets/content-blocker-adguard-manifest.json">assets/content-blocker-adguard-manifest.json</asset>
     <asset path="assets/input-bridge.js">assets/input-bridge.js</asset>
     <asset path="assets/webfont-blocker.json">assets/webfont-blocker.json</asset>
+    <asset path="licenses/AdGuardFilters-GPL-3.0.txt">licenses/AdGuardFilters-GPL-3.0.txt</asset>
+    <asset path="licenses/List-KR-GPL-3.0.txt">licenses/List-KR-GPL-3.0.txt</asset>
     <asset path="staging/lib">lib</asset>
     <asset path="staging/libexec">libexec</asset>
     <asset path="staging/BB10Browser44" entry="true" type="Qnx/Elf">BB10Browser44</asset>

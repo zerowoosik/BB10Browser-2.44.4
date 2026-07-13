@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b9-native150-touchactive"
+#define APP_VERSION "b10-appopt-control"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -81,7 +81,7 @@
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define CONTENT_FILTER_RULES_FILE "assets/content-blocker.json"
-#define CONTENT_FILTER_IDENTIFIER "bb10browser-general-v2"
+#define CONTENT_FILTER_IDENTIFIER "bb10browser-general-20260713-83dea671"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
 /* BB10 exposes the real font repository below /base. The old /usr path made
@@ -495,6 +495,7 @@ typedef struct {
     bool browser_drain_policy_terminate;
     bool browser_drain_policy_suspend;
     long long browser_last_load_finish_ms;
+    long long browser_perf_followup_due_ms;
     unsigned browser_post_load_probes;
     bool browser_repaint_nudge_pending;
     long long browser_poison_last_check_ms;
@@ -4044,12 +4045,16 @@ static void browser_probe_waterfall(const char *reason)
         "if(e.responseEnd>lastEnd)lastEnd=e.responseEnd;transfer+=(e.transferSize||0);});"
         "var t=performance.timing;var nav=t.navigationStart||0;"
         "var paints=performance.getEntriesByType('paint');var fp=-1,fcp=-1;"
+        "var bp=window.__bb10Perf||{};"
         "paints.forEach(function(e){if(e.name==='first-paint')fp=Math.round(e.startTime);"
         "if(e.name==='first-contentful-paint')fcp=Math.round(e.startTime);});"
         "return JSON.stringify({count:es.length,spanMs:Math.round(lastEnd),gapMs:Math.round(gaps),"
         "netBusyMs:Math.round(lastEnd-gaps),transferKB:Math.round(transfer/1024),"
         "domContentMs:t.domContentLoadedEventEnd>0?t.domContentLoadedEventEnd-nav:-1,"
-        "loadEventMs:t.loadEventEnd>0?t.loadEventEnd-nav:-1,firstPaintMs:fp,firstContentfulPaintMs:fcp,top:top});}"
+        "loadEventMs:t.loadEventEnd>0?t.loadEventEnd-nav:-1,firstPaintMs:fp,firstContentfulPaintMs:fcp,"
+        "eventLoopWindowMs:Math.round((bp.lastMs||0)-(bp.startMs||0)),eventLoopSamples:bp.samples||0,"
+        "eventLoopDelayed:bp.delayed||0,eventLoopDelayMs:Math.round(bp.delayMs||0),"
+        "eventLoopMaxDelayMs:Math.round(bp.maxDelayMs||0),eventLoopDone:bp.done||0,top:top});}"
         "catch(err){return 'ERR:'+String(err&&err.message||err);}})()";
 
     if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
@@ -4062,6 +4067,16 @@ static void browser_probe_waterfall(const char *reason)
             NULL,
             browser_waterfall_finished_cb,
             (void *)(reason ? reason : "unknown"));
+}
+
+static void browser_probe_performance_followup(app_state_t *state)
+{
+    if (!state || state->browser_perf_followup_due_ms <= 0 ||
+            state->browser_load_in_progress ||
+            now_ms() < state->browser_perf_followup_due_ms)
+        return;
+    state->browser_perf_followup_due_ms = 0;
+    browser_probe_waterfall("post-load-10s");
 }
 
 static void browser_loading_paint_finished_cb(void *source_object, void *result, void *user_data)
@@ -4665,6 +4680,15 @@ static void browser_install_document_start_policy(void)
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
         "if(!add()){new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}})();";
+    /* Four timer callbacks per second measure WebProcess event-loop delay for
+     * 30 seconds. Only load-finished summaries cross the process boundary. */
+    static const char *performance_probe_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10Perf)return;"
+        "var interval=250,start=performance.now(),last=start,end=start+30000;"
+        "var p={intervalMs:interval,startMs:start,lastMs:start,samples:0,delayed:0,delayMs:0,maxDelayMs:0,done:0};"
+        "window.__bb10Perf=p;function tick(){var now=performance.now(),late=now-last-interval;"
+        "p.samples++;p.lastMs=now;if(late>50){p.delayed++;p.delayMs+=late;if(late>p.maxDelayMs)p.maxDelayMs=late;}"
+        "last=now;if(now<end)setTimeout(tick,interval);else p.done=1;}setTimeout(tick,interval);})();";
     static const char *touch_feedback_script =
         "(function(){'use strict';if(window.__bb10TouchFeedback)return;"
         "var active=null,timer=0,generation=0;"
@@ -4714,13 +4738,16 @@ static void browser_install_document_start_policy(void)
     char hangul_buf[24];
     char touch_buf[24];
     char pinch_buf[24];
+    char performance_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
     const char *hangul_source = NULL;
     const char *touch_source = NULL;
     const char *pinch_source = NULL;
+    const char *performance_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
+    bool performance_probe_enabled = true;
     char *input_bridge_script = NULL;
     size_t input_bridge_length = 0;
     char input_bridge_path[768];
@@ -4752,6 +4779,11 @@ static void browser_install_document_start_policy(void)
                 pinch_buf, sizeof(pinch_buf), &pinch_source)) {
         g_pinch_zoom_enabled = strcasecmp(pinch_buf, "off") != 0 &&
             pinch_buf[0] != '0';
+    }
+    if (read_config_text(LOG_DIR "/performance-probe.txt",
+                "data/performance-probe.txt", performance_buf,
+                sizeof(performance_buf), &performance_source)) {
+        performance_probe_enabled = browser_text_is_true(performance_buf);
     }
     app_log("GATE9_HANGUL_INPUT enabled=%d mode=A toggle=Shift+Space source=%s",
             g_hangul_input_feature_enabled ? 1 : 0,
@@ -4792,6 +4824,22 @@ static void browser_install_document_start_policy(void)
         }
         app_log("GATE5_LANGUAGE_SCRIPT requested=%s installed=%d",
                 g_browser_language, content ? 1 : 0);
+    }
+
+    if (performance_probe_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(performance_probe_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_PERF_PROBE enabled=1 installed=%d interval_ms=250 window_ms=30000 source=%s kind=event-loop-delay-not-cpu",
+                content ? 1 : 0,
+                performance_source ? performance_source : "default-on");
+    } else {
+        app_log("GATE6_PERF_PROBE enabled=0 source=%s",
+                performance_source ? performance_source : "config-off");
     }
 
     input_bridge_script = read_text_file_allocated(INPUT_BRIDGE_SCRIPT_FILE,
@@ -4952,6 +5000,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_last_progress_refresh_ms = 0;
             g_state.browser_load_timed_out = false;
             g_state.browser_load_committed = false;
+            g_state.browser_perf_followup_due_ms = 0;
             g_state.browser_dom_probes = 0;
             g_state.browser_last_dom_probe_ms = 0;
             g_state.browser_last_heartbeat_ms = 0;
@@ -4985,6 +5034,8 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_load_in_progress = false;
             g_state.browser_load_progress_pct = 100;
             g_state.browser_last_load_finish_ms = now_ms();
+            g_state.browser_perf_followup_due_ms =
+                g_state.browser_last_load_finish_ms + 10000;
             if (g_state.browser_governor_interaction_grace_until_ms <
                     g_state.browser_last_load_finish_ms + BROWSER_GOV_POST_LOAD_GRACE_MS) {
                 g_state.browser_governor_interaction_grace_until_ms =
@@ -9555,6 +9606,7 @@ int main(int argc, char *argv[])
         browser_refresh_load_progress(&g_state);
         browser_probe_loading_paint(&g_state);
         browser_log_loading_heartbeat(&g_state);
+        browser_probe_performance_followup(&g_state);
         /* b62: the DOM probe/dump machinery serialized the whole page
          * (300KB+ outerHTML) via JS repeatedly — a heavy periodic CPU/heap
          * spike that both slowed the page and is a prime suspect for the
