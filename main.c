@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b28-60fps-trackpad-natural-native720-oom-guard"
+#define APP_VERSION "b29-vertical-touch-lock-native720-oom-guard"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -8763,6 +8763,33 @@ static int browser_scroll_scale_percent(void)
     return cached;
 }
 
+/* Mobile pages enlarged to 150% can expose a horizontally scrollable layout.
+ * A nominally vertical finger swipe still carries tens of X pixels, and the
+ * WPE 2D smooth-axis path accumulates them. On BB10 that leaves a persistent
+ * empty tile column at the left edge. Keep ordinary touch scrolling vertical
+ * by default; touch-horizontal-scroll.txt=on is the app-only rollback knob
+ * for pages that genuinely require horizontal panning. */
+static bool browser_touch_horizontal_scroll_enabled(void)
+{
+    static bool initialized;
+    static bool enabled;
+    char buffer[16];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return enabled;
+    initialized = true;
+    enabled = false;
+    if (read_config_text(LOG_DIR "/touch-horizontal-scroll.txt",
+                "data/touch-horizontal-scroll.txt", buffer, sizeof(buffer),
+                &source_path))
+        enabled = browser_text_is_true(buffer);
+    app_log("GATE9_TOUCH_HORIZONTAL_SCROLL enabled=%d source=%s",
+            enabled ? 1 : 0,
+            source_path ? source_path : "default-vertical-lock");
+    return enabled;
+}
+
 static bool browser_trackpad_scroll_enabled(void)
 {
     static bool initialized;
@@ -9553,6 +9580,9 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_touch_moved = true;
             browser_touch_highlight_clear(0);
         }
+
+        if (!browser_touch_horizontal_scroll_enabled())
+            delta_x = 0;
 
         motion_ms = now_ms();
         sample_ms = motion_ms - state->browser_scroll_velocity_sample_ms;

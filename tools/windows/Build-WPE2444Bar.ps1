@@ -1,6 +1,6 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
-    [string]$OutputBar = 'BB10Browser44-WPE2444-RetentionV4-Rooted.bar',
+    [string]$OutputBar = 'BB10Browser44-WPE2444-RetentionV4-B29-Rooted.bar',
     [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-v4-r1',
     [string]$DepsVolume = 'bb10browser-2444-deps-retention-v4-r1',
     [string]$RuntimeVolume = 'bb10browser44-runtime-retention-v4-r1',
