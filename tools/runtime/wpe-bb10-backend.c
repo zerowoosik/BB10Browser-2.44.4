@@ -37,6 +37,7 @@
 #undef __WPE_H_INSIDE__
 
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
+#define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V3"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 
 typedef struct {
@@ -69,6 +70,13 @@ typedef struct {
     int pacing_fd;
     int swap_interval_set;
     int swap_interval_attempts;
+    int direct_scroll_active;
+    struct timespec direct_scroll_started;
+    struct timespec direct_scroll_last_frame;
+    uint64_t direct_scroll_frames;
+    int64_t direct_scroll_total_interval_ms;
+    int64_t direct_scroll_max_gap_ms;
+    uint64_t direct_scroll_fence_skips;
 } BB10RendererTargetEGL;
 
 static void bb10_log(const char* format, ...)
@@ -129,6 +137,106 @@ static int64_t bb10_timespec_diff_ms(const struct timespec* start, const struct 
     int64_t sec = (int64_t)end->tv_sec - (int64_t)start->tv_sec;
     int64_t nsec = (int64_t)end->tv_nsec - (int64_t)start->tv_nsec;
     return sec * 1000 + nsec / 1000000;
+}
+
+/* Direct finger motion uploads no tiles in the paired WebCore smooth-first
+ * patch. Sample the same RAM-only state so the old-driver glFinish fence can
+ * remain enabled for paint/settle frames without imposing a periodic stall on
+ * layer-only direct scrolling. */
+static int bb10_direct_scroll_active(void)
+{
+    static int enabled = -1;
+    static int state_fd = -2;
+    static int cached_active;
+    static int64_t last_check_ms;
+    struct timespec timestamp;
+    int64_t now_ms;
+    char buffer[64] = { 0 };
+    long long motion_ms = 0;
+    ssize_t count;
+
+    if (enabled < 0) {
+        const char* value = getenv("BB10_WPE_SMOOTH_FIRST");
+        enabled = value && !strcmp(value, "1");
+    }
+    if (!enabled)
+        return 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0)
+        return 0;
+    now_ms = (int64_t)timestamp.tv_sec * 1000 + timestamp.tv_nsec / 1000000;
+    if (last_check_ms > 0 && now_ms - last_check_ms < 8)
+        return cached_active;
+    last_check_ms = now_ms;
+
+    if (state_fd == -2) {
+        const char* path = getenv("BB10_WPE_SCROLL_STATE_FILE");
+        state_fd = path && path[0] ? open(path, O_RDONLY) : -1;
+    }
+    if (state_fd < 0) {
+        cached_active = 0;
+        return 0;
+    }
+
+    count = pread(state_fd, buffer, sizeof(buffer) - 1, 0);
+    if (count <= 0 || sscanf(buffer, "%lld", &motion_ms) != 1) {
+        cached_active = 0;
+        return 0;
+    }
+    cached_active = motion_ms > 0 && now_ms >= motion_ms &&
+        now_ms - motion_ms <= 100;
+    return cached_active;
+}
+
+static void bb10_record_direct_scroll_frame(BB10RendererTargetEGL* target,
+        int direct_active, int fence_skipped, const struct timespec* now)
+{
+    int64_t gap_ms;
+
+    if (!target || !now)
+        return;
+    if (direct_active) {
+        if (!target->direct_scroll_active) {
+            target->direct_scroll_active = 1;
+            target->direct_scroll_started = *now;
+            target->direct_scroll_last_frame = *now;
+            target->direct_scroll_frames = 1;
+            target->direct_scroll_total_interval_ms = 0;
+            target->direct_scroll_max_gap_ms = 0;
+            target->direct_scroll_fence_skips = fence_skipped ? 1 : 0;
+            return;
+        }
+
+        gap_ms = bb10_timespec_diff_ms(&target->direct_scroll_last_frame, now);
+        if (gap_ms >= 0) {
+            target->direct_scroll_total_interval_ms += gap_ms;
+            if (gap_ms > target->direct_scroll_max_gap_ms)
+                target->direct_scroll_max_gap_ms = gap_ms;
+        }
+        target->direct_scroll_last_frame = *now;
+        target->direct_scroll_frames++;
+        if (fence_skipped)
+            target->direct_scroll_fence_skips++;
+        return;
+    }
+
+    if (target->direct_scroll_active) {
+        int64_t duration_ms = bb10_timespec_diff_ms(
+                &target->direct_scroll_started, &target->direct_scroll_last_frame);
+        int64_t average_interval_ms = target->direct_scroll_frames > 1 ?
+            target->direct_scroll_total_interval_ms /
+                (int64_t)(target->direct_scroll_frames - 1) : 0;
+        int64_t fps_x10 = duration_ms > 0 && target->direct_scroll_frames > 1 ?
+            (int64_t)(target->direct_scroll_frames - 1) * 10000 / duration_ms : 0;
+
+        bb10_log("direct-scroll-telemetry frames=%llu duration_ms=%lld avg_interval_ms=%lld max_gap_ms=%lld fps_x10=%lld fence_skips=%llu",
+                (unsigned long long)target->direct_scroll_frames,
+                (long long)duration_ms,
+                (long long)average_interval_ms,
+                (long long)target->direct_scroll_max_gap_ms,
+                (long long)fps_x10,
+                (unsigned long long)target->direct_scroll_fence_skips);
+        target->direct_scroll_active = 0;
+    }
 }
 
 /* The pacing file lives in /dev/shmem and is rewritten by the UI process on
@@ -635,9 +743,13 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
 {
     BB10RendererTargetEGL* target = (BB10RendererTargetEGL*)data;
     struct timespec now;
+    int direct_scroll_active;
+    int direct_scroll_fence_skipped = 0;
 
     if (!target || !target->target)
         return;
+
+    direct_scroll_active = bb10_direct_scroll_active();
 
     /* b50: completion-based backpressure. The 2012 driver's hang is
      * queue-depth sensitive — every removal of an accidental sync (frame
@@ -677,11 +789,17 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
             }
         }
         if (bb10_fence_interval && bb10_gl_finish &&
-                (++bb10_fence_counter % (unsigned)bb10_fence_interval) == 0)
-            bb10_gl_finish();
+                (++bb10_fence_counter % (unsigned)bb10_fence_interval) == 0) {
+            if (direct_scroll_active)
+                direct_scroll_fence_skipped = 1;
+            else
+                bb10_gl_finish();
+        }
     }
 
     clock_gettime(CLOCK_MONOTONIC, &now);
+    bb10_record_direct_scroll_frame(target, direct_scroll_active,
+            direct_scroll_fence_skipped, &now);
 
     /* The UI may update pacing while this frame is being rendered. Re-read
      * before sleeping so a touch never pays the old idle/deep-idle delay. */
