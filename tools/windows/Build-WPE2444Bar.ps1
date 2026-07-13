@@ -4,6 +4,7 @@ param(
     [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-v4-r1',
     [string]$DepsVolume = 'bb10browser-2444-deps-retention-v4-r1',
     [string]$RuntimeVolume = 'bb10browser44-runtime-retention-v4-r1',
+    [string]$ContainerName = 'bb10browser44-runtime-retention-v4-assemble',
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$DevMode
@@ -11,7 +12,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
-$container = 'bb10browser44-runtime-retention-v4-assemble'
+$container = $ContainerName
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
 $barPath = Join-Path $root $OutputBar

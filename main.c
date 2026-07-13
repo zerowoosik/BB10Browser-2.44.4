@@ -2808,6 +2808,26 @@ static void configure_wpe_child_environment(void)
                 prepaint_viewports,
                 prepaint_source ? prepaint_source : "default-6");
     }
+    {
+        char retention_buf[32];
+        const char *retention_source = NULL;
+        long retention_pixels = 50000;
+        static char retention_env[16];
+
+        if (read_config_text(LOG_DIR "/tile-retention-pixels.txt",
+                    "data/tile-retention-pixels.txt", retention_buf,
+                    sizeof(retention_buf), &retention_source)) {
+            char *end = NULL;
+            long parsed = strtol(retention_buf, &end, 10);
+            if (end != retention_buf && parsed >= 4096 && parsed <= 50000)
+                retention_pixels = parsed;
+        }
+        snprintf(retention_env, sizeof(retention_env), "%ld", retention_pixels);
+        setenv("BB10_WPE_RETENTION_PIXELS", retention_env, 1);
+        app_log("GATE9_TILE_RETENTION pixels=%ld source=%s",
+                retention_pixels,
+                retention_source ? retention_source : "default-50000");
+    }
     setenv("LANG", "en_US.UTF-8", 1);
     setenv("LC_ALL", "en_US.UTF-8", 1);
     setenv("LC_CTYPE", "en_US.UTF-8", 1);
