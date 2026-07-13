@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b8-native150-touchwake"
+#define APP_VERSION "b9-native150-touchactive"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5616,6 +5616,13 @@ static void browser_update_idle_pacing(app_state_t *state)
     if (all_ms > 0) {
         target_ms = all_ms;
         phase = "all-override";
+    } else if (state->browser_last_touch_ms > 0 &&
+            now_ms() - state->browser_last_touch_ms <= 10000) {
+        /* b118: interaction wins over the loading cap. Without this branch,
+         * touch-down published 16ms and the next main-loop pass replaced it
+         * with 33ms immediately while a page was still loading. */
+        target_ms = active_ms;
+        phase = "touch-active";
     } else if (state->browser_load_in_progress) {
         /* b64: back to 30fps during load — the b63 5fps ceiling was the
          * wrong medicine (the burst is inside one frame; frame spacing
