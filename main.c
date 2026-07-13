@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b30-fullscreen-after-load-render80"
+#define APP_VERSION "b31-overlay-fullscreen-render80"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -2644,9 +2644,12 @@ static void configure_wpe_child_environment(void)
     }
     snprintf(wpe_window_group, sizeof(wpe_window_group), "%ld", (long)getpid());
     snprintf(wpe_web_x, sizeof(wpe_web_x), "%d", 0);
-    snprintf(wpe_web_y, sizeof(wpe_web_y), "%d", BROWSER_TOOLBAR_HEIGHT);
+    snprintf(wpe_web_y, sizeof(wpe_web_y), "%d",
+            g_fullscreen_after_load_enabled ? 0 : BROWSER_TOOLBAR_HEIGHT);
     snprintf(wpe_web_width, sizeof(wpe_web_width), "%d", BROWSER_DEFAULT_VIEW_WIDTH * 100 / g_render_scale_pct);
-    snprintf(wpe_web_height, sizeof(wpe_web_height), "%d", BROWSER_DEFAULT_VIEW_HEIGHT * 100 / g_render_scale_pct);
+    snprintf(wpe_web_height, sizeof(wpe_web_height), "%d",
+            (g_fullscreen_after_load_enabled ? BROWSER_DEFAULT_VIEW_WIDTH :
+             BROWSER_DEFAULT_VIEW_HEIGHT) * 100 / g_render_scale_pct);
     setenv("BB10_WPE_WINDOW_GROUP", wpe_window_group, 1);
     setenv("BB10_WPE_WEB_X", wpe_web_x, 1);
     setenv("BB10_WPE_WEB_Y", wpe_web_y, 1);
@@ -2983,7 +2986,7 @@ static int browser_profile_size(int profile)
 static int browser_profile_height(int profile)
 {
     if (profile == 0) {
-        int physical_height = g_webview_fullscreen_active ?
+        int physical_height = g_fullscreen_after_load_enabled ?
             BROWSER_DEFAULT_VIEW_WIDTH : BROWSER_DEFAULT_VIEW_HEIGHT;
         return physical_height * 100 / g_render_scale_pct;
     }
@@ -2991,9 +2994,9 @@ static int browser_profile_height(int profile)
     return browser_profile_size(profile);
 }
 
-static int browser_toolbar_inset(void)
+static int browser_webview_inset(void)
 {
-    return g_webview_fullscreen_active ? 0 : BROWSER_TOOLBAR_HEIGHT;
+    return g_fullscreen_after_load_enabled ? 0 : BROWSER_TOOLBAR_HEIGHT;
 }
 
 static const char *browser_mode_name(browser_mode_t mode)
@@ -3181,29 +3184,31 @@ static void browser_apply_profile(app_state_t *state, int profile)
 
 static void browser_enter_fullscreen_after_load(app_state_t *state)
 {
-    char width_env[16];
-    char height_env[16];
+    screen_window_t window;
+    int alpha = 0;
 
     if (!state || !g_fullscreen_after_load_enabled ||
             g_webview_fullscreen_active) {
         return;
     }
 
+    /* The WebKit child was created at the final full-screen size. Hiding the
+     * source-alpha native overlay avoids resizing a live EGL surface, which
+     * the old Adreno driver reports as GL_OUT_OF_MEMORY even with little RAM
+     * in use. SCREEN_SENSITIVITY_ALWAYS keeps app-side touch forwarding. */
     g_webview_fullscreen_active = true;
-    setenv("BB10_WPE_WEB_X", "0", 1);
-    setenv("BB10_WPE_WEB_Y", "0", 1);
-    snprintf(width_env, sizeof(width_env), "%d", browser_profile_size(0));
-    snprintf(height_env, sizeof(height_env), "%d", browser_profile_height(0));
-    setenv("BB10_WPE_WEB_WIDTH", width_env, 1);
-    setenv("BB10_WPE_WEB_HEIGHT", height_env, 1);
-
-    /* dispatch_set_size reaches the project-owned backend resize hook, which
-     * updates buffer/source/display geometry and repositions the child at 0,0. */
-    browser_apply_profile(state, 0);
-    g_native_overlay_dirty = true;
-    app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d toolbar_inset=%d",
+    window = bbutil_screen_window();
+    if (!window || screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha) != 0) {
+        app_log("GATE9_FULLSCREEN_OVERLAY_ALPHA_FAIL window=%p errno=%d %s",
+                (void *)window, errno, strerror(errno));
+    } else {
+        app_log("GATE9_FULLSCREEN_OVERLAY_ALPHA alpha=%d", alpha);
+    }
+    g_native_overlay_dirty = false;
+    app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
             state->browser_view_width, state->browser_view_height,
-            g_render_scale_pct, browser_toolbar_inset());
+            g_render_scale_pct, browser_webview_inset());
 }
 
 static void browser_apply_mobile_user_agent(void)
@@ -7700,9 +7705,11 @@ static void query_surface_size(app_state_t *state)
 static void configure_native_overlay_window(void)
 {
     screen_window_t window = bbutil_screen_window();
-    int zorder = 1;
+    int zorder = 100;
     int visible = 1;
     int sensitivity = SCREEN_SENSITIVITY_ALWAYS;
+    int transparency = SCREEN_TRANSPARENCY_SOURCE_OVER;
+    int alpha = 255;
 
     if (!window) {
         app_log("GATE6_NATIVE_OVERLAY no bbutil window");
@@ -7713,6 +7720,21 @@ static void configure_native_overlay_window(void)
         app_log("GATE6_NATIVE_OVERLAY_ZORDER_FAIL errno=%d %s", errno, strerror(errno));
     } else {
         app_log("GATE6_NATIVE_OVERLAY_ZORDER zorder=%d", zorder);
+    }
+
+    if (screen_set_window_property_iv(window, SCREEN_PROPERTY_TRANSPARENCY,
+                &transparency) != 0) {
+        app_log("GATE9_NATIVE_OVERLAY_TRANSPARENCY_FAIL errno=%d %s",
+                errno, strerror(errno));
+    } else {
+        app_log("GATE9_NATIVE_OVERLAY_TRANSPARENCY mode=%d", transparency);
+    }
+    if (screen_set_window_property_iv(window, SCREEN_PROPERTY_GLOBAL_ALPHA,
+                &alpha) != 0) {
+        app_log("GATE9_NATIVE_OVERLAY_ALPHA_FAIL errno=%d %s",
+                errno, strerror(errno));
+    } else {
+        app_log("GATE9_NATIVE_OVERLAY_ALPHA alpha=%d", alpha);
     }
 
     /* b40: touches over the web content must land on this window once they
@@ -8004,6 +8026,11 @@ static void render_status(const app_state_t *state)
  * server; present it solely when the visible overlay state changes. */
 static bool present_native_overlay(app_state_t *state, bool force)
 {
+    if (g_webview_fullscreen_active) {
+        g_native_overlay_dirty = false;
+        g_native_overlay_skip_count++;
+        return false;
+    }
     if (!force && !g_native_overlay_dirty) {
         g_native_overlay_skip_count++;
         return false;
@@ -8734,7 +8761,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
         return false;
     }
 
-    toolbar_inset = browser_toolbar_inset();
+    toolbar_inset = browser_webview_inset();
     local_x = screen_x * 100 / g_render_scale_pct;
     local_y = (screen_y - toolbar_inset) * 100 / g_render_scale_pct;
     if (local_x < 0 || screen_y < toolbar_inset ||
@@ -9251,7 +9278,7 @@ static bool browser_handle_pinch(app_state_t *state, int screen_event_type,
                 browser_pinch_midpoint(state, &midpoint_x, &midpoint_y);
                 local_x = clamp_int(midpoint_x * 100 / g_render_scale_pct,
                         0, state->browser_view_width - 1);
-                local_y = clamp_int((midpoint_y - browser_toolbar_inset()) * 100 /
+                local_y = clamp_int((midpoint_y - browser_webview_inset()) * 100 /
                         g_render_scale_pct, 0, state->browser_view_height - 1);
                 source_width = clamp_int((state->browser_view_width * 100 +
                             magnify_pct / 2) / magnify_pct,
@@ -9573,7 +9600,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     screen_x, screen_y,
                     state->browser_view_width,
                     state->browser_view_height,
-                    browser_toolbar_inset());
+                    browser_webview_inset());
             return false;
         }
         if (hangul_enabled() && hangul_has_preedit()) {
