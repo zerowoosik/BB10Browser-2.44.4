@@ -1,18 +1,21 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
     [string]$OutputBar = 'BB10Browser44-WPE2444-Rooted.bar',
-    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-alignment-fix-r1',
-    [string]$DepsVolume = 'bb10browser-2444-deps-r1',
-    [string]$RuntimeVolume = 'bb10browser44-runtime-core-native-r1',
+    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-r1',
+    [string]$DepsVolume = 'bb10browser-2444-deps-retention-r1',
+    [string]$RuntimeVolume = 'bb10browser44-runtime-retention-r1',
+    [ValidateSet('Debug', 'Release')]
+    [string]$BuildFlavor = 'Debug',
     [switch]$DevMode
 )
 
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
-$container = 'bb10browser44-runtime-assemble'
+$container = 'bb10browser44-runtime-retention-assemble'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
 $barPath = Join-Path $root $OutputBar
+$packageDescriptor = Join-Path $root 'bar-descriptor.package.xml'
 
 foreach ($required in @(
     (Join-Path $TlsRuntimeRoot 'lib\gio\modules\libgioopenssl.so'),
@@ -26,7 +29,7 @@ foreach ($required in @(
 
 $volumeNames = @(docker volume ls --format '{{.Name}}')
 if ($artifactVolume -notin $volumeNames) {
-    throw "Alignment-fix artifact volume is missing: $artifactVolume"
+    throw "Retention/prepaint artifact volume is missing: $artifactVolume"
 }
 if ($DepsVolume -notin $volumeNames) {
     throw "Dependency volume is missing: $DepsVolume"
@@ -88,16 +91,28 @@ Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {
 Push-Location $root
 try {
     if (Test-Path $barPath) { Remove-Item -Force $barPath }
-    $packageArgs = @('-package', $barPath, 'bar-descriptor.xml')
+    $descriptorForPackage = 'bar-descriptor.xml'
+    if ($BuildFlavor -eq 'Release') {
+        $descriptorText = [IO.File]::ReadAllText((Join-Path $root 'bar-descriptor.xml'))
+        $descriptorText = $descriptorText.Replace(
+            '<image>icon-debug.png</image>',
+            '<image>icon-release.png</image>')
+        [IO.File]::WriteAllText($packageDescriptor, $descriptorText,
+            [Text.UTF8Encoding]::new($false))
+        $descriptorForPackage = Split-Path $packageDescriptor -Leaf
+    }
+    $packageArgs = @('-package', $barPath, $descriptorForPackage)
     if ($DevMode) { $packageArgs += '-devMode' }
     & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
     & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') -BarRel $OutputBar
 }
 finally {
+    if (Test-Path $packageDescriptor) { Remove-Item -Force $packageDescriptor }
     Pop-Location
 }
 
 $barHash = (Get-FileHash -Algorithm SHA256 $barPath).Hash
 "BAR=$barPath"
+"BUILD_FLAVOR=$BuildFlavor"
 "SHA256=$barHash"

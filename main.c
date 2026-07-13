@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b21-direct-frame-latch"
+#define APP_VERSION "b22-retention-prepaint-trackpad"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -100,6 +100,7 @@ static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
 static bool g_smooth_first_enabled = true;
 static bool g_kinetic_scroll_enabled = false;
+static bool g_idle_prepaint_ready = false;
 #define CWD_LOG_DIR "logs"
 #define CWD_DEBUG_LOG_FILE CWD_LOG_DIR "/debug.log"
 #define BROWSER_DEFAULT_URL "https://m.naver.com/"
@@ -456,6 +457,9 @@ typedef struct {
     bool browser_ua_configured;
     bool browser_touch_active;
     bool browser_touch_moved;
+    bool browser_trackpad_scroll_active;
+    long long browser_trackpad_last_motion_ms;
+    long long browser_trackpad_last_log_ms;
     int browser_touch_last_x;
     int browser_touch_last_y;
     long long browser_touch_start_ms;
@@ -1560,6 +1564,10 @@ static bool g_touch_highlight_enabled = true;
  * changes WebKit page zoom while the fingers move. pinch-zoom.txt=off is the
  * rollback. */
 static bool g_pinch_zoom_enabled = true;
+/* b22: Q20 optical trackpad displacement is translated into the same
+ * coalesced smooth-pixel axis path used by touch scrolling. */
+static bool g_trackpad_scroll_enabled = true;
+static int g_trackpad_scroll_scale_pct = 100;
 /* b82: keep the persistent website data manager (cookies/localStorage), but
  * default the remote-resource cache to DOCUMENT_VIEWER. This prevents the
  * ~55MB WebKitCache population from overlapping WPE code paging and Screen
@@ -1571,6 +1579,7 @@ static bool g_browser_dns_prefetch_done = false;
 static bool browser_text_is_true(const char *text);
 static void browser_force_repaint(const char *reason);
 static void browser_reset_screen_magnifier(app_state_t *state, const char *reason);
+static void browser_publish_scroll_motion(long long motion_ms);
 
 #define NETTLE_BENCHMARK_BLOCK_BYTES (1024u * 1024u)
 #define NETTLE_BENCHMARK_ROUNDS 64u
@@ -2619,7 +2628,7 @@ static void configure_wpe_child_environment(void)
         char kinetic_buf[16];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
-        const char initial_state[] = "0 0\n";
+        const char initial_state[] = "0 0 0\n";
 
         g_smooth_first_enabled = true;
         /* Precise WPE wheel events already feed WebCore's kinetic controller
@@ -2711,8 +2720,9 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_GPU_FENCE interval=%d source=%s", fence_interval,
                 fence_source ? fence_source : "default");
     }
-    /* GPU live-texture budget for the WebKit backpressure patch: over this,
-     * prefetch tiles wait and pooled textures are shed until memory frees. */
+    /* GPU live-texture budget for the WebKit backpressure patch. b22 keeps
+     * the tested 64MB baseline and accepts only the staged 64..128MB range;
+     * the device helper exposes the exact 64/80/96/112/128 sequence. */
     {
         char budget_buf[32];
         const char *budget_source = NULL;
@@ -2723,13 +2733,33 @@ static void configure_wpe_child_environment(void)
                     budget_buf, sizeof(budget_buf), &budget_source)) {
             char *end = NULL;
             long parsed = strtol(budget_buf, &end, 10);
-            if (end != budget_buf && parsed >= 8 && parsed <= 512) {
+            if (end != budget_buf && parsed >= 64 && parsed <= 128) {
                 snprintf(budget_override, sizeof(budget_override), "%ld", parsed);
                 budget_mb = budget_override;
             }
         }
         setenv("BB10_WPE_TEXTURE_BUDGET_MB", budget_mb, 1);
         app_log("GATE9_TEXTURE_BUDGET mb=%s", budget_mb);
+    }
+    {
+        char prepaint_buf[32];
+        const char *prepaint_source = NULL;
+        long prepaint_viewports = 12;
+        static char prepaint_env[16];
+
+        if (read_config_text(LOG_DIR "/idle-prepaint-viewports.txt",
+                    "data/idle-prepaint-viewports.txt", prepaint_buf,
+                    sizeof(prepaint_buf), &prepaint_source)) {
+            char *end = NULL;
+            long parsed = strtol(prepaint_buf, &end, 10);
+            if (end != prepaint_buf && parsed >= 2 && parsed <= 32)
+                prepaint_viewports = parsed;
+        }
+        snprintf(prepaint_env, sizeof(prepaint_env), "%ld", prepaint_viewports);
+        setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS", prepaint_env, 1);
+        app_log("GATE9_IDLE_PREPAINT viewports=%ld interval_ms=50-fixed source=%s",
+                prepaint_viewports,
+                prepaint_source ? prepaint_source : "default-12");
     }
     setenv("LANG", "en_US.UTF-8", 1);
     setenv("LC_ALL", "en_US.UTF-8", 1);
@@ -5124,6 +5154,8 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_uri(&g_state, web_view);
         browser_refresh_title(&g_state);
         if (load_event == 0) {
+            g_idle_prepaint_ready = false;
+            browser_publish_scroll_motion(0);
             g_state.browser_engine_parked = false;
             g_loading_cover_visible = !g_loading_cover_retired;
             g_loading_paint_probe_pending = false;
@@ -5184,6 +5216,11 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_post_load_probes = 0;
             g_state.browser_load_timed_out = false;
             g_state.browser_load_committed = true;
+            /* The visible area and critical resources have priority until
+             * load-finished. From here the engine may retain completed tiles
+             * and paint farther viewports one tile at a time while idle. */
+            g_idle_prepaint_ready = true;
+            browser_publish_scroll_motion(0);
             set_browser_status(&g_state, "Loaded %s",
                     g_state.browser_title[0] ? g_state.browser_title : "(untitled)");
             app_log("GATE5_LOAD_FINISHED title=%s url=%s",
@@ -5224,6 +5261,8 @@ static int webkit_load_failed_cb(void *web_view,
             error ? error->code : 0,
             (error && error->message) ? error->message : "(null)");
     if (g_state.browser_ready && web_view == g_webkit_view) {
+        g_idle_prepaint_ready = false;
+        browser_publish_scroll_motion(0);
         g_state.browser_load_in_progress = false;
         g_state.browser_load_progress_pct = 0;
         g_loading_cover_visible = false;
@@ -7831,6 +7870,8 @@ static const char *screen_event_type_name(int type)
         return "MTOUCH_MOVE";
     case SCREEN_EVENT_MTOUCH_RELEASE:
         return "MTOUCH_RELEASE";
+    case SCREEN_EVENT_POINTER:
+        return "POINTER";
     case SCREEN_EVENT_KEYBOARD:
         return "KEYBOARD";
     default:
@@ -8552,6 +8593,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
 #define BROWSER_TOUCH_TAP_SLOP_PX 8
 #define BROWSER_TOUCH_TAP_MAX_MS 350
 #define BROWSER_SCROLL_DISPATCH_MS 16
+#define BROWSER_TRACKPAD_SETTLE_IDLE_MS 90
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
 #define BROWSER_SCROLL_SMOOTH_SETTLE_MS 1400
 #define BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS 0.15
@@ -8607,6 +8649,51 @@ static int browser_scroll_scale_percent(void)
     }
     app_log("GATE9_SCROLL_SCALE percent=%d", cached);
     return cached;
+}
+
+static bool browser_trackpad_scroll_enabled(void)
+{
+    static bool initialized;
+    char buffer[16];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return g_trackpad_scroll_enabled;
+    initialized = true;
+    g_trackpad_scroll_enabled = true;
+    if (read_config_text(LOG_DIR "/trackpad-scroll.txt",
+                "data/trackpad-scroll.txt", buffer, sizeof(buffer),
+                &source_path)) {
+        g_trackpad_scroll_enabled = browser_text_is_true(buffer);
+    }
+    app_log("GATE9_TRACKPAD_SCROLL enabled=%d source=%s",
+            g_trackpad_scroll_enabled ? 1 : 0,
+            source_path ? source_path : "default-on");
+    return g_trackpad_scroll_enabled;
+}
+
+static int browser_trackpad_scroll_scale_percent(void)
+{
+    static bool initialized;
+    char buffer[32];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return g_trackpad_scroll_scale_pct;
+    initialized = true;
+    g_trackpad_scroll_scale_pct = 100;
+    if (read_config_text(LOG_DIR "/trackpad-scroll-scale.txt",
+                "data/trackpad-scroll-scale.txt", buffer, sizeof(buffer),
+                &source_path)) {
+        char *end = NULL;
+        long parsed = strtol(buffer, &end, 10);
+        if (end != buffer && parsed >= 25 && parsed <= 400)
+            g_trackpad_scroll_scale_pct = (int)parsed;
+    }
+    app_log("GATE9_TRACKPAD_SCROLL_SCALE percent=%d source=%s",
+            g_trackpad_scroll_scale_pct,
+            source_path ? source_path : "default-100");
+    return g_trackpad_scroll_scale_pct;
 }
 
 static void browser_touch_highlight_clear(int delay_ms)
@@ -9037,8 +9124,8 @@ static void browser_publish_scroll_state(long long motion_ms,
 
     if (!g_smooth_first_enabled || g_wpe_scroll_state_fd < 0)
         return;
-    length = snprintf(buffer, sizeof(buffer), "%lld %lld\n",
-            motion_ms, settle_until_ms);
+    length = snprintf(buffer, sizeof(buffer), "%lld %lld %d\n",
+            motion_ms, settle_until_ms, g_idle_prepaint_ready ? 1 : 0);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||
@@ -9380,6 +9467,109 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
     return true;
 }
 
+static bool browser_handle_trackpad_scroll(app_state_t *state,
+        const int displacement[2], int wheel, const int position[2],
+        int position_rc)
+{
+    long long motion_ms;
+    int raw_y;
+    int delta_y;
+    int scale;
+    int web_x;
+    int web_y;
+
+    if (!state || !browser_trackpad_scroll_enabled() ||
+            !state->browser_ready || state->browser_touch_active ||
+            !g_wpe_view_backend || !g_wpe_view_backend_dispatch_axis_event_fn)
+        return false;
+
+    raw_y = displacement ? displacement[1] : 0;
+    if (wheel)
+        raw_y += wheel * 48;
+    if (!raw_y)
+        return false;
+
+    scale = browser_trackpad_scroll_scale_percent();
+    delta_y = raw_y * scale / 100;
+    if (!delta_y)
+        delta_y = raw_y > 0 ? 1 : -1;
+    delta_y = clamp_int(delta_y, -240, 240);
+
+    web_x = state->browser_last_web_x;
+    web_y = state->browser_last_web_y;
+    if (position_rc == 0 && position &&
+            browser_screen_to_web_point(state, position[0], position[1],
+                &web_x, &web_y)) {
+        state->browser_last_web_x = web_x;
+        state->browser_last_web_y = web_y;
+    } else {
+        if (web_x < 0 || web_x >= state->browser_view_width)
+            web_x = state->browser_view_width / 2;
+        if (web_y < 0 || web_y >= state->browser_view_height)
+            web_y = state->browser_view_height / 2;
+    }
+
+    motion_ms = now_ms();
+    if (!state->browser_trackpad_scroll_active) {
+        browser_stop_kinetic_scroll(state, true);
+        state->browser_scroll_pending_x = 0;
+        state->browser_scroll_pending_y = 0;
+        state->browser_scroll_last_dispatch_ms = 0;
+        state->browser_trackpad_scroll_active = true;
+        app_log("GATE9_TRACKPAD_SCROLL_START web=%d,%d scale=%d",
+                web_x, web_y, scale);
+    }
+
+    state->browser_governor_interaction_grace_until_ms =
+        motion_ms + BROWSER_GOV_INTERACTION_GRACE_MS;
+    browser_governor_resume_page(state, "trackpad");
+    state->browser_last_touch_ms = motion_ms;
+    {
+        int active_frame_ms = browser_active_frame_ms();
+        if (state->browser_pacing_ms != active_frame_ms) {
+            bool pacing_written = write_wpe_pacing_file(active_frame_ms,
+                    "trackpad");
+            state->browser_pacing_ms = active_frame_ms;
+            app_log("GATE9_PACING_WAKE min_frame_ms=%d transport=%s input=trackpad",
+                    active_frame_ms,
+                    pacing_written ? "ram" : "ram-failed-static");
+        }
+    }
+
+    state->browser_trackpad_last_motion_ms = motion_ms;
+    state->browser_scroll_dispatch_x = web_x;
+    state->browser_scroll_dispatch_y = web_y;
+    state->browser_scroll_pending_y += delta_y;
+    browser_flush_pending_scroll(state, false);
+
+    if (state->browser_trackpad_last_log_ms <= 0 ||
+            motion_ms - state->browser_trackpad_last_log_ms >= 1000) {
+        state->browser_trackpad_last_log_ms = motion_ms;
+        app_log("GATE9_TRACKPAD_SCROLL motion raw_y=%d delta_y=%d wheel=%d pending_y=%d",
+                raw_y, delta_y, wheel, state->browser_scroll_pending_y);
+    }
+    return true;
+}
+
+static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
+{
+    long long now;
+
+    if (!state || !state->browser_trackpad_scroll_active)
+        return;
+    now = now_ms();
+    if (now - state->browser_trackpad_last_motion_ms <
+            BROWSER_TRACKPAD_SETTLE_IDLE_MS)
+        return;
+
+    browser_flush_pending_scroll(state, true);
+    state->browser_trackpad_scroll_active = false;
+    browser_publish_scroll_settle();
+    browser_dispatch_scroll_settle_tick(state);
+    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld",
+            now - state->browser_trackpad_last_motion_ms);
+}
+
 static bool browser_handle_touch_command(app_state_t *state, int type, int x, int y)
 {
     if (!state->browser_ready || type != SCREEN_EVENT_MTOUCH_TOUCH) {
@@ -9416,6 +9606,10 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
     screen_event_t screen_event = screen_event_get_event(event);
     int type = 0;
     int position[2] = { 0, 0 };
+    int displacement[2] = { 0, 0 };
+    int displacement_rc = -1;
+    int mouse_wheel = 0;
+    int mouse_buttons = 0;
     int touch_id = -1;
     int touch_type = -1;
     int pressure = -1;
@@ -9482,6 +9676,18 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_pressure = pressure;
         browser_dispatch_content_touch(state, type, position[0], position[1], touch_id);
         break;
+    case SCREEN_EVENT_POINTER:
+        displacement_rc = screen_get_event_property_iv(screen_event,
+                SCREEN_PROPERTY_DISPLACEMENT, displacement);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_MOUSE_WHEEL,
+                &mouse_wheel);
+        screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_BUTTONS,
+                &mouse_buttons);
+        if (displacement_rc == 0 || mouse_wheel) {
+            browser_handle_trackpad_scroll(state, displacement, mouse_wheel,
+                    position, position_rc);
+        }
+        break;
     case SCREEN_EVENT_KEYBOARD:
         state->keys++;
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_FLAGS, &key_flags);
@@ -9540,13 +9746,18 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
              type == SCREEN_EVENT_MTOUCH_RELEASE) ||
             (type == SCREEN_EVENT_MTOUCH_MOVE &&
              (g_touch_move_last_log_ms <= 0 ||
-              now_ms() - g_touch_move_last_log_ms >= 1000))) {
+              now_ms() - g_touch_move_last_log_ms >= 1000)) ||
+            (type == SCREEN_EVENT_POINTER &&
+             (state->browser_trackpad_last_log_ms <= 0 ||
+              now_ms() - state->browser_trackpad_last_log_ms >= 1000))) {
         if (type == SCREEN_EVENT_MTOUCH_MOVE) {
             g_touch_move_last_log_ms = now_ms();
         }
-        touch_log("type=%s(%d) pos_rc=%d raw=%d,%d gl=%d,%d touch_id=%d rc=%d touch_type=%d rc=%d pressure=%d rc=%d counts=%d/%d/%d gate=%s",
+        touch_log("type=%s(%d) pos_rc=%d raw=%d,%d gl=%d,%d displacement=%d,%d rc=%d wheel=%d buttons=%d touch_id=%d rc=%d touch_type=%d rc=%d pressure=%d rc=%d counts=%d/%d/%d gate=%s",
                 type_name, type, position_rc, position[0], position[1],
                 position[0], state->screen_height - position[1],
+                displacement[0], displacement[1], displacement_rc,
+                mouse_wheel, mouse_buttons,
                 touch_id, touch_id_rc, touch_type, touch_type_rc, pressure, pressure_rc,
                 state->touches, state->moves, state->releases, gate_name(state->gate));
     }
@@ -9999,6 +10210,7 @@ int main(int argc, char *argv[])
         }
 
         browser_flush_pending_scroll(&g_state, false);
+        browser_finish_trackpad_scroll_if_idle(&g_state);
         browser_step_kinetic_scroll(&g_state);
         pump_glib_main_context("main-loop", 2);
         browser_refresh_title(&g_state);

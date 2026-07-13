@@ -3,7 +3,7 @@
     <id>com.example.BB10Browser44</id>
     <name>BB10Browser44</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>15</buildId>
+    <buildId>16</buildId>
     <description>Core Native WPE WebKit 2.44.4 browser for BlackBerry 10</description>
     <author>Example Inc.</author>
 
@@ -17,10 +17,11 @@
     <asset path="staging/lib">lib</asset>
     <asset path="staging/libexec">libexec</asset>
     <asset path="staging/BB10Browser44" entry="true" type="Qnx/Elf">BB10Browser44</asset>
-    <asset path="icon.png">icon.png</asset>
+    <asset path="icon-debug.png">icon-debug.png</asset>
+    <asset path="icon-release.png">icon-release.png</asset>
 
     <icon>
-        <image>icon.png</image>
+        <image>icon-debug.png</image>
     </icon>
     <initialWindow>
         <autoOrients>true</autoOrients>
