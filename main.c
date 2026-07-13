@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b27-60fps-bounded-retention-trackpad-google"
+#define APP_VERSION "b28-60fps-trackpad-natural-native720-oom-guard"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -8808,6 +8808,55 @@ static int browser_trackpad_scroll_scale_percent(void)
     return g_trackpad_scroll_scale_pct;
 }
 
+static int browser_trackpad_joystick_direction(void)
+{
+    static bool initialized;
+    static int direction = -1;
+    char buffer[32];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return direction;
+    initialized = true;
+    if (read_config_text(LOG_DIR "/trackpad-scroll-direction.txt",
+                "data/trackpad-scroll-direction.txt", buffer, sizeof(buffer),
+                &source_path)) {
+        if (strcasecmp(buffer, "raw") == 0 ||
+                strcasecmp(buffer, "legacy") == 0 ||
+                strcasecmp(buffer, "direct") == 0)
+            direction = 1;
+        else if (strcasecmp(buffer, "natural") == 0 ||
+                strcasecmp(buffer, "reverse") == 0 ||
+                strcasecmp(buffer, "inverted") == 0)
+            direction = -1;
+    }
+    app_log("GATE9_TRACKPAD_DIRECTION mode=%s source=%s",
+            direction < 0 ? "natural" : "raw",
+            source_path ? source_path : "default-natural");
+    return direction;
+}
+
+static bool browser_profile_switch_enabled(void)
+{
+    static bool initialized;
+    static bool enabled;
+    char buffer[16];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return enabled;
+    initialized = true;
+    enabled = false;
+    if (read_config_text(LOG_DIR "/profile-switch.txt",
+                "data/profile-switch.txt", buffer, sizeof(buffer),
+                &source_path))
+        enabled = browser_text_is_true(buffer);
+    app_log("GATE9_PROFILE_SWITCH enabled=%d source=%s",
+            enabled ? 1 : 0,
+            source_path ? source_path : "default-native720-locked");
+    return enabled;
+}
+
 static void browser_touch_highlight_clear(int delay_ms)
 {
     char script[192];
@@ -9581,7 +9630,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
 
 static bool browser_handle_trackpad_scroll(app_state_t *state,
         const int displacement[2], int wheel, const int position[2],
-        int position_rc)
+        int position_rc, bool joystick_input)
 {
     long long motion_ms;
     int raw_y;
@@ -9596,6 +9645,8 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         return false;
 
     raw_y = displacement ? displacement[1] : 0;
+    if (joystick_input)
+        raw_y *= browser_trackpad_joystick_direction();
     if (wheel)
         raw_y += wheel * 48;
     if (!raw_y)
@@ -9628,8 +9679,8 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         state->browser_scroll_pending_y = 0;
         state->browser_scroll_last_dispatch_ms = 0;
         state->browser_trackpad_scroll_active = true;
-        app_log("GATE9_TRACKPAD_SCROLL_START web=%d,%d scale=%d",
-                web_x, web_y, scale);
+        app_log("GATE9_TRACKPAD_SCROLL_START web=%d,%d scale=%d input=%s",
+                web_x, web_y, scale, joystick_input ? "joystick" : "relative");
     }
 
     state->browser_governor_interaction_grace_until_ms =
@@ -9701,8 +9752,13 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
     } else if (x < 216) {
         browser_reload(state);
     } else if (x < 300) {
-        browser_apply_profile(state, (state->browser_profile + 1) % 3);
-        set_browser_status(state, "Profile %d", browser_profile_size(state->browser_profile));
+        if (browser_profile_switch_enabled()) {
+            browser_apply_profile(state, (state->browser_profile + 1) % 3);
+            set_browser_status(state, "Profile %d",
+                    browser_profile_size(state->browser_profile));
+        } else {
+            set_browser_status(state, "Native 720 locked");
+        }
     } else {
         state->url_editing = true;
         set_browser_status(state, "Editing URL");
@@ -9802,7 +9858,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 &event_duration);
         if (displacement_rc == 0)
             browser_handle_trackpad_scroll(state, displacement, 0,
-                    position, position_rc);
+                    position, position_rc, false);
         break;
     case SCREEN_EVENT_JOYSTICK:
         displacement_rc = screen_get_event_property_iv(screen_event,
@@ -9813,7 +9869,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 &mouse_buttons);
         if (displacement_rc == 0)
             browser_handle_trackpad_scroll(state, displacement, 0,
-                    position, position_rc);
+                    position, position_rc, true);
         break;
     case SCREEN_EVENT_POINTER:
         displacement_rc = screen_get_event_property_iv(screen_event,
@@ -9828,7 +9884,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 &mouse_buttons);
         if (displacement_rc == 0 || mouse_wheel) {
             browser_handle_trackpad_scroll(state, displacement, mouse_wheel,
-                    position, position_rc);
+                    position, position_rc, false);
         }
         break;
     case SCREEN_EVENT_KEYBOARD:
