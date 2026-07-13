@@ -70,6 +70,7 @@ typedef struct {
     int pacing_fd;
     int swap_interval_set;
     int swap_interval_attempts;
+    int frame_started_direct;
     int direct_scroll_active;
     struct timespec direct_scroll_started;
     struct timespec direct_scroll_last_frame;
@@ -699,6 +700,12 @@ static void bb10_renderer_target_egl_frame_will_render(void* data)
     if (!target)
         return;
 
+    /* BB10_BACKEND_DIRECT_SCROLL_FRAME_LATCH_V4: a heavy compositor paint
+     * can outlive the 100ms motion freshness window. Latch direct state at
+     * frame start so its completion does not accidentally re-enable glFinish
+     * after the zero-upload direct-scroll path has already been selected. */
+    target->frame_started_direct = bb10_direct_scroll_active();
+
     /* Pick up the app's 16ms touch wake before this frame is rendered and
      * before frame-complete can inherit a stale idle interval. */
     bb10_renderer_target_refresh_pacing(target);
@@ -749,7 +756,9 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
     if (!target || !target->target)
         return;
 
-    direct_scroll_active = bb10_direct_scroll_active();
+    direct_scroll_active = target->frame_started_direct ||
+        bb10_direct_scroll_active();
+    target->frame_started_direct = 0;
 
     /* b50: completion-based backpressure. The 2012 driver's hang is
      * queue-depth sensitive — every removal of an accidental sync (frame
