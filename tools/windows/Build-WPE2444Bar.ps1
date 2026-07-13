@@ -2,13 +2,14 @@ param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
     [string]$OutputBar = 'BB10Browser44-WPE2444-Rooted.bar',
     [string]$ArtifactVolume = 'bb10browser-2444-artifacts-alignment-fix-r1',
+    [string]$DepsVolume = 'bb10browser-2444-deps-r1',
+    [string]$RuntimeVolume = 'bb10browser44-runtime-core-native-r1',
     [switch]$DevMode
 )
 
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $container = 'bb10browser44-runtime-assemble'
-$runtimeVolume = 'bb10browser44-runtime-core-native-r1'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
 $barPath = Join-Path $root $OutputBar
@@ -27,10 +28,13 @@ $volumeNames = @(docker volume ls --format '{{.Name}}')
 if ($artifactVolume -notin $volumeNames) {
     throw "Alignment-fix artifact volume is missing: $artifactVolume"
 }
+if ($DepsVolume -notin $volumeNames) {
+    throw "Dependency volume is missing: $DepsVolume"
+}
 
-if ($runtimeVolume -notin $volumeNames) {
-    docker volume create $runtimeVolume | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not create volume: $runtimeVolume" }
+if ($RuntimeVolume -notin $volumeNames) {
+    docker volume create $RuntimeVolume | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not create volume: $RuntimeVolume" }
 }
 if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) {
     throw "Unexpected existing container: $container"
@@ -38,9 +42,9 @@ if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) 
 
 docker create --name $container `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
-    --mount type=volume,src=bb10browser-2444-deps-r1,dst=/deps,readonly `
+    --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
-    --mount type=volume,src=$runtimeVolume,dst=/runtime `
+    --mount type=volume,src=$RuntimeVolume,dst=/runtime `
     $image bash -lc "sed -i 's/\r$//' /project/tools/runtime/assemble-runtime.sh && bash /project/tools/runtime/assemble-runtime.sh" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not create runtime assembly container' }
 
