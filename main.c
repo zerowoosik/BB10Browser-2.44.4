@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b29-touch-axis-lock-native720-oom-guard"
+#define APP_VERSION "b30-fullscreen-after-load-render80"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -1550,6 +1550,11 @@ static const char *package_name_from_home(const char *home)
  * apply the separate 150% page zoom at gate5. Both remain file-overridable. */
 static int g_render_scale_pct = 100;
 static float g_device_scale_factor = 1.0f;
+/* Keep the 80px native toolbar while startup/loading is visible, then let the
+ * WebKit child occupy the complete 720x720 panel. The transition remains a
+ * shared-storage knob so a device can roll back without rebuilding. */
+static bool g_fullscreen_after_load_enabled = true;
+static bool g_webview_fullscreen_active = false;
 /* One worker uses the second Krait core without Berry's fully serialized
  * painting or an unbounded automatic thread count. */
 static int g_nicosia_painting_threads = 1;
@@ -2410,6 +2415,22 @@ static void configure_wpe_child_environment(void)
                 BROWSER_DEFAULT_VIEW_HEIGHT * 100 / g_render_scale_pct);
     }
     {
+        char fullscreen_buf[16];
+        const char *fullscreen_source = NULL;
+
+        g_fullscreen_after_load_enabled = true;
+        if (read_config_text(LOG_DIR "/fullscreen-after-load.txt",
+                    "data/fullscreen-after-load.txt",
+                    fullscreen_buf, sizeof(fullscreen_buf),
+                    &fullscreen_source)) {
+            g_fullscreen_after_load_enabled =
+                browser_text_is_true(fullscreen_buf);
+        }
+        app_log("GATE9_FULLSCREEN_AFTER_LOAD enabled=%d source=%s",
+                g_fullscreen_after_load_enabled ? 1 : 0,
+                fullscreen_source ? fullscreen_source : "default-on");
+    }
+    {
         /* b117: expose the native 1.0 comparison profile through libwpe's
          * dispatch API. Export it as well for child diagnostics and optional
          * backend code. */
@@ -2962,10 +2983,17 @@ static int browser_profile_size(int profile)
 static int browser_profile_height(int profile)
 {
     if (profile == 0) {
-        return BROWSER_DEFAULT_VIEW_HEIGHT * 100 / g_render_scale_pct;
+        int physical_height = g_webview_fullscreen_active ?
+            BROWSER_DEFAULT_VIEW_WIDTH : BROWSER_DEFAULT_VIEW_HEIGHT;
+        return physical_height * 100 / g_render_scale_pct;
     }
 
     return browser_profile_size(profile);
+}
+
+static int browser_toolbar_inset(void)
+{
+    return g_webview_fullscreen_active ? 0 : BROWSER_TOOLBAR_HEIGHT;
 }
 
 static const char *browser_mode_name(browser_mode_t mode)
@@ -3149,6 +3177,33 @@ static void browser_apply_profile(app_state_t *state, int profile)
                 g_wpe_view_backend,
                 (void *)g_wpe_view_backend_dispatch_set_size_fn);
     }
+}
+
+static void browser_enter_fullscreen_after_load(app_state_t *state)
+{
+    char width_env[16];
+    char height_env[16];
+
+    if (!state || !g_fullscreen_after_load_enabled ||
+            g_webview_fullscreen_active) {
+        return;
+    }
+
+    g_webview_fullscreen_active = true;
+    setenv("BB10_WPE_WEB_X", "0", 1);
+    setenv("BB10_WPE_WEB_Y", "0", 1);
+    snprintf(width_env, sizeof(width_env), "%d", browser_profile_size(0));
+    snprintf(height_env, sizeof(height_env), "%d", browser_profile_height(0));
+    setenv("BB10_WPE_WEB_WIDTH", width_env, 1);
+    setenv("BB10_WPE_WEB_HEIGHT", height_env, 1);
+
+    /* dispatch_set_size reaches the project-owned backend resize hook, which
+     * updates buffer/source/display geometry and repositions the child at 0,0. */
+    browser_apply_profile(state, 0);
+    g_native_overlay_dirty = true;
+    app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d toolbar_inset=%d",
+            state->browser_view_width, state->browser_view_height,
+            g_render_scale_pct, browser_toolbar_inset());
 }
 
 static void browser_apply_mobile_user_agent(void)
@@ -5288,6 +5343,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                         g_loading_cover_started_ms > 0 ?
                         now_ms() - g_loading_cover_started_ms : -1);
             }
+            browser_enter_fullscreen_after_load(&g_state);
         }
     }
 }
@@ -7834,7 +7890,7 @@ static void draw_browser_toolbar(const app_state_t *state)
     char line[256];
     int toolbar_y;
 
-    if (!state || !state->browser_ready) {
+    if (!state || !state->browser_ready || g_webview_fullscreen_active) {
         return;
     }
     toolbar_y = state->screen_height - BROWSER_TOOLBAR_HEIGHT;
@@ -8664,6 +8720,7 @@ static int clamp_int(int value, int minimum, int maximum)
 
 static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int screen_y, int *web_x, int *web_y)
 {
+    int toolbar_inset;
     int local_x;
     int local_y;
     int source_x;
@@ -8677,9 +8734,10 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
         return false;
     }
 
+    toolbar_inset = browser_toolbar_inset();
     local_x = screen_x * 100 / g_render_scale_pct;
-    local_y = (screen_y - BROWSER_TOOLBAR_HEIGHT) * 100 / g_render_scale_pct;
-    if (local_x < 0 || screen_y < BROWSER_TOOLBAR_HEIGHT ||
+    local_y = (screen_y - toolbar_inset) * 100 / g_render_scale_pct;
+    if (local_x < 0 || screen_y < toolbar_inset ||
             local_x >= state->browser_view_width ||
             local_y >= state->browser_view_height) {
         return false;
@@ -9193,7 +9251,7 @@ static bool browser_handle_pinch(app_state_t *state, int screen_event_type,
                 browser_pinch_midpoint(state, &midpoint_x, &midpoint_y);
                 local_x = clamp_int(midpoint_x * 100 / g_render_scale_pct,
                         0, state->browser_view_width - 1);
-                local_y = clamp_int((midpoint_y - BROWSER_TOOLBAR_HEIGHT) * 100 /
+                local_y = clamp_int((midpoint_y - browser_toolbar_inset()) * 100 /
                         g_render_scale_pct, 0, state->browser_view_height - 1);
                 source_width = clamp_int((state->browser_view_width * 100 +
                             magnify_pct / 2) / magnify_pct,
@@ -9515,7 +9573,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     screen_x, screen_y,
                     state->browser_view_width,
                     state->browser_view_height,
-                    BROWSER_TOOLBAR_HEIGHT);
+                    browser_toolbar_inset());
             return false;
         }
         if (hangul_enabled() && hangul_has_preedit()) {
@@ -9827,7 +9885,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
         return false;
     }
 
-    if (y >= BROWSER_TOOLBAR_HEIGHT) {
+    if (g_webview_fullscreen_active || y >= BROWSER_TOOLBAR_HEIGHT) {
         return false;
     }
 

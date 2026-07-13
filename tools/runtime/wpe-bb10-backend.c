@@ -683,8 +683,9 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
         if (screen_set_window_property_iv(target->screen_window, SCREEN_PROPERTY_POSITION, position) != 0)
             bb10_log("resize SCREEN_PROPERTY_POSITION failed %d,%d errno=%d %s",
                     position[0], position[1], errno, strerror(errno));
-        bb10_trace("GATE6_WEBVIEW_RESIZE position=%d,%d size=%ux%u",
-                position[0], position[1], width, height);
+        bb10_trace("GATE6_WEBVIEW_RESIZE position=%d,%d buffer=%ux%u display=%dx%d render_pct=%d",
+                position[0], position[1], width, height,
+                display_size[0], display_size[1], scale_pct);
     }
 }
 
