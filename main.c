@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b35-renderer-fd-ownership-render100"
+#define APP_VERSION "b36-navigator-foreground-restore-render100"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -510,6 +510,9 @@ typedef struct {
     int browser_screen_source_height;
     screen_window_t browser_web_windows[BROWSER_WEB_WINDOW_MAX];
     int browser_web_window_count;
+    bool browser_navigator_active;
+    long long browser_navigator_restore_due_ms;
+    int browser_navigator_restore_pass;
     bool browser_page_suspended;
     bool browser_engine_parked;
     bool browser_editor_active;
@@ -1596,6 +1599,7 @@ static bool browser_text_is_true(const char *text);
 static void browser_force_repaint(const char *reason);
 static void browser_reset_screen_magnifier(app_state_t *state, const char *reason);
 static void browser_publish_scroll_motion(long long motion_ms);
+static void browser_stop_kinetic_scroll(app_state_t *state, bool publish_idle);
 
 #define NETTLE_BENCHMARK_BLOCK_BYTES (1024u * 1024u)
 #define NETTLE_BENCHMARK_ROUNDS 64u
@@ -5962,6 +5966,177 @@ static void browser_force_repaint(const char *reason)
     app_log("GATE9_FORCE_REPAINT reason=%s zoom_pct=%d", reason, g_browser_zoom_pct);
 }
 
+/* b36: Navigator can leave the WebKit child window alive but detached from
+ * visible composition while the application is covered. The three WPE
+ * processes then continue to accept input with no new visible frame. Mirror
+ * the BB10 window lifecycle into WPE, and after Navigator finishes reattaching
+ * our group reassert the child window plus a same-size/repaint invalidation.
+ * Two delayed passes avoid racing the WINDOW_ACTIVE/COVER_EXIT event burst. */
+static void browser_restore_web_windows(app_state_t *state, const char *reason)
+{
+    int visible = 1;
+    int zorder = 50;
+    int restored = 0;
+    int i;
+
+    if (!state)
+        return;
+
+    for (i = 0; i < state->browser_web_window_count; ++i) {
+        screen_window_t window = state->browser_web_windows[i];
+        int visible_before = -1;
+        int visible_after = -1;
+        int zorder_before = -1;
+        int zorder_after = -1;
+        int visible_rc;
+        int zorder_rc;
+
+        if (!window)
+            continue;
+        screen_get_window_property_iv(window, SCREEN_PROPERTY_VISIBLE,
+                &visible_before);
+        screen_get_window_property_iv(window, SCREEN_PROPERTY_ZORDER,
+                &zorder_before);
+        errno = 0;
+        zorder_rc = screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_ZORDER, &zorder);
+        visible_rc = screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_VISIBLE, &visible);
+        screen_get_window_property_iv(window, SCREEN_PROPERTY_VISIBLE,
+                &visible_after);
+        screen_get_window_property_iv(window, SCREEN_PROPERTY_ZORDER,
+                &zorder_after);
+        if (zorder_rc == 0 && visible_rc == 0)
+            restored++;
+        app_log("GATE9_NAVIGATOR_WINDOW_RESTORE reason=%s window=%p visible=%d->%d rc=%d zorder=%d->%d rc=%d errno=%d",
+                reason ? reason : "unknown", (void *)window,
+                visible_before, visible_after, visible_rc,
+                zorder_before, zorder_after, zorder_rc,
+                (zorder_rc != 0 || visible_rc != 0) ? errno : 0);
+    }
+
+    if (bbutil_screen_context() &&
+            screen_flush_context(bbutil_screen_context(), 0) != 0) {
+        app_log("GATE9_NAVIGATOR_WINDOW_FLUSH_FAIL reason=%s errno=%d %s",
+                reason ? reason : "unknown", errno, strerror(errno));
+    }
+    app_log("GATE9_NAVIGATOR_WINDOW_RESTORE_DONE reason=%s restored=%d tracked=%d",
+            reason ? reason : "unknown", restored,
+            state->browser_web_window_count);
+}
+
+static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
+{
+    uint32_t foreground_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
+        WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
+
+    if (!state)
+        return;
+
+    switch (code) {
+    case NAVIGATOR_WINDOW_INACTIVE:
+    case NAVIGATOR_WINDOW_COVER_ENTER:
+        state->browser_navigator_active = false;
+        state->browser_navigator_restore_due_ms = 0;
+        state->browser_navigator_restore_pass = 0;
+        state->browser_touch_active = false;
+        state->browser_touch_moved = false;
+        state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_trackpad_scroll_active = false;
+        state->browser_scroll_pending_x = 0;
+        state->browser_scroll_pending_y = 0;
+        state->browser_pinch_active = false;
+        state->browser_pinch_block_until_release = false;
+        memset(state->browser_touch_slot_down, 0,
+                sizeof(state->browser_touch_slot_down));
+        browser_stop_kinetic_scroll(state, true);
+        if (g_wpe_view_backend &&
+                g_wpe_view_backend_remove_activity_state_fn) {
+            g_wpe_view_backend_remove_activity_state_fn(g_wpe_view_backend,
+                    WPE_VIEW_ACTIVITY_STATE_VISIBLE |
+                    WPE_VIEW_ACTIVITY_STATE_FOCUSED);
+        }
+        app_log("GATE9_NAVIGATOR_BACKGROUND code=%d activity_removed=visible,focused",
+                code);
+        break;
+
+    case NAVIGATOR_WINDOW_ACTIVE:
+    case NAVIGATOR_WINDOW_COVER_EXIT:
+        state->browser_navigator_active = true;
+        state->browser_navigator_restore_pass = 0;
+        state->browser_navigator_restore_due_ms = now_ms() + 80;
+        if (!state->browser_page_suspended)
+            foreground_flags |= WPE_VIEW_ACTIVITY_STATE_VISIBLE;
+        if (g_wpe_view_backend &&
+                g_wpe_view_backend_add_activity_state_fn) {
+            g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
+                    foreground_flags);
+        }
+        app_log("GATE9_NAVIGATOR_FOREGROUND code=%d activity_added=0x%x restore_due_ms=80",
+                code, foreground_flags);
+        break;
+
+    default:
+        break;
+    }
+}
+
+static void browser_run_navigator_restore(app_state_t *state)
+{
+    long long now;
+    uint32_t activity_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
+        WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
+    int active_frame_ms;
+
+    if (!state || !state->browser_navigator_active ||
+            state->browser_navigator_restore_due_ms <= 0)
+        return;
+    now = now_ms();
+    if (now < state->browser_navigator_restore_due_ms)
+        return;
+
+    state->browser_navigator_restore_pass++;
+    if (!state->browser_page_suspended)
+        activity_flags |= WPE_VIEW_ACTIVITY_STATE_VISIBLE;
+    if (g_wpe_view_backend && g_wpe_view_backend_add_activity_state_fn)
+        g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
+                activity_flags);
+    if (g_wpe_view_backend &&
+            g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
+        g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
+                g_wpe_view_backend, g_device_scale_factor);
+    }
+    if (g_wpe_view_backend && g_wpe_view_backend_dispatch_set_size_fn) {
+        g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
+                (uint32_t)state->browser_view_width,
+                (uint32_t)state->browser_view_height);
+    }
+    browser_restore_web_windows(state,
+            state->browser_navigator_restore_pass == 1 ?
+            "foreground-pass-1" : "foreground-pass-2");
+    browser_force_repaint(state->browser_navigator_restore_pass == 1 ?
+            "navigator-foreground-pass-1" :
+            "navigator-foreground-pass-2");
+
+    active_frame_ms = browser_active_frame_ms();
+    if (state->browser_pacing_ms != active_frame_ms) {
+        bool pacing_written = write_wpe_pacing_file(active_frame_ms,
+                "navigator-foreground");
+        state->browser_pacing_ms = active_frame_ms;
+        app_log("GATE9_NAVIGATOR_PACING_WAKE min_frame_ms=%d transport=%s",
+                active_frame_ms,
+                pacing_written ? "ram" : "ram-failed-static");
+    }
+    app_log("GATE9_NAVIGATOR_RESTORE pass=%d activity=0x%x size=%dx%d",
+            state->browser_navigator_restore_pass, activity_flags,
+            state->browser_view_width, state->browser_view_height);
+
+    if (state->browser_navigator_restore_pass < 2)
+        state->browser_navigator_restore_due_ms = now + 250;
+    else
+        state->browser_navigator_restore_due_ms = 0;
+}
+
 static void browser_update_idle_pacing(app_state_t *state)
 {
     int target_ms;
@@ -10176,6 +10351,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
 static int initialize_native_shell(app_state_t *state)
 {
     memset(state, 0, sizeof(*state));
+    state->browser_navigator_active = true;
     state->gate = PORT_GATE_JSC;
     state->last_touch_id = -1;
     state->last_touch_type = -1;
@@ -10611,6 +10787,7 @@ int main(int argc, char *argv[])
                 g_native_overlay_dirty = true;
                 g_native_surface_check_pending = true;
                 app_log("NAVIGATOR_EVENT code=%d", code);
+                browser_handle_navigator_lifecycle(&g_state, code);
                 if (code == NAVIGATOR_CHILD_CARD_CLOSED &&
                         browser_handle_file_picker_event(event)) {
                     app_log("GATE9_FILE_CHOOSER_EVENT handled=1");
@@ -10630,6 +10807,7 @@ int main(int argc, char *argv[])
         browser_finish_trackpad_scroll_if_idle(&g_state);
         browser_step_kinetic_scroll(&g_state);
         pump_glib_main_context("main-loop", 2);
+        browser_run_navigator_restore(&g_state);
         browser_refresh_title(&g_state);
         browser_refresh_load_progress(&g_state);
         browser_probe_loading_paint(&g_state);
