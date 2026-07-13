@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b23-retention-upload-fix-trackpad-session"
+#define APP_VERSION "b24-retention-upload-fix-trackpad-probe"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -7638,6 +7638,25 @@ static void configure_native_overlay_window(void)
  * behind TrackpadHandler; create the equivalent pointer session here and ask
  * Screen for raw relative displacement. Failure is non-fatal so touch input
  * remains available on devices without the 10.3.1 trackpad path. */
+static int flush_trackpad_session_property(const char *stage, int set_rc,
+        int *error_out)
+{
+    int flush_rc = -1;
+    int saved_errno = set_rc == 0 ? 0 : errno;
+
+    if (set_rc == 0) {
+        errno = 0;
+        flush_rc = screen_flush_context(g_screen_context, 0);
+        if (flush_rc != 0)
+            saved_errno = errno;
+    }
+    if (error_out)
+        *error_out = saved_errno;
+    app_log("GATE9_TRACKPAD_SESSION_STAGE stage=%s set_rc=%d flush_rc=%d errno=%d",
+            stage ? stage : "unknown", set_rc, flush_rc, saved_errno);
+    return flush_rc;
+}
+
 static void configure_trackpad_pointer_session(const app_state_t *state)
 {
     screen_window_t window = bbutil_screen_window();
@@ -7660,9 +7679,35 @@ static void configure_trackpad_pointer_session(const app_state_t *state)
     int zorder_rc;
     int visible_rc;
     int flush_rc;
+    int flush_errno;
+    int stage_errno;
+    int preflush_rc;
+    int preflush_errno;
+    int actual_mode = -1;
+    int actual_gesture = -1;
+    int actual_sensitivity = -1;
+    int actual_position[2] = { -1, -1 };
+    int actual_size[2] = { -1, -1 };
+    int actual_zorder = -1;
+    int actual_visible = -1;
+    void *actual_window = NULL;
+    int read_window_rc;
+    int read_mode_rc;
+    int read_gesture_rc;
+    int read_sensitivity_rc;
+    int read_position_rc;
+    int read_size_rc;
+    int read_zorder_rc;
+    int read_visible_rc;
 
     if (!g_screen_context || !window || g_trackpad_pointer_session)
         return;
+
+    /* Flush pre-existing delayed window properties first so a later failure
+     * can be attributed to this input session instead of the native overlay. */
+    errno = 0;
+    preflush_rc = screen_flush_context(g_screen_context, 0);
+    preflush_errno = preflush_rc == 0 ? 0 : errno;
 
     errno = 0;
     create_rc = screen_create_session_type(&g_trackpad_pointer_session,
@@ -7676,25 +7721,60 @@ static void configure_trackpad_pointer_session(const app_state_t *state)
 
     window_rc = screen_set_session_property_pv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_WINDOW, &window_value);
+    flush_trackpad_session_property("window", window_rc, &stage_errno);
     mode_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_MODE, &mode);
+    flush_trackpad_session_property("mode", mode_rc, &stage_errno);
     gesture_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_GESTURE_RECOGNITION, &gesture_recognition);
+    flush_trackpad_session_property("gesture", gesture_rc, &stage_errno);
     sensitivity_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
+    flush_trackpad_session_property("sensitivity", sensitivity_rc,
+            &stage_errno);
     position_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_POSITION, position);
+    flush_trackpad_session_property("position", position_rc, &stage_errno);
     size_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_SIZE, size);
+    flush_trackpad_session_property("size", size_rc, &stage_errno);
     zorder_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_ZORDER, &zorder);
+    flush_trackpad_session_property("zorder", zorder_rc, &stage_errno);
     visible_rc = screen_set_session_property_iv(g_trackpad_pointer_session,
             SCREEN_PROPERTY_VISIBLE, &visible);
-    flush_rc = screen_flush_context(g_screen_context, 0);
+    flush_rc = flush_trackpad_session_property("visible", visible_rc,
+            &flush_errno);
 
-    app_log("GATE9_TRACKPAD_SESSION available=1 type=pointer mode=raw window_rc=%d mode_rc=%d gesture_rc=%d sensitivity_rc=%d position_rc=%d size_rc=%d zorder_rc=%d visible_rc=%d flush_rc=%d size=%dx%d",
+    read_window_rc = screen_get_session_property_pv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_WINDOW, &actual_window);
+    read_mode_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_MODE, &actual_mode);
+    read_gesture_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_GESTURE_RECOGNITION, &actual_gesture);
+    read_sensitivity_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_SENSITIVITY, &actual_sensitivity);
+    read_position_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_POSITION, actual_position);
+    read_size_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_SIZE, actual_size);
+    read_zorder_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_ZORDER, &actual_zorder);
+    read_visible_rc = screen_get_session_property_iv(g_trackpad_pointer_session,
+            SCREEN_PROPERTY_VISIBLE, &actual_visible);
+
+    app_log("GATE9_TRACKPAD_SESSION available=1 type=pointer mode=raw preflush_rc=%d preflush_errno=%d window_rc=%d mode_rc=%d gesture_rc=%d sensitivity_rc=%d position_rc=%d size_rc=%d zorder_rc=%d visible_rc=%d flush_rc=%d flush_errno=%d size=%dx%d",
+            preflush_rc, preflush_errno,
             window_rc, mode_rc, gesture_rc, sensitivity_rc, position_rc,
-            size_rc, zorder_rc, visible_rc, flush_rc, size[0], size[1]);
+            size_rc, zorder_rc, visible_rc, flush_rc, flush_errno,
+            size[0], size[1]);
+    app_log("GATE9_TRACKPAD_SESSION_READBACK window_rc=%d match=%d mode_rc=%d mode=%d gesture_rc=%d gesture=%d sensitivity_rc=%d sensitivity=%d position_rc=%d position=%d,%d size_rc=%d size=%d,%d zorder_rc=%d zorder=%d visible_rc=%d visible=%d",
+            read_window_rc, actual_window == window_value ? 1 : 0,
+            read_mode_rc, actual_mode, read_gesture_rc, actual_gesture,
+            read_sensitivity_rc, actual_sensitivity,
+            read_position_rc, actual_position[0], actual_position[1],
+            read_size_rc, actual_size[0], actual_size[1],
+            read_zorder_rc, actual_zorder, read_visible_rc, actual_visible);
 }
 
 static void draw_line(const char *text, int x, int y, float r, float g, float b)
