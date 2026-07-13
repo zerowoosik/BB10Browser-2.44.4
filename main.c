@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b25-retention-upload-fix-trackpad-pointer"
+#define APP_VERSION "b26-30fps-texture128-guard300"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -127,7 +127,9 @@ static bool g_idle_prepaint_ready = false;
 #define BROWSER_GOV_CACHE_CLEAR_INTERVAL_MS 30000
 #define BROWSER_RECOVER_WINDOW_MS 60000
 #define BROWSER_RECOVER_MAX_PER_WINDOW 2
-#define BROWSER_MEM_GUARD_MIN_MB 400
+/* Keep 400MB as the no-config default, but permit a deliberate staged test at
+ * 300MB through mem-guard.txt. Values below 300MB remain clamped. */
+#define BROWSER_MEM_GUARD_MIN_MB 300
 #define DEBUG_LOG_BUFFER_BYTES 32768
 #define TOUCH_LOG_BUFFER_BYTES 8192
 #define RUNTIME_LOG_FLUSH_INTERVAL_MS 5000
@@ -140,7 +142,7 @@ static bool g_idle_prepaint_ready = false;
 #define BROWSER_MEM_GUARD_RETRIP_MS 10000
 #define BROWSER_MEM_GUARD_DEBOUNCE_MS 12000
 #define BROWSER_MEM_GUARD_BUSY_DEBOUNCE_MS 30000
-#define BROWSER_MEM_GUARD_EMERGENCY_MB 400
+#define BROWSER_MEM_GUARD_EMERGENCY_MB 300
 
 #ifndef KEYCODE_RETURN
 #define KEYCODE_RETURN 13
@@ -5739,11 +5741,11 @@ static void browser_check_poisoned_session(app_state_t *state)
  * activity state (deep idle, memory governor) show a stale frozen frame:
  * WebKit dropped their tiles while hidden and repaints only on damage -
  * the b58 lesson. A hair's-width zoom toggle damages everything. */
-/* b74/b93: touch/scroll-active interval. b93 moves this band to 16ms (~60fps)
- * while keeping load and idle at their established stability values. */
+/* Touch/scroll-active interval defaults to 33ms (~30fps). The device knob can
+ * still select 16ms for a controlled 60fps comparison. */
 static int browser_active_frame_ms(void)
 {
-    static int cached = 16;
+    static int cached = 33;
     static long long last_read_ms;
 
     if (now_ms() - last_read_ms >= 5000) {
