@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b7-glib-trap"
+#define APP_VERSION "b8-native150-touchwake"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -1507,10 +1507,11 @@ static const char *package_name_from_home(const char *home)
  * factor (1-4) or a percent (100-400). */
 /* b88: native-resolution profile. The 720x720 panel reserves 80px for the
  * native toolbar, leaving a pixel-exact 720x640 WebKit surface. */
-/* Match the proven Q20 Berry/BB10Browser density-aware half-resolution
- * profile for the first remote-page gate. Both remain file-overridable. */
-static int g_render_scale_pct = 200;
-static float g_device_scale_factor = 2.0f;
+/* b117: use the proven BB10Browser comparison profile by default: render the
+ * 720x640 web surface at native resolution, expose a 1.0 device scale, and
+ * apply the separate 150% page zoom at gate5. Both remain file-overridable. */
+static int g_render_scale_pct = 100;
+static float g_device_scale_factor = 1.0f;
 /* One worker uses the second Krait core without Berry's fully serialized
  * painting or an unbounded automatic thread count. */
 static int g_nicosia_painting_threads = 1;
@@ -1520,7 +1521,7 @@ static bool g_browser_dom_debug_enabled = false;
  * work done by the real WebView. startup-smoke.txt=on restores them. */
 static bool g_startup_smoke_enabled = false;
 /* b74: zoom applied at gate5, kept for forced-repaint nudges. */
-static int g_browser_zoom_pct = 100;
+static int g_browser_zoom_pct = 150;
 /* b93: Term49-compatible Shift+Space two-beolsik input and persistent A/한
  * toolbar status. The feature is app-side and can be disabled without touching
  * WPE using hangul-input.txt=off. */
@@ -2336,9 +2337,9 @@ static void configure_wpe_child_environment(void)
                 BROWSER_DEFAULT_VIEW_HEIGHT * 100 / g_render_scale_pct);
     }
     {
-        /* b87: match Berry's density-aware half-resolution profile. This is
-         * consumed by the app through libwpe's dispatch API; exporting it as
-         * well keeps child diagnostics and optional backend code consistent. */
+        /* b117: expose the native 1.0 comparison profile through libwpe's
+         * dispatch API. Export it as well for child diagnostics and optional
+         * backend code. */
         char dsf_buf[24];
         const char *dsf_source = NULL;
         static char dsf_env[24];
@@ -3477,12 +3478,12 @@ static void browser_start_gate5(app_state_t *state)
     snprintf(state->browser_title, sizeof(state->browser_title), "Loading");
     browser_apply_profile(state, 0);
     browser_apply_mobile_user_agent();
-    /* b87: Berry-style device scale provides density; do not multiply it by
-     * the old page zoom. */
+    /* b117: match the proven BB10Browser native-render plus 150% page-zoom
+     * comparison profile. Keep the zoom independently file-overridable. */
     if (g_webkit_view && g_webkit_web_view_set_zoom_level_fn) {
         char zoom_buf[16];
         const char *zoom_source = NULL;
-        int zoom_pct = 100;
+        int zoom_pct = 150;
         if (read_config_text(LOG_DIR "/zoom-level.txt", "data/zoom-level.txt",
                     zoom_buf, sizeof(zoom_buf), &zoom_source)) {
             char *zend = NULL;
@@ -8857,6 +8858,19 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             now_ms() + BROWSER_GOV_INTERACTION_GRACE_MS;
         browser_governor_resume_page(state, "touch");
         state->browser_last_touch_ms = now_ms();
+        /* b117: publish the active interval immediately instead of waiting
+         * for the next main-loop idle-pacing pass. This shortens first-touch
+         * wake-up when the page was resting at 10fps or deep idle. */
+        {
+            int active_frame_ms = browser_active_frame_ms();
+            if (state->browser_pacing_ms != active_frame_ms) {
+                bool pacing_written = write_wpe_pacing_file(active_frame_ms, "touch");
+                state->browser_pacing_ms = active_frame_ms;
+                app_log("GATE9_PACING_WAKE min_frame_ms=%d transport=%s",
+                        active_frame_ms,
+                        pacing_written ? "ram" : "ram-failed-static");
+            }
+        }
         state->browser_touch_active = true;
         state->browser_touch_moved = false;
         state->browser_touch_start_x = web_x;
