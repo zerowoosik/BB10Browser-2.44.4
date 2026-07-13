@@ -14,8 +14,9 @@ foreach ($required in @($plink, $key)) {
     if (-not (Test-Path $required)) { throw "Required path not found: $required" }
 }
 
-$command = "mkdir -p $remoteDir; printf '%s\n' '$Megabytes' > $remoteFile; " +
-    "echo TEXTURE_BUDGET_MB:`$(cat $remoteFile); sync"
+$command = "mkdir -p $remoteDir; echo '$Megabytes' > $remoteFile; " +
+    "actual=`$(cat $remoteFile); echo TEXTURE_BUDGET_MB:`$actual; " +
+    "test x`$actual = x$Megabytes; rc=`$?; sync; exit `$rc"
 & $plink -batch -ssh "root@$Device" -i $key $command
 if ($LASTEXITCODE -ne 0) { throw 'Could not update the texture budget knob' }
 
