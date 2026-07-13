@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b34-retention-v6-render100"
+#define APP_VERSION "b35-renderer-fd-ownership-render100"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3861,19 +3861,20 @@ static void bb10_wpe_view_backend_initialize(void *data)
 static int bb10_wpe_view_backend_get_renderer_host_fd(void *data)
 {
     wpe_html_smoke_state_t *smoke = (wpe_html_smoke_state_t *)data;
+    static unsigned int request_count;
     int fd = -1;
 
-    if (smoke && smoke->renderer_fd >= 0) {
-        app_log("wpe html backend get_renderer_host_fd existing fd=%d", smoke->renderer_fd);
-        return smoke->renderer_fd;
-    }
-
     if (g_wpe_renderer_host_create_client_fn) {
+        request_count++;
         fd = g_wpe_renderer_host_create_client_fn();
-        app_log("wpe html backend get_renderer_host_fd created fd=%d", fd);
-        if (smoke) {
-            smoke->renderer_fd = fd;
-        }
+        app_log("wpe html backend get_renderer_host_fd created fd=%d request=%u ownership=adopt",
+                fd, request_count);
+        /* WebKit wraps the returned descriptor in UnixFileDescriptor::Adopt,
+         * transfers it to the WebProcess, and closes the UIProcess copy.  It
+         * must therefore never be cached or returned again.  A later request
+         * is a renderer reconnect and needs a fresh socketpair client. */
+        if (smoke)
+            smoke->renderer_fd = -1;
         if (fd >= 0 &&
                 g_wpe_renderer_backend_egl_create_fn &&
                 g_wpe_renderer_backend_egl_target_create_fn &&
@@ -3899,9 +3900,9 @@ static int bb10_wpe_view_backend_get_renderer_host_fd(void *data)
         return fd;
     }
 
-    fd = smoke ? smoke->renderer_fd : -1;
-    app_log("wpe html backend get_renderer_host_fd fallback fd=%d", fd);
-    return fd;
+    app_log("wpe html backend get_renderer_host_fd unavailable request=%u",
+            request_count + 1);
+    return -1;
 }
 
 static struct wpe_view_backend_interface g_bb10_wpe_view_backend_interface = {
