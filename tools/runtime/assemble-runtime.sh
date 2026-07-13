@@ -51,6 +51,15 @@ if grep -aFq 'libGLESv2.so.2' "$epoxy_runtime"; then
     exit 32
 fi
 
+icu_data_runtime="$runtime/lib/libicudata.so.66"
+test -f "$icu_data_runtime" \
+    || { echo "Runtime ICU data library is missing" >&2; exit 33; }
+icu_data_size=$(wc -c < "$icu_data_runtime")
+if (( icu_data_size < 1024 * 1024 )); then
+    echo "Runtime ICU data library is only a stub: $icu_data_runtime size=$icu_data_size" >&2
+    exit 34
+fi
+
 copy_soname "$qnx_target/usr/lib/libz.so.2"
 copy_soname "$gcc_lib/libstdc++.so.6"
 copy_soname "$gcc_lib/libgcc_s.so.1"
