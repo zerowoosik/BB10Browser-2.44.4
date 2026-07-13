@@ -2050,34 +2050,42 @@ static void configure_wpe_child_environment(void)
     setenv("WEBKIT_EXEC_PATH", exec_dir, 1);
     setenv("WEBKIT_INJECTED_BUNDLE_PATH", injected_bundle_dir, 1);
     setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 0);
-    /* b56: baseline JIT on by default — the 31s naver loads are interpreter
-     * cost, and the same phone runs another WPE port with exactly this flag
-     * set (baseline only, no DFG/FTL, no concurrency, polling traps).
-     * jsc-jit.txt=off restores the interpreter if it misbehaves. */
+    /* The integrated 2.44.4 engine contains the ARM baseline and DFG tiers,
+     * QNX icache invalidation, and the ARM OfflineASM path. Keep the proven
+     * 2.40.5 production split: DFG/concurrent on, RegExp/FTL off. Every tier
+     * still has a shared-misc/data rollback knob. */
     {
-        /* b65: jsc-jit.txt now takes off | on (baseline, default) | dfg.
-         * dfg adds the optimizing tier for hydration-heavy pages (naver's
-         * buttons/indices are JS output); FTL stays off, concurrency is an
-         * explicit default-off A/B knob, and polling traps stay on. */
+        /* jsc-jit.txt takes off | on/baseline | dfg. An explicit on/baseline
+         * selects baseline-only even though the no-file release default is
+         * DFG. Polling traps remain enabled whenever any JIT tier is active. */
         char jit_buf[16];
         char regexp_buf[16];
         char concurrent_buf[16];
         const char *jit_source = NULL;
         const char *regexp_source = NULL;
         const char *concurrent_source = NULL;
-        /* The 2.44.4 bootstrap is an LLInt/C-loop build. Keep every JIT tier
-         * explicitly off so parent and child process diagnostics match. */
-        bool jit_on = false;
-        bool jit_dfg = false;
+        bool jit_on = true;
+        bool jit_dfg = true;
         bool regexp_jit = false;
-        bool concurrent_jit = false;
+        bool concurrent_jit = true;
 
         if (read_config_text(LOG_DIR "/jsc-jit.txt", "data/jsc-jit.txt",
                     jit_buf, sizeof(jit_buf), &jit_source)) {
-            if (strcasecmp(jit_buf, "off") == 0 || jit_buf[0] == '0')
+            if (strcasecmp(jit_buf, "off") == 0 || jit_buf[0] == '0') {
                 jit_on = false;
-            else if (strcasecmp(jit_buf, "dfg") == 0)
+                jit_dfg = false;
+            } else if (strcasecmp(jit_buf, "dfg") == 0) {
+                jit_on = true;
                 jit_dfg = true;
+            } else if (strcasecmp(jit_buf, "baseline") == 0 ||
+                    strcasecmp(jit_buf, "on") == 0 ||
+                    browser_text_is_true(jit_buf)) {
+                jit_on = true;
+                jit_dfg = false;
+            } else {
+                app_log("GATE8_JSC_JIT_INVALID raw=%s fallback=dfg",
+                        jit_buf);
+            }
         }
         if (read_config_text(LOG_DIR "/jsc-regexp-jit.txt",
                     "data/jsc-regexp-jit.txt",
@@ -2103,9 +2111,9 @@ static void configure_wpe_child_environment(void)
                 jit_on ? 1 : 0, (jit_on && jit_dfg) ? 1 : 0,
                 (jit_on && regexp_jit) ? 1 : 0,
                 (jit_on && concurrent_jit) ? 1 : 0,
-                jit_source ? jit_source : "default-on",
+                jit_source ? jit_source : "default-dfg",
                 regexp_source ? regexp_source : "default-off",
-                concurrent_source ? concurrent_source : "default-off");
+                concurrent_source ? concurrent_source : "default-on");
     }
     {
         /* Diagnostic only. Compile-time reporting is disabled by default

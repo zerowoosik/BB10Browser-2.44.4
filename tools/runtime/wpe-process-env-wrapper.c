@@ -242,7 +242,7 @@ int main(int argc, char **argv)
     snprintf(target, sizeof(target), "%s/%s.bin", dir, base);
     if (diagnostic_trace_enabled())
         fprintf(stderr,
-        "wpe-wrapper: base=%s target=%s native=%s ld=%s preload=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
+        "wpe-wrapper: base=%s target=%s native=%s ld=%s preload=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
         base,
         target,
         native_dir,
@@ -255,6 +255,7 @@ int main(int argc, char **argv)
         getenv("JSC_useJIT") ? getenv("JSC_useJIT") : "",
         getenv("JSC_useDFGJIT") ? getenv("JSC_useDFGJIT") : "",
         getenv("JSC_useRegExpJIT") ? getenv("JSC_useRegExpJIT") : "",
+        getenv("JSC_useConcurrentJIT") ? getenv("JSC_useConcurrentJIT") : "",
         getenv("GIO_USE_TLS") ? getenv("GIO_USE_TLS") : "",
         getenv("GIO_EXTRA_MODULES") ? getenv("GIO_EXTRA_MODULES") : "",
         getenv("SSL_CERT_FILE") ? getenv("SSL_CERT_FILE") : "",
