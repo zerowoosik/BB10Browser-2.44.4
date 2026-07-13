@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b13-fbo-recovery"
+#define APP_VERSION "b14-smooth-first"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -95,6 +95,11 @@
 static char g_child_log_dir[128] = "/dev/shmem";
 #define WPE_PACING_PATH_LEN 128
 static char g_wpe_pacing_file[WPE_PACING_PATH_LEN];
+#define WPE_SCROLL_STATE_PATH_LEN 128
+static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
+static int g_wpe_scroll_state_fd = -1;
+static bool g_smooth_first_enabled = true;
+static bool g_kinetic_scroll_enabled = true;
 #define CWD_LOG_DIR "logs"
 #define CWD_DEBUG_LOG_FILE CWD_LOG_DIR "/debug.log"
 #define BROWSER_DEFAULT_URL "https://m.naver.com/"
@@ -456,6 +461,23 @@ typedef struct {
     long long browser_touch_start_ms;
     int browser_touch_start_x;
     int browser_touch_start_y;
+    int browser_touch_start_screen_x;
+    int browser_touch_start_screen_y;
+    int browser_scroll_pending_x;
+    int browser_scroll_pending_y;
+    int browser_scroll_dispatch_x;
+    int browser_scroll_dispatch_y;
+    long long browser_scroll_last_dispatch_ms;
+    double browser_scroll_velocity_x;
+    double browser_scroll_velocity_y;
+    long long browser_scroll_velocity_sample_ms;
+    bool browser_scroll_kinetic_active;
+    long long browser_scroll_kinetic_started_ms;
+    long long browser_scroll_kinetic_last_ms;
+    double browser_scroll_kinetic_x;
+    double browser_scroll_kinetic_y;
+    double browser_scroll_fraction_x;
+    double browser_scroll_fraction_y;
     bool browser_touch_slot_down[2];
     int browser_touch_slot_id[2];
     int browser_touch_slot_x[2];
@@ -2592,6 +2614,51 @@ static void configure_wpe_child_environment(void)
     snprintf(g_wpe_pacing_file, sizeof(g_wpe_pacing_file),
             "/dev/shmem/bb10browser-pacing-%ld.txt", (long)getpid());
     setenv("BB10_WPE_PACING_FILE", g_wpe_pacing_file, 1);
+    {
+        char smooth_buf[16];
+        char kinetic_buf[16];
+        const char *smooth_source = NULL;
+        const char *kinetic_source = NULL;
+        const char initial_state[] = "0\n";
+
+        g_smooth_first_enabled = true;
+        g_kinetic_scroll_enabled = true;
+        if (read_config_text(LOG_DIR "/smooth-first.txt", "data/smooth-first.txt",
+                    smooth_buf, sizeof(smooth_buf), &smooth_source)) {
+            g_smooth_first_enabled = browser_text_is_true(smooth_buf);
+        }
+        if (read_config_text(LOG_DIR "/kinetic-scroll.txt", "data/kinetic-scroll.txt",
+                    kinetic_buf, sizeof(kinetic_buf), &kinetic_source)) {
+            g_kinetic_scroll_enabled = browser_text_is_true(kinetic_buf);
+        }
+
+        snprintf(g_wpe_scroll_state_file, sizeof(g_wpe_scroll_state_file),
+                "/dev/shmem/bb10browser-scroll-%ld.txt", (long)getpid());
+        g_wpe_scroll_state_fd = open(g_wpe_scroll_state_file,
+                O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (g_wpe_scroll_state_fd >= 0) {
+            fcntl(g_wpe_scroll_state_fd, F_SETFD, FD_CLOEXEC);
+            if (write(g_wpe_scroll_state_fd, initial_state,
+                        sizeof(initial_state) - 1) < 0) {
+                app_log("GATE9_SMOOTH_FIRST_STATE_INIT_FAIL path=%s errno=%d %s",
+                        g_wpe_scroll_state_file, errno, strerror(errno));
+                close(g_wpe_scroll_state_fd);
+                g_wpe_scroll_state_fd = -1;
+                g_smooth_first_enabled = false;
+            }
+        } else {
+            app_log("GATE9_SMOOTH_FIRST_STATE_INIT_FAIL path=%s errno=%d %s",
+                    g_wpe_scroll_state_file, errno, strerror(errno));
+            g_smooth_first_enabled = false;
+        }
+        setenv("BB10_WPE_SCROLL_STATE_FILE", g_wpe_scroll_state_file, 1);
+        setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
+        app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=16",
+                g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
+                smooth_source ? smooth_source : "default-on",
+                g_kinetic_scroll_enabled ? 1 : 0,
+                kinetic_source ? kinetic_source : "default-on");
+    }
     /* Compositor frame pacing (backend BB10_WPE_MIN_FRAME_MS): naver's
      * JS animation storm right after commit is the prime suspect for the
      * GPU-side kernel resets, so cap rendering at 20fps by default. b80
@@ -4693,6 +4760,25 @@ static void browser_install_document_start_policy(void)
     static const char *fast_style =
         "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}"
         "*,*::before,*::after{animation-duration:.001s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;}";
+    static const char *scrollbar_style =
+        "*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}"
+        "html,body{scrollbar-width:none!important;-ms-overflow-style:none!important;}";
+    static const char *scroll_indicator_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10ScrollIndicator)return;"
+        "var bar=null,raf=0,timer=0;window.__bb10ScrollIndicator=1;"
+        "function install(){if(bar)return true;var p=document.body||document.documentElement;if(!p)return false;"
+        "bar=document.createElement('div');bar.id='__bb10_scroll_indicator';"
+        "bar.style.cssText='position:fixed!important;right:2px!important;top:0!important;width:3px!important;min-height:28px!important;border-radius:2px!important;background:rgba(30,145,235,.78)!important;box-shadow:0 0 1px rgba(255,255,255,.65)!important;z-index:2147483647!important;pointer-events:none!important;touch-action:none!important;opacity:0!important;will-change:transform,height,opacity!important;contain:strict!important;';"
+        "p.appendChild(bar);return true;}"
+        "function paint(){raf=0;if(!install())return;var e=document.scrollingElement||document.documentElement||document.body;"
+        "var v=Math.max(1,window.innerHeight||document.documentElement.clientHeight||1),h=Math.max(v,e.scrollHeight||v);"
+        "if(h<=v+1){bar.style.opacity='0';return;}var bh=Math.max(28,Math.round(v*v/h)),max=Math.max(1,h-v);"
+        "var y=Math.round(Math.max(0,Math.min(max,e.scrollTop||0))*(v-bh)/max);"
+        "bar.style.height=bh+'px';bar.style.transform='translate3d(0,'+y+'px,0)';bar.style.opacity='.78';"
+        "if(timer)clearTimeout(timer);timer=setTimeout(function(){if(bar)bar.style.opacity='0';},450);}"
+        "function update(){if(raf)return;raf=(window.requestAnimationFrame||function(f){return setTimeout(f,16);})(paint);}"
+        "addEventListener('scroll',update,true);addEventListener('resize',update,false);"
+        "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',update,false);update();})();";
     static const char *font_preload_script =
         "(function(){'use strict';"
         "function isFontPreload(n){if(!n||String(n.tagName).toLowerCase()!=='link')return false;"
@@ -4777,7 +4863,7 @@ static void browser_install_document_start_policy(void)
     const char *performance_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
-    bool performance_probe_enabled = true;
+    bool performance_probe_enabled = false;
     char *input_bridge_script = NULL;
     size_t input_bridge_length = 0;
     char input_bridge_path[768];
@@ -4835,6 +4921,25 @@ static void browser_install_document_start_policy(void)
 
     browser_install_content_filters(manager);
 
+    if (g_webkit_user_style_sheet_new_fn && g_webkit_user_style_sheet_unref_fn) {
+        content = g_webkit_user_style_sheet_new_fn(scrollbar_style, 0, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_style_sheet_fn(manager, content);
+            g_webkit_user_style_sheet_unref_fn(content);
+        }
+        app_log("GATE9_PAGE_SCROLLBAR hidden=1 frames=all installed=%d",
+                content ? 1 : 0);
+    }
+    if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(scroll_indicator_script, 1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE9_SCROLL_INDICATOR installed=%d owner=app pointer_events=none",
+                content ? 1 : 0);
+    }
+
     snprintf(language_script, sizeof(language_script),
             "(function(){'use strict';var l='%s',ls=[l,l.split('-')[0],'en-US','en'];"
             "function d(o,n,v){try{Object.defineProperty(o,n,{configurable:true,get:function(){return v;}});return true;}catch(e){return false;}}"
@@ -4866,10 +4971,10 @@ static void browser_install_document_start_policy(void)
         }
         app_log("GATE6_PERF_PROBE enabled=1 installed=%d interval_ms=250 window_ms=30000 source=%s kind=event-loop-delay-not-cpu",
                 content ? 1 : 0,
-                performance_source ? performance_source : "default-on");
+                performance_source ? performance_source : "config-on");
     } else {
         app_log("GATE6_PERF_PROBE enabled=0 source=%s",
-                performance_source ? performance_source : "config-off");
+                performance_source ? performance_source : "default-off");
     }
 
     input_bridge_script = read_text_file_allocated(INPUT_BRIDGE_SCRIPT_FILE,
@@ -8438,10 +8543,15 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
     return true;
 }
 
-/* Movement below this many pixels stays a tap (click); beyond it the gesture
- * becomes a scroll drag. */
-#define BROWSER_TOUCH_TAP_SLOP_PX 20
+/* Tap classification uses physical Screen coordinates. Eight pixels filters
+ * finger jitter without the old 20px dead zone and its first-frame jump. */
+#define BROWSER_TOUCH_TAP_SLOP_PX 8
 #define BROWSER_TOUCH_TAP_MAX_MS 350
+#define BROWSER_SCROLL_DISPATCH_MS 16
+#define BROWSER_SCROLL_KINETIC_MAX_MS 1200
+#define BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS 0.15
+#define BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS 0.035
+#define BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS 2.5
 #define BROWSER_PINCH_ZOOM_MIN_PCT 100
 #define BROWSER_PINCH_ZOOM_MAX_PCT 300
 #define BROWSER_PINCH_ZOOM_APPLY_MS 33
@@ -8896,6 +9006,169 @@ static void browser_dispatch_scroll(int web_x, int web_y, int delta_x, int delta
     g_wpe_view_backend_dispatch_axis_event_fn(g_wpe_view_backend, &axis_event.base);
 }
 
+static void browser_dispatch_scroll_settle_tick(app_state_t *state)
+{
+    struct wpe_input_axis_2d_event axis_event;
+    long long now;
+
+    if (!state || !g_wpe_view_backend ||
+            !g_wpe_view_backend_dispatch_axis_event_fn)
+        return;
+    now = now_ms();
+    memset(&axis_event, 0, sizeof(axis_event));
+    axis_event.base.type = (enum wpe_input_axis_event_type)
+        (WPE_INPUT_AXIS_EVENT_TYPE_MASK_2D | WPE_INPUT_AXIS_EVENT_TYPE_MOTION_SMOOTH);
+    axis_event.base.time = (uint32_t)(now & 0xffffffffu);
+    axis_event.base.x = state->browser_scroll_dispatch_x;
+    axis_event.base.y = state->browser_scroll_dispatch_y;
+    g_wpe_view_backend_dispatch_axis_event_fn(g_wpe_view_backend, &axis_event.base);
+}
+
+static void browser_publish_scroll_motion(long long motion_ms)
+{
+    char buffer[32];
+    int length;
+
+    if (!g_smooth_first_enabled || g_wpe_scroll_state_fd < 0)
+        return;
+    length = snprintf(buffer, sizeof(buffer), "%lld\n", motion_ms);
+    if (length <= 0 || length >= (int)sizeof(buffer))
+        return;
+    if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||
+            write(g_wpe_scroll_state_fd, buffer, (size_t)length) != length) {
+        app_log("GATE9_SMOOTH_FIRST_STATE_WRITE_FAIL errno=%d %s",
+                errno, strerror(errno));
+        close(g_wpe_scroll_state_fd);
+        g_wpe_scroll_state_fd = -1;
+        g_smooth_first_enabled = false;
+    }
+}
+
+static void browser_stop_kinetic_scroll(app_state_t *state, bool publish_idle)
+{
+    if (!state)
+        return;
+    state->browser_scroll_kinetic_active = false;
+    state->browser_scroll_kinetic_x = 0.0;
+    state->browser_scroll_kinetic_y = 0.0;
+    state->browser_scroll_fraction_x = 0.0;
+    state->browser_scroll_fraction_y = 0.0;
+    if (publish_idle)
+        browser_publish_scroll_motion(0);
+}
+
+static void browser_flush_pending_scroll(app_state_t *state, bool force)
+{
+    long long now;
+    int delta_x;
+    int delta_y;
+
+    if (!state || (!state->browser_scroll_pending_x &&
+                !state->browser_scroll_pending_y))
+        return;
+    now = now_ms();
+    if (!force && state->browser_scroll_last_dispatch_ms > 0 &&
+            now - state->browser_scroll_last_dispatch_ms < BROWSER_SCROLL_DISPATCH_MS)
+        return;
+
+    delta_x = state->browser_scroll_pending_x;
+    delta_y = state->browser_scroll_pending_y;
+    state->browser_scroll_pending_x = 0;
+    state->browser_scroll_pending_y = 0;
+    state->browser_scroll_last_dispatch_ms = now;
+    browser_dispatch_scroll(state->browser_scroll_dispatch_x,
+            state->browser_scroll_dispatch_y, delta_x, delta_y,
+            (uint32_t)(now & 0xffffffffu));
+    browser_publish_scroll_motion(now);
+}
+
+static void browser_start_kinetic_scroll(app_state_t *state)
+{
+    double speed;
+    long long now;
+
+    if (!state || !g_kinetic_scroll_enabled)
+        return;
+    now = now_ms();
+    if (state->browser_scroll_velocity_sample_ms <= 0 ||
+            now - state->browser_scroll_velocity_sample_ms > 80)
+        return;
+    speed = hypot(state->browser_scroll_velocity_x,
+            state->browser_scroll_velocity_y);
+    if (speed < BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS)
+        return;
+    state->browser_scroll_kinetic_x = fmax(-BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS,
+            fmin(BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS,
+                state->browser_scroll_velocity_x));
+    state->browser_scroll_kinetic_y = fmax(-BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS,
+            fmin(BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS,
+                state->browser_scroll_velocity_y));
+    state->browser_scroll_fraction_x = 0.0;
+    state->browser_scroll_fraction_y = 0.0;
+    state->browser_scroll_kinetic_started_ms = now;
+    state->browser_scroll_kinetic_last_ms = state->browser_scroll_kinetic_started_ms;
+    state->browser_scroll_kinetic_active = true;
+    app_log("GATE9_KINETIC_START velocity=%.3f,%.3f",
+            state->browser_scroll_kinetic_x, state->browser_scroll_kinetic_y);
+}
+
+static void browser_step_kinetic_scroll(app_state_t *state)
+{
+    long long now;
+    long long elapsed;
+    double total_x;
+    double total_y;
+    double decay;
+    int delta_x;
+    int delta_y;
+
+    if (!state || !state->browser_scroll_kinetic_active ||
+            state->browser_touch_active || !g_wpe_view_backend)
+        return;
+    now = now_ms();
+    elapsed = now - state->browser_scroll_kinetic_last_ms;
+    if (elapsed < BROWSER_SCROLL_DISPATCH_MS)
+        return;
+    if (elapsed > 64)
+        elapsed = 64;
+    if (now - state->browser_scroll_kinetic_started_ms >
+            BROWSER_SCROLL_KINETIC_MAX_MS) {
+        browser_stop_kinetic_scroll(state, false);
+        browser_publish_scroll_motion(0);
+        browser_dispatch_scroll_settle_tick(state);
+        return;
+    }
+
+    total_x = state->browser_scroll_kinetic_x * elapsed +
+        state->browser_scroll_fraction_x;
+    total_y = state->browser_scroll_kinetic_y * elapsed +
+        state->browser_scroll_fraction_y;
+    delta_x = (int)total_x;
+    delta_y = (int)total_y;
+    state->browser_scroll_fraction_x = total_x - delta_x;
+    state->browser_scroll_fraction_y = total_y - delta_y;
+    state->browser_scroll_kinetic_last_ms = now;
+    if (delta_x || delta_y) {
+        browser_dispatch_scroll(state->browser_scroll_dispatch_x,
+                state->browser_scroll_dispatch_y, delta_x, delta_y,
+                (uint32_t)(now & 0xffffffffu));
+        browser_publish_scroll_motion(now);
+    }
+
+    decay = pow(0.90, (double)elapsed / BROWSER_SCROLL_DISPATCH_MS);
+    state->browser_scroll_kinetic_x *= decay;
+    state->browser_scroll_kinetic_y *= decay;
+    if (hypot(state->browser_scroll_kinetic_x,
+                state->browser_scroll_kinetic_y) <
+            BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS) {
+        browser_stop_kinetic_scroll(state, false);
+        browser_publish_scroll_motion(0);
+        browser_dispatch_scroll_settle_tick(state);
+        app_log("GATE9_KINETIC_END elapsed_ms=%lld",
+                now - state->browser_scroll_kinetic_started_ms);
+    }
+}
+
 static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_type,
         int screen_x, int screen_y, int touch_id)
 {
@@ -8924,6 +9197,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         return true;
 
     if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
+        browser_stop_kinetic_scroll(state, true);
         if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y)) {
             state->browser_touch_active = false;
             app_log("GATE6_TOUCH_DISPATCH_SKIP reason=outside-web screen=%d,%d view=%dx%d toolbar=%d",
@@ -8963,13 +9237,25 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_moved = false;
         state->browser_touch_start_x = web_x;
         state->browser_touch_start_y = web_y;
+        state->browser_touch_start_screen_x = screen_x;
+        state->browser_touch_start_screen_y = screen_y;
         state->browser_touch_start_ms = now_ms();
         state->browser_touch_last_x = web_x;
         state->browser_touch_last_y = web_y;
+        state->browser_scroll_pending_x = 0;
+        state->browser_scroll_pending_y = 0;
+        state->browser_scroll_dispatch_x = web_x;
+        state->browser_scroll_dispatch_y = web_y;
+        state->browser_scroll_last_dispatch_ms = 0;
+        state->browser_scroll_velocity_x = 0.0;
+        state->browser_scroll_velocity_y = 0.0;
+        state->browser_scroll_velocity_sample_ms = state->browser_touch_start_ms;
         app_log("GATE9_TOUCH_DOWN web=%d,%d id=%d", web_x, web_y, effective_touch_id);
     } else if (screen_event_type == SCREEN_EVENT_MTOUCH_MOVE) {
         int delta_x;
         int delta_y;
+        long long motion_ms;
+        long long sample_ms;
 
         if (!state->browser_touch_active) {
             return false;
@@ -8980,28 +9266,54 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         delta_y = web_y - state->browser_touch_last_y;
 
         if (!state->browser_touch_moved) {
-            int total_x = web_x - state->browser_touch_start_x;
-            int total_y = web_y - state->browser_touch_start_y;
+            int total_x = screen_x - state->browser_touch_start_screen_x;
+            int total_y = screen_y - state->browser_touch_start_screen_y;
             if (total_x * total_x + total_y * total_y <
                     BROWSER_TOUCH_TAP_SLOP_PX * BROWSER_TOUCH_TAP_SLOP_PX) {
+                state->browser_touch_last_x = web_x;
+                state->browser_touch_last_y = web_y;
+                state->browser_scroll_velocity_sample_ms = now_ms();
                 return true; /* still a potential tap; ignore jitter */
             }
             state->browser_touch_moved = true;
             browser_touch_highlight_clear(0);
         }
 
+        motion_ms = now_ms();
+        sample_ms = motion_ms - state->browser_scroll_velocity_sample_ms;
+        if (sample_ms > 0 && sample_ms <= 100) {
+            double instant_x = (double)delta_x / sample_ms;
+            double instant_y = (double)delta_y / sample_ms;
+            state->browser_scroll_velocity_x =
+                state->browser_scroll_velocity_x * 0.65 + instant_x * 0.35;
+            state->browser_scroll_velocity_y =
+                state->browser_scroll_velocity_y * 0.65 + instant_y * 0.35;
+        } else if (sample_ms > 100) {
+            state->browser_scroll_velocity_x = 0.0;
+            state->browser_scroll_velocity_y = 0.0;
+        }
+        state->browser_scroll_velocity_sample_ms = motion_ms;
         state->browser_touch_last_x = web_x;
         state->browser_touch_last_y = web_y;
-        /* b86: a gesture must take exactly one WebKit input path. b85 sent
-         * both touch motion and wheel motion for every move; the two paths
-         * scrolled in opposite directions and fought over nested scrollers. */
-        browser_dispatch_scroll(web_x, web_y, delta_x, delta_y, event_time);
+        state->browser_scroll_dispatch_x = web_x;
+        state->browser_scroll_dispatch_y = web_y;
+        state->browser_scroll_pending_x += delta_x;
+        state->browser_scroll_pending_y += delta_y;
+        /* Keep one WebKit path and publish at most one axis event per 16ms.
+         * The compositor can move uploaded tiles while input floods are
+         * coalesced into the most recent physical position. */
+        browser_flush_pending_scroll(state, false);
     } else if (screen_event_type == SCREEN_EVENT_MTOUCH_RELEASE) {
         if (!state->browser_touch_active) {
             return false;
         }
-        if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y))
-            return false;
+        if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y)) {
+            web_x = state->browser_touch_last_x;
+            web_y = state->browser_touch_last_y;
+        }
+        state->browser_scroll_dispatch_x = web_x;
+        state->browser_scroll_dispatch_y = web_y;
+        browser_flush_pending_scroll(state, true);
         if (!state->browser_touch_moved &&
                 now_ms() - state->browser_touch_start_ms <= BROWSER_TOUCH_TAP_MAX_MS) {
             browser_dispatch_click(state->browser_touch_start_x,
@@ -9019,6 +9331,11 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         }
         state->browser_touch_active = false;
         state->browser_touch_moved = false;
+        browser_start_kinetic_scroll(state);
+        if (!state->browser_scroll_kinetic_active) {
+            browser_publish_scroll_motion(0);
+            browser_dispatch_scroll_settle_tick(state);
+        }
     } else {
         return false;
     }
@@ -9034,9 +9351,11 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
         return false;
     }
 
-    if (y > 88) {
+    if (y >= BROWSER_TOOLBAR_HEIGHT) {
         return false;
     }
+
+    browser_stop_kinetic_scroll(state, true);
 
     if (x < 72) {
         browser_go_back(state);
@@ -9274,6 +9593,19 @@ static void shutdown_native_shell(void)
 {
     app_log("shutdown start");
     screen_stop_events(g_screen_context);
+
+    if (g_wpe_scroll_state_fd >= 0) {
+        close(g_wpe_scroll_state_fd);
+        g_wpe_scroll_state_fd = -1;
+    }
+    if (g_wpe_scroll_state_file[0]) {
+        unlink(g_wpe_scroll_state_file);
+        g_wpe_scroll_state_file[0] = '\0';
+    }
+    if (g_wpe_pacing_file[0]) {
+        unlink(g_wpe_pacing_file);
+        g_wpe_pacing_file[0] = '\0';
+    }
 
     if (g_wpe_renderer_target && g_wpe_renderer_backend_egl_target_destroy_fn) {
         g_wpe_renderer_backend_egl_target_destroy_fn(g_wpe_renderer_target);
@@ -9631,6 +9963,8 @@ int main(int argc, char *argv[])
             }
         }
 
+        browser_flush_pending_scroll(&g_state, false);
+        browser_step_kinetic_scroll(&g_state);
         pump_glib_main_context("main-loop", 2);
         browser_refresh_title(&g_state);
         browser_refresh_load_progress(&g_state);
