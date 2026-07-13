@@ -41,6 +41,16 @@ for library in "$deps"/lib/*.so*; do
     fi
 done
 
+epoxy_runtime="$runtime/lib/libepoxy.so.0"
+test -f "$epoxy_runtime" \
+    || { echo "Runtime libepoxy is missing" >&2; exit 30; }
+grep -aFq 'libGLESv2.so.1' "$epoxy_runtime" \
+    || { echo "Runtime libepoxy does not reference the BB10 GLESv2 SONAME" >&2; exit 31; }
+if grep -aFq 'libGLESv2.so.2' "$epoxy_runtime"; then
+    echo "Runtime libepoxy references the unavailable Linux GLESv2 SONAME" >&2
+    exit 32
+fi
+
 copy_soname "$qnx_target/usr/lib/libz.so.2"
 copy_soname "$gcc_lib/libstdc++.so.6"
 copy_soname "$gcc_lib/libgcc_s.so.1"
