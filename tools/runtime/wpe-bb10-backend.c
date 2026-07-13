@@ -36,7 +36,7 @@
 #undef __WPE_EGL_H_INSIDE__
 #undef __WPE_H_INSIDE__
 
-#define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V1"
+#define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 
 typedef struct {
@@ -62,12 +62,11 @@ typedef struct {
     screen_window_t screen_window;
     struct timespec last_frame_complete;
     struct timespec first_frame_complete;
-    struct timespec last_pacing_check;
     int have_first_frame;
-    int have_pacing_check;
     uint64_t frame_count;
     int min_frame_interval_ms;
     char pacing_file[128];
+    int pacing_fd;
     int swap_interval_set;
     int swap_interval_attempts;
 } BB10RendererTargetEGL;
@@ -130,6 +129,36 @@ static int64_t bb10_timespec_diff_ms(const struct timespec* start, const struct 
     int64_t sec = (int64_t)end->tv_sec - (int64_t)start->tv_sec;
     int64_t nsec = (int64_t)end->tv_nsec - (int64_t)start->tv_nsec;
     return sec * 1000 + nsec / 1000000;
+}
+
+/* The pacing file lives in /dev/shmem and is rewritten by the UI process on
+ * touch-down. Keep it open and sample it before every submitted frame: if the
+ * previous deep-idle value is used even once, that one 100-600ms wait is
+ * already visible as a missed/slow first scroll. */
+static void bb10_renderer_target_refresh_pacing(BB10RendererTargetEGL* target)
+{
+    char buffer[16] = { 0 };
+    char* end = NULL;
+    long parsed;
+    ssize_t count;
+
+    if (!target)
+        return;
+    if (target->pacing_fd < 0)
+        target->pacing_fd = open(target->pacing_file, O_RDONLY);
+    if (target->pacing_fd < 0)
+        return;
+
+    count = pread(target->pacing_fd, buffer, sizeof(buffer) - 1, 0);
+    if (count <= 0)
+        return;
+    parsed = strtol(buffer, &end, 10);
+    if (end == buffer || parsed < 0 || parsed > 600 ||
+            parsed == target->min_frame_interval_ms)
+        return;
+
+    target->min_frame_interval_ms = (int)parsed;
+    bb10_trace("adaptive-pacing min_frame_ms=%d", target->min_frame_interval_ms);
 }
 
 /*
@@ -275,10 +304,10 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     egl_target->native_window = (EGLNativeWindowType)0;
     egl_target->screen_window = NULL;
     egl_target->have_first_frame = 0;
-    egl_target->have_pacing_check = 0;
     egl_target->frame_count = 0;
     egl_target->swap_interval_set = 0;
     egl_target->swap_interval_attempts = 0;
+    egl_target->pacing_fd = -1;
 
     snprintf(egl_target->pacing_file, sizeof(egl_target->pacing_file), "%s",
             requested_pacing_file && requested_pacing_file[0] ?
@@ -315,6 +344,8 @@ static void bb10_renderer_target_egl_destroy(void* data)
         return;
 
     bb10_renderer_target_clear_window(target);
+    if (target->pacing_fd >= 0)
+        close(target->pacing_fd);
     bb10_trace("renderer target destroyed host_fd=%d frames=%llu",
             target->host_fd, (unsigned long long)target->frame_count);
     free(target);
@@ -560,6 +591,10 @@ static void bb10_renderer_target_egl_frame_will_render(void* data)
     if (!target)
         return;
 
+    /* Pick up the app's 16ms touch wake before this frame is rendered and
+     * before frame-complete can inherit a stale idle interval. */
+    bb10_renderer_target_refresh_pacing(target);
+
     /* Enforce vsync once it is actually available. Early calls can happen
      * before the EGL display is current, so retry instead of permanently
      * disabling vsync after the first miss. */
@@ -648,6 +683,10 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
 
     clock_gettime(CLOCK_MONOTONIC, &now);
 
+    /* The UI may update pacing while this frame is being rendered. Re-read
+     * before sleeping so a touch never pays the old idle/deep-idle delay. */
+    bb10_renderer_target_refresh_pacing(target);
+
     if (!target->have_first_frame) {
         target->first_frame_complete = now;
         target->have_first_frame = 1;
@@ -670,31 +709,22 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
              * against the quiet idle killer) actually takes effect. */
             if (sleep_ms > 600)
                 sleep_ms = 600;
-            usleep((useconds_t)(sleep_ms * 1000));
-            clock_gettime(CLOCK_MONOTONIC, &now);
+            while (sleep_ms > 0) {
+                int64_t slice_ms = sleep_ms > 8 ? 8 : sleep_ms;
+                usleep((useconds_t)(slice_ms * 1000));
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                bb10_renderer_target_refresh_pacing(target);
+                since_last_ms =
+                    bb10_timespec_diff_ms(&target->last_frame_complete, &now);
+                if (since_last_ms < 0 ||
+                        since_last_ms >= target->min_frame_interval_ms)
+                    break;
+                sleep_ms = target->min_frame_interval_ms - since_last_ms;
+            }
         }
     }
     target->last_frame_complete = now;
     target->frame_count++;
-
-    /* b63/b80: the app publishes its target interval through a per-session
-     * /dev/shmem file. Poll by elapsed time so a 2fps deep-idle target can
-     * still return to active speed within one frame after touch. */
-    if (!target->have_pacing_check ||
-            bb10_timespec_diff_ms(&target->last_pacing_check, &now) >= 250) {
-        FILE* dyn = fopen(target->pacing_file, "r");
-        target->last_pacing_check = now;
-        target->have_pacing_check = 1;
-        if (dyn) {
-            int v = -1;
-            if (fscanf(dyn, "%d", &v) == 1 && v >= 0 && v <= 600 &&
-                    v != target->min_frame_interval_ms) {
-                target->min_frame_interval_ms = v;
-                bb10_trace("adaptive-pacing min_frame_ms=%d", v);
-            }
-            fclose(dyn);
-        }
-    }
 
     /* Keep one low-rate trace in child stderr. b78 routes that stream to RAM;
      * the former duplicate backend-trace.log flash write was a vm_pageio

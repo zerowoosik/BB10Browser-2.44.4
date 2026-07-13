@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b15-direct-scroll"
+#define APP_VERSION "b16-motion-first"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -2619,7 +2619,7 @@ static void configure_wpe_child_environment(void)
         char kinetic_buf[16];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
-        const char initial_state[] = "0\n";
+        const char initial_state[] = "0 0\n";
 
         g_smooth_first_enabled = true;
         /* Precise WPE wheel events already feed WebCore's kinetic controller
@@ -8553,6 +8553,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
 #define BROWSER_TOUCH_TAP_MAX_MS 350
 #define BROWSER_SCROLL_DISPATCH_MS 16
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
+#define BROWSER_SCROLL_SMOOTH_SETTLE_MS 1400
 #define BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS 0.15
 #define BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS 0.035
 #define BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS 2.5
@@ -9028,14 +9029,16 @@ static void browser_dispatch_scroll_settle_tick(app_state_t *state)
     g_wpe_view_backend_dispatch_axis_event_fn(g_wpe_view_backend, &axis_event.base);
 }
 
-static void browser_publish_scroll_motion(long long motion_ms)
+static void browser_publish_scroll_state(long long motion_ms,
+        long long settle_until_ms)
 {
-    char buffer[32];
+    char buffer[64];
     int length;
 
     if (!g_smooth_first_enabled || g_wpe_scroll_state_fd < 0)
         return;
-    length = snprintf(buffer, sizeof(buffer), "%lld\n", motion_ms);
+    length = snprintf(buffer, sizeof(buffer), "%lld %lld\n",
+            motion_ms, settle_until_ms);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||
@@ -9046,6 +9049,23 @@ static void browser_publish_scroll_motion(long long motion_ms)
         g_wpe_scroll_state_fd = -1;
         g_smooth_first_enabled = false;
     }
+}
+
+static void browser_publish_scroll_motion(long long motion_ms)
+{
+    if (motion_ms > 0) {
+        browser_publish_scroll_state(motion_ms,
+                motion_ms + BROWSER_SCROLL_SMOOTH_SETTLE_MS);
+        return;
+    }
+    browser_publish_scroll_state(0, 0);
+}
+
+static void browser_publish_scroll_settle(void)
+{
+    long long now = now_ms();
+    browser_publish_scroll_state(0,
+            now + BROWSER_SCROLL_SMOOTH_SETTLE_MS);
 }
 
 static void browser_stop_kinetic_scroll(app_state_t *state, bool publish_idle)
@@ -9138,7 +9158,7 @@ static void browser_step_kinetic_scroll(app_state_t *state)
     if (now - state->browser_scroll_kinetic_started_ms >
             BROWSER_SCROLL_KINETIC_MAX_MS) {
         browser_stop_kinetic_scroll(state, false);
-        browser_publish_scroll_motion(0);
+        browser_publish_scroll_settle();
         browser_dispatch_scroll_settle_tick(state);
         return;
     }
@@ -9166,7 +9186,7 @@ static void browser_step_kinetic_scroll(app_state_t *state)
                 state->browser_scroll_kinetic_y) <
             BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS) {
         browser_stop_kinetic_scroll(state, false);
-        browser_publish_scroll_motion(0);
+        browser_publish_scroll_settle();
         browser_dispatch_scroll_settle_tick(state);
         app_log("GATE9_KINETIC_END elapsed_ms=%lld",
                 now - state->browser_scroll_kinetic_started_ms);
@@ -9334,12 +9354,20 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             app_log("GATE9_TOUCH_SCROLL_END web=%d,%d", web_x, web_y);
         }
         state->browser_touch_active = false;
-        state->browser_touch_moved = false;
-        browser_start_kinetic_scroll(state);
-        if (!state->browser_scroll_kinetic_active) {
+        if (state->browser_touch_moved) {
+            browser_start_kinetic_scroll(state);
+            if (!state->browser_scroll_kinetic_active) {
+                /* The zero-delta event ends the precise wheel gesture and
+                 * starts WebCore's own kinetic animation. Keep tile uploads
+                 * globally bounded while that scrolling-thread animation
+                 * moves the already uploaded scene. */
+                browser_publish_scroll_settle();
+                browser_dispatch_scroll_settle_tick(state);
+            }
+        } else {
             browser_publish_scroll_motion(0);
-            browser_dispatch_scroll_settle_tick(state);
         }
+        state->browser_touch_moved = false;
     } else {
         return false;
     }
