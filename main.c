@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b32-overlay-fullscreen-render90"
+#define APP_VERSION "b34-retention-v6-render100"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -9445,7 +9445,8 @@ static void browser_publish_scroll_state(long long motion_ms,
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||
-            write(g_wpe_scroll_state_fd, buffer, (size_t)length) != length) {
+            write(g_wpe_scroll_state_fd, buffer, (size_t)length) != length ||
+            ftruncate(g_wpe_scroll_state_fd, (off_t)length) != 0) {
         app_log("GATE9_SMOOTH_FIRST_STATE_WRITE_FAIL errno=%d %s",
                 errno, strerror(errno));
         close(g_wpe_scroll_state_fd);
