@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b6-abort-stack"
+#define APP_VERSION "b7-glib-trap"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -53,6 +53,7 @@
 #define BROWSER_TITLE_LEN 160
 #define LOG_DIR "/accounts/1000/shared/misc/BB10Browser44"
 #define DEBUG_LOG_FILE LOG_DIR "/debug.log"
+#define STDERR_LOG_FILE LOG_DIR "/stderr.log"
 #define TOUCH_LOG_FILE LOG_DIR "/touch.log"
 #define START_URL_FILE LOG_DIR "/start-url.txt"
 #define MODE_FILE LOG_DIR "/mode.txt"
@@ -1228,10 +1229,17 @@ static void open_app_logs(void)
     FILE *sandbox_marker = NULL;
     bool shared_log_opened = false;
     int shared_log_errno = 0;
+    int stderr_fd = -1;
 
     mkdir_if_needed("/accounts/1000/shared/misc");
     if (mkdir_if_needed(LOG_DIR) != 0) {
         fprintf(stderr, "APP: failed to create log dir %s: %s\n", LOG_DIR, strerror(errno));
+    }
+    stderr_fd = open(STDERR_LOG_FILE,
+            O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (stderr_fd >= 0) {
+        dup2(stderr_fd, STDERR_FILENO);
+        close(stderr_fd);
     }
     mkdir_if_needed("data");
     mkdir_if_needed(SANDBOX_LOG_DIR);
@@ -1752,32 +1760,54 @@ static void browser_configure_language_and_cookies(void)
     char cookie_path[768];
     void *cookie_manager = NULL;
 
+    app_log("GATE0_WPE_CONFIG stage=preferred-languages-enter context=%p symbol=%p",
+            g_webkit_context,
+            (void *)g_webkit_web_context_set_preferred_languages_fn);
+    flush_runtime_logs_if_due(true);
     if (g_webkit_context && g_webkit_web_context_set_preferred_languages_fn) {
         g_webkit_web_context_set_preferred_languages_fn(g_webkit_context, languages);
         app_log("GATE5_PREFERRED_LANGUAGES api=web-context primary=%s accept=%s",
                 g_browser_language,
                 strcasecmp(g_browser_language, "en-US") == 0 ?
                 "en-US,en" : "ko-KR,ko,en-US,en");
+        flush_runtime_logs_if_due(true);
     } else {
         app_log("GATE5_PREFERRED_LANGUAGES unavailable context=%p symbol=%p",
                 g_webkit_context,
                 (void *)g_webkit_web_context_set_preferred_languages_fn);
     }
 
+    app_log("GATE0_WPE_CONFIG stage=network-session-get-enter symbol=%p",
+            (void *)g_webkit_network_session_get_default_fn);
+    flush_runtime_logs_if_due(true);
     if (g_webkit_network_session_get_default_fn)
         g_webkit_network_session = g_webkit_network_session_get_default_fn();
-    if (g_webkit_network_session && g_webkit_network_session_get_cookie_manager_fn)
+    app_log("GATE0_WPE_CONFIG stage=network-session-get-return session=%p",
+            g_webkit_network_session);
+    flush_runtime_logs_if_due(true);
+    if (g_webkit_network_session && g_webkit_network_session_get_cookie_manager_fn) {
+        app_log("GATE0_WPE_CONFIG stage=cookie-manager-get-enter symbol=%p",
+                (void *)g_webkit_network_session_get_cookie_manager_fn);
+        flush_runtime_logs_if_due(true);
         cookie_manager = g_webkit_network_session_get_cookie_manager_fn(
                 g_webkit_network_session);
+        app_log("GATE0_WPE_CONFIG stage=cookie-manager-get-return manager=%p",
+                cookie_manager);
+        flush_runtime_logs_if_due(true);
+    }
 
     if (cookie_manager && g_webkit_cookie_manager_set_persistent_storage_fn &&
             home && home[0]) {
         snprintf(cookie_path, sizeof(cookie_path), "%s/data/cookies.sqlite", home);
         /* WebKitCookiePersistentStorage: TEXT=0, SQLITE=1. */
+        app_log("GATE0_WPE_CONFIG stage=cookie-storage-set-enter path=%s manager=%p",
+                cookie_path, cookie_manager);
+        flush_runtime_logs_if_due(true);
         g_webkit_cookie_manager_set_persistent_storage_fn(
                 cookie_manager, cookie_path, 1);
         app_log("GATE5_COOKIE_STORAGE api=network-session type=sqlite path=%s session=%p manager=%p",
                 cookie_path, g_webkit_network_session, cookie_manager);
+        flush_runtime_logs_if_due(true);
     } else {
         app_log("GATE5_COOKIE_STORAGE unavailable session=%p manager=%p setter=%p home=%s",
                 g_webkit_network_session, cookie_manager,
