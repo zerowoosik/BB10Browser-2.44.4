@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b42-retention-v7-screen-pinch"
+#define APP_VERSION "b43-app-single-view-horizontal-coalesce"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -103,6 +103,7 @@ static int g_wpe_scroll_state_fd = -1;
 static bool g_smooth_first_enabled = true;
 static bool g_kinetic_scroll_enabled = false;
 static bool g_idle_prepaint_ready = false;
+static unsigned int g_browser_navigation_generation;
 #define CWD_LOG_DIR "logs"
 #define CWD_DEBUG_LOG_FILE CWD_LOG_DIR "/debug.log"
 #define BROWSER_DEFAULT_URL "https://m.naver.com/"
@@ -224,6 +225,10 @@ typedef void *(*WebKitWebViewNewWithContextFn)(void *backend, void *context);
 typedef unsigned long (*WebKitWebViewGetTypeFn)(void);
 typedef void (*WebKitWebViewLoadHTMLFn)(void *view, const char *content, const char *base_uri);
 typedef void (*WebKitWebViewLoadURIFn)(void *view, const char *uri);
+typedef void *(*WebKitNavigationPolicyDecisionGetNavigationActionFn)(void *decision);
+typedef void *(*WebKitNavigationActionGetRequestFn)(void *action);
+typedef const char *(*WebKitURIRequestGetURIFn)(void *request);
+typedef void (*WebKitPolicyDecisionIgnoreFn)(void *decision);
 typedef const char *(*WebKitWebViewGetTitleFn)(void *view);
 typedef const char *(*WebKitWebViewGetURIFn)(void *view);
 typedef double (*WebKitWebViewGetEstimatedLoadProgressFn)(void *view);
@@ -477,6 +482,13 @@ typedef struct {
     browser_touch_axis_t browser_touch_axis;
     bool browser_horizontal_touch_dispatched;
     int browser_horizontal_touch_id;
+    bool browser_horizontal_motion_pending;
+    int browser_horizontal_pending_x;
+    int browser_horizontal_pending_y;
+    uint32_t browser_horizontal_pending_time;
+    long long browser_horizontal_last_dispatch_ms;
+    unsigned int browser_horizontal_moves_dispatched;
+    unsigned int browser_horizontal_moves_coalesced;
     bool browser_trackpad_scroll_active;
     long long browser_trackpad_last_motion_ms;
     long long browser_trackpad_last_log_ms;
@@ -655,6 +667,11 @@ static WPEViewBackendDispatchTouchEventFn g_wpe_view_backend_dispatch_touch_even
 static WPEViewBackendDispatchKeyboardEventFn g_wpe_view_backend_dispatch_keyboard_event_fn;
 static WebKitWebViewLoadHTMLFn g_webkit_web_view_load_html_fn;
 static WebKitWebViewLoadURIFn g_webkit_web_view_load_uri_fn;
+static WebKitNavigationPolicyDecisionGetNavigationActionFn
+    g_webkit_navigation_policy_decision_get_navigation_action_fn;
+static WebKitNavigationActionGetRequestFn g_webkit_navigation_action_get_request_fn;
+static WebKitURIRequestGetURIFn g_webkit_uri_request_get_uri_fn;
+static WebKitPolicyDecisionIgnoreFn g_webkit_policy_decision_ignore_fn;
 static WebKitWebViewGetTitleFn g_webkit_web_view_get_title_fn;
 static WebKitWebViewGetURIFn g_webkit_web_view_get_uri_fn;
 static WebKitWebViewGetEstimatedLoadProgressFn
@@ -2707,7 +2724,7 @@ static void configure_wpe_child_environment(void)
         char kinetic_buf[16];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
-        const char initial_state[] = "0 0 0\n";
+        const char initial_state[] = "0 0 0 0\n";
 
         g_smooth_first_enabled = true;
         /* Precise WPE wheel events already feed WebCore's kinetic controller
@@ -2745,6 +2762,8 @@ static void configure_wpe_child_environment(void)
         }
         setenv("BB10_WPE_SCROLL_STATE_FILE", g_wpe_scroll_state_file, 1);
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
+                g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
         app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=16",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
                 smooth_source ? smooth_source : "default-on",
@@ -5411,6 +5430,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_uri(&g_state, web_view);
         browser_refresh_title(&g_state);
         if (load_event == 0) {
+            g_browser_navigation_generation++;
             g_idle_prepaint_ready = false;
             browser_publish_scroll_motion(0);
             g_state.browser_engine_parked = false;
@@ -5525,7 +5545,11 @@ static int webkit_load_failed_cb(void *web_view,
             error ? error->code : 0,
             (error && error->message) ? error->message : "(null)");
     if (g_state.browser_ready && web_view == g_webkit_view) {
-        g_idle_prepaint_ready = false;
+        /* A renderer surface hidden for an in-flight process swap still has
+         * to become visible when WebKit commits its error page. Treat the
+         * failed navigation as a completed surface transition; idle prepaint
+         * on an error document is harmless. */
+        g_idle_prepaint_ready = true;
         browser_publish_scroll_motion(0);
         g_state.browser_load_in_progress = false;
         g_state.browser_load_progress_pct = 0;
@@ -6838,10 +6862,86 @@ static bool browser_handle_file_picker_event(bps_event_t *event)
     return true;
 }
 
+/* WebKitPolicyDecisionType::NEW_WINDOW_ACTION is 1 in WebKitGTK/WPE 2.44.
+ * Keep all target=_blank/window.open navigation in the one product WebView.
+ * The document-start JavaScript policy remains useful for early click
+ * rewriting, but native policy handling also covers redirects and script
+ * requests that bypass that DOM hook. */
+static bool browser_load_new_window_action_in_current_view(void *navigation_action,
+        const char *reason)
+{
+    static char last_uri[BROWSER_URL_LEN];
+    static long long last_load_ms;
+    void *request;
+    const char *uri;
+    char uri_copy[BROWSER_URL_LEN];
+    long long now;
+
+    if (!navigation_action || !g_webkit_navigation_action_get_request_fn ||
+            !g_webkit_uri_request_get_uri_fn)
+        return false;
+    request = g_webkit_navigation_action_get_request_fn(navigation_action);
+    uri = request ? g_webkit_uri_request_get_uri_fn(request) : NULL;
+    if (!uri || !uri[0]) {
+        app_log("GATE5_SINGLE_VIEW_NEW_WINDOW ignored reason=%s uri=(empty)",
+                reason ? reason : "unknown");
+        return false;
+    }
+    snprintf(uri_copy, sizeof(uri_copy), "%s", uri);
+    now = now_ms();
+    if (last_uri[0] && !strcmp(last_uri, uri_copy) &&
+            last_load_ms > 0 && now - last_load_ms < 750) {
+        app_log("GATE5_SINGLE_VIEW_NEW_WINDOW duplicate=1 reason=%s uri=%s",
+                reason ? reason : "unknown", uri_copy);
+        return true;
+    }
+    snprintf(last_uri, sizeof(last_uri), "%s", uri_copy);
+    last_load_ms = now;
+    browser_load_url(&g_state, uri_copy);
+    app_log("GATE5_SINGLE_VIEW_NEW_WINDOW redirected=1 reason=%s uri=%s view=%p",
+            reason ? reason : "unknown", uri_copy, g_webkit_view);
+    return true;
+}
+
+static int webkit_decide_policy_cb(void *web_view, void *decision,
+        int decision_type, void *user_data)
+{
+    void *navigation_action = NULL;
+
+    (void)user_data;
+    if (web_view != g_webkit_view || decision_type != 1 || !decision)
+        return 0;
+    if (g_webkit_navigation_policy_decision_get_navigation_action_fn) {
+        navigation_action =
+            g_webkit_navigation_policy_decision_get_navigation_action_fn(decision);
+    }
+    /* Ignore the original new-window decision even if its URI cannot be
+     * represented by the single-view shell. This prevents a second WebView. */
+    if (g_webkit_policy_decision_ignore_fn)
+        g_webkit_policy_decision_ignore_fn(decision);
+    browser_load_new_window_action_in_current_view(navigation_action,
+            "decide-policy");
+    return 1;
+}
+
+static void *webkit_create_cb(void *web_view, void *navigation_action,
+        void *user_data)
+{
+    (void)user_data;
+    if (web_view == g_webkit_view) {
+        browser_load_new_window_action_in_current_view(navigation_action,
+                "create-fallback");
+    }
+    /* Returning NULL is deliberate: this shell owns exactly one WebView. */
+    return NULL;
+}
+
 static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
     unsigned long console_signal_id = 0;
+    unsigned long policy_signal_id = 0;
+    unsigned long create_signal_id = 0;
 
     if (!view) {
         return;
@@ -6893,6 +6993,26 @@ static void connect_webkit_load_diagnostics(void *view)
             NULL,
             NULL,
             0);
+    if (g_webkit_navigation_policy_decision_get_navigation_action_fn &&
+            g_webkit_navigation_action_get_request_fn &&
+            g_webkit_uri_request_get_uri_fn &&
+            g_webkit_policy_decision_ignore_fn) {
+        policy_signal_id = g_signal_connect_data_fn(view,
+                "decide-policy",
+                (void *)webkit_decide_policy_cb,
+                NULL,
+                NULL,
+                0);
+        create_signal_id = g_signal_connect_data_fn(view,
+                "create",
+                (void *)webkit_create_cb,
+                NULL,
+                NULL,
+                0);
+    }
+    app_log("GATE5_SINGLE_VIEW_POLICY policy_connected=%d policy_signal_id=%lu create_connected=%d create_signal_id=%lu",
+            policy_signal_id ? 1 : 0, policy_signal_id,
+            create_signal_id ? 1 : 0, create_signal_id);
     if (g_webkit_file_chooser_request_select_files_fn &&
             g_webkit_file_chooser_request_cancel_fn) {
         unsigned long chooser_signal_id = g_signal_connect_data_fn(view,
@@ -7204,6 +7324,19 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_get_uri_fn,
             WebKitWebViewGetURIFn,
             "webkit_web_view_get_uri");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(
+            g_webkit_navigation_policy_decision_get_navigation_action_fn,
+            WebKitNavigationPolicyDecisionGetNavigationActionFn,
+            "webkit_navigation_policy_decision_get_navigation_action");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_navigation_action_get_request_fn,
+            WebKitNavigationActionGetRequestFn,
+            "webkit_navigation_action_get_request");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_uri_request_get_uri_fn,
+            WebKitURIRequestGetURIFn,
+            "webkit_uri_request_get_uri");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_policy_decision_ignore_fn,
+            WebKitPolicyDecisionIgnoreFn,
+            "webkit_policy_decision_ignore");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_get_user_content_manager_fn,
             WebKitWebViewGetUserContentManagerFn,
             "webkit_web_view_get_user_content_manager");
@@ -9906,10 +10039,11 @@ static void browser_publish_scroll_state(long long motion_ms,
     char buffer[64];
     int length;
 
-    if (!g_smooth_first_enabled || g_wpe_scroll_state_fd < 0)
+    if (g_wpe_scroll_state_fd < 0)
         return;
-    length = snprintf(buffer, sizeof(buffer), "%lld %lld %d\n",
-            motion_ms, settle_until_ms, g_idle_prepaint_ready ? 1 : 0);
+    length = snprintf(buffer, sizeof(buffer), "%lld %lld %d %u\n",
+            motion_ms, settle_until_ms, g_idle_prepaint_ready ? 1 : 0,
+            g_browser_navigation_generation);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||
@@ -10137,6 +10271,13 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_horizontal_touch_dispatched = false;
         state->browser_horizontal_touch_id = effective_touch_id;
+        state->browser_horizontal_motion_pending = false;
+        state->browser_horizontal_pending_x = 0;
+        state->browser_horizontal_pending_y = 0;
+        state->browser_horizontal_pending_time = 0;
+        state->browser_horizontal_last_dispatch_ms = 0;
+        state->browser_horizontal_moves_dispatched = 0;
+        state->browser_horizontal_moves_coalesced = 0;
         state->browser_touch_start_x = web_x;
         state->browser_touch_start_y = web_y;
         state->browser_touch_start_screen_x = screen_x;
@@ -10246,8 +10387,29 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                         state->browser_touch_start_x,
                         state->browser_touch_start_y);
             }
-            browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
-                    state->browser_horizontal_touch_id, web_x, web_y, event_time);
+            /* Naver's carousel runs this path on the WebProcess main thread.
+             * Raw QNX MOVE can arrive much faster than one display frame and
+             * used to queue every intermediate point. Retain only the newest
+             * point and submit at most one TouchEvent per 16ms. */
+            motion_ms = now_ms();
+            state->browser_horizontal_pending_x = web_x;
+            state->browser_horizontal_pending_y = web_y;
+            state->browser_horizontal_pending_time = event_time;
+            state->browser_horizontal_motion_pending = true;
+            if (state->browser_horizontal_last_dispatch_ms <= 0 ||
+                    motion_ms - state->browser_horizontal_last_dispatch_ms >=
+                        BROWSER_SCROLL_DISPATCH_MS) {
+                browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
+                        state->browser_horizontal_touch_id,
+                        state->browser_horizontal_pending_x,
+                        state->browser_horizontal_pending_y,
+                        state->browser_horizontal_pending_time);
+                state->browser_horizontal_motion_pending = false;
+                state->browser_horizontal_last_dispatch_ms = motion_ms;
+                state->browser_horizontal_moves_dispatched++;
+            } else {
+                state->browser_horizontal_moves_coalesced++;
+            }
             state->browser_touch_last_x = web_x;
             state->browser_touch_last_y = web_y;
             state->browser_scroll_dispatch_x = web_x;
@@ -10298,6 +10460,15 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             web_y = state->browser_touch_last_y;
         }
         if (state->browser_horizontal_touch_dispatched) {
+            if (state->browser_horizontal_motion_pending) {
+                browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
+                        state->browser_horizontal_touch_id,
+                        state->browser_horizontal_pending_x,
+                        state->browser_horizontal_pending_y,
+                        state->browser_horizontal_pending_time);
+                state->browser_horizontal_moves_dispatched++;
+                state->browser_horizontal_motion_pending = false;
+            }
             browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
                     state->browser_horizontal_touch_id, web_x, web_y, event_time);
             browser_touch_highlight_clear(0);
@@ -10310,8 +10481,14 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_scroll_pending_y = 0;
             state->browser_last_web_x = web_x;
             state->browser_last_web_y = web_y;
-            app_log("GATE9_HORIZONTAL_TOUCH_END id=%d web=%d,%d",
-                    state->browser_horizontal_touch_id, web_x, web_y);
+            app_log("GATE9_HORIZONTAL_TOUCH_END id=%d web=%d,%d moves_dispatched=%u moves_coalesced=%u interval_ms=%d",
+                    state->browser_horizontal_touch_id, web_x, web_y,
+                    state->browser_horizontal_moves_dispatched,
+                    state->browser_horizontal_moves_coalesced,
+                    BROWSER_SCROLL_DISPATCH_MS);
+            state->browser_horizontal_last_dispatch_ms = 0;
+            state->browser_horizontal_moves_dispatched = 0;
+            state->browser_horizontal_moves_coalesced = 0;
             return true;
         }
         state->browser_scroll_dispatch_x = web_x;
@@ -10349,6 +10526,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_horizontal_touch_dispatched = false;
+        state->browser_horizontal_motion_pending = false;
     } else {
         return false;
     }

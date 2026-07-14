@@ -71,6 +71,15 @@ typedef struct {
     int swap_interval_set;
     int swap_interval_attempts;
     int frame_started_direct;
+    screen_context_t screen_context;
+    int defer_visibility;
+    int window_visible;
+    int visibility_state_fd;
+    char visibility_state_file[128];
+    int initial_load_ready;
+    unsigned int initial_load_generation;
+    int saw_load_not_ready;
+    struct timespec visibility_started;
     int direct_scroll_active;
     struct timespec direct_scroll_started;
     struct timespec direct_scroll_last_frame;
@@ -138,6 +147,85 @@ static int64_t bb10_timespec_diff_ms(const struct timespec* start, const struct 
     int64_t sec = (int64_t)end->tv_sec - (int64_t)start->tv_sec;
     int64_t nsec = (int64_t)end->tv_nsec - (int64_t)start->tv_nsec;
     return sec * 1000 + nsec / 1000000;
+}
+
+static int bb10_read_load_state(BB10RendererTargetEGL* target,
+        int* load_ready, unsigned int* generation)
+{
+    char buffer[64] = { 0 };
+    long long motion_ms = 0;
+    long long settle_until_ms = 0;
+    int ready = 0;
+    unsigned int current_generation = 0;
+    int fields;
+    ssize_t count;
+
+    if (!target || !load_ready || !generation)
+        return 0;
+    if (target->visibility_state_fd == -2) {
+        target->visibility_state_fd = target->visibility_state_file[0] ?
+            open(target->visibility_state_file, O_RDONLY) : -1;
+    }
+    if (target->visibility_state_fd < 0)
+        return 0;
+    count = pread(target->visibility_state_fd, buffer, sizeof(buffer) - 1, 0);
+    if (count <= 0)
+        return 0;
+    fields = sscanf(buffer, "%lld %lld %d %u", &motion_ms,
+            &settle_until_ms, &ready, &current_generation);
+    if (fields < 3)
+        return 0;
+    (void)motion_ms;
+    (void)settle_until_ms;
+    *load_ready = ready ? 1 : 0;
+    *generation = fields >= 4 ? current_generation : 0;
+    return 1;
+}
+
+static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
+        const struct timespec* now)
+{
+    int load_ready = 0;
+    unsigned int generation = 0;
+    int have_state;
+    int show = 0;
+    const char* reason = NULL;
+    int64_t hidden_ms;
+
+    if (!target || !now || !target->defer_visibility ||
+            target->window_visible || !target->screen_window)
+        return;
+    have_state = bb10_read_load_state(target, &load_ready, &generation);
+    if (have_state && !load_ready)
+        target->saw_load_not_ready = 1;
+    if (have_state && load_ready &&
+            (target->saw_load_not_ready ||
+             generation > target->initial_load_generation)) {
+        show = 1;
+        reason = "load-ready-frame";
+    }
+    hidden_ms = bb10_timespec_diff_ms(&target->visibility_started, now);
+    if (!show && hidden_ms >= 20000) {
+        show = 1;
+        reason = "20s-fallback";
+    }
+    if (show) {
+        int visible = 1;
+        if (screen_set_window_property_iv(target->screen_window,
+                    SCREEN_PROPERTY_VISIBLE, &visible) != 0) {
+            bb10_log("deferred-visible failed window=%p errno=%d %s",
+                    (void*)target->screen_window, errno, strerror(errno));
+            return;
+        }
+        if (target->screen_context)
+            screen_flush_context(target->screen_context, 0);
+        target->window_visible = 1;
+        bb10_log("deferred-visible shown window=%p reason=%s hidden_ms=%lld generation=%u initial_generation=%u frames=%llu",
+                (void*)target->screen_window, reason ? reason : "unknown",
+                (long long)hidden_ms, generation,
+                target->initial_load_generation,
+                (unsigned long long)target->frame_count);
+    }
 }
 
 /* Direct finger motion uploads no tiles in the paired WebCore smooth-first
@@ -417,6 +505,15 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     egl_target->swap_interval_set = 0;
     egl_target->swap_interval_attempts = 0;
     egl_target->pacing_fd = -1;
+    egl_target->visibility_state_fd = -2;
+    egl_target->defer_visibility =
+        bb10_env_int("BB10_WPE_DEFER_WINDOW_VISIBILITY", 0) ? 1 : 0;
+    {
+        const char* state_file = getenv("BB10_WPE_SCROLL_STATE_FILE");
+        snprintf(egl_target->visibility_state_file,
+                sizeof(egl_target->visibility_state_file), "%s",
+                state_file && state_file[0] ? state_file : "");
+    }
 
     snprintf(egl_target->pacing_file, sizeof(egl_target->pacing_file), "%s",
             requested_pacing_file && requested_pacing_file[0] ?
@@ -455,6 +552,8 @@ static void bb10_renderer_target_egl_destroy(void* data)
     bb10_renderer_target_clear_window(target);
     if (target->pacing_fd >= 0)
         close(target->pacing_fd);
+    if (target->visibility_state_fd >= 0)
+        close(target->visibility_state_fd);
     bb10_trace("renderer target destroyed host_fd=%d frames=%llu",
             target->host_fd, (unsigned long long)target->frame_count);
     free(target);
@@ -470,7 +569,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     int size[2];
     int position[2];
     int source_size[2];
-    int visible = 1;
+    int visible;
     int zorder = 50;
     char group_id[96];
     const char* requested_group = getenv("BB10_WPE_WINDOW_GROUP");
@@ -492,6 +591,15 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
 
     target->width = width;
     target->height = height;
+    target->screen_context = backend->screen_context;
+    visible = target->defer_visibility ? 0 : 1;
+    target->window_visible = visible;
+    target->initial_load_ready = 0;
+    target->initial_load_generation = 0;
+    bb10_read_load_state(target, &target->initial_load_ready,
+            &target->initial_load_generation);
+    target->saw_load_not_ready = !target->initial_load_ready;
+    clock_gettime(CLOCK_MONOTONIC, &target->visibility_started);
 
     bb10_renderer_target_clear_window(target);
 
@@ -865,6 +973,7 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
     }
     target->last_frame_complete = now;
     target->frame_count++;
+    bb10_renderer_target_maybe_show(target, &now);
 
     /* Keep one low-rate trace in child stderr. b78 routes that stream to RAM;
      * the former duplicate backend-trace.log flash write was a vm_pageio
