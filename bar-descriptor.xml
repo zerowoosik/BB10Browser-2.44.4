@@ -3,7 +3,7 @@
     <id>com.example.BB10Browser44</id>
     <name>BB10Browser44</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>37</buildId>
+    <buildId>38</buildId>
     <description>Core Native WPE WebKit 2.44.4 browser for BlackBerry 10</description>
     <author>Example Inc.</author>
 
@@ -16,6 +16,7 @@
     <asset path="licenses/List-KR-GPL-3.0.txt">licenses/List-KR-GPL-3.0.txt</asset>
     <asset path="staging/lib">lib</asset>
     <asset path="staging/libexec">libexec</asset>
+    <asset path="staging/data/settings.conf">data/settings.conf</asset>
     <asset path="staging/BB10Browser44" entry="true" type="Qnx/Elf">BB10Browser44</asset>
     <asset path="icon-debug.png">icon-debug.png</asset>
     <asset path="icon-release.png">icon-release.png</asset>

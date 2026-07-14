@@ -1,8 +1,8 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
     [string]$OutputBar = '',
-    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-v7-r1',
-    [string]$DepsVolume = 'bb10browser-2444-deps-retention-v7-r1',
+    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-p3-network-cache-r1',
+    [string]$DepsVolume = 'bb10browser-2444-deps-p3-network-cache-r1',
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateSet('Debug', 'Release')]
@@ -13,13 +13,13 @@ $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $flavorKey = $BuildFlavor.ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
-    $OutputBar = "BB10Browser44-WPE2444-B47-$BuildFlavor-Rooted.bar"
+    $OutputBar = "BB10Browser44-WPE2444-B48-$BuildFlavor-Rooted.bar"
 }
 if ([string]::IsNullOrWhiteSpace($RuntimeVolume)) {
-    $RuntimeVolume = "bb10browser44-runtime-b47-$flavorKey-r1"
+    $RuntimeVolume = "bb10browser44-runtime-b48-$flavorKey-r1"
 }
 if ([string]::IsNullOrWhiteSpace($ContainerName)) {
-    $ContainerName = "bb10browser44-runtime-b47-$flavorKey-assemble"
+    $ContainerName = "bb10browser44-runtime-b48-$flavorKey-assemble"
 }
 $container = $ContainerName
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
@@ -39,7 +39,7 @@ foreach ($required in @(
 
 $volumeNames = @(docker volume ls --format '{{.Name}}')
 if ($artifactVolume -notin $volumeNames) {
-    throw "Retention/prepaint artifact volume is missing: $artifactVolume"
+    throw "Requested WPE artifact volume is missing: $artifactVolume"
 }
 if ($DepsVolume -notin $volumeNames) {
     throw "Dependency volume is missing: $DepsVolume"
@@ -84,12 +84,24 @@ finally {
 }
 
 New-Item -ItemType Directory -Force (Join-Path $staging 'lib\gio\modules') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $staging 'data') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $staging 'lib\build-provenance') | Out-Null
 
 Copy-Item (Join-Path $TlsRuntimeRoot 'lib\gio\modules\libgioopenssl.so') (Join-Path $staging 'lib\gio\modules')
 foreach ($library in @('libssl.so.1.1', 'libcrypto.so.1.1', 'libintl.so.1')) {
     Copy-Item (Join-Path $TlsRuntimeRoot "lib\$library") (Join-Path $staging 'lib')
 }
 Copy-Item (Join-Path $TlsRuntimeRoot 'cacert.pem') (Join-Path $staging 'lib\cacert.pem')
+Copy-Item (Join-Path $root 'config\settings.conf') (Join-Path $staging 'data\settings.conf')
+$appCommit = (git -C $root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
+@(
+    "app_commit=$appCommit"
+    "artifact_volume=$ArtifactVolume"
+    "deps_volume=$DepsVolume"
+    "runtime_volume=$RuntimeVolume"
+    "build_flavor=$BuildFlavor"
+) | Set-Content -Encoding ASCII (Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt')
 
 $manifest = Join-Path $staging 'runtime-windows-sha256.txt'
 Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {
@@ -129,6 +141,24 @@ finally {
 }
 
 $barHash = (Get-FileHash -Algorithm SHA256 $barPath).Hash
+$engineFile = Join-Path $staging 'lib\libWPEWebKit-2.0.so.1'
+$settingsFile = Join-Path $staging 'data\settings.conf'
+$entryFile = Join-Path $staging 'BB10Browser44'
+$provenance = [pscustomobject]@{
+    app_commit = $appCommit
+    artifact_volume = $ArtifactVolume
+    deps_volume = $DepsVolume
+    runtime_volume = $RuntimeVolume
+    build_flavor = $BuildFlavor
+    bar_file = (Split-Path $barPath -Leaf)
+    bar_sha256 = $barHash.ToLowerInvariant()
+    engine_sha256 = (Get-FileHash -Algorithm SHA256 $engineFile).Hash.ToLowerInvariant()
+    settings_sha256 = (Get-FileHash -Algorithm SHA256 $settingsFile).Hash.ToLowerInvariant()
+    entry_sha256 = (Get-FileHash -Algorithm SHA256 $entryFile).Hash.ToLowerInvariant()
+}
+$provenancePath = "$barPath.provenance.json"
+$provenance | ConvertTo-Json | Set-Content -Encoding ASCII $provenancePath
 "BAR=$barPath"
 "BUILD_FLAVOR=$BuildFlavor"
 "SHA256=$barHash"
+"PROVENANCE=$provenancePath"

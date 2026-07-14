@@ -1,12 +1,16 @@
 param(
     [string]$Device = '169.254.0.1',
-    [ValidateSet('appopt', 'fbo-diagnostic', 'p0-benchmark', 'p1-optimized')]
+    [ValidateSet('appopt', 'fbo-diagnostic', 'p0-benchmark', 'p1-optimized',
+        'p2-memory-observe', 'p3-network-8x32', 'p3-memory-cache-64',
+        'p3-combined-8x32-cache64')]
     [string]$Profile = 'appopt'
 )
 
 $ErrorActionPreference = 'Stop'
-$settings = Join-Path $PSScriptRoot "$Profile-settings"
+$settings = Join-Path $PSScriptRoot "profiles\$Profile.conf"
 $remote = '/accounts/1000/shared/misc/BB10Browser44'
+$remoteSettings = "$remote/settings.conf"
+$remoteTemporary = "$remote/settings.conf.new"
 $plink = 'C:\bb10dev\bb10ssh\putty\PLINK.EXE'
 $pscp = 'C:\bb10dev\bb10ssh\putty\PSCP.EXE'
 $key = 'C:\bb10dev\bb10ssh\private.ppk'
@@ -15,15 +19,14 @@ foreach ($required in @($settings, $plink, $pscp, $key)) {
     if (-not (Test-Path $required)) { throw "Required path not found: $required" }
 }
 
-& $plink -batch -ssh "root@$Device" -i $key "mkdir -p $remote"
+& $plink -batch -ssh "root@$Device" -i $key "mkdir -p $remote; rm -f $remoteTemporary"
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the BB10Browser44 settings directory' }
 
-Get-ChildItem -LiteralPath $settings -File | Sort-Object Name | ForEach-Object {
-    & $pscp -batch -scp -i $key $_.FullName "root@${Device}:$remote/$($_.Name)"
-    if ($LASTEXITCODE -ne 0) { throw "Could not upload setting: $($_.Name)" }
-}
+& $pscp -batch -scp -i $key $settings "root@${Device}:$remoteTemporary"
+if ($LASTEXITCODE -ne 0) { throw "Could not upload consolidated settings: $settings" }
 
-& $plink -batch -ssh "root@$Device" -i $key "ls -la $remote"
+& $plink -batch -ssh "root@$Device" -i $key "chmod 644 $remoteTemporary; mv $remoteTemporary $remoteSettings; rm -f $remote/*.txt; sync; echo SETTINGS_FILE:$remoteSettings; wc -c $remoteSettings; sed -n '1,240p' $remoteSettings"
 if ($LASTEXITCODE -ne 0) { throw 'Could not verify BB10Browser44 settings' }
 
-"BB10BROWSER44_SETTINGS_OK profile=$Profile source=$settings remote=$remote"
+$settingsSha = (Get-FileHash -Algorithm SHA256 $settings).Hash.ToLowerInvariant()
+"BB10BROWSER44_SETTINGS_OK profile=$Profile source=$settings remote=$remoteSettings sha256=$settingsSha restart_required=1"

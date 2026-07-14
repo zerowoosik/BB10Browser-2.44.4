@@ -67,6 +67,21 @@ copy_soname "$gcc_lib/libstdc++.so.6"
 copy_soname "$gcc_lib/libgcc_s.so.1"
 copy_soname "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5"
 
+# Keep the engine truth gates inside the BAR so a packaged/device library can
+# be traced back to the exact isolated profile without trusting a volume name.
+mkdir -p "$runtime/lib/build-provenance"
+for manifest in \
+    P2_MEMORY_BUILD_MANIFEST.txt \
+    P3_NETWORK_CACHE_BUILD_MANIFEST.txt \
+    p2-memory-sha256.txt \
+    p3-network-cache-sha256.txt \
+    install-sha256.txt; do
+    if [[ -f "/artifacts/bootstrap/$manifest" ]]; then
+        cp "/artifacts/bootstrap/$manifest" \
+            "$runtime/lib/build-provenance/$manifest"
+    fi
+done
+
 # Strip only the runtime staging copy. The unstripped engine artifact remains
 # untouched in the read-only artifact volume for crash symbolization.
 webkit_runtime="$runtime/lib/libWPEWebKit-2.0.so.1"

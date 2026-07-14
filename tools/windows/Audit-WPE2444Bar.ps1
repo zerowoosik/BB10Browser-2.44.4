@@ -88,5 +88,11 @@ foreach ($forbidden in @('native/launcher', 'native/berrybrowser-wpe')) {
 }
 
 $hash = (Get-FileHash -Algorithm SHA256 $bar).Hash
+$engineHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'lib\libWPEWebKit-2.0.so.1')).Hash
+$settingsHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'data\settings.conf')).Hash
+$entryHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'BB10Browser44')).Hash
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"
+"ENGINE_SHA256=$engineHash"
+"SETTINGS_SHA256=$settingsHash"
+"ENTRY_SHA256=$entryHash"

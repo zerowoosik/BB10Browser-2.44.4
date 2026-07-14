@@ -45,13 +45,16 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b47-p0-paint-observer"
+#define APP_VERSION "b48-p2p3-consolidated-settings"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
 #define BROWSER_STATUS_LEN 256
 #define BROWSER_TITLE_LEN 160
 #define LOG_DIR "/accounts/1000/shared/misc/BB10Browser44"
+#define SHARED_SETTINGS_FILE LOG_DIR "/settings.conf"
+#define SANDBOX_SETTINGS_FILE "data/settings.conf"
+#define SETTINGS_MAX_BYTES (64 * 1024)
 #define DEBUG_LOG_FILE LOG_DIR "/debug.log"
 #define STDERR_LOG_FILE LOG_DIR "/stderr.log"
 #define TOUCH_LOG_FILE LOG_DIR "/touch.log"
@@ -127,7 +130,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_WEB_WINDOW_MAX 4
 #define BROWSER_LOAD_TIMEOUT_MS 120000
 #define BROWSER_DOM_PROBE_MAX 6
-#define BROWSER_MEM_GUARD_DEFAULT_MB 400
+#define BROWSER_MEM_GUARD_DEFAULT_MB 300
 /* Staged memory governor: keep usage inside a healthy band instead of letting
  * the page run until a hard cap kills it. */
 #define BROWSER_GOV_CACHE_CLEAR_MB 800
@@ -139,8 +142,8 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_GOV_CACHE_CLEAR_INTERVAL_MS 30000
 #define BROWSER_RECOVER_WINDOW_MS 60000
 #define BROWSER_RECOVER_MAX_PER_WINDOW 2
-/* Keep 400MB as the no-config default, but permit a deliberate staged test at
- * 300MB through mem-guard.txt. Values below 300MB remain clamped. */
+/* The current Q20 profile has been exercised with a 300MB hard guard. Values
+ * below that remain clamped; higher values stay available as safety knobs. */
 #define BROWSER_MEM_GUARD_MIN_MB 300
 #define DEBUG_LOG_BUFFER_BYTES 32768
 #define TOUCH_LOG_BUFFER_BYTES 8192
@@ -276,6 +279,10 @@ typedef void (*WebKitWebContextSetCacheModelFn)(void *context, int cache_model);
 typedef void (*WebKitWebContextSetPreferredLanguagesFn)(void *context,
         const char *const *languages);
 typedef void (*WebKitWebContextClearCacheFn)(void *context);
+typedef void *(*WebKitWebContextGetWebsiteDataManagerFn)(void *context);
+typedef void (*WebKitWebsiteDataManagerClearFn)(void *manager,
+        unsigned int types, long long time_span, void *cancellable,
+        GAsyncReadyCallbackCompatFn callback, void *user_data);
 typedef void (*WebKitWebContextPrefetchDNSFn)(void *context, const char *hostname);
 typedef void *(*WebKitNetworkSessionGetDefaultFn)(void);
 typedef void *(*WebKitNetworkSessionGetCookieManagerFn)(void *session);
@@ -288,6 +295,7 @@ typedef void (*WebKitWebViewSetInputMethodContextFn)(void *view, void *context);
 typedef void *(*WebKitInputMethodUnderlineNewFn)(unsigned int start_offset,
         unsigned int end_offset);
 typedef void *(*WebKitMemoryPressureSettingsNewFn)(void);
+typedef void (*WebKitMemoryPressureSettingsFreeFn)(void *settings);
 typedef void (*WebKitMemoryPressureSettingsSetMemoryLimitFn)(void *settings, unsigned int memory_limit_mb);
 typedef void (*WebKitMemoryPressureSettingsSetDoubleFn)(void *settings, double value);
 typedef unsigned long (*WebKitWebContextGetTypeFn)(void);
@@ -667,6 +675,9 @@ static void *g_webkit_context;
 static void *g_webkit_view;
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
+static WebKitWebContextGetWebsiteDataManagerFn
+    g_webkit_web_context_get_website_data_manager_fn;
+static WebKitWebsiteDataManagerClearFn g_webkit_website_data_manager_clear_fn;
 static WebKitWebContextPrefetchDNSFn g_webkit_web_context_prefetch_dns_fn;
 static WebKitWebContextSetPreferredLanguagesFn
     g_webkit_web_context_set_preferred_languages_fn;
@@ -1180,16 +1191,192 @@ static char *read_text_file_allocated(const char *path, size_t max_bytes,
     return buffer;
 }
 
+typedef struct {
+    bool initialized;
+    bool present;
+    char path[256];
+    char *contents;
+    time_t mtime;
+    time_t ctime;
+    off_t size;
+    ino_t inode;
+} consolidated_settings_t;
+
+static consolidated_settings_t g_consolidated_settings;
+
+static void clear_consolidated_settings(void)
+{
+    free(g_consolidated_settings.contents);
+    memset(&g_consolidated_settings, 0, sizeof(g_consolidated_settings));
+}
+
+static void refresh_consolidated_settings(void)
+{
+    const char *selected_path = NULL;
+    struct stat metadata;
+    char *contents;
+
+    if (stat(SHARED_SETTINGS_FILE, &metadata) == 0 && S_ISREG(metadata.st_mode))
+        selected_path = SHARED_SETTINGS_FILE;
+    else if (stat(SANDBOX_SETTINGS_FILE, &metadata) == 0 && S_ISREG(metadata.st_mode))
+        selected_path = SANDBOX_SETTINGS_FILE;
+
+    if (!selected_path) {
+        if (!g_consolidated_settings.initialized || g_consolidated_settings.present) {
+            clear_consolidated_settings();
+            g_consolidated_settings.initialized = true;
+        }
+        return;
+    }
+
+    if (g_consolidated_settings.initialized &&
+            g_consolidated_settings.present &&
+            strcmp(g_consolidated_settings.path, selected_path) == 0 &&
+            g_consolidated_settings.mtime == metadata.st_mtime &&
+            g_consolidated_settings.ctime == metadata.st_ctime &&
+            g_consolidated_settings.size == metadata.st_size &&
+            g_consolidated_settings.inode == metadata.st_ino)
+        return;
+
+    contents = read_text_file_allocated(selected_path, SETTINGS_MAX_BYTES, NULL);
+    clear_consolidated_settings();
+    g_consolidated_settings.initialized = true;
+    g_consolidated_settings.present = true;
+    g_consolidated_settings.mtime = metadata.st_mtime;
+    g_consolidated_settings.ctime = metadata.st_ctime;
+    g_consolidated_settings.size = metadata.st_size;
+    g_consolidated_settings.inode = metadata.st_ino;
+    snprintf(g_consolidated_settings.path,
+            sizeof(g_consolidated_settings.path), "%s", selected_path);
+    g_consolidated_settings.contents = contents;
+}
+
+static bool config_key_from_path(const char *path, char *key, size_t key_size)
+{
+    const char *base;
+    size_t length;
+    size_t index;
+
+    if (!path || !key || key_size == 0)
+        return false;
+    base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    length = strlen(base);
+    if (length > 4 && strcmp(base + length - 4, ".txt") == 0)
+        length -= 4;
+    if (length == 0 || length >= key_size)
+        return false;
+    for (index = 0; index < length; index++) {
+        unsigned char character = (unsigned char)base[index];
+        if (!isalnum(character) && character != '-' && character != '_' &&
+                character != '.')
+            return false;
+    }
+    memcpy(key, base, length);
+    key[length] = '\0';
+    return true;
+}
+
+static bool consolidated_settings_lookup(const char *key,
+        char *output, size_t output_size)
+{
+    const char *cursor;
+    size_t key_length;
+    bool found = false;
+
+    if (!key || !output || output_size == 0 ||
+            !g_consolidated_settings.contents)
+        return false;
+
+    key_length = strlen(key);
+    cursor = g_consolidated_settings.contents;
+    output[0] = '\0';
+    while (*cursor) {
+        const char *line_end = strchr(cursor, '\n');
+        const char *line_limit = line_end ? line_end : cursor + strlen(cursor);
+        const char *line_start = cursor;
+        const char *separator;
+        const char *key_end;
+        const char *value_start;
+        const char *value_end;
+        size_t value_length;
+
+        while (line_start < line_limit &&
+                (*line_start == ' ' || *line_start == '\t' ||
+                 *line_start == '\r'))
+            line_start++;
+        if (line_start == line_limit || *line_start == '#' ||
+                *line_start == ';')
+            goto next_line;
+
+        separator = memchr(line_start, '=', (size_t)(line_limit - line_start));
+        if (!separator)
+            goto next_line;
+        key_end = separator;
+        while (key_end > line_start &&
+                (key_end[-1] == ' ' || key_end[-1] == '\t' ||
+                 key_end[-1] == '\r'))
+            key_end--;
+        if ((size_t)(key_end - line_start) != key_length ||
+                memcmp(line_start, key, key_length) != 0)
+            goto next_line;
+
+        value_start = separator + 1;
+        while (value_start < line_limit &&
+                (*value_start == ' ' || *value_start == '\t' ||
+                 *value_start == '\r'))
+            value_start++;
+        value_end = line_limit;
+        while (value_end > value_start &&
+                (value_end[-1] == ' ' || value_end[-1] == '\t' ||
+                 value_end[-1] == '\r'))
+            value_end--;
+        value_length = (size_t)(value_end - value_start);
+        if (!value_length)
+            goto next_line;
+        if (value_length >= output_size) {
+            output[0] = '\0';
+            errno = EOVERFLOW;
+            return false;
+        }
+        memcpy(output, value_start, value_length);
+        output[value_length] = '\0';
+        found = true;
+
+next_line:
+        if (!line_end)
+            break;
+        cursor = line_end + 1;
+    }
+    if (!found)
+        output[0] = '\0';
+    return found;
+}
+
 static bool read_config_text(const char *shared_path,
         const char *sandbox_path,
         char *output,
         size_t output_size,
         const char **source_path)
 {
+    char key[96];
     int shared_errno;
 
     if (source_path) {
         *source_path = NULL;
+    }
+
+    refresh_consolidated_settings();
+    if (g_consolidated_settings.present) {
+        if (config_key_from_path(shared_path ? shared_path : sandbox_path,
+                    key, sizeof(key)) &&
+                consolidated_settings_lookup(key, output, output_size)) {
+            if (source_path)
+                *source_path = g_consolidated_settings.path;
+            return true;
+        }
+        errno = ENOENT;
+        return false;
     }
 
     if (read_text_file_trimmed(shared_path, output, output_size)) {
@@ -1694,8 +1881,9 @@ static int g_trackpad_scroll_scale_pct = 100;
 /* b82: keep the persistent website data manager (cookies/localStorage), but
  * default the remote-resource cache to DOCUMENT_VIEWER. This prevents the
  * ~55MB WebKitCache population from overlapping WPE code paging and Screen
- * work in the vm_pageio@301 reset window. cache-model.txt=1 restores the old
- * WEB_BROWSER policy without rebuilding; 2 selects PRIMARY_WEB_BROWSER. */
+ * work in the vm_pageio@301 reset window. cache-model=1 restores the public
+ * WEB_BROWSER policy (internally PrimaryWebBrowser); 2 selects the public
+ * DOCUMENT_BROWSER policy. */
 static int g_browser_cache_model = 0;
 static const char *g_browser_cache_model_source = "default";
 static bool g_browser_dns_prefetch_done = false;
@@ -1979,7 +2167,7 @@ static const char *browser_cache_model_name(int model)
     case 1:
         return "web-browser";
     case 2:
-        return "primary-web-browser";
+        return "document-browser";
     default:
         return "document-viewer";
     }
@@ -2002,7 +2190,8 @@ static int browser_configured_cache_model(void)
             model = 0;
         } else if (strcasecmp(buf, "web-browser") == 0) {
             model = 1;
-        } else if (strcasecmp(buf, "primary-web-browser") == 0) {
+        } else if (strcasecmp(buf, "document-browser") == 0 ||
+                strcasecmp(buf, "primary-web-browser") == 0) {
             model = 2;
         } else {
             app_log("GATE6_CACHE_MODEL_CONFIG_INVALID source=%s raw=%s fallback=0",
@@ -2465,13 +2654,13 @@ static void configure_wpe_child_environment(void)
      * hydration (naver's hydrated heap wants more than a "128MB machine"
      * allows) - slowness the JIT tiers could not buy back. The phone has
      * ~1GB free and the staged governor plus MemoryPressureHandler guard
-     * the real budget. b88 uses Berry's proven 512MB envelope to reduce GC
-     * churn; jsc-ram.txt (MB, 64-1024) overrides. */
+     * the real budget. P1 A/B selected 768MB over 512MB; the consolidated
+     * jsc-ram knob (MB, 64-1024) remains the rollback. */
     {
         char ram_buf[16];
         const char *ram_source = NULL;
         static char ram_env[24];
-        long long ram_mb = 512;
+        long long ram_mb = 768;
 
         if (read_config_text(LOG_DIR "/jsc-ram.txt", "data/jsc-ram.txt",
                     ram_buf, sizeof(ram_buf), &ram_source)) {
@@ -2485,7 +2674,7 @@ static void configure_wpe_child_environment(void)
         app_log("GATE8_JSC_RAM_CAP mb=%lld source=%s", ram_mb,
                 ram_source ? ram_source : "default");
         startup_timing_log("event=JSC_RAM mb=%lld source=%s", ram_mb,
-                ram_source ? ram_source : "default-512");
+                ram_source ? ram_source : "default-768");
     }
     /* rlimit caps are a last-resort fuse only. AS/DATA stay disabled and
      * FREEMEM stays at the proven 850: QNX counts the WebProcess's large
@@ -2621,11 +2810,11 @@ static void configure_wpe_child_environment(void)
          * budget's worth of texture bands forces a glFinish so a first-paint
          * burst can never queue unbounded in the 2012 driver (the death mode
          * the DOM probe was accidentally preventing). upload-budget.txt:
-         * bytes, 0 disables, default 1MB. */
+         * bytes, 0 disables. The current tested profile keeps this disabled. */
         char ub_buf[24];
         const char *ub_source = NULL;
         static char ub_env[24];
-        long long ub_bytes = 1024 * 1024;
+        long long ub_bytes = 0;
 
         if (read_config_text(LOG_DIR "/upload-budget.txt", "data/upload-budget.txt",
                     ub_buf, sizeof(ub_buf), &ub_source)) {
@@ -2640,14 +2829,14 @@ static void configure_wpe_child_environment(void)
                 ub_source ? ub_source : "default");
     }
     {
-        /* b83: texture upload band size (default 128KB - the b34-proven
-         * split). upload-band-kb.txt 32..1024; values near 1024 approach a
+        /* b83: texture upload band size. P1 retains the tested 512KB value;
+         * upload-band-kb 32..1024 remains available. Values near 1024 approach a
          * whole 512px tile per call, the pattern that killed b34-era
          * builds, so raise stepwise and only after a JIT-stable soak. */
         char band_buf[16];
         const char *band_source = NULL;
         static char band_env[16];
-        long band_kb = 128;
+        long band_kb = 512;
 
         if (read_config_text(LOG_DIR "/upload-band-kb.txt", "data/upload-band-kb.txt",
                     band_buf, sizeof(band_buf), &band_source)) {
@@ -2681,9 +2870,9 @@ static void configure_wpe_child_environment(void)
                 cl_source ? cl_source : "default");
     }
     {
-        /* b98: WebKit/libsoup runtime tuning. The defaults preserve upstream
-         * WPE 2.40.5 behavior; after this one WPE rebuild the values can be
-         * A/B tested from shared storage without another relink. */
+        /* P3 WebKit/libsoup runtime tuning. An absent key must preserve the
+         * engine's real default rather than publishing a guessed override.
+         * Explicit values can be A/B tested without another relink. */
         char per_host_buf[16];
         char total_buf[16];
         char memory_buf[16];
@@ -2697,9 +2886,9 @@ static void configure_wpe_child_environment(void)
         static char per_host_env[16];
         static char total_env[16];
         static char memory_env[16];
-        long per_host = 6;
-        long total = 17;
-        long memory_mb = -1; /* no file: preserve WebKit's automatic RAM cache */
+        long per_host = -1;
+        long total = -1;
+        long memory_mb = -1;
         bool network_trace = false;
         bool ipc_trace = false;
 
@@ -2734,19 +2923,39 @@ static void configure_wpe_child_environment(void)
                     ipc_trace_buf, sizeof(ipc_trace_buf), &ipc_trace_source))
             ipc_trace = browser_text_is_true(ipc_trace_buf);
 
-        snprintf(per_host_env, sizeof(per_host_env), "%ld", per_host);
-        snprintf(total_env, sizeof(total_env), "%ld", total);
-        snprintf(memory_env, sizeof(memory_env), "%ld", memory_mb);
-        setenv("BB10_WPE_MAX_CONNECTIONS_PER_HOST", per_host_env, 1);
-        setenv("BB10_WPE_MAX_CONNECTIONS_TOTAL", total_env, 1);
-        setenv("BB10_WPE_MEMORY_RESOURCE_CACHE_MB", memory_env, 1);
+        if (per_host >= 0 && total >= 0 && total < per_host) {
+            app_log("GATE5_NETWORK_TUNING_INVALID per_host=%ld total=%ld action=preserve-defaults",
+                    per_host, total);
+            per_host = -1;
+            total = -1;
+        } else if (total >= 0 && per_host < 0 && total < 6) {
+            app_log("GATE5_NETWORK_TUNING_INVALID per_host=default-6 total=%ld action=preserve-total-default",
+                    total);
+            total = -1;
+        }
+        if (per_host >= 0) {
+            snprintf(per_host_env, sizeof(per_host_env), "%ld", per_host);
+            setenv("BB10_WPE_MAX_CONNECTIONS_PER_HOST", per_host_env, 1);
+        } else
+            unsetenv("BB10_WPE_MAX_CONNECTIONS_PER_HOST");
+        if (total >= 0) {
+            snprintf(total_env, sizeof(total_env), "%ld", total);
+            setenv("BB10_WPE_MAX_CONNECTIONS_TOTAL", total_env, 1);
+        } else
+            unsetenv("BB10_WPE_MAX_CONNECTIONS_TOTAL");
+        if (memory_mb >= 0) {
+            snprintf(memory_env, sizeof(memory_env), "%ld", memory_mb);
+            setenv("BB10_WPE_MEMORY_RESOURCE_CACHE_MB", memory_env, 1);
+        } else
+            unsetenv("BB10_WPE_MEMORY_RESOURCE_CACHE_MB");
         setenv("BB10_WPE_NETWORK_TRACE", network_trace ? "1" : "0", 1);
         setenv("BB10_WPE_IPC_TRACE", ipc_trace ? "1" : "0", 1);
-        app_log("GATE5_NETWORK_TUNING per_host=%ld total=%ld memory_cache_mb=%ld memory_cache_mode=%s disk_cache=0 network_trace=%d ipc_trace=%d sources=%s,%s,%s,%s,%s",
-                per_host, total, memory_mb, memory_mb < 0 ? "auto" : "exact",
+        app_log("GATE5_NETWORK_TUNING per_host=%ld total=%ld connection_mode=%s memory_cache_mb=%ld memory_cache_mode=%s disk_cache=0 network_trace=%d ipc_trace=%d sources=%s,%s,%s,%s,%s",
+                per_host, total, per_host < 0 && total < 0 ? "engine-default" : "explicit",
+                memory_mb, memory_mb < 0 ? "auto" : "exact",
                 network_trace ? 1 : 0, ipc_trace ? 1 : 0,
-                per_host_source ? per_host_source : "default-6",
-                total_source ? total_source : "default-17",
+                per_host_source ? per_host_source : "engine-default",
+                total_source ? total_source : "engine-default",
                 memory_source ? memory_source : "default-auto",
                 trace_source ? trace_source : "default-off",
                 ipc_trace_source ? ipc_trace_source : "default-off");
@@ -2886,14 +3095,12 @@ static void configure_wpe_child_environment(void)
     /* GPU completion fence (glFinish before selected frame-complete acks).
      * gpu-fence.txt=0 disables; N waits every Nth frame. */
     {
-        /* b88: move cautiously from the stable interval 3 to 4. The 64MB
-         * upload drain still bounds long texture bursts, while one fewer
-         * frame wait should expose whether frame fencing is the remaining
-         * visible-paint bottleneck. */
+        /* Current P1 profile disables frame-complete glFinish. Keep the
+         * interval knob for immediate rollback if a driver queue issue returns. */
         char fence_buf[16];
         const char *fence_source = NULL;
         static char fence_env[8];
-        int fence_interval = 4;
+        int fence_interval = 0;
 
         if (read_config_text(LOG_DIR "/gpu-fence.txt", "data/gpu-fence.txt",
                     fence_buf, sizeof(fence_buf), &fence_source)) {
@@ -2907,13 +3114,12 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_GPU_FENCE interval=%d source=%s", fence_interval,
                 fence_source ? fence_source : "default");
     }
-    /* GPU live-texture budget for the WebKit backpressure patch. b22 keeps
-     * the tested 64MB baseline and accepts only the staged 64..128MB range;
-     * the device helper exposes the exact 64/80/96/112/128 sequence. */
+    /* GPU live-texture budget for the WebKit backpressure patch. The current
+     * device profile selected 128MB; 64..128MB remains a rollback range. */
     {
         char budget_buf[32];
         const char *budget_source = NULL;
-        const char *budget_mb = "64";
+        const char *budget_mb = "128";
         static char budget_override[16];
 
         if (read_config_text(LOG_DIR "/texture-budget-mb.txt", "data/texture-budget-mb.txt",
@@ -6169,13 +6375,31 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
     editor_grace = state->browser_editor_active ||
         (state->browser_editor_last_activity_ms > 0 &&
          now - state->browser_editor_last_activity_ms < BROWSER_GOV_EDITOR_IDLE_GRACE_MS);
-    if (free_mb < BROWSER_GOV_CACHE_CLEAR_MB &&
-            g_webkit_web_context_clear_cache_fn && g_webkit_context &&
+    if (free_mb < BROWSER_GOV_CACHE_CLEAR_MB && g_webkit_context &&
             (state->browser_last_cache_clear_ms <= 0 ||
              now - state->browser_last_cache_clear_ms >= BROWSER_GOV_CACHE_CLEAR_INTERVAL_MS)) {
-        state->browser_last_cache_clear_ms = now;
-        g_webkit_web_context_clear_cache_fn(g_webkit_context);
-        app_log("GATE9_GOVERNOR_CLEAR_CACHE freemem_mb=%lld", free_mb);
+        const char *clear_path = NULL;
+
+        if (g_webkit_web_context_clear_cache_fn) {
+            g_webkit_web_context_clear_cache_fn(g_webkit_context);
+            clear_path = "legacy-context";
+        } else if (g_webkit_web_context_get_website_data_manager_fn &&
+                g_webkit_website_data_manager_clear_fn) {
+            void *manager =
+                g_webkit_web_context_get_website_data_manager_fn(g_webkit_context);
+            if (manager) {
+                /* WEBKIT_WEBSITE_DATA_MEMORY_CACHE = 1 << 0. Cookies,
+                 * localStorage and every durable type remain untouched. */
+                g_webkit_website_data_manager_clear_fn(manager, 1u, 0,
+                        NULL, NULL, NULL);
+                clear_path = "website-data-memory-cache";
+            }
+        }
+        if (clear_path) {
+            state->browser_last_cache_clear_ms = now;
+            app_log("GATE9_GOVERNOR_CLEAR_CACHE freemem_mb=%lld path=%s durable_data_preserved=1",
+                    free_mb, clear_path);
+        }
     }
 
     /* b96: the normal Q20 working set sits around 700-740MB free. Suspending
@@ -7817,6 +8041,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_context_clear_cache_fn,
             WebKitWebContextClearCacheFn,
             "webkit_web_context_clear_cache");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_context_get_website_data_manager_fn,
+            WebKitWebContextGetWebsiteDataManagerFn,
+            "webkit_web_context_get_website_data_manager");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_website_data_manager_clear_fn,
+            WebKitWebsiteDataManagerClearFn,
+            "webkit_website_data_manager_clear");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_context_prefetch_dns_fn,
             WebKitWebContextPrefetchDNSFn,
             "webkit_web_context_prefetch_dns");
@@ -7981,22 +8211,111 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     app_log("GATE0_WPE_HTML stage=context-settings-enter");
     flush_runtime_logs_if_due(true);
     {
-        /* Let the WebProcess trim its own memory (caches, GC, compositor
-         * texture pool) against the budget, but never let the pressure
-         * handler KILL the process: the fresh QNX memoryFootprint counts
-         * lazy VA reservations too, so absolute readings can exceed the
-         * budget from the start. Trims scale with the reading; the kill
-         * switch would fire instantly. kill_threshold=0 disables it. */
+        /* P2 keeps the newly-correct QNX footprint monitor opt-in until its
+         * thresholds have a clean device A/B. This prevents a formerly-dead
+         * 256MB configuration from suddenly trimming every 30 seconds. */
         WebKitMemoryPressureSettingsNewFn mps_new_fn = NULL;
+        WebKitMemoryPressureSettingsFreeFn mps_free_fn = NULL;
         WebKitMemoryPressureSettingsSetMemoryLimitFn mps_set_limit_fn = NULL;
+        WebKitMemoryPressureSettingsSetDoubleFn mps_set_conservative_fn = NULL;
+        WebKitMemoryPressureSettingsSetDoubleFn mps_set_strict_fn = NULL;
         WebKitMemoryPressureSettingsSetDoubleFn mps_set_kill_fn = NULL;
         WebKitMemoryPressureSettingsSetDoubleFn mps_set_poll_fn = NULL;
         WebKitWebContextGetTypeFn context_get_type_fn = NULL;
         GObjectNewFn gobject_new_fn = NULL;
+        char value_buf[32];
+        const char *limit_source = NULL;
+        const char *monitor_source = NULL;
+        const char *trace_source = NULL;
+        const char *kill_source = NULL;
+        const char *poll_source = NULL;
+        const char *conservative_source = NULL;
+        const char *strict_source = NULL;
+        const char *kill_threshold_source = NULL;
+        int limit_mb = BROWSER_WEBPROC_MEM_LIMIT_MB;
+        int poll_seconds = 30;
+        int conservative_percent = 33;
+        int strict_percent = 50;
+        int kill_threshold_percent = 0;
+        bool have_explicit_limit = false;
+        bool monitor_enabled = false;
+        bool trace_enabled = false;
+        bool kill_enabled = false;
 
-        if (!g_gobject_handle) {
-            g_gobject_handle = dlopen("libgobject-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+        if (read_config_text(LOG_DIR "/mem-limit-mb.txt", "data/mem-limit-mb.txt",
+                    value_buf, sizeof(value_buf), &limit_source)) {
+            char *end = NULL;
+            long parsed = strtol(value_buf, &end, 10);
+            if (end != value_buf && *end == '\0' && parsed >= 128 && parsed <= 1536) {
+                limit_mb = (int)parsed;
+                have_explicit_limit = true;
+            }
         }
+        if (read_config_text(LOG_DIR "/memory-pressure-monitor.txt",
+                    "data/memory-pressure-monitor.txt", value_buf,
+                    sizeof(value_buf), &monitor_source))
+            monitor_enabled = browser_text_is_true(value_buf);
+        if (read_config_text(LOG_DIR "/memory-pressure-trace.txt",
+                    "data/memory-pressure-trace.txt", value_buf,
+                    sizeof(value_buf), &trace_source))
+            trace_enabled = browser_text_is_true(value_buf);
+        if (read_config_text(LOG_DIR "/memory-kill.txt",
+                    "data/memory-kill.txt", value_buf,
+                    sizeof(value_buf), &kill_source))
+            kill_enabled = browser_text_is_true(value_buf);
+        if (read_config_text(LOG_DIR "/memory-pressure-poll-seconds.txt",
+                    "data/memory-pressure-poll-seconds.txt", value_buf,
+                    sizeof(value_buf), &poll_source)) {
+            char *end = NULL;
+            long parsed = strtol(value_buf, &end, 10);
+            if (end != value_buf && *end == '\0' && parsed >= 5 && parsed <= 300)
+                poll_seconds = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/memory-pressure-conservative-percent.txt",
+                    "data/memory-pressure-conservative-percent.txt", value_buf,
+                    sizeof(value_buf), &conservative_source)) {
+            char *end = NULL;
+            long parsed = strtol(value_buf, &end, 10);
+            if (end != value_buf && *end == '\0' && parsed >= 10 && parsed <= 80)
+                conservative_percent = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/memory-pressure-strict-percent.txt",
+                    "data/memory-pressure-strict-percent.txt", value_buf,
+                    sizeof(value_buf), &strict_source)) {
+            char *end = NULL;
+            long parsed = strtol(value_buf, &end, 10);
+            if (end != value_buf && *end == '\0' && parsed >= 20 && parsed <= 95)
+                strict_percent = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/memory-kill-threshold-percent.txt",
+                    "data/memory-kill-threshold-percent.txt", value_buf,
+                    sizeof(value_buf), &kill_threshold_source)) {
+            char *end = NULL;
+            long parsed = strtol(value_buf, &end, 10);
+            if (end != value_buf && *end == '\0' && parsed >= 21 && parsed <= 300)
+                kill_threshold_percent = (int)parsed;
+        }
+        if (conservative_percent >= strict_percent) {
+            app_log("GATE7_MEMPRESSURE_INVALID conservative_pct=%d strict_pct=%d fallback=33,50",
+                    conservative_percent, strict_percent);
+            conservative_percent = 33;
+            strict_percent = 50;
+        }
+        if (monitor_enabled && !have_explicit_limit) {
+            monitor_enabled = false;
+            app_log("GATE7_MEMPRESSURE_MONITOR_REJECTED reason=missing-explicit-mem-limit");
+        }
+        if (kill_enabled && kill_threshold_percent <= strict_percent) {
+            kill_enabled = false;
+            app_log("GATE7_MEMPRESSURE_KILL_REJECTED threshold_pct=%d strict_pct=%d",
+                    kill_threshold_percent, strict_percent);
+        }
+        setenv("BB10_WPE_MEMORY_PRESSURE_MONITOR", monitor_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_MEMORY_PRESSURE_TRACE", trace_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_MEMORY_KILL", kill_enabled ? "1" : "0", 1);
+
+        if (!g_gobject_handle)
+            g_gobject_handle = dlopen("libgobject-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
         if (resolve_jsc_symbol(webkit_handle, "webkit_memory_pressure_settings_new",
                     (void **)&mps_new_fn, error, sizeof(error)) &&
                 resolve_jsc_symbol(webkit_handle, "webkit_memory_pressure_settings_set_memory_limit",
@@ -8006,61 +8325,75 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
                 g_gobject_handle &&
                 resolve_jsc_symbol(g_gobject_handle, "g_object_new",
                     (void **)&gobject_new_fn, error, sizeof(error))) {
+            void *pressure_settings;
+
+            resolve_jsc_symbol(webkit_handle, "webkit_memory_pressure_settings_free",
+                    (void **)&mps_free_fn, error, sizeof(error));
+            resolve_jsc_symbol(webkit_handle,
+                    "webkit_memory_pressure_settings_set_conservative_threshold",
+                    (void **)&mps_set_conservative_fn, error, sizeof(error));
+            resolve_jsc_symbol(webkit_handle,
+                    "webkit_memory_pressure_settings_set_strict_threshold",
+                    (void **)&mps_set_strict_fn, error, sizeof(error));
+            resolve_jsc_symbol(webkit_handle,
+                    "webkit_memory_pressure_settings_set_kill_threshold",
+                    (void **)&mps_set_kill_fn, error, sizeof(error));
+            resolve_jsc_symbol(webkit_handle,
+                    "webkit_memory_pressure_settings_set_poll_interval",
+                    (void **)&mps_set_poll_fn, error, sizeof(error));
+
             app_log("GATE0_WPE_HTML stage=pressure-settings-new-enter");
             flush_runtime_logs_if_due(true);
-            void *pressure_settings = mps_new_fn();
+            pressure_settings = mps_new_fn();
             app_log("GATE0_WPE_HTML stage=pressure-settings-new-return value=%p",
                     pressure_settings);
             flush_runtime_logs_if_due(true);
 
             if (pressure_settings) {
-                int kill_disabled = 0;
-                int poll_set = 0;
-                int limit_mb = BROWSER_WEBPROC_MEM_LIMIT_MB;
-                char limit_buf[32];
-                const char *limit_source = NULL;
-
-                /* The budget must sit ABOVE the normal working set: with a
-                 * too-small budget the handler enters permanent critical
-                 * pressure and thrashes GC/texture churn from first paint
-                 * (b29/b31 died faster than the blind builds). Tunable via
-                 * config so calibration needs no rebuild. */
-                if (read_config_text(LOG_DIR "/mem-limit-mb.txt", "data/mem-limit-mb.txt",
-                            limit_buf, sizeof(limit_buf), &limit_source)) {
-                    char *end = NULL;
-                    long parsed = strtol(limit_buf, &end, 10);
-                    if (end != limit_buf && parsed >= 128 && parsed <= 1536) {
-                        limit_mb = (int)parsed;
-                    }
-                }
+                double conservative = (double)conservative_percent / 100.0;
+                double strict = (double)strict_percent / 100.0;
+                double kill_threshold = kill_enabled ?
+                    (double)kill_threshold_percent / 100.0 : 0.0;
 
                 mps_set_limit_fn(pressure_settings, (unsigned int)limit_mb);
-                if (resolve_jsc_symbol(webkit_handle,
-                            "webkit_memory_pressure_settings_set_kill_threshold",
-                            (void **)&mps_set_kill_fn, error, sizeof(error))) {
-                    mps_set_kill_fn(pressure_settings, 0.0);
-                    kill_disabled = 1;
+                if (mps_set_conservative_fn && mps_set_strict_fn) {
+                    if (conservative >= 0.5) {
+                        mps_set_strict_fn(pressure_settings, strict);
+                        mps_set_conservative_fn(pressure_settings, conservative);
+                    } else {
+                        mps_set_conservative_fn(pressure_settings, conservative);
+                        mps_set_strict_fn(pressure_settings, strict);
+                    }
                 }
-                if (resolve_jsc_symbol(webkit_handle,
-                            "webkit_memory_pressure_settings_set_poll_interval",
-                            (void **)&mps_set_poll_fn, error, sizeof(error))) {
-                    mps_set_poll_fn(pressure_settings, 30.0);
-                    poll_set = 1;
-                }
+                if (mps_set_kill_fn)
+                    mps_set_kill_fn(pressure_settings, kill_threshold);
+                if (mps_set_poll_fn)
+                    mps_set_poll_fn(pressure_settings, (double)poll_seconds);
+
                 app_log("GATE0_WPE_HTML stage=gobject-context-new-enter");
                 flush_runtime_logs_if_due(true);
                 g_webkit_context = gobject_new_fn(context_get_type_fn(),
                         "memory-pressure-settings", pressure_settings, NULL);
-                app_log("GATE7_MEMPRESSURE_CONTEXT limit_mb=%d kill_disabled=%d poll_30s=%d context=%p",
-                        limit_mb, kill_disabled, poll_set,
-                        g_webkit_context);
+                app_log("GATE7_MEMPRESSURE_CONTEXT monitor=%d trace=%d limit_mb=%d conservative_pct=%d strict_pct=%d kill=%d kill_pct=%d poll_s=%d context=%p sources=%s,%s,%s,%s,%s,%s,%s,%s",
+                        monitor_enabled ? 1 : 0, trace_enabled ? 1 : 0,
+                        limit_mb, conservative_percent, strict_percent,
+                        kill_enabled ? 1 : 0, kill_threshold_percent,
+                        poll_seconds, g_webkit_context,
+                        monitor_source ? monitor_source : "default-off",
+                        trace_source ? trace_source : "default-off",
+                        limit_source ? limit_source : "default-inactive-256",
+                        conservative_source ? conservative_source : "default-33",
+                        strict_source ? strict_source : "default-50",
+                        kill_source ? kill_source : "default-off",
+                        kill_threshold_source ? kill_threshold_source : "default-none",
+                        poll_source ? poll_source : "default-30");
+                if (mps_free_fn)
+                    mps_free_fn(pressure_settings);
                 flush_runtime_logs_if_due(true);
-            } else {
+            } else
                 app_log("GATE7_MEMPRESSURE_UNAVAILABLE reason=settings-new-null");
-            }
-        } else {
+        } else
             app_log("GATE7_MEMPRESSURE_UNAVAILABLE reason=%s", error);
-        }
     }
     if (!g_webkit_context) {
         app_log("GATE0_WPE_HTML stage=default-context-new-enter");

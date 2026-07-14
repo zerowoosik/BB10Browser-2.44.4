@@ -4,16 +4,22 @@ param(
     [ValidateRange(1, 20)]
     [int]$Runs = 1,
     [ValidateSet(512, 768, 1024)]
-    [int]$JscRam = 512,
+    [int]$JscRam = 768,
     [ValidateSet('off', 'on')]
     [string]$RegexpJit = 'off',
     [ValidateSet('off', 'naver')]
     [string]$Preconnect = 'off',
     [ValidateSet('off', 'on')]
     [string]$ContentFilter = 'on',
+    [ValidateSet('off', 'on')]
+    [string]$NetworkTrace = 'off',
     [int]$WaitSeconds = 45,
     [int]$RetryWaitSeconds = 40,
-    [string]$BarRel = 'BB10Browser44-WPE2444-P0P1-B47-Release-Rooted.bar',
+    [ValidateSet('p0-benchmark', 'p1-optimized', 'p2-memory-observe',
+        'p3-network-8x32', 'p3-memory-cache-64',
+        'p3-combined-8x32-cache64')]
+    [string]$SettingsProfile = 'p0-benchmark',
+    [string]$BarRel = 'BB10Browser44-WPE2444-B48-Release-Rooted.bar',
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
@@ -23,7 +29,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$baseSettings = Join-Path $root 'tools\device\p0-benchmark-settings'
+$baseSettings = Join-Path $root "tools\device\profiles\$SettingsProfile.conf"
 $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
@@ -34,35 +40,47 @@ $safeProfile = ($Profile -replace '[^A-Za-z0-9_.-]', '_')
 $sessionStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $deviceRoot = Join-Path $root '.device'
 $work = Join-Path $deviceRoot "p0p1-$safeProfile"
-$resultDir = Join-Path $root "device-results\p0p1-b47\$sessionStamp-$safeProfile"
+$resultDir = Join-Path $root "device-results\p0-p3-b48\$sessionStamp-$safeProfile"
 $bar = Join-Path $root $BarRel
+$barProvenance = "$bar.provenance.json"
 
-foreach ($required in @($baseSettings, $plink, $pscp, $KeyPath, $bar)) {
+foreach ($required in @($baseSettings, $plink, $pscp, $KeyPath, $bar, $barProvenance)) {
     if (-not (Test-Path $required)) { throw "Required path not found: $required" }
 }
 New-Item -ItemType Directory -Force $deviceRoot, $resultDir | Out-Null
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory -Force $work | Out-Null
-Copy-Item (Join-Path $baseSettings '*.txt') $work
+$settingsFile = Join-Path $work 'settings.conf'
+Copy-Item $baseSettings $settingsFile
 
-function Write-AsciiSetting([string]$Name, [string]$Value) {
-    [IO.File]::WriteAllText((Join-Path $work $Name), "$Value`n",
-        [Text.Encoding]::ASCII)
+function Set-ConfigValue([string]$Name, [string]$Value) {
+    if ($Name -notmatch '^[A-Za-z0-9_.-]+$') { throw "Invalid setting key: $Name" }
+    if ($Value -match '[\r\n]') { throw "Invalid multiline setting value: $Name" }
+    $lines = @([IO.File]::ReadAllLines($settingsFile))
+    $pattern = '^\s*' + [Regex]::Escape($Name) + '\s*='
+    $replaced = $false
+    for ($index = 0; $index -lt $lines.Count; $index++) {
+        if ($lines[$index] -match $pattern) {
+            $lines[$index] = "$Name=$Value"
+            $replaced = $true
+        }
+    }
+    if (-not $replaced) { $lines += "$Name=$Value" }
+    [IO.File]::WriteAllLines($settingsFile, $lines, [Text.Encoding]::ASCII)
 }
 
-Write-AsciiSetting 'jsc-ram.txt' "$JscRam"
-Write-AsciiSetting 'jsc-regexp-jit.txt' $RegexpJit
-Write-AsciiSetting 'preconnect.txt' $Preconnect
-Write-AsciiSetting 'content-filter.txt' $ContentFilter
+Set-ConfigValue 'jsc-ram' "$JscRam"
+Set-ConfigValue 'jsc-regexp-jit' $RegexpJit
+Set-ConfigValue 'preconnect' $Preconnect
+Set-ConfigValue 'content-filter' $ContentFilter
+Set-ConfigValue 'network-trace' $NetworkTrace
 
-$manifest = Join-Path $work 'settings-manifest.txt'
-$manifestLines = Get-ChildItem -LiteralPath $work -Filter '*.txt' -File |
-    Sort-Object Name | ForEach-Object {
-        "$($_.Name)=$([IO.File]::ReadAllText($_.FullName).Trim())"
-    }
-[IO.File]::WriteAllLines($manifest, $manifestLines, [Text.Encoding]::ASCII)
-$settingsSha = (Get-FileHash -Algorithm SHA256 $manifest).Hash.ToLowerInvariant()
+$settingsSha = (Get-FileHash -Algorithm SHA256 $settingsFile).Hash.ToLowerInvariant()
 $barSha = (Get-FileHash -Algorithm SHA256 $bar).Hash.ToLowerInvariant()
+$provenance = Get-Content -Raw $barProvenance | ConvertFrom-Json
+if ($provenance.bar_sha256 -ne $barSha) {
+    throw "BAR provenance hash mismatch: actual=$barSha recorded=$($provenance.bar_sha256)"
+}
 
 function Invoke-Device([string]$Command, [switch]$AllowFailure) {
     $output = & $plink -batch -ssh $target -i $KeyPath $Command 2>&1
@@ -74,12 +92,9 @@ function Invoke-Device([string]$Command, [switch]$AllowFailure) {
 }
 
 Invoke-Device "mkdir -p $remoteSettings" | Out-Null
-Get-ChildItem -LiteralPath $work -Filter '*.txt' -File |
-    Where-Object { $_.Name -ne 'settings-manifest.txt' } | Sort-Object Name |
-    ForEach-Object {
-        & $pscp -batch -scp -i $KeyPath $_.FullName "${target}:$remoteSettings/$($_.Name)" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Could not upload setting: $($_.Name)" }
-    }
+& $pscp -batch -scp -i $KeyPath $settingsFile "${target}:$remoteSettings/settings.conf.new" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not upload consolidated settings' }
+Invoke-Device "chmod 644 $remoteSettings/settings.conf.new; mv $remoteSettings/settings.conf.new $remoteSettings/settings.conf; rm -f $remoteSettings/*.txt; sync" | Out-Null
 
 $launchPath = Join-Path $work 'launch.pps'
 $requestBase = "bb10browser44-p0p1-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
@@ -138,12 +153,14 @@ for ($run = 1; $run -le $Runs; $run++) {
     $failureText = if ($failureLine) { "$failureLine" } else { '' }
     $row = [pscustomobject]@{
         profile = $Profile
+        settings_profile = $SettingsProfile
         run = $run
         valid = $valid
         jsc_ram_mb = $JscRam
         regexp_jit = $RegexpJit
         preconnect = $Preconnect
         content_filter = $ContentFilter
+        network_trace = $NetworkTrace
         prefault_ms = $prefaultMs
         fcp_ms = $fcpMs
         dom_content_ms = $domContentMs
@@ -154,6 +171,9 @@ for ($run = 1; $run -le $Runs; $run++) {
         keep_awake_applied = $keepAwakeApplied
         settings_sha256 = $settingsSha
         bar_sha256 = $barSha
+        engine_sha256 = $provenance.engine_sha256
+        app_commit = $provenance.app_commit
+        artifact_volume = $provenance.artifact_volume
         failure = $failureText
     }
     $rows += $row
