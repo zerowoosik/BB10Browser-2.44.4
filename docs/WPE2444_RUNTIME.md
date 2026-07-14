@@ -14,6 +14,22 @@ executing the prebuilt BerryBrowser-WPE 2.42 shell.
   mounts.
 - The default remote URL is `https://m.naver.com/`.
 
+## App diagnostics knob
+
+`/accounts/1000/shared/misc/BB10Browser44/app-diagnostics.txt` is the master
+runtime knob for app-side measurement and logging. It defaults to `off`.
+
+- `off`: no 500ms FCP JavaScript polling, load-finished/10-second waterfall,
+  5-second loading heartbeat, login/language/DOM probes, console diagnostics,
+  touch log, or routine app debug log.
+- `on`: restores those diagnostics after an app restart.
+- `performance-probe.txt=on` takes effect only while this master knob is also
+  `on`; its independent default remains `off`.
+- The native loading cover still retires at `load-finished`, with a 20-second
+  non-JavaScript timeout as a safety fallback.
+- Async-signal-safe crash records remain enabled even when routine diagnostics
+  are off.
+
 The first Berry-shell build was removed from the design after both `testDev`
 and `testRel` device logs showed SIGBUS in
 `WebsiteDataStoreConfiguration(const String&, const String&)`. The faulting

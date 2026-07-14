@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b37-single-webprocess-window-render100"
+#define APP_VERSION "b38-app-diagnostics-knob-off"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -62,6 +62,7 @@
 #define AUTO_REMOTE_FILE LOG_DIR "/auto-remote.txt"
 #define DOM_PROBE_FILE LOG_DIR "/dom-probe.txt"
 #define STARTUP_SMOKE_FILE LOG_DIR "/startup-smoke.txt"
+#define APP_DIAGNOSTICS_FILE LOG_DIR "/app-diagnostics.txt"
 #define TILE_COALESCE_FILE LOG_DIR "/tile-coalesce.txt"
 #define ALLOW_HEAVY_JS_FILE LOG_DIR "/allow-heavy-js.txt"
 #define MEM_GUARD_FILE LOG_DIR "/mem-guard.txt"
@@ -72,6 +73,7 @@
 #define SANDBOX_AUTO_REMOTE_FILE "data/auto-remote.txt"
 #define SANDBOX_DOM_PROBE_FILE "data/dom-probe.txt"
 #define SANDBOX_STARTUP_SMOKE_FILE "data/startup-smoke.txt"
+#define SANDBOX_APP_DIAGNOSTICS_FILE "data/app-diagnostics.txt"
 #define SANDBOX_TILE_COALESCE_FILE "data/tile-coalesce.txt"
 #define SANDBOX_ALLOW_HEAVY_JS_FILE "data/allow-heavy-js.txt"
 #define SANDBOX_MEM_GUARD_FILE "data/mem-guard.txt"
@@ -582,6 +584,10 @@ static font_t *g_indicator_font;
 static app_state_t g_state;
 static FILE *g_debug_log;
 static FILE *g_touch_log;
+/* Master production knob. Off suppresses app/touch logs and all optional
+ * page-measurement JavaScript. Crash signal records remain available. */
+static bool g_app_diagnostics_enabled;
+static const char *g_app_diagnostics_source = "default-off";
 static char g_debug_log_buffer[DEBUG_LOG_BUFFER_BYTES];
 static char g_touch_log_buffer[TOUCH_LOG_BUFFER_BYTES];
 static bool g_debug_log_dirty;
@@ -1202,6 +1208,9 @@ static void app_log(const char *format, ...)
     va_list shared_args;
     va_list stderr_args;
 
+    if (!g_app_diagnostics_enabled) {
+        return;
+    }
     va_start(args, format);
     va_copy(shared_args, args);
     va_copy(stderr_args, args);
@@ -1222,6 +1231,10 @@ static void app_log(const char *format, ...)
 static void touch_log(const char *format, ...)
 {
     va_list args;
+
+    if (!g_app_diagnostics_enabled) {
+        return;
+    }
     va_start(args, format);
     log_line(g_touch_log, "TOUCH", format, args);
     va_end(args);
@@ -1262,6 +1275,21 @@ static void open_app_logs(void)
     bool shared_log_opened = false;
     int shared_log_errno = 0;
     int stderr_fd = -1;
+
+    /* In production-off mode open only the async-signal-safe crash sinks.
+     * Normal app stderr, debug.log FILE buffering and touch.log stay closed,
+     * so routine navigation and input cause no persistent log I/O. */
+    if (!g_app_diagnostics_enabled) {
+        mkdir_if_needed("/accounts/1000/shared/misc");
+        mkdir_if_needed(LOG_DIR);
+        mkdir_if_needed("data");
+        mkdir_if_needed(SANDBOX_LOG_DIR);
+        g_crash_shared_fd = open(DEBUG_LOG_FILE,
+                O_WRONLY | O_CREAT | O_APPEND, 0666);
+        g_crash_sandbox_fd = open(SANDBOX_DEBUG_LOG_FILE,
+                O_WRONLY | O_CREAT | O_APPEND, 0666);
+        return;
+    }
 
     mkdir_if_needed("/accounts/1000/shared/misc");
     if (mkdir_if_needed(LOG_DIR) != 0) {
@@ -2898,13 +2926,15 @@ static void configure_wpe_child_environment(void)
             getenv("XDG_CACHE_HOME") ? getenv("XDG_CACHE_HOME") : "unset",
             getenv("FONTCONFIG_CACHE_PATH") ? getenv("FONTCONFIG_CACHE_PATH") : "unset",
             getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS") : "unset");
-    log_path_probe("native", native_dir);
-    log_path_probe("lib", lib_dir);
-    log_path_probe("webprocess", web_process);
-    log_path_probe("networkprocess", network_process);
-    log_path_probe("injected-bundle", injected_bundle);
-    log_path_probe("shared-ca", shared_ca_cert_file);
-    probe_random_api();
+    if (g_app_diagnostics_enabled) {
+        log_path_probe("native", native_dir);
+        log_path_probe("lib", lib_dir);
+        log_path_probe("webprocess", web_process);
+        log_path_probe("networkprocess", network_process);
+        log_path_probe("injected-bundle", injected_bundle);
+        log_path_probe("shared-ca", shared_ca_cert_file);
+        probe_random_api();
+    }
 }
 
 static void close_app_logs(void)
@@ -3492,6 +3522,21 @@ static bool browser_text_is_true(const char *text)
             strcasecmp(text, "yes") == 0 ||
             strcasecmp(text, "on") == 0 ||
             strcasecmp(text, "auto") == 0);
+}
+
+static void configure_app_diagnostics(void)
+{
+    char buffer[24];
+    const char *source_path = NULL;
+
+    g_app_diagnostics_enabled = false;
+    g_app_diagnostics_source = "default-off";
+    if (read_config_text(APP_DIAGNOSTICS_FILE,
+                SANDBOX_APP_DIAGNOSTICS_FILE,
+                buffer, sizeof(buffer), &source_path)) {
+        g_app_diagnostics_enabled = browser_text_is_true(buffer);
+        g_app_diagnostics_source = source_path ? source_path : "config";
+    }
 }
 
 static bool browser_heavy_js_allowed(void)
@@ -4157,7 +4202,8 @@ static void browser_probe_language(void)
         "Array.prototype.join.call(navigator.languages||[],',');}"
         "catch(e){return 'ERR:'+String(e&&e.message||e);}})()";
 
-    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
+    if (!g_app_diagnostics_enabled || !g_webkit_view ||
+            !g_webkit_web_view_run_javascript_fn) {
         return;
     }
     g_webkit_web_view_run_javascript_fn(g_webkit_view, language_js, NULL,
@@ -4213,7 +4259,8 @@ static void browser_probe_login_state(void)
         "return JSON.stringify({host:h,passwordField:!!p,passwordLength:n,cookieEnabled:!!navigator.cookieEnabled,error:e});"
         "}catch(x){return 'ERR:'+String(x&&x.message||x);}})()";
 
-    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn)
+    if (!g_app_diagnostics_enabled || !g_webkit_view ||
+            !g_webkit_web_view_run_javascript_fn)
         return;
     g_webkit_web_view_run_javascript_fn(g_webkit_view, login_js, NULL,
             browser_login_probe_finished_cb, NULL);
@@ -4287,7 +4334,8 @@ static void browser_probe_waterfall(const char *reason)
         "eventLoopMaxDelayMs:Math.round(bp.maxDelayMs||0),eventLoopDone:bp.done||0,top:top});}"
         "catch(err){return 'ERR:'+String(err&&err.message||err);}})()";
 
-    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
+    if (!g_app_diagnostics_enabled || !g_webkit_view ||
+            !g_webkit_web_view_run_javascript_fn) {
         app_log("GATE6_WATERFALL_UNAVAILABLE reason=%s", reason ? reason : "?");
         return;
     }
@@ -4301,6 +4349,12 @@ static void browser_probe_waterfall(const char *reason)
 
 static void browser_probe_performance_followup(app_state_t *state)
 {
+    if (!g_app_diagnostics_enabled) {
+        if (state) {
+            state->browser_perf_followup_due_ms = 0;
+        }
+        return;
+    }
     if (!state || state->browser_perf_followup_due_ms <= 0 ||
             state->browser_load_in_progress ||
             now_ms() < state->browser_perf_followup_due_ms)
@@ -4385,6 +4439,11 @@ static void browser_probe_loading_paint(app_state_t *state)
         g_native_overlay_dirty = true;
         app_log("GATE0_LOADING_COVER_HIDE reason=timeout cover_ms=%lld",
                 now - g_loading_cover_started_ms);
+        return;
+    }
+    /* Keep the native timeout above, but production-off mode never injects
+     * the 500ms performance-entry polling JavaScript. */
+    if (!g_app_diagnostics_enabled) {
         return;
     }
     if (g_loading_paint_probe_pending) {
@@ -4482,6 +4541,9 @@ static void browser_probe_dom(const char *reason)
         "});"
         "})();";
 
+    if (!g_app_diagnostics_enabled) {
+        return;
+    }
     if (!reason) {
         reason = "unknown";
     }
@@ -4632,7 +4694,8 @@ static void browser_log_loading_heartbeat(app_state_t *state)
     long long now;
     long long elapsed;
 
-    if (!state || !state->browser_ready || !state->browser_load_in_progress ||
+    if (!g_app_diagnostics_enabled || !state || !state->browser_ready ||
+            !state->browser_load_in_progress ||
             state->browser_load_started_ms <= 0) {
         return;
     }
@@ -5039,7 +5102,8 @@ static void browser_install_document_start_policy(void)
         g_pinch_zoom_enabled = strcasecmp(pinch_buf, "off") != 0 &&
             pinch_buf[0] != '0';
     }
-    if (read_config_text(LOG_DIR "/performance-probe.txt",
+    if (g_app_diagnostics_enabled &&
+            read_config_text(LOG_DIR "/performance-probe.txt",
                 "data/performance-probe.txt", performance_buf,
                 sizeof(performance_buf), &performance_source)) {
         performance_probe_enabled = browser_text_is_true(performance_buf);
@@ -5311,23 +5375,27 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                 g_native_overlay_dirty = true;
             }
             set_browser_status(&g_state, "Committed");
-            app_log("GATE8_COMMIT_BEGIN url=%s title=%s freemem_mb=%lld mode=%s",
-                    g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
-                    g_state.browser_title[0] ? g_state.browser_title : "(null)",
-                    device_free_memory_mb(),
-                    browser_mode_name(g_state.browser_mode));
+            if (g_app_diagnostics_enabled) {
+                app_log("GATE8_COMMIT_BEGIN url=%s title=%s freemem_mb=%lld mode=%s",
+                        g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
+                        g_state.browser_title[0] ? g_state.browser_title : "(null)",
+                        device_free_memory_mb(),
+                        browser_mode_name(g_state.browser_mode));
+            }
             browser_apply_fast_page_policy("committed");
-            browser_probe_dom("committed");
-            app_log("GATE8_COMMIT_AFTER_PROBE url=%s title=%s freemem_mb=%lld",
-                    g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
-                    g_state.browser_title[0] ? g_state.browser_title : "(null)",
-                    device_free_memory_mb());
+            if (g_app_diagnostics_enabled) {
+                browser_probe_dom("committed");
+                app_log("GATE8_COMMIT_AFTER_PROBE url=%s title=%s freemem_mb=%lld",
+                        g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
+                        g_state.browser_title[0] ? g_state.browser_title : "(null)",
+                        device_free_memory_mb());
+            }
         } else if (load_event == 3) {
             g_state.browser_load_in_progress = false;
             g_state.browser_load_progress_pct = 100;
             g_state.browser_last_load_finish_ms = now_ms();
-            g_state.browser_perf_followup_due_ms =
-                g_state.browser_last_load_finish_ms + 10000;
+            g_state.browser_perf_followup_due_ms = g_app_diagnostics_enabled ?
+                g_state.browser_last_load_finish_ms + 10000 : 0;
             if (g_state.browser_governor_interaction_grace_until_ms <
                     g_state.browser_last_load_finish_ms + BROWSER_GOV_POST_LOAD_GRACE_MS) {
                 g_state.browser_governor_interaction_grace_until_ms =
@@ -5351,10 +5419,12 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     BROWSER_GOV_POST_LOAD_GRACE_MS, BROWSER_GOV_SUSPEND_MB,
                     g_state.browser_mem_guard_mb);
             browser_apply_fast_page_policy("load-finished");
-            browser_probe_language();
-            browser_probe_login_state();
-            browser_probe_waterfall("load-finished");
-            browser_probe_dom("load-finished");
+            if (g_app_diagnostics_enabled) {
+                browser_probe_language();
+                browser_probe_login_state();
+                browser_probe_waterfall("load-finished");
+                browser_probe_dom("load-finished");
+            }
             if (g_loading_cover_visible) {
                 g_loading_cover_visible = false;
                 g_loading_cover_retired = true;
@@ -6764,7 +6834,7 @@ static void connect_webkit_load_diagnostics(void *view)
     } else {
         app_log("GATE9_FILE_CHOOSER connected=0 reason=api-missing");
     }
-    if (g_webkit_console_message_get_text_fn) {
+    if (g_app_diagnostics_enabled && g_webkit_console_message_get_text_fn) {
         console_signal_id = g_signal_connect_data_fn(view,
                 "console-message",
                 (void *)webkit_console_message_cb,
@@ -10615,7 +10685,11 @@ int main(int argc, char *argv[])
     (void)argc;
     (void)argv;
 
+    configure_app_diagnostics();
     open_app_logs();
+    app_log("GATE0_APP_DIAGNOSTICS enabled=%d source=%s performance_probe_requires_master=1",
+            g_app_diagnostics_enabled ? 1 : 0,
+            g_app_diagnostics_source ? g_app_diagnostics_source : "default-off");
 
     /* b52: single-instance guard. A second concurrent instance attaching its
      * GL context while the first is compositing is a proven phone-killer
