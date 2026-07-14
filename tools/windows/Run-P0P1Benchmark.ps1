@@ -11,8 +11,8 @@ param(
     [string]$Preconnect = 'off',
     [ValidateSet('off', 'on')]
     [string]$ContentFilter = 'on',
-    [int]$WaitSeconds = 85,
-    [int]$RetryWaitSeconds = 30,
+    [int]$WaitSeconds = 45,
+    [int]$RetryWaitSeconds = 40,
     [string]$BarRel = 'BB10Browser44-WPE2444-P0P1-B47-Release-Rooted.bar',
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
     [string]$DeviceHost = '169.254.0.1',
