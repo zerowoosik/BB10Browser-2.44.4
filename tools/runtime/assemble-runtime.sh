@@ -11,6 +11,7 @@ gcc_lib="$qnx_host/arm-blackberry-qnx8eabi/lib64/gcc/arm-blackberry-qnx8eabi/9.3
 cc="$toolchain/bin/arm-blackberry-qnx8eabi-gcc"
 readelf="$toolchain/bin/arm-blackberry-qnx8eabi-readelf"
 strip="$toolchain/bin/arm-blackberry-qnx8eabi-strip"
+build_flavor=${BB10_BUILD_FLAVOR:-Debug}
 
 export QNX_HOST="$qnx_host"
 export QNX_TARGET="$qnx_target"
@@ -95,6 +96,12 @@ common_flags=(
     -march=armv7-a -mthumb -mfpu=neon -mfloat-abi=softfp
     -fPIC
 )
+app_build_flags=(-O2 -Wall -Wextra -Werror)
+if [[ "$build_flavor" == Release ]]; then
+    app_build_flags+=(-DNDEBUG)
+else
+    app_build_flags+=(-g)
+fi
 link_paths=(
     -L"$deps/lib"
     -L"$qnx_target/usr/lib"
@@ -103,7 +110,7 @@ link_paths=(
     -Wl,-rpath-link,"$qnx_target/usr/lib"
 )
 
-"$cc" -std=gnu11 -O2 -Wall -Wextra "${common_flags[@]}" \
+"$cc" -std=gnu11 -O2 -Wall -Wextra -Werror "${common_flags[@]}" \
     /project/tools/runtime/wpe-process-env-wrapper.c \
     -o "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess"
 cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
@@ -116,7 +123,7 @@ cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
     -o "$runtime/lib/libWPEBackend-bb10.so" \
     "${link_paths[@]}" -lwpe-1.0 -lscreen -lEGL -lsocket
 
-"$cc" -std=gnu11 -O2 -g -Wall -Wextra "${common_flags[@]}" \
+"$cc" -std=gnu11 "${app_build_flags[@]}" "${common_flags[@]}" \
     -DUSING_GL20 \
     -I/project \
     -I"$deps/include" \
@@ -137,6 +144,11 @@ cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
     "$deps/lib/libpcre2-8.so" \
     "$deps/lib/libintl.so" \
     -lsocket -lm
+
+if [[ "$build_flavor" == Release ]]; then
+    "$strip" --strip-unneeded "$runtime/BB10Browser44"
+fi
+echo "BB10_APP_BUILD flavor=$build_flavor binary=$runtime/BB10Browser44 size=$(wc -c < "$runtime/BB10Browser44")"
 
 chmod 755 \
     "$runtime/BB10Browser44" \

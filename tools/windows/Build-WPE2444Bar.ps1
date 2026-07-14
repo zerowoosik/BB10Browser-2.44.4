@@ -55,6 +55,7 @@ if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) 
 }
 
 docker create --name $container `
+    --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -107,7 +108,7 @@ try {
         $descriptorText = [IO.File]::ReadAllText((Join-Path $root 'bar-descriptor.xml'))
         $descriptorText = $descriptorText.Replace(
             '<id>com.example.BB10Browser44</id>',
-            '<id>com.example.BB10Browser44.debug</id>')
+            '<id>com.example.BB10Browser44Debug</id>')
         $descriptorText = $descriptorText.Replace(
             '<name>BB10Browser44</name>',
             '<name>BB10Browser44 Debug</name>')

@@ -887,8 +887,8 @@ int bbutil_load_texture(const char* filename, int* width, int* height, float* te
     png_structp png_ptr = NULL;
     png_infop info_ptr = NULL;
     png_infop end_info = NULL;
-    png_byte *image_data = NULL;
-    png_bytep *row_pointers = NULL;
+    png_byte * volatile image_data = NULL;
+    png_bytep * volatile row_pointers = NULL;
     png_byte header[8];
     png_uint_32 image_width = 0;
     png_uint_32 image_height = 0;
@@ -900,7 +900,7 @@ int bbutil_load_texture(const char* filename, int* width, int* height, float* te
     int color_type;
     int tex_width;
     int tex_height;
-    int result = EXIT_FAILURE;
+    volatile int result = EXIT_FAILURE;
 
     if (!filename || !tex) {
         return EXIT_FAILURE;
