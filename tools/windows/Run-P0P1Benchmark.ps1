@@ -16,7 +16,7 @@ param(
     [int]$WaitSeconds = 45,
     [int]$RetryWaitSeconds = 40,
     [ValidateSet('p0-benchmark', 'p1-optimized', 'p2-memory-observe',
-        'p3-network-8x32', 'p3-memory-cache-64',
+        'p3-network-host8', 'p3-network-8x32', 'p3-memory-cache-64',
         'p3-combined-8x32-cache64')]
     [string]$SettingsProfile = 'p0-benchmark',
     [string]$BarRel = 'BB10Browser44-WPE2444-B48-Release-Rooted.bar',
@@ -74,6 +74,13 @@ Set-ConfigValue 'jsc-regexp-jit' $RegexpJit
 Set-ConfigValue 'preconnect' $Preconnect
 Set-ConfigValue 'content-filter' $ContentFilter
 Set-ConfigValue 'network-trace' $NetworkTrace
+# This runner owns a lightweight, RAM-only timing profile regardless of which
+# production/experiment settings file is used as its base. Heavy diagnostics
+# stay off, so P3 profiles remain comparable without silently producing no
+# PAGE_TIMING record.
+Set-ConfigValue 'startup-timing' 'on'
+Set-ConfigValue 'app-diagnostics' 'off'
+Set-ConfigValue 'performance-probe' 'off'
 
 $settingsSha = (Get-FileHash -Algorithm SHA256 $settingsFile).Hash.ToLowerInvariant()
 $barSha = (Get-FileHash -Algorithm SHA256 $bar).Hash.ToLowerInvariant()
