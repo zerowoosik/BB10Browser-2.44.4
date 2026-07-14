@@ -1,6 +1,6 @@
 param(
     [string]$Device = '169.254.0.1',
-    [ValidateSet('appopt', 'fbo-diagnostic')]
+    [ValidateSet('appopt', 'fbo-diagnostic', 'p0-benchmark')]
     [string]$Profile = 'appopt'
 )
 

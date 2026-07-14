@@ -30,6 +30,27 @@ runtime knob for app-side measurement and logging. It defaults to `off`.
 - Async-signal-safe crash records remain enabled even when routine diagnostics
   are off.
 
+## Screen idle and P0 timing knobs
+
+- `keep-awake.txt` defaults to `on`. While the app's native Screen window is
+  visible it applies `SCREEN_IDLE_MODE_KEEP_AWAKE`, so the five-minute display
+  timeout does not interrupt an unattended run. `off` restores the normal
+  system idle policy after an app restart; closing or backgrounding the app
+  also releases the visible-window keep-awake condition.
+- `startup-timing.txt` defaults to `off`. `on` creates the RAM-only
+  `/dev/shmem/bb10browser44-timing.log` and records native startup checkpoints,
+  every prefault HIT/MISS and duration, effective JSC/Nicosia/filter/preconnect
+  settings, navigation start/commit/finish, and one post-load Performance API
+  snapshot.
+- Startup timing does not enable `app-diagnostics.txt`: it performs no 500ms
+  FCP polling, heartbeat, DOM/login/language probe, full waterfall, touch log,
+  or persistent routine log writes. The one post-load query reports FCP,
+  loadEvent, resource count, and aggregate transfer size.
+- `tools/device/p0-benchmark-settings` is the reproducible Release baseline:
+  Naver start URL, diagnostics/probes off, RAM timing and keep-awake on,
+  prefault on, JSC RAM 512MB, RegExp JIT off, preconnect off, content and
+  webfont filters on, and one Nicosia painting thread.
+
 The first Berry-shell build was removed from the design after both `testDev`
 and `testRel` device logs showed SIGBUS in
 `WebsiteDataStoreConfiguration(const String&, const String&)`. The faulting

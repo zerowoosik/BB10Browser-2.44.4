@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b45-startup-toolbar-removed"
+#define APP_VERSION "b46-p0-timing-keepawake"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -63,6 +63,8 @@
 #define DOM_PROBE_FILE LOG_DIR "/dom-probe.txt"
 #define STARTUP_SMOKE_FILE LOG_DIR "/startup-smoke.txt"
 #define APP_DIAGNOSTICS_FILE LOG_DIR "/app-diagnostics.txt"
+#define STARTUP_TIMING_FILE LOG_DIR "/startup-timing.txt"
+#define KEEP_AWAKE_FILE LOG_DIR "/keep-awake.txt"
 #define TILE_COALESCE_FILE LOG_DIR "/tile-coalesce.txt"
 #define ALLOW_HEAVY_JS_FILE LOG_DIR "/allow-heavy-js.txt"
 #define MEM_GUARD_FILE LOG_DIR "/mem-guard.txt"
@@ -74,12 +76,15 @@
 #define SANDBOX_DOM_PROBE_FILE "data/dom-probe.txt"
 #define SANDBOX_STARTUP_SMOKE_FILE "data/startup-smoke.txt"
 #define SANDBOX_APP_DIAGNOSTICS_FILE "data/app-diagnostics.txt"
+#define SANDBOX_STARTUP_TIMING_FILE "data/startup-timing.txt"
+#define SANDBOX_KEEP_AWAKE_FILE "data/keep-awake.txt"
 #define SANDBOX_TILE_COALESCE_FILE "data/tile-coalesce.txt"
 #define SANDBOX_ALLOW_HEAVY_JS_FILE "data/allow-heavy-js.txt"
 #define SANDBOX_MEM_GUARD_FILE "data/mem-guard.txt"
 #define SHARED_CA_CERT_FILE LOG_DIR "/cacert.pem"
 #define SANDBOX_LOG_DIR "data/logs"
 #define SANDBOX_DEBUG_LOG_FILE SANDBOX_LOG_DIR "/debug.log"
+#define STARTUP_TIMING_LOG_FILE "/dev/shmem/bb10browser44-timing.log"
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define CONTENT_FILTER_RULES_FILE "assets/content-blocker.json"
@@ -608,6 +613,18 @@ static FILE *g_touch_log;
  * page-measurement JavaScript. Crash signal records remain available. */
 static bool g_app_diagnostics_enabled;
 static const char *g_app_diagnostics_source = "default-off";
+/* P0 benchmark path: a few RAM-only, one-shot records that remain available
+ * while the much heavier production diagnostics are disabled. */
+static bool g_startup_timing_enabled;
+static const char *g_startup_timing_source = "default-off";
+static FILE *g_startup_timing_log;
+static long long g_process_started_ms;
+static long long g_timing_navigation_started_ms;
+/* A visible KEEP_AWAKE Screen window prevents the device display from
+ * entering its normal five-minute idle timeout. Closing/backgrounding the
+ * app restores system policy because the property belongs to this window. */
+static bool g_keep_awake_enabled = true;
+static const char *g_keep_awake_source = "default-on";
 static char g_debug_log_buffer[DEBUG_LOG_BUFFER_BYTES];
 static char g_touch_log_buffer[TOUCH_LOG_BUFFER_BYTES];
 static bool g_debug_log_dirty;
@@ -803,6 +820,7 @@ static wpe_html_smoke_state_t g_wpe_html_smoke = {
 
 static long long now_ms(void);
 static void app_log(const char *format, ...);
+static void startup_timing_log(const char *format, ...);
 static void pump_glib_main_context(const char *reason, unsigned passes);
 static void browser_setup_native_input_context(void);
 
@@ -964,6 +982,26 @@ static long long now_ms(void)
     }
 
     return ((long long)ts.tv_sec * 1000LL) + ((long long)ts.tv_nsec / 1000000LL);
+}
+
+static void startup_timing_log(const char *format, ...)
+{
+    va_list args;
+    long long now;
+
+    if (!g_startup_timing_enabled || !g_startup_timing_log || !format) {
+        return;
+    }
+    now = now_ms();
+    fprintf(g_startup_timing_log, "t_ms=%lld process_ms=%lld ", now,
+            g_process_started_ms > 0 ? now - g_process_started_ms : -1);
+    va_start(args, format);
+    vfprintf(g_startup_timing_log, format, args);
+    va_end(args);
+    fputc('\n', g_startup_timing_log);
+    /* /dev/shmem is RAM-backed. Flush each sparse record so a remote runner
+     * can collect a completed navigation without enabling persistent logs. */
+    fflush(g_startup_timing_log);
 }
 
 static int mkdir_if_needed(const char *path)
@@ -2018,11 +2056,14 @@ static void browser_prefault_runtime(void)
     long long started_ms;
     long long total_bytes = 0;
     int files = 0;
+    int misses = 0;
 
     if (read_config_text(LOG_DIR "/prefault-libs.txt", "data/prefault-libs.txt",
                 cfg, sizeof(cfg), &cfg_src) &&
             (strcasecmp(cfg, "off") == 0 || cfg[0] == '0')) {
         app_log("GATE0_PREFAULT skipped source=%s", cfg_src ? cfg_src : "?");
+        startup_timing_log("event=PREFAULT_SKIPPED source=%s",
+                cfg_src ? cfg_src : "config-off");
         return;
     }
     {
@@ -2031,30 +2072,48 @@ static void browser_prefault_runtime(void)
 
         if (!package_name || !package_name[0]) {
             app_log("GATE0_PREFAULT skipped: HOME unset");
+            startup_timing_log("event=PREFAULT_SKIPPED source=home-unset");
             return;
         }
 
     started_ms = now_ms();
+    startup_timing_log("event=PREFAULT_START source=%s",
+            cfg_src ? cfg_src : "default-on");
     for (rel = relative_paths; *rel; ++rel) {
         int fd;
+        int open_errno;
+        int read_errno = 0;
         ssize_t got;
         long long file_bytes = 0;
+        long long file_started_ms = now_ms();
 
         snprintf(path, sizeof(path), "/apps/%s/native/%s", package_name, *rel);
         fd = open(path, O_RDONLY);
         if (fd < 0) {
+            open_errno = errno;
+            misses++;
+            startup_timing_log("event=PREFAULT_FILE status=MISS path=%s errno=%d ms=%lld",
+                    *rel, open_errno, now_ms() - file_started_ms);
             continue;
         }
         while ((got = read(fd, buffer, sizeof(buffer))) > 0) {
             file_bytes += got;
         }
+        if (got < 0) {
+            read_errno = errno;
+        }
         close(fd);
         total_bytes += file_bytes;
         files++;
+        startup_timing_log("event=PREFAULT_FILE status=%s path=%s bytes=%lld errno=%d ms=%lld",
+                read_errno ? "PARTIAL" : "HIT", *rel, file_bytes, read_errno,
+                now_ms() - file_started_ms);
     }
     }
     app_log("GATE0_PREFAULT files=%d mb=%lld ms=%lld webkit=libWPEWebKit-2.0.so.1",
             files, total_bytes >> 20, now_ms() - started_ms);
+    startup_timing_log("event=PREFAULT_DONE hits=%d misses=%d bytes=%lld ms=%lld",
+            files, misses, total_bytes, now_ms() - started_ms);
 }
 
 static void configure_wpe_child_environment(void)
@@ -2255,6 +2314,10 @@ static void configure_wpe_child_environment(void)
                 jit_source ? jit_source : "default-dfg",
                 regexp_source ? regexp_source : "default-off",
                 concurrent_source ? concurrent_source : "default-on");
+        startup_timing_log("event=JSC_CONFIG baseline=%d dfg=%d regexp=%d concurrent=%d",
+                jit_on ? 1 : 0, (jit_on && jit_dfg) ? 1 : 0,
+                (jit_on && regexp_jit) ? 1 : 0,
+                (jit_on && concurrent_jit) ? 1 : 0);
     }
     {
         /* Diagnostic only. Compile-time reporting is disabled by default
@@ -2421,6 +2484,8 @@ static void configure_wpe_child_environment(void)
         setenv("JSC_forceRAMSize", ram_env, 1);
         app_log("GATE8_JSC_RAM_CAP mb=%lld source=%s", ram_mb,
                 ram_source ? ram_source : "default");
+        startup_timing_log("event=JSC_RAM mb=%lld source=%s", ram_mb,
+                ram_source ? ram_source : "default-512");
     }
     /* rlimit caps are a last-resort fuse only. AS/DATA stay disabled and
      * FREEMEM stays at the proven 850: QNX counts the WebProcess's large
@@ -2547,6 +2612,9 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_NICOSIA_PAINTING_THREADS count=%d source=%s",
                 g_nicosia_painting_threads,
                 thread_source ? thread_source : "default");
+        startup_timing_log("event=NICOSIA_THREADS count=%d source=%s",
+                g_nicosia_painting_threads,
+                thread_source ? thread_source : "default-1");
     }
     {
         /* b64: upload drain budget for the child's tile-upload path. Every
@@ -2992,8 +3060,14 @@ static void configure_wpe_child_environment(void)
 
 static void close_app_logs(void)
 {
+    startup_timing_log("event=SESSION_END free_mb=%lld", device_free_memory_mb());
     app_log("log closing");
     flush_runtime_logs_if_due(true);
+
+    if (g_startup_timing_log) {
+        fclose(g_startup_timing_log);
+        g_startup_timing_log = NULL;
+    }
 
     if (g_crash_sandbox_fd >= 0) {
         close(g_crash_sandbox_fd);
@@ -3703,6 +3777,40 @@ static void configure_app_diagnostics(void)
         g_app_diagnostics_enabled = browser_text_is_true(buffer);
         g_app_diagnostics_source = source_path ? source_path : "config";
     }
+}
+
+static void configure_startup_timing(void)
+{
+    char buffer[24];
+    const char *source_path = NULL;
+
+    g_startup_timing_enabled = false;
+    g_startup_timing_source = "default-off";
+    if (read_config_text(STARTUP_TIMING_FILE,
+                SANDBOX_STARTUP_TIMING_FILE,
+                buffer, sizeof(buffer), &source_path)) {
+        g_startup_timing_enabled = browser_text_is_true(buffer);
+        g_startup_timing_source = source_path ? source_path : "config";
+    }
+}
+
+static void open_startup_timing_log(void)
+{
+    if (!g_startup_timing_enabled) {
+        return;
+    }
+    g_startup_timing_log = fopen(STARTUP_TIMING_LOG_FILE, "w");
+    if (!g_startup_timing_log) {
+        /* Do not fall back to flash: that would invalidate the production
+         * benchmark this deliberately lightweight path exists to protect. */
+        g_startup_timing_enabled = false;
+        return;
+    }
+    setvbuf(g_startup_timing_log, NULL, _IOLBF, 0);
+    startup_timing_log("event=SESSION_START app=%s version=%s source=%s diagnostics=%d",
+            APP_NAME, APP_VERSION,
+            g_startup_timing_source ? g_startup_timing_source : "default-off",
+            g_app_diagnostics_enabled ? 1 : 0);
 }
 
 static bool browser_heavy_js_allowed(void)
@@ -4955,8 +5063,13 @@ static void content_filter_install_complete(content_filter_install_t *install,
         app_log("GATE6_CONTENT_FILTER enabled=1 profile=%s source=%s id=%s total_ms=%lld",
                 install->profile, source ? source : "unknown",
                 install->identifier, now_ms() - install->started_ms);
+        startup_timing_log("event=CONTENT_FILTER_READY profile=%s source=%s ms=%lld",
+                install->profile, source ? source : "unknown",
+                now_ms() - install->started_ms);
     } else {
         app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=no-filter total_ms=%lld",
+                install->profile, now_ms() - install->started_ms);
+        startup_timing_log("event=CONTENT_FILTER_FAILED profile=%s ms=%lld",
                 install->profile, now_ms() - install->started_ms);
     }
     content_filter_install_cleanup(install);
@@ -5141,9 +5254,11 @@ static void browser_install_content_filters(void *manager)
 
     app_log("GATE6_CONTENT_FILTER_CONFIG content=%d content_source=%s webfont=%d webfont_source=%s mode=async",
             content_enabled ? 1 : 0,
-            content_source ? content_source : "default-off",
+            content_source ? content_source : "default-on",
             webfont_enabled ? 1 : 0,
-            webfont_source ? webfont_source : "default-off");
+            webfont_source ? webfont_source : "default-on");
+    startup_timing_log("event=CONTENT_FILTER_CONFIG content=%d webfont=%d",
+            content_enabled ? 1 : 0, webfont_enabled ? 1 : 0);
     if (content_enabled) {
         browser_start_content_filter(manager, &g_content_filter_installs[0],
                 "general-third-party", CONTENT_FILTER_IDENTIFIER,
@@ -5191,7 +5306,8 @@ static void browser_install_document_start_policy(void)
         "o.observe(document,{childList:true,subtree:true});function stop(){try{o.disconnect();}catch(e){}}"
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){setTimeout(stop,500);});setTimeout(stop,3000);})();";
     static const char *naver_preconnect_script =
-        "(function(){'use strict';if(window.__bb10_preconnect)return;window.__bb10_preconnect=1;"
+        "(function(){'use strict';if(!/(^|\\.)naver\\.com$/i.test(location.hostname))return;"
+        "if(window.__bb10_preconnect)return;window.__bb10_preconnect=1;"
         "var hs=['https://ssl.pstatic.net','https://mm.pstatic.net'];"
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
@@ -5522,8 +5638,13 @@ static void browser_install_document_start_policy(void)
         app_log("GATE5_PRECONNECT profile=naver hosts=2 installed=%d source=%s",
                 content ? 1 : 0,
                 preconnect_source ? preconnect_source : "default");
+        startup_timing_log("event=PRECONNECT_CONFIG profile=naver host_scope=naver.com installed=%d source=%s",
+                content ? 1 : 0,
+                preconnect_source ? preconnect_source : "config");
     } else {
         app_log("GATE5_PRECONNECT profile=off hosts=0 source=%s",
+                preconnect_source ? preconnect_source : "default-off");
+        startup_timing_log("event=PRECONNECT_CONFIG profile=off installed=0 source=%s",
                 preconnect_source ? preconnect_source : "default-off");
     }
 
@@ -5582,6 +5703,70 @@ static void browser_apply_fast_page_policy(const char *reason)
             reason ? reason : "unknown");
 }
 
+static void browser_startup_timing_finished_cb(void *source_object, void *result,
+        void *user_data)
+{
+    g_error_compat_t *error = NULL;
+    void *javascript_result = NULL;
+    void *value = NULL;
+    char *text = NULL;
+    unsigned int generation = (unsigned int)(uintptr_t)user_data;
+
+    if (!g_webkit_web_view_run_javascript_finish_fn ||
+            !g_webkit_javascript_result_get_js_value_fn ||
+            !g_jsc_value_to_string_fn) {
+        startup_timing_log("event=PAGE_TIMING_FAILED generation=%u reason=api-unavailable",
+                generation);
+        return;
+    }
+    javascript_result = g_webkit_web_view_run_javascript_finish_fn(
+            source_object, result, (void **)&error);
+    if (!javascript_result) {
+        startup_timing_log("event=PAGE_TIMING_FAILED generation=%u error_code=%d message=%s",
+                generation, error ? error->code : 0,
+                (error && error->message) ? error->message : "unknown");
+        return;
+    }
+    value = g_webkit_javascript_result_get_js_value_fn(javascript_result);
+    if (value) {
+        text = g_jsc_value_to_string_fn(value);
+    }
+    startup_timing_log("event=PAGE_TIMING generation=%u current_generation=%u data=%s",
+            generation, g_browser_navigation_generation,
+            text && text[0] ? text : "(empty)");
+    if (text && g_g_free_fn) {
+        g_g_free_fn(text);
+    }
+    if (g_webkit_javascript_result_unref_fn) {
+        g_webkit_javascript_result_unref_fn(javascript_result);
+    }
+}
+
+/* One query after load-finished replaces the 500ms FCP polling, 250ms event
+ * loop probe and full waterfall while producing comparable P0 numbers. */
+static void browser_probe_startup_timing(void)
+{
+    static const char *timing_js =
+        "(function(){try{var t=performance.timing||{},nav=t.navigationStart||0;"
+        "var p=performance.getEntriesByType?performance.getEntriesByType('paint'):[],fp=-1,fcp=-1;"
+        "for(var i=0;i<p.length;i++){if(p[i].name==='first-paint')fp=Math.round(p[i].startTime);"
+        "if(p[i].name==='first-contentful-paint')fcp=Math.round(p[i].startTime);}"
+        "var r=performance.getEntriesByType?performance.getEntriesByType('resource'):[],x=0;"
+        "for(i=0;i<r.length;i++)x+=(r[i].transferSize||0);"
+        "return JSON.stringify({firstPaintMs:fp,firstContentfulPaintMs:fcp,"
+        "domContentMs:t.domContentLoadedEventEnd>0?t.domContentLoadedEventEnd-nav:-1,"
+        "loadEventMs:t.loadEventEnd>0?t.loadEventEnd-nav:-1,resourceCount:r.length,"
+        "transferKB:Math.round(x/1024)});}catch(e){return 'ERR:'+String(e&&e.message||e);}})()";
+
+    if (!g_startup_timing_enabled || !g_webkit_view ||
+            !g_webkit_web_view_run_javascript_fn) {
+        return;
+    }
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, timing_js, NULL,
+            browser_startup_timing_finished_cb,
+            (void *)(uintptr_t)g_browser_navigation_generation);
+}
+
 static void webkit_load_changed_cb(void *web_view, int load_event, void *user_data)
 {
     (void)user_data;
@@ -5592,6 +5777,12 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_title(&g_state);
         if (load_event == 0) {
             g_browser_navigation_generation++;
+            g_timing_navigation_started_ms = now_ms();
+            startup_timing_log("event=NAV_START generation=%u uri=%s free_mb=%lld",
+                    g_browser_navigation_generation,
+                    g_state.browser_committed_url[0] ?
+                    g_state.browser_committed_url : "(unknown)",
+                    device_free_memory_mb());
             g_idle_prepaint_ready = false;
             browser_publish_scroll_motion(0);
             g_state.browser_engine_parked = false;
@@ -5615,6 +5806,13 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
         } else if (load_event == 2) {
             g_state.browser_load_committed = true;
+            startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
+                    g_browser_navigation_generation,
+                    g_timing_navigation_started_ms > 0 ?
+                    now_ms() - g_timing_navigation_started_ms : -1,
+                    g_state.browser_committed_url[0] ?
+                    g_state.browser_committed_url : "(unknown)",
+                    device_free_memory_mb());
             if (g_state.browser_load_progress_pct < 50) {
                 g_state.browser_load_progress_pct = 50;
                 g_native_overlay_dirty = true;
@@ -5668,6 +5866,13 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             app_log("GATE5_LOAD_FINISHED title=%s url=%s",
                     g_state.browser_title[0] ? g_state.browser_title : "(untitled)",
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
+            startup_timing_log("event=NAV_LOAD_FINISHED generation=%u nav_ms=%lld uri=%s free_mb=%lld",
+                    g_browser_navigation_generation,
+                    g_timing_navigation_started_ms > 0 ?
+                    now_ms() - g_timing_navigation_started_ms : -1,
+                    g_state.browser_committed_url[0] ?
+                    g_state.browser_committed_url : "(unknown)",
+                    device_free_memory_mb());
             app_log("GATE9_POST_LOAD_GRACE ms=%d soft_suspend_mb=%d hard_guard_mb=%d",
                     BROWSER_GOV_POST_LOAD_GRACE_MS, BROWSER_GOV_SUSPEND_MB,
                     g_state.browser_mem_guard_mb);
@@ -5678,6 +5883,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                 browser_probe_waterfall("load-finished");
                 browser_probe_dom("load-finished");
             }
+            browser_probe_startup_timing();
             if (g_loading_cover_visible) {
                 g_loading_cover_visible = false;
                 g_loading_cover_retired = true;
@@ -5714,6 +5920,12 @@ static int webkit_load_failed_cb(void *web_view,
                 failing_uri ? failing_uri : "(null)");
         return 0;
     }
+    startup_timing_log("event=NAV_FAILED generation=%u nav_ms=%lld load_event=%d error_code=%d uri=%s",
+            g_browser_navigation_generation,
+            g_timing_navigation_started_ms > 0 ?
+            now_ms() - g_timing_navigation_started_ms : -1,
+            load_event, error ? error->code : 0,
+            failing_uri ? failing_uri : "(null)");
     if (g_state.browser_ready && web_view == g_webkit_view) {
         /* A real failure has no valid replacement surface. Keep the native
          * white cover and its status text above the child rather than
@@ -5857,6 +6069,9 @@ static void webkit_web_process_terminated_cb(void *web_view, int reason, void *u
     (void)user_data;
     app_log("GATE7_WEB_PROCESS_TERMINATED view=%p reason=%d name=%s freemem_mb=%lld",
             web_view, reason, reason_name, device_free_memory_mb());
+    startup_timing_log("event=WEB_PROCESS_TERMINATED generation=%u reason=%d name=%s free_mb=%lld",
+            g_browser_navigation_generation, reason, reason_name,
+            device_free_memory_mb());
 
     if (g_state.browser_ready && web_view == g_webkit_view) {
         browser_recover_after_web_process_death(reason_name);
@@ -8360,6 +8575,45 @@ static void configure_native_overlay_window(void)
     }
     g_native_overlay_dirty = true;
     g_native_surface_check_pending = true;
+}
+
+static void configure_native_keep_awake(void)
+{
+    screen_window_t window = bbutil_screen_window();
+    char buffer[24];
+    const char *source_path = NULL;
+    int idle_mode;
+    int property_rc;
+    int flush_rc = 0;
+
+    g_keep_awake_enabled = true;
+    g_keep_awake_source = "default-on";
+    if (read_config_text(KEEP_AWAKE_FILE, SANDBOX_KEEP_AWAKE_FILE,
+                buffer, sizeof(buffer), &source_path)) {
+        g_keep_awake_enabled = browser_text_is_true(buffer);
+        g_keep_awake_source = source_path ? source_path : "config";
+    }
+    if (!window) {
+        app_log("GATE6_KEEP_AWAKE applied=0 reason=no-window enabled=%d source=%s",
+                g_keep_awake_enabled ? 1 : 0, g_keep_awake_source);
+        startup_timing_log("event=KEEP_AWAKE enabled=%d applied=0 reason=no-window source=%s",
+                g_keep_awake_enabled ? 1 : 0, g_keep_awake_source);
+        return;
+    }
+
+    idle_mode = g_keep_awake_enabled ?
+        SCREEN_IDLE_MODE_KEEP_AWAKE : SCREEN_IDLE_MODE_NORMAL;
+    property_rc = screen_set_window_property_iv(window,
+            SCREEN_PROPERTY_IDLE_MODE, &idle_mode);
+    if (property_rc == 0) {
+        flush_rc = screen_flush_context(g_screen_context, 0);
+    }
+    app_log("GATE6_KEEP_AWAKE enabled=%d mode=%d property_rc=%d flush_rc=%d source=%s errno=%d",
+            g_keep_awake_enabled ? 1 : 0, idle_mode, property_rc, flush_rc,
+            g_keep_awake_source, property_rc != 0 || flush_rc != 0 ? errno : 0);
+    startup_timing_log("event=KEEP_AWAKE enabled=%d mode=%d property_rc=%d flush_rc=%d source=%s",
+            g_keep_awake_enabled ? 1 : 0, idle_mode, property_rc, flush_rc,
+            g_keep_awake_source);
 }
 
 /* BlackBerry Classic/Q20 exposes the optical trackpad as a JOYSTICK Screen
@@ -11023,6 +11277,7 @@ static int initialize_native_shell(app_state_t *state)
     query_surface_size(state);
     app_log("surface size %dx%d", state->screen_width, state->screen_height);
     configure_native_overlay_window();
+    configure_native_keep_awake();
 
     g_font = bbutil_load_font(BBUTIL_DEFAULT_FONT, 18, 72);
     if (!g_font) {
@@ -11277,11 +11532,16 @@ int main(int argc, char *argv[])
     (void)argc;
     (void)argv;
 
+    g_process_started_ms = now_ms();
     configure_app_diagnostics();
+    configure_startup_timing();
     open_app_logs();
+    open_startup_timing_log();
     app_log("GATE0_APP_DIAGNOSTICS enabled=%d source=%s performance_probe_requires_master=1",
             g_app_diagnostics_enabled ? 1 : 0,
             g_app_diagnostics_source ? g_app_diagnostics_source : "default-off");
+    startup_timing_log("event=CONFIG diagnostics=%d startup_timing=1",
+            g_app_diagnostics_enabled ? 1 : 0);
 
     /* b52: single-instance guard. A second concurrent instance attaching its
      * GL context while the first is compositing is a proven phone-killer
@@ -11330,6 +11590,8 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
     app_log("GATE0_STARTUP_CHECKPOINT stage=native-shell-ready");
+    startup_timing_log("event=STARTUP_CHECKPOINT stage=native-shell-ready free_mb=%lld",
+            device_free_memory_mb());
     flush_runtime_logs_if_due(true);
 
     query_surface_size(&g_state);
@@ -11341,10 +11603,14 @@ int main(int argc, char *argv[])
 
     browser_prefault_runtime();
     app_log("GATE0_STARTUP_CHECKPOINT stage=prefault-ready");
+    startup_timing_log("event=STARTUP_CHECKPOINT stage=prefault-ready free_mb=%lld",
+            device_free_memory_mb());
     flush_runtime_logs_if_due(true);
     configure_wpe_child_environment();
     run_nettle_benchmark_if_requested();
     app_log("GATE0_STARTUP_CHECKPOINT stage=child-env-ready");
+    startup_timing_log("event=STARTUP_CHECKPOINT stage=child-env-ready free_mb=%lld",
+            device_free_memory_mb());
     flush_runtime_logs_if_due(true);
     set_browser_status(&g_state, "Starting WebKit...");
     present_native_overlay(&g_state, true);
@@ -11374,6 +11640,8 @@ int main(int argc, char *argv[])
     flush_runtime_logs_if_due(true);
     browser_start_gate5(&g_state);
     app_log("GATE0_STARTUP_CHECKPOINT stage=gate5-return");
+    startup_timing_log("event=STARTUP_CHECKPOINT stage=gate5-return free_mb=%lld",
+            device_free_memory_mb());
     flush_runtime_logs_if_due(true);
     }
     present_native_overlay(&g_state, true);

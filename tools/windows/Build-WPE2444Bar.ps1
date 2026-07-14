@@ -13,13 +13,13 @@ $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $flavorKey = $BuildFlavor.ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
-    $OutputBar = "BB10Browser44-WPE2444-B45-$BuildFlavor-Rooted.bar"
+    $OutputBar = "BB10Browser44-WPE2444-B46-$BuildFlavor-Rooted.bar"
 }
 if ([string]::IsNullOrWhiteSpace($RuntimeVolume)) {
-    $RuntimeVolume = "bb10browser44-runtime-b45-$flavorKey-r1"
+    $RuntimeVolume = "bb10browser44-runtime-b46-$flavorKey-r1"
 }
 if ([string]::IsNullOrWhiteSpace($ContainerName)) {
-    $ContainerName = "bb10browser44-runtime-b45-$flavorKey-assemble"
+    $ContainerName = "bb10browser44-runtime-b46-$flavorKey-assemble"
 }
 $container = $ContainerName
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
