@@ -4723,7 +4723,7 @@ static void browser_probe_dom(const char *reason)
         "performanceEntries:(window.performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:-1,"
         "pageChatsDisplay:(function(){var n=document.getElementById('page-chats');return n?getComputedStyle(n).display:'missing';})(),"
         "errors:(window.__bb10Errors||[]).slice(-12),"
-        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat},"
+        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat},"
         "htmlLength:html.length,"
         "preview:preview,"
         "htmlPreview:htmlPreview"
@@ -5225,7 +5225,12 @@ static void browser_install_document_start_policy(void)
         "document.createElement=function(name,options){var el=original.call(this,name,options),tag=String(name||'').toLowerCase();"
         "if(tag!=='video'&&tag!=='audio')return el;var probe=el.canPlayType;"
         "var safe=function(type){try{return typeof probe==='function'?(probe.call(this,type)||''):'';}catch(e){return '';}};"
-        "try{el.canPlayType=safe;}catch(e){try{Object.defineProperty(el,'canPlayType',{configurable:true,value:safe});}catch(x){}}return el;};})();";
+        "try{el.canPlayType=safe;}catch(e){try{Object.defineProperty(el,'canPlayType',{configurable:true,value:safe});}catch(x){}}return el;};"
+        "var NativeImage=window.Image,proto=window.HTMLImageElement&&HTMLImageElement.prototype,src=proto&&Object.getOwnPropertyDescriptor(proto,'src');"
+        "if(typeof NativeImage==='function'&&src&&src.get&&src.set){var CompatImage=function(w,h){var img=new NativeImage(w,h);"
+        "try{Object.defineProperty(img,'src',{configurable:true,get:function(){return src.get.call(img);},set:function(v){"
+        "if(/^data:image\\/(?:jxl|avif);/i.test(String(v))){setTimeout(function(){var f=img.onerror;if(typeof f==='function')f.call(img,{type:'error',target:img});},0);return;}src.set.call(img,v);}});}catch(e){}return img;};"
+        "CompatImage.prototype=NativeImage.prototype;try{window.Image=CompatImage;window.__bb10TelegramImageCompat=1;}catch(e){}}})();";
     static const char *touch_feedback_script =
         "(function(){'use strict';if(window.__bb10TouchFeedback)return;"
         "var active=null,timer=0,generation=0;"
