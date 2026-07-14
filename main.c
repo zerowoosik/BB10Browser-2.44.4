@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b39-native-navigation-input"
+#define APP_VERSION "b40-top-edge-tab-marker"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -113,7 +113,7 @@ static bool g_idle_prepaint_ready = false;
 #define BROWSER_LEGACY_BB10_UA "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.10+ (KHTML, like Gecko) Version/10.3.3.3216 Mobile Safari/537.10+"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
-#define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 15
+#define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
 #define BROWSER_TOP_TAB_HEIGHT 46
 #define BROWSER_URL_EDIT_HEIGHT 78
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
@@ -3301,9 +3301,13 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
-    if (g_webview_fullscreen_active)
-        browser_set_native_overlay_alpha(0, reason ? reason : "top-tab-hide");
-    g_native_overlay_dirty = false;
+    if (g_webview_fullscreen_active) {
+        /* Keep the source-over overlay enabled so the transparent frame can
+         * carry the 1px top-edge marker while the page remains visible. */
+        browser_set_native_overlay_alpha(255,
+                reason ? reason : "top-edge-marker");
+        g_native_overlay_dirty = true;
+    }
     app_log("GATE9_TOP_TAB visible=0 cancel_edit=%d reason=%s",
             cancel_edit ? 1 : 0, reason ? reason : "unknown");
 }
@@ -3316,17 +3320,19 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
         return;
     }
 
-    /* The WebKit child was created at the final full-screen size. Hiding the
-     * source-alpha native overlay avoids resizing a live EGL surface, which
-     * the old Adreno driver reports as GL_OUT_OF_MEMORY even with little RAM
-     * in use. SCREEN_SENSITIVITY_ALWAYS keeps app-side touch forwarding. */
+    /* The WebKit child was created at the final full-screen size. Keep the
+     * source-over native overlay transparent instead of resizing either EGL
+     * surface; only the 1px top-edge marker remains visible while hidden. */
     g_webview_fullscreen_active = true;
     state->browser_top_tab_visible = false;
     state->url_editing = false;
     state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
-    browser_set_native_overlay_alpha(0, "load-finished-fullscreen");
-    g_native_overlay_dirty = false;
+    browser_set_native_overlay_alpha(255, "load-finished-top-edge-marker");
+    g_native_overlay_dirty = true;
+    app_log("GATE9_TOP_EDGE_MARKER visible=1 raw_y=%d hit=0..%d",
+            BROWSER_TOP_EDGE_TRIGGER_HEIGHT,
+            BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
     app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
             state->browser_view_width, state->browser_view_height,
             g_render_scale_pct, browser_webview_inset());
@@ -8316,6 +8322,24 @@ static void draw_browser_top_tab(const app_state_t *state)
     }
 }
 
+static void draw_browser_top_edge_marker(const app_state_t *state)
+{
+    int marker_y;
+
+    if (!state || !state->browser_ready || !g_webview_fullscreen_active ||
+            state->browser_top_tab_visible) {
+        return;
+    }
+
+    /* Screen touch coordinates are top-origin while OpenGL is bottom-origin.
+     * This draws exactly one physical row at raw y=30. */
+    marker_y = state->screen_height - BROWSER_TOP_EDGE_TRIGGER_HEIGHT - 1;
+    if (marker_y < 0)
+        marker_y = 0;
+    draw_solid_rect(0, marker_y, state->screen_width, 1,
+            0.0f, 0.0f, 0.0f, 1.0f);
+}
+
 static void render_status(const app_state_t *state)
 {
     char line[256];
@@ -8347,6 +8371,7 @@ static void render_status(const app_state_t *state)
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         draw_browser_toolbar(state);
+        draw_browser_top_edge_marker(state);
         draw_browser_top_tab(state);
 
         bbutil_swap();
@@ -8397,12 +8422,6 @@ static void render_status(const app_state_t *state)
  * server; present it solely when the visible overlay state changes. */
 static bool present_native_overlay(app_state_t *state, bool force)
 {
-    if (g_webview_fullscreen_active && state &&
-            !state->browser_top_tab_visible) {
-        g_native_overlay_dirty = false;
-        g_native_overlay_skip_count++;
-        return false;
-    }
     if (!force && !g_native_overlay_dirty) {
         g_native_overlay_skip_count++;
         return false;
@@ -10477,7 +10496,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
             return false;
         }
 
-        if (y < BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
+        if (y >= 0 && y <= BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
             browser_stop_kinetic_scroll(state, true);
             browser_show_top_tab(state);
             return true;
