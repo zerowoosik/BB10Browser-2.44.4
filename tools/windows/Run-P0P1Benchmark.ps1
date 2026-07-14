@@ -11,9 +11,9 @@ param(
     [string]$Preconnect = 'off',
     [ValidateSet('off', 'on')]
     [string]$ContentFilter = 'on',
-    [int]$WaitSeconds = 35,
-    [int]$RetryWaitSeconds = 20,
-    [string]$BarRel = 'BB10Browser44-WPE2444-P0P1-B46-Release-Rooted.bar',
+    [int]$WaitSeconds = 85,
+    [int]$RetryWaitSeconds = 30,
+    [string]$BarRel = 'BB10Browser44-WPE2444-P0P1-B47-Release-Rooted.bar',
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
@@ -34,7 +34,7 @@ $safeProfile = ($Profile -replace '[^A-Za-z0-9_.-]', '_')
 $sessionStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $deviceRoot = Join-Path $root '.device'
 $work = Join-Path $deviceRoot "p0p1-$safeProfile"
-$resultDir = Join-Path $root "device-results\p0p1-b46\$sessionStamp-$safeProfile"
+$resultDir = Join-Path $root "device-results\p0p1-b47\$sessionStamp-$safeProfile"
 $bar = Join-Path $root $BarRel
 
 foreach ($required in @($baseSettings, $plink, $pscp, $KeyPath, $bar)) {
@@ -131,7 +131,10 @@ for ($run = 1; $run -le $Runs; $run++) {
         $domContentMs = [int]$page.domContentMs
         $resourceCount = [int]$page.resourceCount
     }
-    $valid = $null -ne $pageLine -and $null -eq $failureLine -and $keepAwakeApplied
+    $valid = (
+        $null -ne $pageLine -and $fcpMs -ge 0 -and
+        $loadEventMs -ge 0 -and $null -eq $failureLine -and $keepAwakeApplied
+    )
     $failureText = if ($failureLine) { "$failureLine" } else { '' }
     $row = [pscustomobject]@{
         profile = $Profile

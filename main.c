@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b46-p0-timing-keepawake"
+#define APP_VERSION "b47-p0-paint-observer"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5321,6 +5321,18 @@ static void browser_install_document_start_policy(void)
         "window.__bb10Perf=p;function tick(){var now=performance.now(),late=now-last-interval;"
         "p.samples++;p.lastMs=now;if(late>50){p.delayed++;p.delayMs+=late;if(late>p.maxDelayMs)p.maxDelayMs=late;}"
         "last=now;if(now<end)setTimeout(tick,interval);else p.done=1;}setTimeout(tick,interval);})();";
+    /* P0-only observer: no timers, IPC or logging. It captures the two paint
+     * entries at document start so a busy page cannot lose them before the
+     * single post-load query eventually runs. */
+    static const char *startup_timing_observer_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10StartupTiming)return;"
+        "var s={firstPaintMs:-1,firstContentfulPaintMs:-1};window.__bb10StartupTiming=s;"
+        "function take(es){for(var i=0;i<es.length;i++){var e=es[i],v=Math.round(e.startTime);"
+        "if(e.name==='first-paint')s.firstPaintMs=v;"
+        "if(e.name==='first-contentful-paint')s.firstContentfulPaintMs=v;}}"
+        "try{take(performance.getEntriesByType('paint'));}catch(e){}"
+        "try{var o=new PerformanceObserver(function(l){take(l.getEntries());});"
+        "o.observe({entryTypes:['paint']});s.observer=o;}catch(e){s.observerError=String(e&&e.message||e);}})();";
     /* Console forwarding is not exposed on WebKitWebView in WPE 2.44. Keep a
      * small in-page ring of top-level exceptions so a bounded DOM probe can
      * identify applications that download successfully but stop before FCP. */
@@ -5528,6 +5540,19 @@ static void browser_install_document_start_policy(void)
     } else {
         app_log("GATE6_PERF_PROBE enabled=0 source=%s",
                 performance_source ? performance_source : "default-off");
+    }
+
+    if (g_startup_timing_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = NULL;
+        content = g_webkit_user_script_new_fn(startup_timing_observer_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        startup_timing_log("event=PAGE_TIMING_OBSERVER installed=%d frames=top timers=0",
+                content ? 1 : 0);
     }
 
     if (g_app_diagnostics_enabled && g_webkit_user_script_new_fn &&
@@ -5748,7 +5773,9 @@ static void browser_probe_startup_timing(void)
 {
     static const char *timing_js =
         "(function(){try{var t=performance.timing||{},nav=t.navigationStart||0;"
-        "var p=performance.getEntriesByType?performance.getEntriesByType('paint'):[],fp=-1,fcp=-1;"
+        "var s=window.__bb10StartupTiming||{},p=performance.getEntriesByType?performance.getEntriesByType('paint'):[];"
+        "var fp=typeof s.firstPaintMs==='number'?s.firstPaintMs:-1;"
+        "var fcp=typeof s.firstContentfulPaintMs==='number'?s.firstContentfulPaintMs:-1;"
         "for(var i=0;i<p.length;i++){if(p[i].name==='first-paint')fp=Math.round(p[i].startTime);"
         "if(p[i].name==='first-contentful-paint')fcp=Math.round(p[i].startTime);}"
         "var r=performance.getEntriesByType?performance.getEntriesByType('resource'):[],x=0;"

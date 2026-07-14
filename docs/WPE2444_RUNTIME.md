@@ -44,8 +44,9 @@ runtime knob for app-side measurement and logging. It defaults to `off`.
   snapshot.
 - Startup timing does not enable `app-diagnostics.txt`: it performs no 500ms
   FCP polling, heartbeat, DOM/login/language probe, full waterfall, touch log,
-  or persistent routine log writes. The one post-load query reports FCP,
-  loadEvent, resource count, and aggregate transfer size.
+  or persistent routine log writes. A timer-free document-start
+  `PerformanceObserver` retains the paint entries; the one post-load query
+  reports FCP, loadEvent, resource count, and aggregate transfer size.
 - `tools/device/p0-benchmark-settings` is the reproducible Release baseline:
   Naver start URL, diagnostics/probes off, RAM timing and keep-awake on,
   prefault on, JSC RAM 512MB, RegExp JIT off, preconnect off, content and
