@@ -6,8 +6,7 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateSet('Debug', 'Release')]
-    [string]$BuildFlavor = 'Debug',
-    [switch]$DevMode
+    [string]$BuildFlavor = 'Debug'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -120,7 +119,6 @@ try {
         $descriptorForPackage = Split-Path $packageDescriptor -Leaf
     }
     $packageArgs = @('-package', $barPath, $descriptorForPackage)
-    if ($DevMode) { $packageArgs += '-devMode' }
     & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
     & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') -BarRel $OutputBar

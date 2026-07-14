@@ -75,6 +75,12 @@ $manifestText = $manifest -join "`n"
 if ($manifestText -notmatch 'native/BB10Browser44') {
     throw 'BAR entry binary is missing from manifest'
 }
+if ($manifestText -notmatch 'Application-Development-Mode:\s*false') {
+    throw 'BAR must be packaged with development mode disabled'
+}
+if ($manifestText -notmatch 'Package-Id:\s*testRel_') {
+    throw 'BAR must use a release package id, not a devmode package id'
+}
 foreach ($forbidden in @('native/launcher', 'native/berrybrowser-wpe')) {
     if ($manifestText -match [regex]::Escape($forbidden)) {
         throw "Forbidden Berry shell entry remains in BAR: $forbidden"
