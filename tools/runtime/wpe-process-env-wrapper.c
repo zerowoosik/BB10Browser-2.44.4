@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,10 +16,24 @@ static const char *base_name(const char *path)
     return slash ? slash + 1 : path;
 }
 
-static size_t dir_length(const char *path)
+static int copy_directory(char *dst, size_t dst_size, const char *path)
 {
     const char *slash = strrchr(path, '/');
-    return slash ? (size_t)(slash - path) : 1u;
+    size_t length;
+
+    if (!slash) {
+        if (dst_size < 2u)
+            return -1;
+        dst[0] = '.';
+        dst[1] = '\0';
+        return 0;
+    }
+    length = slash == path ? 1u : (size_t)(slash - path);
+    if (length >= dst_size)
+        return -1;
+    memcpy(dst, path, length);
+    dst[length] = '\0';
+    return 0;
 }
 
 static void copy_span(char *dst, size_t dst_size, const char *src, size_t len)
@@ -33,6 +48,23 @@ static void set_env_value(const char *name, const char *value)
 {
     if (setenv(name, value, 1) != 0)
         fprintf(stderr, "wpe-wrapper: setenv %s failed: %s\n", name, strerror(errno));
+}
+
+static int format_buffer(char *dst, size_t dst_size, const char *format, ...)
+{
+    va_list args;
+    int written;
+
+    if (!dst || dst_size == 0 || !format)
+        return -1;
+    va_start(args, format);
+    written = vsnprintf(dst, dst_size, format, args);
+    va_end(args);
+    if (written < 0 || (size_t)written >= dst_size) {
+        dst[0] = '\0';
+        return -1;
+    }
+    return 0;
 }
 
 /* b67: default only - do NOT override what the app configured. The old
@@ -79,28 +111,22 @@ static void write_fontconfig_file(const char *path, const char *cache_dir)
     fclose(file);
 }
 
-static void prepend_library_path(const char *native_dir)
+static int prepend_library_path(const char *native_dir)
 {
     char lib_dir[1024];
     const char *old_value = getenv("LD_LIBRARY_PATH");
 
-    snprintf(lib_dir, sizeof(lib_dir), "%s/lib", native_dir);
+    if (format_buffer(lib_dir, sizeof(lib_dir), "%s/lib", native_dir) != 0)
+        return -1;
     if (old_value && old_value[0]) {
         char joined[2048];
-        snprintf(joined, sizeof(joined), "%s:%s", lib_dir, old_value);
+        if (format_buffer(joined, sizeof(joined), "%s:%s", lib_dir, old_value) != 0)
+            return -1;
         set_env_value("LD_LIBRARY_PATH", joined);
     } else {
         set_env_value("LD_LIBRARY_PATH", lib_dir);
     }
-}
-
-static void prepend_preload(const char *native_dir)
-{
-    const char *old_value = getenv("LD_PRELOAD");
-
-    (void)native_dir;
-    if (old_value && old_value[0])
-        set_env_value("LD_PRELOAD", old_value);
+    return 0;
 }
 
 /* Read an env var as a limit in MB, falling back to fallback_mb when unset or
@@ -128,6 +154,7 @@ static long limit_mb_from_env(const char *name, long fallback_mb)
 
 /* Parse a permille (0.1% units, range 1..1000) env override for
  * RLIMIT_FREEMEM. 0 disables; malformed/out-of-range values fall back. */
+#if defined(RLIMIT_FREEMEM)
 static long limit_permille_from_env(const char *name, long fallback_permille)
 {
     const char *value = getenv(name);
@@ -147,6 +174,7 @@ static long limit_permille_from_env(const char *name, long fallback_permille)
         return fallback_permille;
     return parsed;
 }
+#endif
 
 /* Apply a single RLIMIT_* cap in MB. Normal success/disabled status is quiet;
  * only an actual failure belongs in the always-on child error log. */
@@ -171,7 +199,6 @@ int main(int argc, char **argv)
     static const char suffix[] = "/libexec/wpe-webkit-1.0";
     const char *argv0 = (argc > 0 && argv[0] && argv[0][0]) ? argv[0] : "WPEWebProcess";
     const char *base = base_name(argv0);
-    size_t dlen = dir_length(argv0);
     char dir[1024];
     char native_dir[1024];
     char target[1200];
@@ -187,17 +214,25 @@ int main(int argc, char **argv)
     char **child_argv;
     int i;
 
-    copy_span(dir, sizeof(dir), argv0, dlen);
+    if (copy_directory(dir, sizeof(dir), argv0) != 0) {
+        fprintf(stderr, "wpe-wrapper: executable directory is too long\n");
+        return 127;
+    }
 
     if (strlen(dir) > strlen(suffix) &&
         strcmp(dir + strlen(dir) - strlen(suffix), suffix) == 0) {
         copy_span(native_dir, sizeof(native_dir), dir, strlen(dir) - strlen(suffix));
     } else {
-        snprintf(native_dir, sizeof(native_dir), "%s/../..", dir);
+        if (format_buffer(native_dir, sizeof(native_dir), "%s/../..", dir) != 0) {
+            fprintf(stderr, "wpe-wrapper: native directory is too long\n");
+            return 127;
+        }
     }
 
-    prepend_library_path(native_dir);
-    prepend_preload(native_dir);
+    if (prepend_library_path(native_dir) != 0) {
+        fprintf(stderr, "wpe-wrapper: library path is too long\n");
+        return 127;
+    }
     set_env_value("WEBKIT_EXEC_PATH", dir);
     set_env_value("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
     set_env_default("JSC_useJIT", "false");
@@ -213,12 +248,20 @@ int main(int argc, char **argv)
     set_env_value("LC_CTYPE", "en_US.UTF-8");
     set_env_value("CHARSET", "UTF-8");
     set_env_value("G_FILENAME_ENCODING", "UTF-8");
-    snprintf(icu_data_dir, sizeof(icu_data_dir), "%s/lib", native_dir);
-    snprintf(gio_modules_dir, sizeof(gio_modules_dir), "%s/lib/gio/modules", native_dir);
-    snprintf(ca_cert_file, sizeof(ca_cert_file), "/accounts/1000/shared/misc/BB10Browser44/cacert.pem");
-    snprintf(xdg_cache_home, sizeof(xdg_cache_home), "%s/data/cache", home && home[0] ? home : native_dir);
-    snprintf(fontconfig_cache_dir, sizeof(fontconfig_cache_dir), "%s/fontconfig", xdg_cache_home);
-    snprintf(fontconfig_file, sizeof(fontconfig_file), "%s/fonts.conf", xdg_cache_home);
+    if (format_buffer(icu_data_dir, sizeof(icu_data_dir), "%s/lib", native_dir) != 0 ||
+        format_buffer(gio_modules_dir, sizeof(gio_modules_dir),
+            "%s/lib/gio/modules", native_dir) != 0 ||
+        format_buffer(ca_cert_file, sizeof(ca_cert_file), "%s",
+            "/accounts/1000/shared/misc/BB10Browser44/cacert.pem") != 0 ||
+        format_buffer(xdg_cache_home, sizeof(xdg_cache_home), "%s/data/cache",
+            home && home[0] ? home : native_dir) != 0 ||
+        format_buffer(fontconfig_cache_dir, sizeof(fontconfig_cache_dir),
+            "%s/fontconfig", xdg_cache_home) != 0 ||
+        format_buffer(fontconfig_file, sizeof(fontconfig_file),
+            "%s/fonts.conf", xdg_cache_home) != 0) {
+        fprintf(stderr, "wpe-wrapper: runtime path is too long\n");
+        return 127;
+    }
     mkdir_if_needed(xdg_cache_home);
     mkdir_if_needed(fontconfig_cache_dir);
     write_fontconfig_file(fontconfig_file, fontconfig_cache_dir);
@@ -234,12 +277,22 @@ int main(int argc, char **argv)
     set_env_value("SSL_CERT_FILE", ca_cert_file);
     set_env_value("G_TLS_CA_FILE", ca_cert_file);
     set_env_value("GSETTINGS_BACKEND", "memory");
-    snprintf(dbus_session_address, sizeof(dbus_session_address), "unix:path=%s/data/no-dbus-session", home && home[0] ? home : native_dir);
-    snprintf(dbus_system_address, sizeof(dbus_system_address), "unix:path=%s/data/no-dbus-system", home && home[0] ? home : native_dir);
+    if (format_buffer(dbus_session_address, sizeof(dbus_session_address),
+            "unix:path=%s/data/no-dbus-session",
+            home && home[0] ? home : native_dir) != 0 ||
+        format_buffer(dbus_system_address, sizeof(dbus_system_address),
+            "unix:path=%s/data/no-dbus-system",
+            home && home[0] ? home : native_dir) != 0) {
+        fprintf(stderr, "wpe-wrapper: D-Bus path is too long\n");
+        return 127;
+    }
     set_env_value("DBUS_SESSION_BUS_ADDRESS", dbus_session_address);
     set_env_value("DBUS_SYSTEM_BUS_ADDRESS", dbus_system_address);
 
-    snprintf(target, sizeof(target), "%s/%s.bin", dir, base);
+    if (format_buffer(target, sizeof(target), "%s/%s.bin", dir, base) != 0) {
+        fprintf(stderr, "wpe-wrapper: child executable path is too long\n");
+        return 127;
+    }
     if (diagnostic_trace_enabled())
         fprintf(stderr,
         "wpe-wrapper: base=%s target=%s native=%s ld=%s preload=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",

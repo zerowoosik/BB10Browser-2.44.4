@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 #include <ctype.h>
+#include <limits.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -289,6 +291,13 @@ void
 bbutil_terminate() {
     //Typical EGL cleanup
     if (egl_disp != EGL_NO_DISPLAY) {
+#ifdef USING_GL20
+        if (text_rendering_program && eglGetCurrentContext() != EGL_NO_CONTEXT) {
+            glDeleteProgram(text_rendering_program);
+        }
+        text_rendering_program = 0;
+        text_program_initialized = 0;
+#endif
         eglMakeCurrent(egl_disp, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (egl_surf != EGL_NO_SURFACE) {
             eglDestroySurface(egl_disp, egl_surf);
@@ -333,17 +342,26 @@ static inline int
 nextp2(int x)
 {
     int val = 1;
-    while(val < x) val <<= 1;
+    if (x <= 1) {
+        return 1;
+    }
+    while (val < x) {
+        if (val > INT_MAX / 2) {
+            return 0;
+        }
+        val <<= 1;
+    }
     return val;
 }
 
 static font_t* bbutil_load_font_internal(const char* path, int point_size, int dpi,
         unsigned long extra_codepoint) {
-    FT_Library library;
-    FT_Face face;
+    FT_Library library = NULL;
+    FT_Face face = NULL;
     int c;
     int i, j;
-    font_t* font;
+    font_t* font = NULL;
+    GLubyte* font_texture_data = NULL;
 
     if (!initialized) {
         fprintf(stderr, "EGL has not been initialized\n");
@@ -361,12 +379,12 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
     }
     if (FT_New_Face(library, path,0,&face)) {
         fprintf(stderr, "Error loading font %s\n", path);
-        return NULL;
+        goto fail;
     }
 
     if(FT_Set_Char_Size ( face, point_size * 64, point_size * 64, dpi, dpi)) {
         fprintf(stderr, "Error initializing character parameters\n");
-        return NULL;
+        goto fail;
     }
 
     if (extra_codepoint && FT_Get_Char_Index(face, extra_codepoint) == 0) {
@@ -377,11 +395,11 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
         return NULL;
     }
 
-    font = (font_t*) malloc(sizeof(font_t));
+    font = (font_t*) calloc(1, sizeof(font_t));
 
     if (!font) {
         fprintf(stderr, "Unable to allocate memory for font structure\n");
-        return NULL;
+        goto fail;
     }
 
     font->initialized = 0;
@@ -403,8 +421,7 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
         unsigned long codepoint = c == 127 && extra_codepoint ? extra_codepoint : (unsigned long)c;
         if(FT_Load_Char(face, codepoint, FT_LOAD_RENDER)) {
             fprintf(stderr, "FT_Load_Char failed\n");
-            free(font);
-            return NULL;
+            goto fail;
         }
 
         slot = face->glyph;
@@ -427,12 +444,17 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
 
     int bitmap_offset_x = 0, bitmap_offset_y = 0;
 
-    GLubyte* font_texture_data = (GLubyte*) calloc(2 * font_tex_width * font_tex_height, sizeof(GLubyte));
+    if (font_tex_width <= 0 || font_tex_height <= 0 ||
+            (size_t)font_tex_width > SIZE_MAX / (size_t)font_tex_height / 2u) {
+        fprintf(stderr, "Invalid font texture dimensions\n");
+        goto fail;
+    }
+    font_texture_data = (GLubyte*) calloc(
+            (size_t)font_tex_width * (size_t)font_tex_height, 2u);
 
     if (!font_texture_data) {
         fprintf(stderr, "Failed to allocate memory for font texture\n");
-        free(font);
-        return NULL;
+        goto fail;
     }
 
     // Fill font texture bitmap with individual bmp data and record appropriate size, texture coordinates and offsets for every glyph
@@ -440,8 +462,7 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
         unsigned long codepoint = c == 127 && extra_codepoint ? extra_codepoint : (unsigned long)c;
         if(FT_Load_Char(face, codepoint, FT_LOAD_RENDER)) {
             fprintf(stderr, "FT_Load_Char failed\n");
-            free(font);
-            return NULL;
+            goto fail;
         }
 
         slot = face->glyph;
@@ -459,7 +480,7 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
             for (i = 0; i < glyph_width; i++) {
                 font_texture_data[2 * ((bitmap_offset_x + i) + (j + bitmap_offset_y) * font_tex_width) + 0] =
                 font_texture_data[2 * ((bitmap_offset_x + i) + (j + bitmap_offset_y) * font_tex_width) + 1] =
-                    (i >= bmp.width || j >= bmp.rows)? 0 : bmp.buffer[i + bmp.width * j];
+                    bmp.buffer[(size_t)i + (size_t)bmp.width * (size_t)j];
             }
         }
 
@@ -481,12 +502,29 @@ static font_t* bbutil_load_font_internal(const char* path, int point_size, int d
     glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, font_tex_width, font_tex_height, 0, GL_LUMINANCE_ALPHA , GL_UNSIGNED_BYTE, font_texture_data);
 
     free(font_texture_data);
+    font_texture_data = NULL;
 
     FT_Done_Face(face);
     FT_Done_FreeType(library);
 
     font->initialized = 1;
     return font;
+
+fail:
+    free(font_texture_data);
+    if (font) {
+        if (font->font_texture) {
+            glDeleteTextures(1, &(font->font_texture));
+        }
+        free(font);
+    }
+    if (face) {
+        FT_Done_Face(face);
+    }
+    if (library) {
+        FT_Done_FreeType(library);
+    }
+    return NULL;
 }
 
 font_t* bbutil_load_font(const char* path, int point_size, int dpi) {
@@ -498,8 +536,115 @@ font_t* bbutil_load_font_with_extra_glyph(const char* path, int point_size,
     return bbutil_load_font_internal(path, point_size, dpi, extra_codepoint);
 }
 
+#ifdef USING_GL20
+static int bbutil_init_text_program(void)
+{
+    static const char* v_source =
+            "precision mediump float;"
+            "attribute vec2 a_position;"
+            "attribute vec2 a_texcoord;"
+            "varying vec2 v_texcoord;"
+            "void main()"
+            "{"
+            "   gl_Position = vec4(a_position, 0.0, 1.0);"
+            "   v_texcoord = a_texcoord;"
+            "}";
+    static const char* f_source =
+            "precision lowp float;"
+            "varying vec2 v_texcoord;"
+            "uniform sampler2D u_font_texture;"
+            "uniform vec4 u_col;"
+            "void main()"
+            "{"
+            "   vec4 temp = texture2D(u_font_texture, v_texcoord);"
+            "   gl_FragColor = u_col * temp;"
+            "}";
+    GLuint vs = 0;
+    GLuint fs = 0;
+    GLint status = GL_FALSE;
+
+    if (text_program_initialized) {
+        return 1;
+    }
+    vs = glCreateShader(GL_VERTEX_SHADER);
+    if (!vs) {
+        fprintf(stderr, "Failed to create vertex shader: %d\n", glGetError());
+        goto fail;
+    }
+    glShaderSource(vs, 1, &v_source, 0);
+    glCompileShader(vs);
+    glGetShaderiv(vs, GL_COMPILE_STATUS, &status);
+    if (status == GL_FALSE) {
+        GLchar log[256];
+        glGetShaderInfoLog(vs, sizeof(log), NULL, log);
+        fprintf(stderr, "Failed to compile vertex shader: %s\n", log);
+        goto fail;
+    }
+
+    fs = glCreateShader(GL_FRAGMENT_SHADER);
+    if (!fs) {
+        fprintf(stderr, "Failed to create fragment shader: %d\n", glGetError());
+        goto fail;
+    }
+    glShaderSource(fs, 1, &f_source, 0);
+    glCompileShader(fs);
+    glGetShaderiv(fs, GL_COMPILE_STATUS, &status);
+    if (status == GL_FALSE) {
+        GLchar log[256];
+        glGetShaderInfoLog(fs, sizeof(log), NULL, log);
+        fprintf(stderr, "Failed to compile fragment shader: %s\n", log);
+        goto fail;
+    }
+
+    text_rendering_program = glCreateProgram();
+    if (!text_rendering_program) {
+        fprintf(stderr, "Failed to create a shader program\n");
+        goto fail;
+    }
+    glAttachShader(text_rendering_program, vs);
+    glAttachShader(text_rendering_program, fs);
+    glLinkProgram(text_rendering_program);
+    glGetProgramiv(text_rendering_program, GL_LINK_STATUS, &status);
+    if (status == GL_FALSE) {
+        GLchar log[256];
+        glGetProgramInfoLog(text_rendering_program, sizeof(log), NULL, log);
+        fprintf(stderr, "Failed to link text rendering shader program: %s\n", log);
+        goto fail;
+    }
+
+    glDeleteShader(fs);
+    glDeleteShader(vs);
+    positionLoc = glGetAttribLocation(text_rendering_program, "a_position");
+    texcoordLoc = glGetAttribLocation(text_rendering_program, "a_texcoord");
+    textureLoc = glGetUniformLocation(text_rendering_program, "u_font_texture");
+    colorLoc = glGetUniformLocation(text_rendering_program, "u_col");
+    if (positionLoc < 0 || texcoordLoc < 0 || textureLoc < 0 || colorLoc < 0) {
+        fprintf(stderr, "Text shader is missing required attributes or uniforms\n");
+        glDeleteProgram(text_rendering_program);
+        text_rendering_program = 0;
+        return 0;
+    }
+    text_program_initialized = 1;
+    return 1;
+
+fail:
+    if (text_rendering_program) {
+        glDeleteProgram(text_rendering_program);
+        text_rendering_program = 0;
+    }
+    if (fs) {
+        glDeleteShader(fs);
+    }
+    if (vs) {
+        glDeleteShader(vs);
+    }
+    return 0;
+}
+#endif
+
 void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r, float g, float b, float a) {
-    int i, c;
+    size_t i;
+    size_t msg_len;
     GLfloat *vertices;
     GLfloat *texture_coords;
     GLushort* indices;
@@ -520,15 +665,37 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
         return;
     }
 
-    const int msg_len = strlen(msg);
+    msg_len = strlen(msg);
+    if (msg_len == 0) {
+        return;
+    }
+    if (msg_len > (size_t)USHRT_MAX / 4u) {
+        fprintf(stderr, "Text is too long to render: %lu bytes\n",
+                (unsigned long)msg_len);
+        return;
+    }
+#ifdef USING_GL20
+    if (!bbutil_init_text_program()) {
+        return;
+    }
+#endif
 
     vertices = (GLfloat*) malloc(sizeof(GLfloat) * 8 * msg_len);
     texture_coords = (GLfloat*) malloc(sizeof(GLfloat) * 8 * msg_len);
-
     indices = (GLushort*) malloc(sizeof(GLushort) * 6 * msg_len);
+    if (!vertices || !texture_coords || !indices) {
+        fprintf(stderr, "Unable to allocate text rendering buffers\n");
+        free(vertices);
+        free(texture_coords);
+        free(indices);
+        return;
+    }
 
     for(i = 0; i < msg_len; ++i) {
-        c = (unsigned char)msg[i];
+        unsigned int c = (unsigned char)msg[i];
+        if (c >= 128u) {
+            c = (unsigned int)'?';
+        }
 
         vertices[8 * i + 0] = x + pen_x + font->offset_x[c];
         vertices[8 * i + 1] = y + font->offset_y[c];
@@ -580,126 +747,21 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_BLEND);
 #elif defined USING_GL20
-    if (!text_program_initialized) {
-        GLint status;
-
-        // Create shaders if this hasn't been done already
-        const char* v_source =
-                "precision mediump float;"
-                "attribute vec2 a_position;"
-                "attribute vec2 a_texcoord;"
-                "varying vec2 v_texcoord;"
-                "void main()"
-                "{"
-                "   gl_Position = vec4(a_position, 0.0, 1.0);"
-                "    v_texcoord = a_texcoord;"
-                "}";
-
-        const char* f_source =
-                "precision lowp float;"
-                "varying vec2 v_texcoord;"
-                "uniform sampler2D u_font_texture;"
-                "uniform vec4 u_col;"
-                "void main()"
-                "{"
-                "    vec4 temp = texture2D(u_font_texture, v_texcoord);"
-                "    gl_FragColor = u_col * temp;"
-                "}";
-
-        // Compile the vertex shader
-        GLuint vs = glCreateShader(GL_VERTEX_SHADER);
-
-        if (!vs) {
-            fprintf(stderr, "Failed to create vertex shader: %d\n", glGetError());
-            return;
-        } else {
-            glShaderSource(vs, 1, &v_source, 0);
-            glCompileShader(vs);
-            glGetShaderiv(vs, GL_COMPILE_STATUS, &status);
-            if (GL_FALSE == status) {
-                GLchar log[256];
-                glGetShaderInfoLog(vs, 256, NULL, log);
-
-                fprintf(stderr, "Failed to compile vertex shader: %s\n", log);
-
-                glDeleteShader(vs);
-            }
-        }
-
-        // Compile the fragment shader
-        GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
-
-        if (!fs) {
-            fprintf(stderr, "Failed to create fragment shader: %d\n", glGetError());
-            return;
-        } else {
-            glShaderSource(fs, 1, &f_source, 0);
-            glCompileShader(fs);
-            glGetShaderiv(fs, GL_COMPILE_STATUS, &status);
-            if (GL_FALSE == status) {
-                GLchar log[256];
-                glGetShaderInfoLog(fs, 256, NULL, log);
-
-                fprintf(stderr, "Failed to compile fragment shader: %s\n", log);
-
-                glDeleteShader(vs);
-                glDeleteShader(fs);
-
-                return;
-            }
-        }
-
-        // Create and link the program
-        text_rendering_program = glCreateProgram();
-        if (text_rendering_program)
-        {
-            glAttachShader(text_rendering_program, vs);
-            glAttachShader(text_rendering_program, fs);
-            glLinkProgram(text_rendering_program);
-
-            glGetProgramiv(text_rendering_program, GL_LINK_STATUS, &status);
-            if (status == GL_FALSE)    {
-                GLchar log[256];
-                glGetProgramInfoLog(fs, 256, NULL, log);
-
-                fprintf(stderr, "Failed to link text rendering shader program: %s\n", log);
-
-                glDeleteProgram(text_rendering_program);
-                text_rendering_program = 0;
-
-                return;
-            }
-        } else {
-            fprintf(stderr, "Failed to create a shader program\n");
-
-            glDeleteShader(vs);
-            glDeleteShader(fs);
-            return;
-        }
-
-        // We don't need the shaders anymore - the program is enough
-        glDeleteShader(fs);
-        glDeleteShader(vs);
-
-        glUseProgram(text_rendering_program);
-
-        // Store the locations of the shader variables we need later
-        positionLoc = glGetAttribLocation(text_rendering_program, "a_position");
-        texcoordLoc = glGetAttribLocation(text_rendering_program, "a_texcoord");
-        textureLoc = glGetUniformLocation(text_rendering_program, "u_font_texture");
-        colorLoc = glGetUniformLocation(text_rendering_program, "u_col");
-
-        text_program_initialized = 1;
-    }
-
     glEnable(GL_BLEND);
 
     //Map text coordinates from (0...surface width, 0...surface height) to (-1...1, -1...1)
     //this make our vertex shader very simple and also works irrespective of orientation changes
     EGLint surface_width, surface_height;
 
-    eglQuerySurface(egl_disp, egl_surf, EGL_WIDTH, &surface_width);
-    eglQuerySurface(egl_disp, egl_surf, EGL_HEIGHT, &surface_height);
+    if (!eglQuerySurface(egl_disp, egl_surf, EGL_WIDTH, &surface_width) ||
+            !eglQuerySurface(egl_disp, egl_surf, EGL_HEIGHT, &surface_height) ||
+            surface_width <= 0 || surface_height <= 0) {
+        fprintf(stderr, "Unable to query EGL surface size\n");
+        free(vertices);
+        free(texture_coords);
+        free(indices);
+        return;
+    }
 
     for(i = 0; i < 4 * msg_len; ++i) {
         vertices[2 * i + 0] = 2 * vertices[2 * i + 0] / surface_width - 1.0f;
@@ -726,7 +788,7 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
     glVertexAttribPointer(texcoordLoc, 2, GL_FLOAT, GL_FALSE, 0, texture_coords);
 
        //Draw the string
-    glDrawElements(GL_TRIANGLES, 6 * msg_len, GL_UNSIGNED_SHORT, indices);
+    glDrawElements(GL_TRIANGLES, (GLsizei)(6u * msg_len), GL_UNSIGNED_SHORT, indices);
 
     glDisableVertexAttribArray(positionLoc);
     glDisableVertexAttribArray(texcoordLoc);
@@ -765,6 +827,7 @@ void bbutil_render_text_centered(font_t* font, const char* msg,
     }
     for (i = 0; msg[i]; ++i) {
         int c = (unsigned char)msg[i];
+        if (c >= 128) c = '?';
         float left = pen_x + font->offset_x[c];
         float bottom = font->offset_y[c];
         float right = left + font->width[c];
@@ -784,20 +847,22 @@ void bbutil_render_text_centered(font_t* font, const char* msg,
 }
 
 void bbutil_measure_text(font_t* font, const char* msg, float* width, float* height) {
-    int i, c;
+    size_t i;
+    size_t msg_len;
 
-    if (!msg) {
+    if (!font || !msg) {
         return;
     }
 
-    const int msg_len  =strlen(msg);
+    msg_len = strlen(msg);
 
     if (width) {
         //Width of a text rectangle is a sum advances for every glyph in a string
         *width = 0.0f;
 
         for(i = 0; i < msg_len; ++i) {
-            c = (unsigned char)msg[i];
+            unsigned int c = (unsigned char)msg[i];
+            if (c >= 128u) c = (unsigned int)'?';
             *width += font->advance[c];
         }
     }
@@ -807,7 +872,8 @@ void bbutil_measure_text(font_t* font, const char* msg, float* width, float* hei
         *height = 0.0f;
 
         for(i = 0; i < msg_len; ++i) {
-            c = (unsigned char)msg[i];
+            unsigned int c = (unsigned char)msg[i];
+            if (c >= 128u) c = (unsigned int)'?';
 
             if (*height < font->height[c]) {
                 *height = font->height[c];
@@ -817,180 +883,144 @@ void bbutil_measure_text(font_t* font, const char* msg, float* width, float* hei
 }
 
 int bbutil_load_texture(const char* filename, int* width, int* height, float* tex_x, float* tex_y, unsigned int *tex) {
-    int i;
-    GLuint format;
-    //header for testing if it is a png
+    FILE *fp = NULL;
+    png_structp png_ptr = NULL;
+    png_infop info_ptr = NULL;
+    png_infop end_info = NULL;
+    png_byte *image_data = NULL;
+    png_bytep *row_pointers = NULL;
     png_byte header[8];
+    png_uint_32 image_width = 0;
+    png_uint_32 image_height = 0;
+    png_uint_32 i;
+    png_size_t rowbytes;
+    GLuint format;
+    GLint gl_error;
+    int bit_depth;
+    int color_type;
+    int tex_width;
+    int tex_height;
+    int result = EXIT_FAILURE;
 
-    if (!tex) {
+    if (!filename || !tex) {
         return EXIT_FAILURE;
     }
-
-    //open file as binary
-    FILE *fp = fopen(filename, "rb");
-    if (!fp) {
-        return EXIT_FAILURE;
+    *tex = 0;
+    fp = fopen(filename, "rb");
+    if (!fp || fread(header, 1, sizeof(header), fp) != sizeof(header) ||
+            png_sig_cmp(header, 0, sizeof(header)) != 0) {
+        goto cleanup;
     }
 
-    //read the header
-    fread(header, 1, 8, fp);
-
-    //test if png
-    int is_png = !png_sig_cmp(header, 0, 8);
-    if (!is_png) {
-        fclose(fp);
-        return EXIT_FAILURE;
-    }
-
-    //create png struct
-    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    if (!png_ptr) {
-        fclose(fp);
-        return EXIT_FAILURE;
-    }
-
-    //create png info struct
-    png_infop info_ptr = png_create_info_struct(png_ptr);
-    if (!info_ptr) {
-        png_destroy_read_struct(&png_ptr, (png_infopp) NULL, (png_infopp) NULL);
-        fclose(fp);
-        return EXIT_FAILURE;
-    }
-
-    //create png info struct
-    png_infop end_info = png_create_info_struct(png_ptr);
-    if (!end_info) {
-        png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp) NULL);
-        fclose(fp);
-        return EXIT_FAILURE;
-    }
-
-    //setup error handling (required without using custom error handlers above)
+    png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png_ptr) goto cleanup;
+    info_ptr = png_create_info_struct(png_ptr);
+    end_info = png_create_info_struct(png_ptr);
+    if (!info_ptr || !end_info) goto cleanup;
     if (setjmp(png_jmpbuf(png_ptr))) {
-        png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
-        fclose(fp);
-        return EXIT_FAILURE;
+        fprintf(stderr, "libpng failed while reading texture: %s\n", filename);
+        goto cleanup;
     }
 
-    //init png reading
     png_init_io(png_ptr, fp);
-
-    //let libpng know you already read the first 8 bytes
-    png_set_sig_bytes(png_ptr, 8);
-
-    // read all the info up to the image data
+    png_set_sig_bytes(png_ptr, sizeof(header));
     png_read_info(png_ptr, info_ptr);
-
-    //variables to pass to get info
-    int bit_depth, color_type;
-    png_uint_32 image_width, image_height;
-
-    // get info about png
-    png_get_IHDR(png_ptr, info_ptr, &image_width, &image_height, &bit_depth, &color_type, NULL, NULL, NULL);
-
-    switch (color_type)
-    {
-        case PNG_COLOR_TYPE_RGBA:
-            format = GL_RGBA;
-            break;
-        case PNG_COLOR_TYPE_RGB:
-            format = GL_RGB;
-            break;
-        default:
-            fprintf(stderr,"Unsupported PNG color type (%d) for texture: %s", (int)color_type, filename);
-            fclose(fp);
-            png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
-            return NULL;
+    png_get_IHDR(png_ptr, info_ptr, &image_width, &image_height,
+            &bit_depth, &color_type, NULL, NULL, NULL);
+    if (image_width == 0 || image_height == 0 ||
+            image_width > (png_uint_32)INT_MAX ||
+            image_height > (png_uint_32)INT_MAX) {
+        fprintf(stderr, "Invalid PNG dimensions for texture: %s\n", filename);
+        goto cleanup;
+    }
+    switch (color_type) {
+    case PNG_COLOR_TYPE_RGBA:
+        format = GL_RGBA;
+        break;
+    case PNG_COLOR_TYPE_RGB:
+        format = GL_RGB;
+        break;
+    default:
+        fprintf(stderr, "Unsupported PNG color type (%d) for texture: %s\n",
+                color_type, filename);
+        goto cleanup;
     }
 
-    // Update the png info struct.
     png_read_update_info(png_ptr, info_ptr);
-
-    // Row size in bytes.
-    int rowbytes = png_get_rowbytes(png_ptr, info_ptr);
-
-    // Allocate the image_data as a big block, to be given to opengl
-    png_byte *image_data = (png_byte*) malloc(sizeof(png_byte) * rowbytes * image_height);
-
-    if (!image_data) {
-        //clean up memory and close stuff
-        png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
-        fclose(fp);
-        return EXIT_FAILURE;
+    rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+    if (rowbytes == 0 || (size_t)image_height > SIZE_MAX / (size_t)rowbytes ||
+            (size_t)image_height > SIZE_MAX / sizeof(*row_pointers)) {
+        fprintf(stderr, "PNG texture allocation would overflow: %s\n", filename);
+        goto cleanup;
     }
-
-    //row_pointers is for pointing to image_data for reading the png with libpng
-    png_bytep *row_pointers = (png_bytep*) malloc(sizeof(png_bytep) * image_height);
-    if (!row_pointers) {
-        //clean up memory and close stuff
-        png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
-        free(image_data);
-        fclose(fp);
-        return EXIT_FAILURE;
+    image_data = (png_byte*)malloc((size_t)rowbytes * (size_t)image_height);
+    row_pointers = (png_bytep*)malloc(sizeof(*row_pointers) * (size_t)image_height);
+    if (!image_data || !row_pointers) {
+        fprintf(stderr, "Unable to allocate PNG texture buffers: %s\n", filename);
+        goto cleanup;
     }
-
-    // set the individual row_pointers to point at the correct offsets of image_data
-    for (i = 0; i < image_height; i++) {
-        row_pointers[image_height - 1 - i] = image_data + i * rowbytes;
+    for (i = 0; i < image_height; ++i) {
+        row_pointers[image_height - 1u - i] = image_data + (size_t)i * rowbytes;
     }
-
-    //read the png into image_data through row_pointers
     png_read_image(png_ptr, row_pointers);
+    png_read_end(png_ptr, end_info);
 
-    int tex_width, tex_height;
-
-    tex_width = nextp2(image_width);
-    tex_height = nextp2(image_height);
-
+    tex_width = nextp2((int)image_width);
+    tex_height = nextp2((int)image_height);
+    if (tex_width <= 0 || tex_height <= 0) {
+        fprintf(stderr, "PNG texture dimensions exceed OpenGL limits: %s\n", filename);
+        goto cleanup;
+    }
     glGenTextures(1, tex);
-    glBindTexture(GL_TEXTURE_2D, (*tex));
+    glBindTexture(GL_TEXTURE_2D, *tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
-    if ((tex_width != image_width) || (tex_height != image_height) ) {
-        glTexImage2D(GL_TEXTURE_2D, 0, format, tex_width, tex_height, 0, format, GL_UNSIGNED_BYTE, NULL);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, image_width, image_height, format, GL_UNSIGNED_BYTE, image_data);
+    if (tex_width != (int)image_width || tex_height != (int)image_height) {
+        glTexImage2D(GL_TEXTURE_2D, 0, format, tex_width, tex_height, 0,
+                format, GL_UNSIGNED_BYTE, NULL);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)image_width,
+                (GLsizei)image_height, format, GL_UNSIGNED_BYTE, image_data);
     } else {
-        glTexImage2D(GL_TEXTURE_2D, 0, format, tex_width, tex_height, 0, format, GL_UNSIGNED_BYTE, image_data);
+        glTexImage2D(GL_TEXTURE_2D, 0, format, tex_width, tex_height, 0,
+                format, GL_UNSIGNED_BYTE, image_data);
+    }
+    gl_error = glGetError();
+    if (gl_error != GL_NO_ERROR || *tex == 0) {
+        fprintf(stderr, "GL texture upload failed error=%d file=%s\n",
+                gl_error, filename);
+        goto cleanup;
     }
 
-    GLint err = glGetError();
+    if (width) *width = (int)image_width;
+    if (height) *height = (int)image_height;
+    if (tex_x) *tex_x = ((float)image_width - 0.5f) / (float)tex_width;
+    if (tex_y) *tex_y = ((float)image_height - 0.5f) / (float)tex_height;
+    result = EXIT_SUCCESS;
 
-    //clean up memory and close stuff
-    png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+cleanup:
+    if (result != EXIT_SUCCESS && tex && *tex) {
+        glDeleteTextures(1, tex);
+        *tex = 0;
+    }
+    if (png_ptr) {
+        png_destroy_read_struct(&png_ptr,
+                info_ptr ? &info_ptr : (png_infopp)NULL,
+                end_info ? &end_info : (png_infopp)NULL);
+    }
     free(image_data);
     free(row_pointers);
-    fclose(fp);
-
-    if (err == 0) {
-        //Return physical with and height of texture if pointers are not null
-        if(width) {
-            *width = image_width;
-        }
-        if (height) {
-            *height = image_height;
-        }
-        //Return modified texture coordinates if pointers are not null
-        if(tex_x) {
-            *tex_x = ((float) image_width - 0.5f) / ((float)tex_width);
-        }
-        if(tex_y) {
-            *tex_y = ((float) image_height - 0.5f) / ((float)tex_height);
-        }
-        return EXIT_SUCCESS;
-    } else {
-        fprintf(stderr, "GL error %i \n", err);
-        return EXIT_FAILURE;
-    }
+    if (fp) fclose(fp);
+    return result;
 }
 
 int bbutil_calculate_dpi(screen_context_t ctx) {
     int rc;
     int screen_phys_size[2];
+
+    (void)ctx;
 
     rc = screen_get_display_property_iv(screen_disp, SCREEN_PROPERTY_PHYSICAL_SIZE, screen_phys_size);
     if (rc) {

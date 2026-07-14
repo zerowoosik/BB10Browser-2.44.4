@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b44-site-motion-preserved"
+#define APP_VERSION "b45-startup-toolbar-removed"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -969,6 +969,25 @@ static int mkdir_if_needed(const char *path)
     }
 
     return -1;
+}
+
+static bool format_buffer(char *buffer, size_t buffer_size,
+        const char *format, ...)
+{
+    va_list args;
+    int written;
+
+    if (!buffer || buffer_size == 0 || !format) {
+        return false;
+    }
+    va_start(args, format);
+    written = vsnprintf(buffer, buffer_size, format, args);
+    va_end(args);
+    if (written < 0 || (size_t)written >= buffer_size) {
+        buffer[0] = '\0';
+        return false;
+    }
+    return true;
 }
 
 static int copy_file_contents(const char *source_path, const char *dest_path)
@@ -2417,9 +2436,9 @@ static void configure_wpe_child_environment(void)
          * resets (they reproduce with it disabled) and it is the only
          * WebProcess-vs-app environment difference in the GL OOM era. */
         const char *freemem_permille = "0";
-        static char as_override[16];
-        static char data_override[16];
-        static char freemem_override[16];
+        static char as_override[64];
+        static char data_override[64];
+        static char freemem_override[64];
 
         if (read_config_text(LOG_DIR "/rlimit-as-mb.txt", "data/rlimit-as-mb.txt",
                     rlimit_buf, sizeof(rlimit_buf), &rlimit_source)) {
@@ -3445,25 +3464,6 @@ static void browser_apply_mobile_user_agent(void)
             javascript_enabled,
             trim_heavy_features ? "trimmed" : "full",
             g_browser_use_webkit_default_ua ? "webkit-default" : user_agent);
-}
-
-static bool ascii_contains_case_insensitive(const char *text, const char *needle)
-{
-    size_t needle_length;
-
-    if (!text || !needle || !needle[0]) {
-        return false;
-    }
-
-    needle_length = strlen(needle);
-    while (*text) {
-        if (strncasecmp(text, needle, needle_length) == 0) {
-            return true;
-        }
-        text++;
-    }
-
-    return false;
 }
 
 static bool browser_url_prefers_safe_mode(const char *url)
@@ -4961,20 +4961,36 @@ static void browser_start_content_filter(void *manager,
     install->manager = manager;
     install->started_ms = now_ms();
 
-    snprintf(data_path, sizeof(data_path), "%s/data", home);
-    snprintf(stores_path, sizeof(stores_path), "%s/content-filters", data_path);
-    snprintf(install->store_path, sizeof(install->store_path), "%s/%s",
-            stores_path, profile);
+    if (!format_buffer(data_path, sizeof(data_path), "%s/data", home) ||
+            !format_buffer(stores_path, sizeof(stores_path),
+                "%s/content-filters", data_path) ||
+            !format_buffer(install->store_path, sizeof(install->store_path),
+                "%s/%s", stores_path, profile)) {
+        app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=store-path-too-long",
+                profile);
+        content_filter_install_cleanup(install);
+        return;
+    }
     mkdir_if_needed(data_path);
     mkdir_if_needed(stores_path);
     mkdir_if_needed(install->store_path);
 
     if (package_name && package_name[0]) {
-        snprintf(install->rules_path, sizeof(install->rules_path),
-                "/apps/%s/native/%s", package_name, rules_file);
+        if (!format_buffer(install->rules_path, sizeof(install->rules_path),
+                    "/apps/%s/native/%s", package_name, rules_file)) {
+            app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=rules-path-too-long",
+                    profile);
+            content_filter_install_cleanup(install);
+            return;
+        }
     } else {
-        snprintf(install->rules_path, sizeof(install->rules_path), "%s",
-                rules_file);
+        if (!format_buffer(install->rules_path, sizeof(install->rules_path),
+                    "%s", rules_file)) {
+            app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=rules-path-too-long",
+                    profile);
+            content_filter_install_cleanup(install);
+            return;
+        }
     }
     install->store = g_webkit_user_content_filter_store_new_fn(
             install->store_path);
@@ -5581,33 +5597,6 @@ static int webkit_load_failed_with_tls_errors_cb(void *web_view,
                 failing_uri ? failing_uri : "(null)", tls_errors);
     }
     return 1;
-}
-
-static void browser_show_timeout_page(app_state_t *state)
-{
-    static const char *html =
-        "<!doctype html>"
-        "<meta charset='utf-8'>"
-        "<title>BB10Browser Load Timeout</title>"
-        "<style>"
-        "html,body{margin:0;background:white;color:#111;font:26px sans-serif;}"
-        "main{padding:32px;}"
-        "h1{font-size:36px;margin:0 0 18px;color:#b00020;}"
-        "p{margin:12px 0;line-height:1.35;}"
-        "</style>"
-        "<main>"
-        "<h1>Page load timed out</h1>"
-        "<p>The WebKit view is visible, but the remote page did not finish loading.</p>"
-        "<p>Press R to retry, or edit the URL from the toolbar.</p>"
-        "</main>";
-
-    if (!g_webkit_view || !g_webkit_web_view_load_html_fn) {
-        return;
-    }
-
-    g_webkit_web_view_load_html_fn(g_webkit_view, html, "about:blank");
-    snprintf(state->browser_title, sizeof(state->browser_title), "BB10Browser Load Timeout");
-    app_log("GATE5_TIMEOUT_PAGE_SHOWN");
 }
 
 static void browser_check_load_timeout(app_state_t *state)
@@ -8339,73 +8328,6 @@ static void draw_hangul_input_indicator(const app_state_t *state)
     draw_indicator_text(g_indicator_font, "\x7f", x, y, ink, ink, ink);
 }
 
-static void draw_keyboard_modifier_indicators(const app_state_t *state)
-{
-    int y;
-    int x;
-    const float ink = 0.03f;
-
-    if (!state || state->screen_width < 90 || state->screen_height < 65) {
-        return;
-    }
-    y = state->screen_height - 58;
-    x = state->screen_width - 30;
-
-    if (g_keyboard_shift_active) {
-        draw_solid_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, 1.0f);
-        /* A symmetric pixel arrow. The old three bars looked like a crooked
-         * T on the bottom-left OpenGL coordinate system. */
-        draw_solid_rect(x + 10, y + 4, 4, 10, ink, ink, ink, 1.0f);
-        draw_solid_rect(x + 5, y + 13, 14, 3, ink, ink, ink, 1.0f);
-        draw_solid_rect(x + 7, y + 16, 10, 3, ink, ink, ink, 1.0f);
-        draw_solid_rect(x + 9, y + 19, 6, 3, ink, ink, ink, 1.0f);
-        x -= 28;
-    }
-    if (g_keyboard_alt_active) {
-        draw_solid_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, 1.0f);
-        draw_indicator_text(g_font, "a", x, y, ink, ink, ink);
-    }
-}
-
-static void draw_browser_toolbar(const app_state_t *state)
-{
-    char line[256];
-    int toolbar_y;
-
-    if (!state || !state->browser_ready || g_webview_fullscreen_active) {
-        return;
-    }
-    toolbar_y = state->screen_height - BROWSER_TOOLBAR_HEIGHT;
-    if (toolbar_y < 0) toolbar_y = 0;
-
-    draw_solid_rect(0, toolbar_y, state->screen_width, BROWSER_TOOLBAR_HEIGHT,
-            0.03f, 0.04f, 0.05f, 1.0f);
-
-    if (state->browser_load_in_progress) {
-        snprintf(line, sizeof(line), "%s %s  Loading %d%%",
-                state->url_editing ? "EDIT" : ("BB10 " APP_VERSION),
-                browser_mode_name(state->browser_mode),
-                state->browser_load_progress_pct);
-    } else {
-        snprintf(line, sizeof(line), "%s %s  Ready",
-                state->url_editing ? "EDIT" : ("BB10 " APP_VERSION),
-                browser_mode_name(state->browser_mode));
-    }
-    draw_line(line, 12, state->screen_height - 26, 0.62f, 0.92f, 1.0f);
-
-    snprintf(line, sizeof(line), "[B] [F] [R] %s%s",
-            state->url_editing ? ">" : "",
-            state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL);
-    draw_line(line, 12, state->screen_height - 62, 0.94f, 0.98f, 1.0f);
-
-    if (state->browser_load_in_progress && state->browser_load_progress_pct > 0) {
-        int width = state->screen_width * state->browser_load_progress_pct / 100;
-        draw_solid_rect(0, toolbar_y, width, 3, 0.08f, 0.64f, 0.94f, 1.0f);
-    }
-    draw_hangul_input_indicator(state);
-    draw_keyboard_modifier_indicators(state);
-}
-
 static void draw_browser_top_tab(const app_state_t *state)
 {
     char line[BROWSER_URL_LEN + 32];
@@ -8488,11 +8410,7 @@ static void render_status(const app_state_t *state)
                 38, state->screen_height - 170, 0.24f, 0.31f, 0.39f);
         draw_line(state->browser_status[0] ? state->browser_status : "Please wait",
                 38, state->screen_height - 215, 0.38f, 0.45f, 0.53f);
-        if (state->browser_ready) {
-            draw_browser_toolbar(state);
-        } else {
-            draw_hangul_input_indicator(state);
-        }
+        draw_hangul_input_indicator(state);
         bbutil_swap();
         return;
     }
@@ -8501,7 +8419,6 @@ static void render_status(const app_state_t *state)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        draw_browser_toolbar(state);
         draw_browser_top_edge_marker(state);
         draw_browser_top_tab(state);
 
@@ -8525,7 +8442,8 @@ static void render_status(const app_state_t *state)
             state->jsc_smoke_ok ? 1.0f : 0.55f,
             state->jsc_smoke_ok ? 0.72f : 0.45f);
 
-    snprintf(line, sizeof(line), "WPE: %s", state->wpe_status[0] ? state->wpe_status : "not run");
+    snprintf(line, sizeof(line), "WPE: %.250s",
+            state->wpe_status[0] ? state->wpe_status : "not run");
     draw_line(line, 28, state->screen_height - 230,
             state->wpe_smoke_ok ? 0.6f : 1.0f,
             state->wpe_smoke_ok ? 1.0f : 0.55f,

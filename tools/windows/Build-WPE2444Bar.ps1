@@ -1,10 +1,10 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
-    [string]$OutputBar = 'BB10Browser44-WPE2444-RetentionV7-B44-Rooted.bar',
+    [string]$OutputBar = '',
     [string]$ArtifactVolume = 'bb10browser-2444-artifacts-retention-v7-r1',
     [string]$DepsVolume = 'bb10browser-2444-deps-retention-v7-r1',
-    [string]$RuntimeVolume = 'bb10browser44-runtime-retention-v7-b44-r1',
-    [string]$ContainerName = 'bb10browser44-runtime-retention-v7-b44-assemble',
+    [string]$RuntimeVolume = '',
+    [string]$ContainerName = '',
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$DevMode
@@ -12,6 +12,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
+$flavorKey = $BuildFlavor.ToLowerInvariant()
+if ([string]::IsNullOrWhiteSpace($OutputBar)) {
+    $OutputBar = "BB10Browser44-WPE2444-B45-$BuildFlavor-Rooted.bar"
+}
+if ([string]::IsNullOrWhiteSpace($RuntimeVolume)) {
+    $RuntimeVolume = "bb10browser44-runtime-b45-$flavorKey-r1"
+}
+if ([string]::IsNullOrWhiteSpace($ContainerName)) {
+    $ContainerName = "bb10browser44-runtime-b45-$flavorKey-assemble"
+}
 $container = $ContainerName
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = Join-Path $root 'staging'
@@ -93,11 +103,17 @@ Push-Location $root
 try {
     if (Test-Path $barPath) { Remove-Item -Force $barPath }
     $descriptorForPackage = 'bar-descriptor.xml'
-    if ($BuildFlavor -eq 'Release') {
+    if ($BuildFlavor -eq 'Debug') {
         $descriptorText = [IO.File]::ReadAllText((Join-Path $root 'bar-descriptor.xml'))
         $descriptorText = $descriptorText.Replace(
-            '<image>icon-debug.png</image>',
-            '<image>icon-release.png</image>')
+            '<id>com.example.BB10Browser44</id>',
+            '<id>com.example.BB10Browser44.debug</id>')
+        $descriptorText = $descriptorText.Replace(
+            '<name>BB10Browser44</name>',
+            '<name>BB10Browser44 Debug</name>')
+        $descriptorText = $descriptorText.Replace(
+            '<image>icon-release.png</image>',
+            '<image>icon-debug.png</image>')
         [IO.File]::WriteAllText($packageDescriptor, $descriptorText,
             [Text.UTF8Encoding]::new($false))
         $descriptorForPackage = Split-Path $packageDescriptor -Leaf
