@@ -622,9 +622,13 @@ static int g_native_overlay_alpha = 255;
 /* b86: keep an opaque, light native cover above the child WebKit window
  * until the remote document reports a real first-contentful-paint. */
 static bool g_loading_cover_visible = true;
-/* Once real web content has been shown, later navigations keep that content
- * visible and report progress only in the persistent toolbar. */
+/* Every main-frame navigation re-arms the opaque native cover. Keeping the
+ * previous remote surface visible is attractive when it remains valid, but
+ * WPE process swaps expose a black child surface before the new layer tree is
+ * committed. The cover therefore owns that transition until the new page
+ * paints or finishes. */
 static bool g_loading_cover_retired;
+static bool g_loading_cover_failed;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
@@ -3687,6 +3691,22 @@ static bool browser_remote_dom_probe_enabled(void)
     return browser_text_is_true(buffer);
 }
 
+static void browser_show_navigation_cover(const char *reason)
+{
+    g_loading_cover_visible = true;
+    g_loading_cover_retired = false;
+    g_loading_cover_failed = false;
+    g_loading_paint_probe_pending = false;
+    g_loading_paint_last_probe_ms = 0;
+    g_loading_cover_started_ms = now_ms();
+    g_loading_cover_generation++;
+    browser_set_native_overlay_alpha(255,
+            reason ? reason : "navigation-loading-cover");
+    g_native_overlay_dirty = true;
+    app_log("GATE0_LOADING_COVER_SHOW reason=%s generation=%u",
+            reason ? reason : "navigation", g_loading_cover_generation);
+}
+
 static void browser_load_url(app_state_t *state, const char *input)
 {
     char normalized[BROWSER_URL_LEN];
@@ -3712,12 +3732,9 @@ static void browser_load_url(app_state_t *state, const char *input)
 
     was_parked = state->browser_engine_parked;
     state->browser_engine_parked = false;
+    browser_show_navigation_cover(was_parked ?
+            "load-url-engine-restart" : "load-url");
     if (was_parked) {
-        g_loading_cover_visible = true;
-        g_loading_cover_retired = false;
-        g_loading_cover_started_ms = now_ms();
-        g_loading_cover_generation++;
-        g_native_overlay_dirty = true;
         app_log("GATE9_ENGINE_RESTART_REQUEST source=load-url");
     }
 
@@ -3739,13 +3756,10 @@ static void browser_reload(app_state_t *state)
 {
     browser_hide_top_tab(state, true, "reload");
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
+        browser_show_navigation_cover(state->browser_engine_parked ?
+                "reload-engine-restart" : "reload");
         if (state->browser_engine_parked) {
             state->browser_engine_parked = false;
-            g_loading_cover_visible = true;
-            g_loading_cover_retired = false;
-            g_loading_cover_started_ms = now_ms();
-            g_loading_cover_generation++;
-            g_native_overlay_dirty = true;
             app_log("GATE9_ENGINE_RESTART_REQUEST source=reload");
         }
         set_browser_status(state, "Reload");
@@ -3763,6 +3777,7 @@ static void browser_go_back(app_state_t *state)
     browser_hide_top_tab(state, true, "back");
     if (g_webkit_view && g_webkit_web_view_go_back_fn &&
             (!g_webkit_web_view_can_go_back_fn || g_webkit_web_view_can_go_back_fn(g_webkit_view))) {
+        browser_show_navigation_cover("back");
         set_browser_status(state, "Back");
         app_log("GATE5_BACK");
         g_webkit_web_view_go_back_fn(g_webkit_view);
@@ -3780,6 +3795,7 @@ static void browser_go_forward(app_state_t *state)
     browser_hide_top_tab(state, true, "forward");
     if (g_webkit_view && g_webkit_web_view_go_forward_fn &&
             (!g_webkit_web_view_can_go_forward_fn || g_webkit_web_view_can_go_forward_fn(g_webkit_view))) {
+        browser_show_navigation_cover("forward");
         set_browser_status(state, "Forward");
         app_log("GATE5_FORWARD");
         g_webkit_web_view_go_forward_fn(g_webkit_view);
@@ -4526,7 +4542,8 @@ static void browser_probe_loading_paint(app_state_t *state)
         return;
     }
     now = now_ms();
-    if (g_loading_cover_started_ms > 0 && now - g_loading_cover_started_ms >= 20000) {
+    if (!g_loading_cover_failed && g_loading_cover_started_ms > 0 &&
+            now - g_loading_cover_started_ms >= 20000) {
         g_loading_cover_visible = false;
         g_loading_cover_retired = true;
         g_native_overlay_dirty = true;
@@ -4628,6 +4645,9 @@ static void browser_probe_dom(const char *reason)
         "links:document.links?document.links.length:-1,"
         "stylesheets:document.styleSheets?document.styleSheets.length:-1,"
         "performanceEntries:(window.performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:-1,"
+        "pageChatsDisplay:(function(){var n=document.getElementById('page-chats');return n?getComputedStyle(n).display:'missing';})(),"
+        "errors:(window.__bb10Errors||[]).slice(-12),"
+        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script')},"
         "htmlLength:html.length,"
         "preview:preview,"
         "htmlPreview:htmlPreview"
@@ -5109,6 +5129,15 @@ static void browser_install_document_start_policy(void)
         "window.__bb10Perf=p;function tick(){var now=performance.now(),late=now-last-interval;"
         "p.samples++;p.lastMs=now;if(late>50){p.delayed++;p.delayMs+=late;if(late>p.maxDelayMs)p.maxDelayMs=late;}"
         "last=now;if(now<end)setTimeout(tick,interval);else p.done=1;}setTimeout(tick,interval);})();";
+    /* Console forwarding is not exposed on WebKitWebView in WPE 2.44. Keep a
+     * small in-page ring of top-level exceptions so a bounded DOM probe can
+     * identify applications that download successfully but stop before FCP. */
+    static const char *diagnostic_error_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10Errors)return;"
+        "var q=[];window.__bb10Errors=q;function s(v){try{if(v&&v.stack)return String(v.stack).slice(0,700);return String(v).slice(0,700);}catch(x){return '[unprintable]';}}"
+        "function p(k,m,u,l,c){q.push({kind:k,message:s(m),source:s(u||''),line:l||0,column:c||0,time:Date.now()});if(q.length>12)q.shift();}"
+        "addEventListener('error',function(e){p('error',e.error||e.message,e.filename,e.lineno,e.colno);},true);"
+        "addEventListener('unhandledrejection',function(e){p('rejection',e.reason,'',0,0);},true);})();";
     static const char *touch_feedback_script =
         "(function(){'use strict';if(window.__bb10TouchFeedback)return;"
         "var active=null,timer=0,generation=0;"
@@ -5292,6 +5321,18 @@ static void browser_install_document_start_policy(void)
                 performance_source ? performance_source : "default-off");
     }
 
+    if (g_app_diagnostics_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(diagnostic_error_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_JS_ERROR_CAPTURE installed=%d max_entries=12 frames=top",
+                content ? 1 : 0);
+    }
+
     input_bridge_script = read_text_file_allocated(INPUT_BRIDGE_SCRIPT_FILE,
             INPUT_BRIDGE_SCRIPT_MAX_BYTES, &input_bridge_length);
     if (!input_bridge_script) {
@@ -5450,15 +5491,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_idle_prepaint_ready = false;
             browser_publish_scroll_motion(0);
             g_state.browser_engine_parked = false;
-            g_loading_cover_visible = !g_loading_cover_retired;
-            g_loading_paint_probe_pending = false;
-            g_loading_paint_last_probe_ms = 0;
-            g_loading_cover_started_ms = now_ms();
-            g_loading_cover_generation++;
-            g_native_overlay_dirty = true;
-            app_log("GATE0_LOADING_COVER_%s reason=load-start mode=%s",
-                    g_loading_cover_visible ? "SHOW" : "SKIP",
-                    g_loading_cover_retired ? "persistent-toolbar" : "initial-cover");
+            browser_show_navigation_cover("load-start");
             g_state.browser_load_in_progress = true;
             g_state.browser_load_progress_pct = 5;
             g_state.browser_last_progress_refresh_ms = 0;
@@ -5499,6 +5532,14 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                         device_free_memory_mb());
             }
         } else if (load_event == 3) {
+            if (g_loading_cover_failed) {
+                app_log("GATE0_LOADING_COVER_KEEP reason=failed-navigation-terminal");
+                return;
+            }
+            if (!g_state.browser_load_committed) {
+                app_log("GATE5_LOAD_FINISHED_IGNORED reason=terminal-before-commit");
+                return;
+            }
             g_state.browser_load_in_progress = false;
             g_state.browser_load_progress_pct = 100;
             g_state.browser_last_load_finish_ms = now_ms();
@@ -5552,6 +5593,8 @@ static int webkit_load_failed_cb(void *web_view,
         g_error_compat_t *error,
         void *user_data)
 {
+    bool cancelled = error && error->code == 302;
+
     (void)user_data;
     app_log("webkit load-failed view=%p event=%d uri=%s error_domain=%u error_code=%d message=%s",
             web_view,
@@ -5560,17 +5603,26 @@ static int webkit_load_failed_cb(void *web_view,
             error ? error->domain : 0,
             error ? error->code : 0,
             (error && error->message) ? error->message : "(null)");
+    if (cancelled) {
+        /* A superseded navigation emits load-failed before the replacement
+         * starts. It must not retire the replacement's opaque cover. */
+        app_log("GATE5_LOAD_CANCELLED_IGNORED uri=%s",
+                failing_uri ? failing_uri : "(null)");
+        return 0;
+    }
     if (g_state.browser_ready && web_view == g_webkit_view) {
-        /* A renderer surface hidden for an in-flight process swap still has
-         * to become visible when WebKit commits its error page. Treat the
-         * failed navigation as a completed surface transition; idle prepaint
-         * on an error document is harmless. */
-        g_idle_prepaint_ready = true;
+        /* A real failure has no valid replacement surface. Keep the native
+         * white cover and its status text above the child rather than
+         * revealing the backend's black clear color. */
+        g_idle_prepaint_ready = false;
         browser_publish_scroll_motion(0);
         g_state.browser_load_in_progress = false;
         g_state.browser_load_progress_pct = 0;
-        g_loading_cover_visible = false;
+        g_loading_cover_visible = true;
+        g_loading_cover_retired = false;
+        g_loading_cover_failed = true;
         g_loading_paint_probe_pending = false;
+        browser_set_native_overlay_alpha(255, "load-failed-white-cover");
         g_native_overlay_dirty = true;
         set_browser_status(&g_state, "Load failed: %s",
                 (error && error->message) ? error->message : "unknown");
@@ -8403,7 +8455,7 @@ static void render_status(const app_state_t *state)
 
     if (g_loading_cover_visible) {
         glDisable(GL_SCISSOR_TEST);
-        glClearColor(0.933f, 0.949f, 0.969f, 1.0f);
+        glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         draw_line("BB10Browser", 38, state->screen_height - 118,
                 0.08f, 0.12f, 0.17f);
@@ -9203,6 +9255,11 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
     }
 
     if (is_backspace_key(sym, cap)) {
+        if (!state->browser_editor_active && !g_native_input_context_focused) {
+            app_log("GATE9_NAV_SHORTCUT key=Backspace action=back");
+            browser_go_back(state);
+            return;
+        }
         browser_delete_backward(sym, cap);
         return;
     }
