@@ -134,7 +134,7 @@ cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
     /project/main.c /project/bbutil.c /project/hangul.c \
     -o "$runtime/BB10Browser44" \
     "${link_paths[@]}" \
-    -Wl,-z,relro -Wl,-z,now \
+    -Wl,-z,now \
     -lbps -lscreen -lEGL -lGLESv2 \
     "$deps/lib/libfreetype.so" \
     "$deps/lib/libpng16.so" \
