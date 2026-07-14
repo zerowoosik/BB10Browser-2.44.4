@@ -3255,6 +3255,65 @@ static void browser_set_bool_setting(void *settings,
     app_log("GATE5_SETTING name=%s enabled=%d", name, enabled);
 }
 
+static bool browser_url_is_telegram_web(const char *url)
+{
+    static const char host[] = "web.telegram.org";
+    const char *scheme;
+    const char *host_start;
+    const char *host_end;
+    size_t host_length;
+
+    if (!url)
+        return false;
+    scheme = strstr(url, "://");
+    if (!scheme)
+        return false;
+    host_start = scheme + 3;
+    host_end = strpbrk(host_start, "/:?#");
+    host_length = host_end ? (size_t)(host_end - host_start) :
+        strlen(host_start);
+    return host_length == sizeof(host) - 1 &&
+        strncasecmp(host_start, host, sizeof(host) - 1) == 0;
+}
+
+static bool browser_html5_database_enabled_for_url(const char *url,
+        const char **source_out, const char **scope_out)
+{
+    char policy[32];
+    const char *source = NULL;
+    bool enabled;
+
+    if (read_config_text(LOG_DIR "/html5-database.txt",
+                "data/html5-database.txt", policy, sizeof(policy), &source)) {
+        if (strcasecmp(policy, "on") == 0 || !strcmp(policy, "1") ||
+                strcasecmp(policy, "true") == 0) {
+            enabled = true;
+            if (scope_out)
+                *scope_out = "all";
+        } else if (strcasecmp(policy, "off") == 0 || !strcmp(policy, "0") ||
+                strcasecmp(policy, "false") == 0) {
+            enabled = false;
+            if (scope_out)
+                *scope_out = "off";
+        } else {
+            enabled = browser_url_is_telegram_web(url);
+            if (scope_out)
+                *scope_out = "telegram-only";
+        }
+    } else {
+        /* WPE 2.44 on this target exposes no IndexedDB. Telegram Web K falls
+         * back to openDatabase(), so enable legacy Web SQL only for its exact
+         * first-party host while retaining the no-WebSQL policy elsewhere. */
+        enabled = browser_url_is_telegram_web(url);
+        if (scope_out)
+            *scope_out = "telegram-only";
+        source = "default";
+    }
+    if (source_out)
+        *source_out = source ? source : "config";
+    return enabled;
+}
+
 static void browser_apply_profile(app_state_t *state, int profile)
 {
     int width = browser_profile_size(profile);
@@ -3387,6 +3446,10 @@ static void browser_apply_mobile_user_agent(void)
     void *settings = NULL;
     int javascript_enabled;
     int trim_heavy_features;
+    const char *database_source = NULL;
+    const char *database_scope = NULL;
+    const char *policy_url;
+    bool html5_database_enabled;
     const char *user_agent = g_state.browser_ua[0] ? g_state.browser_ua : BROWSER_MOBILE_UA;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn) {
@@ -3417,12 +3480,24 @@ static void browser_apply_mobile_user_agent(void)
 
     javascript_enabled = g_state.browser_mode != BROWSER_MODE_SAFE_JS_OFF;
     trim_heavy_features = g_state.browser_mode != BROWSER_MODE_FULL_JS;
+    policy_url = g_state.browser_url[0] ? g_state.browser_url :
+        g_state.browser_committed_url;
+    html5_database_enabled = browser_html5_database_enabled_for_url(
+            policy_url, &database_source, &database_scope);
 
     browser_set_bool_setting(settings, g_webkit_settings_set_enable_javascript_fn,
             "enable-javascript", javascript_enabled);
     browser_set_bool_setting(settings,
             g_webkit_settings_set_javascript_can_open_windows_automatically_fn,
             "javascript-can-open-windows-automatically", 0);
+    browser_set_bool_setting(settings,
+            g_webkit_settings_set_enable_html5_database_fn,
+            "enable-html5-database", html5_database_enabled ? 1 : 0);
+    app_log("GATE5_HTML5_DATABASE enabled=%d scope=%s source=%s url=%s indexeddb_fallback=1",
+            html5_database_enabled ? 1 : 0,
+            database_scope ? database_scope : "unknown",
+            database_source ? database_source : "unknown",
+            policy_url && policy_url[0] ? policy_url : "(empty)");
     browser_set_bool_setting(settings, g_webkit_settings_set_enable_developer_extras_fn,
             "enable-developer-extras", 0);
     browser_set_bool_setting(settings,
@@ -3440,8 +3515,6 @@ static void browser_apply_mobile_user_agent(void)
                 "enable-mediasource", 0);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_accelerated_2d_canvas_fn,
                 "enable-accelerated-2d-canvas", 0);
-        browser_set_bool_setting(settings, g_webkit_settings_set_enable_html5_database_fn,
-                "enable-html5-database", 0);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_offline_web_application_cache_fn,
                 "enable-offline-web-application-cache", 0);
         {
@@ -3714,9 +3787,12 @@ static void browser_load_url(app_state_t *state, const char *input)
 
     browser_normalize_url(input, normalized, sizeof(normalized));
     browser_hide_top_tab(state, false, "load-url");
-    browser_apply_site_mode_for_url(state, normalized);
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url), "%s", normalized);
+    browser_apply_site_mode_for_url(state, normalized);
+    /* Re-apply the per-host storage policy even when the JS mode itself did
+     * not change (the common Naver -> Telegram navigation path). */
+    browser_apply_mobile_user_agent();
     snprintf(state->browser_title, sizeof(state->browser_title), "Loading");
     state->browser_auto_safe_attempted = false;
 
