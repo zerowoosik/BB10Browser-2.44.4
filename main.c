@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b38-app-diagnostics-knob-off"
+#define APP_VERSION "b39-native-navigation-input"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -113,6 +113,9 @@ static bool g_idle_prepaint_ready = false;
 #define BROWSER_LEGACY_BB10_UA "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.10+ (KHTML, like Gecko) Version/10.3.3.3216 Mobile Safari/537.10+"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
+#define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 15
+#define BROWSER_TOP_TAB_HEIGHT 46
+#define BROWSER_URL_EDIT_HEIGHT 78
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
 #define BROWSER_WEB_WINDOW_MAX 4
@@ -453,6 +456,8 @@ typedef struct {
     char wpe_status[WPE_STATUS_LEN];
     bool browser_ready;
     bool url_editing;
+    bool browser_url_select_all;
+    bool browser_top_tab_visible;
     int browser_profile;
     int browser_view_width;
     int browser_view_height;
@@ -469,6 +474,8 @@ typedef struct {
     bool browser_touch_active;
     bool browser_touch_moved;
     browser_touch_axis_t browser_touch_axis;
+    bool browser_horizontal_touch_dispatched;
+    int browser_horizontal_touch_id;
     bool browser_trackpad_scroll_active;
     long long browser_trackpad_last_motion_ms;
     long long browser_trackpad_last_log_ms;
@@ -598,6 +605,7 @@ static int g_crash_shared_fd = -1;
 static int g_crash_sandbox_fd = -1;
 static const char *g_runtime_debug_log_path;
 static bool g_native_overlay_dirty = true;
+static int g_native_overlay_alpha = 255;
 /* b86: keep an opaque, light native cover above the child WebKit window
  * until the remote document reports a real first-contentful-paint. */
 static bool g_loading_cover_visible = true;
@@ -3241,10 +3249,64 @@ static void browser_apply_profile(app_state_t *state, int profile)
     }
 }
 
+static bool browser_set_native_overlay_alpha(int alpha, const char *reason)
+{
+    screen_window_t window = bbutil_screen_window();
+
+    alpha = alpha ? 255 : 0;
+    if (g_native_overlay_alpha == alpha)
+        return true;
+    if (!window || screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha) != 0) {
+        app_log("GATE9_NATIVE_OVERLAY_ALPHA_FAIL alpha=%d reason=%s window=%p errno=%d %s",
+                alpha, reason ? reason : "unknown", (void *)window,
+                errno, strerror(errno));
+        return false;
+    }
+    g_native_overlay_alpha = alpha;
+    app_log("GATE9_NATIVE_OVERLAY_ALPHA alpha=%d reason=%s",
+            alpha, reason ? reason : "unknown");
+    return true;
+}
+
+static void browser_show_top_tab(app_state_t *state)
+{
+    if (!state || !state->browser_ready || !g_webview_fullscreen_active)
+        return;
+    state->browser_top_tab_visible = true;
+    state->url_editing = false;
+    state->browser_url_select_all = false;
+    snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+            state->browser_committed_url[0] ?
+            state->browser_committed_url : BROWSER_DEFAULT_URL);
+    browser_set_native_overlay_alpha(255, "top-tab-show");
+    g_native_overlay_dirty = true;
+    app_log("GATE9_TOP_TAB visible=1 editing=0 url=%s",
+            state->browser_url);
+}
+
+static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
+        const char *reason)
+{
+    if (!state)
+        return;
+    if (cancel_edit && state->url_editing) {
+        snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                state->browser_committed_url[0] ?
+                state->browser_committed_url : BROWSER_DEFAULT_URL);
+    }
+    state->url_editing = false;
+    state->browser_url_select_all = false;
+    state->browser_top_tab_visible = false;
+    if (g_webview_fullscreen_active)
+        browser_set_native_overlay_alpha(0, reason ? reason : "top-tab-hide");
+    g_native_overlay_dirty = false;
+    app_log("GATE9_TOP_TAB visible=0 cancel_edit=%d reason=%s",
+            cancel_edit ? 1 : 0, reason ? reason : "unknown");
+}
+
 static void browser_enter_fullscreen_after_load(app_state_t *state)
 {
-    screen_window_t window;
-    int alpha = 0;
 
     if (!state || !g_fullscreen_after_load_enabled ||
             g_webview_fullscreen_active) {
@@ -3256,14 +3318,10 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
      * the old Adreno driver reports as GL_OUT_OF_MEMORY even with little RAM
      * in use. SCREEN_SENSITIVITY_ALWAYS keeps app-side touch forwarding. */
     g_webview_fullscreen_active = true;
-    window = bbutil_screen_window();
-    if (!window || screen_set_window_property_iv(window,
-                SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha) != 0) {
-        app_log("GATE9_FULLSCREEN_OVERLAY_ALPHA_FAIL window=%p errno=%d %s",
-                (void *)window, errno, strerror(errno));
-    } else {
-        app_log("GATE9_FULLSCREEN_OVERLAY_ALPHA alpha=%d", alpha);
-    }
+    state->browser_top_tab_visible = false;
+    state->url_editing = false;
+    state->browser_url_select_all = false;
+    browser_set_native_overlay_alpha(0, "load-finished-fullscreen");
     g_native_overlay_dirty = false;
     app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
             state->browser_view_width, state->browser_view_height,
@@ -3604,6 +3662,7 @@ static void browser_load_url(app_state_t *state, const char *input)
     bool was_parked;
 
     browser_normalize_url(input, normalized, sizeof(normalized));
+    browser_hide_top_tab(state, false, "load-url");
     browser_apply_site_mode_for_url(state, normalized);
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url), "%s", normalized);
@@ -3647,6 +3706,7 @@ static void browser_load_url(app_state_t *state, const char *input)
 
 static void browser_reload(app_state_t *state)
 {
+    browser_hide_top_tab(state, true, "reload");
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
         if (state->browser_engine_parked) {
             state->browser_engine_parked = false;
@@ -3669,6 +3729,7 @@ static void browser_reload(app_state_t *state)
 
 static void browser_go_back(app_state_t *state)
 {
+    browser_hide_top_tab(state, true, "back");
     if (g_webkit_view && g_webkit_web_view_go_back_fn &&
             (!g_webkit_web_view_can_go_back_fn || g_webkit_web_view_can_go_back_fn(g_webkit_view))) {
         set_browser_status(state, "Back");
@@ -3685,6 +3746,7 @@ static void browser_go_back(app_state_t *state)
 
 static void browser_go_forward(app_state_t *state)
 {
+    browser_hide_top_tab(state, true, "forward");
     if (g_webkit_view && g_webkit_web_view_go_forward_fn &&
             (!g_webkit_web_view_can_go_forward_fn || g_webkit_web_view_can_go_forward_fn(g_webkit_view))) {
         set_browser_status(state, "Forward");
@@ -4961,19 +5023,19 @@ static void browser_install_document_start_policy(void)
         "html,body{scrollbar-width:none!important;-ms-overflow-style:none!important;}";
     static const char *scroll_indicator_script =
         "(function(){'use strict';if(window.top!==window||window.__bb10ScrollIndicator)return;"
-        "var bar=null,raf=0,timer=0;window.__bb10ScrollIndicator=1;"
+        "var bar=null,pending=0,timer=0;window.__bb10ScrollIndicator=1;"
         "function install(){if(bar)return true;var p=document.body||document.documentElement;if(!p)return false;"
         "bar=document.createElement('div');bar.id='__bb10_scroll_indicator';"
         "bar.style.cssText='position:fixed!important;right:2px!important;top:0!important;width:3px!important;min-height:28px!important;border-radius:2px!important;background:rgba(30,145,235,.78)!important;box-shadow:0 0 1px rgba(255,255,255,.65)!important;z-index:2147483647!important;pointer-events:none!important;touch-action:none!important;opacity:0!important;will-change:transform,height,opacity!important;contain:strict!important;';"
         "p.appendChild(bar);return true;}"
-        "function paint(){raf=0;if(!install())return;var e=document.scrollingElement||document.documentElement||document.body;"
+        "function paint(){pending=0;if(!install())return;var e=document.scrollingElement||document.documentElement||document.body;"
         "var v=Math.max(1,window.innerHeight||document.documentElement.clientHeight||1),h=Math.max(v,e.scrollHeight||v);"
         "if(h<=v+1){bar.style.opacity='0';return;}var bh=Math.max(28,Math.round(v*v/h)),max=Math.max(1,h-v);"
         "var y=Math.round(Math.max(0,Math.min(max,e.scrollTop||0))*(v-bh)/max);"
         "bar.style.height=bh+'px';bar.style.transform='translate3d(0,'+y+'px,0)';bar.style.opacity='.78';"
         "if(timer)clearTimeout(timer);timer=setTimeout(function(){if(bar)bar.style.opacity='0';},450);}"
-        "function update(){if(raf)return;raf=(window.requestAnimationFrame||function(f){return setTimeout(f,16);})(paint);}"
-        "addEventListener('scroll',update,true);addEventListener('resize',update,false);"
+        "function update(){if(pending)return;pending=setTimeout(paint,0);}"
+        "addEventListener('wheel',update,true);addEventListener('scroll',update,true);addEventListener('resize',update,false);"
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',update,false);update();})();";
     static const char *font_preload_script =
         "(function(){'use strict';"
@@ -5021,7 +5083,7 @@ static void browser_install_document_start_policy(void)
         "function holdForPaint(){var token=++generation;function arm(){if(token!==generation)return;"
         "if(timer)clearTimeout(timer);timer=setTimeout(function(){if(token===generation)remove();},450);}"
         "if(window.requestAnimationFrame)requestAnimationFrame(function(){requestAnimationFrame(arm);});else setTimeout(arm,66);}"
-        "window.__bb10TouchFeedback={clear:clear};"
+        "window.__bb10TouchFeedback={clear:clear,showAt:function(x,y){try{return show(document.elementFromPoint(x,y));}catch(e){return false;}}};"
         "function css(){if(document.getElementById('__bb10_touch_feedback'))return;"
         "var s=document.createElement('style');s.id='__bb10_touch_feedback';"
         "s.textContent=\"[data-bb10-touch-active='1']{outline:1px solid rgba(24,160,251,.95)!important;outline-offset:1px!important;box-shadow:none!important;background-color:rgba(24,160,251,.10)!important;}\";"
@@ -7990,6 +8052,7 @@ static void configure_native_overlay_window(void)
         app_log("GATE9_NATIVE_OVERLAY_ALPHA_FAIL errno=%d %s",
                 errno, strerror(errno));
     } else {
+        g_native_overlay_alpha = alpha;
         app_log("GATE9_NATIVE_OVERLAY_ALPHA alpha=%d", alpha);
     }
 
@@ -8202,6 +8265,44 @@ static void draw_browser_toolbar(const app_state_t *state)
     draw_keyboard_modifier_indicators(state);
 }
 
+static void draw_browser_top_tab(const app_state_t *state)
+{
+    char line[BROWSER_URL_LEN + 32];
+    int height;
+    int tab_y;
+
+    if (!state || !state->browser_ready || !g_webview_fullscreen_active ||
+            !state->browser_top_tab_visible) {
+        return;
+    }
+
+    height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
+        BROWSER_TOP_TAB_HEIGHT;
+    tab_y = state->screen_height - height;
+    if (tab_y < 0)
+        tab_y = 0;
+
+    draw_solid_rect(0, tab_y, state->screen_width, height,
+            0.025f, 0.035f, 0.05f, 0.96f);
+    draw_solid_rect(0, tab_y, state->screen_width, 2,
+            0.08f, 0.64f, 0.94f, 0.92f);
+
+    if (state->url_editing) {
+        draw_line("URL  [Enter: open] [Esc: cancel]",
+                12, state->screen_height - 25, 0.55f, 0.88f, 1.0f);
+        snprintf(line, sizeof(line), "> %s|",
+                state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL);
+        draw_line(line, 12, state->screen_height - 59,
+                0.96f, 0.98f, 1.0f);
+    } else {
+        snprintf(line, sizeof(line), "%s",
+                state->browser_committed_url[0] ?
+                state->browser_committed_url : BROWSER_DEFAULT_URL);
+        draw_line(line, 12, state->screen_height - 29,
+                0.92f, 0.97f, 1.0f);
+    }
+}
+
 static void render_status(const app_state_t *state)
 {
     char line[256];
@@ -8233,6 +8334,7 @@ static void render_status(const app_state_t *state)
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         draw_browser_toolbar(state);
+        draw_browser_top_tab(state);
 
         bbutil_swap();
         return;
@@ -8282,7 +8384,8 @@ static void render_status(const app_state_t *state)
  * server; present it solely when the visible overlay state changes. */
 static bool present_native_overlay(app_state_t *state, bool force)
 {
-    if (g_webview_fullscreen_active) {
+    if (g_webview_fullscreen_active && state &&
+            !state->browser_top_tab_visible) {
         g_native_overlay_dirty = false;
         g_native_overlay_skip_count++;
         return false;
@@ -8897,25 +9000,35 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
     if (state->url_editing) {
         if (is_enter_key(sym, cap)) {
             state->url_editing = false;
+            state->browser_url_select_all = false;
             browser_load_url(state, state->browser_url);
             return;
         }
         if (is_escape_key(sym, cap)) {
             state->url_editing = false;
+            state->browser_url_select_all = false;
             snprintf(state->browser_url, sizeof(state->browser_url), "%s",
                     state->browser_committed_url[0] ? state->browser_committed_url : BROWSER_DEFAULT_URL);
             set_browser_status(state, "URL edit canceled");
             return;
         }
         if (is_backspace_key(sym, cap)) {
-            length = strlen(state->browser_url);
-            if (length > 0) {
-                state->browser_url[length - 1] = '\0';
+            if (state->browser_url_select_all) {
+                state->browser_url[0] = '\0';
+                state->browser_url_select_all = false;
+            } else {
+                length = strlen(state->browser_url);
+                if (length > 0)
+                    state->browser_url[length - 1] = '\0';
             }
             set_browser_status(state, "Editing URL");
             return;
         }
         if (ch) {
+            if (state->browser_url_select_all) {
+                state->browser_url[0] = '\0';
+                state->browser_url_select_all = false;
+            }
             length = strlen(state->browser_url);
             if (length + 1 < sizeof(state->browser_url)) {
                 state->browser_url[length] = ch;
@@ -8931,6 +9044,28 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         app_log("GATE9_KEY_TO_WEB_SKIP reason=engine-parked sym=%d cap=%d",
                 sym, cap);
         return;
+    }
+
+    /* Physical browser shortcuts are active only when neither WebKit nor the
+     * native URL bar owns text input. This restores the visible B/F/R contract
+     * without bringing back b61's destructive shortcuts while typing. */
+    if (!state->browser_editor_active && !g_native_input_context_focused && ch) {
+        switch (tolower((unsigned char)ch)) {
+        case 'b':
+            app_log("GATE9_NAV_SHORTCUT key=B action=back");
+            browser_go_back(state);
+            return;
+        case 'f':
+            app_log("GATE9_NAV_SHORTCUT key=F action=forward");
+            browser_go_forward(state);
+            return;
+        case 'r':
+            app_log("GATE9_NAV_SHORTCUT key=R action=reload");
+            browser_reload(state);
+            return;
+        default:
+            break;
+        }
     }
 
     if (g_hangul_input_feature_enabled && hangul_enabled()) {
@@ -9052,7 +9187,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
  * finger jitter without the old 20px dead zone and its first-frame jump. */
 #define BROWSER_TOUCH_TAP_SLOP_PX 8
 #define BROWSER_TOUCH_AXIS_DECISION_PX 24
-#define BROWSER_TOUCH_TAP_MAX_MS 350
+#define BROWSER_TOUCH_TAP_MAX_MS 700
 #define BROWSER_SCROLL_DISPATCH_MS 16
 #define BROWSER_TRACKPAD_SETTLE_IDLE_MS 90
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
@@ -9245,6 +9380,24 @@ static void browser_touch_highlight_clear(int delay_ms)
     snprintf(script, sizeof(script),
             "window.__bb10TouchFeedback&&window.__bb10TouchFeedback.clear(%d)",
             delay_ms > 0 ? delay_ms : 0);
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
+}
+
+static void browser_touch_highlight_show(int web_x, int web_y)
+{
+    char script[224];
+    int css_x;
+    int css_y;
+
+    if (!g_touch_highlight_enabled || !g_webkit_view ||
+            !g_webkit_web_view_run_javascript_fn) {
+        return;
+    }
+    css_x = web_x * 100 / (g_browser_zoom_pct > 0 ? g_browser_zoom_pct : 100);
+    css_y = web_y * 100 / (g_browser_zoom_pct > 0 ? g_browser_zoom_pct : 100);
+    snprintf(script, sizeof(script),
+            "window.__bb10TouchFeedback&&window.__bb10TouchFeedback.showAt(%d,%d)",
+            css_x, css_y);
     g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
 }
 
@@ -9610,6 +9763,32 @@ static void browser_dispatch_click(int web_x, int web_y, uint32_t event_time)
     g_wpe_view_backend_dispatch_pointer_event_fn(g_wpe_view_backend, &pointer_event);
 }
 
+static bool browser_dispatch_wpe_touch(enum wpe_input_touch_event_type type,
+        int touch_id, int web_x, int web_y, uint32_t event_time)
+{
+    struct wpe_input_touch_event_raw touchpoint;
+    struct wpe_input_touch_event event;
+
+    if (!g_wpe_view_backend || !g_wpe_view_backend_dispatch_touch_event_fn)
+        return false;
+
+    memset(&touchpoint, 0, sizeof(touchpoint));
+    touchpoint.type = type;
+    touchpoint.time = event_time;
+    touchpoint.id = touch_id;
+    touchpoint.x = web_x;
+    touchpoint.y = web_y;
+
+    memset(&event, 0, sizeof(event));
+    event.touchpoints = &touchpoint;
+    event.touchpoints_length = 1;
+    event.type = type;
+    event.id = touch_id;
+    event.time = event_time;
+    g_wpe_view_backend_dispatch_touch_event_fn(g_wpe_view_backend, &event);
+    return true;
+}
+
 static void browser_dispatch_scroll(int web_x, int web_y, int delta_x, int delta_y,
         uint32_t event_time)
 {
@@ -9889,6 +10068,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_active = true;
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_horizontal_touch_dispatched = false;
+        state->browser_horizontal_touch_id = effective_touch_id;
         state->browser_touch_start_x = web_x;
         state->browser_touch_start_y = web_y;
         state->browser_touch_start_screen_x = screen_x;
@@ -9904,6 +10085,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_scroll_velocity_x = 0.0;
         state->browser_scroll_velocity_y = 0.0;
         state->browser_scroll_velocity_sample_ms = state->browser_touch_start_ms;
+        browser_touch_highlight_show(web_x, web_y);
         app_log("GATE9_TOUCH_DOWN web=%d,%d id=%d", web_x, web_y, effective_touch_id);
     } else if (screen_event_type == SCREEN_EVENT_MTOUCH_MOVE) {
         int delta_x;
@@ -9938,6 +10120,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             }
             state->browser_touch_moved = true;
             browser_touch_highlight_clear(0);
+            if (state->browser_top_tab_visible)
+                browser_hide_top_tab(state, true, "content-scroll");
         }
 
         if (!browser_touch_horizontal_scroll_enabled() &&
@@ -9974,6 +10158,37 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                         "horizontal" : "vertical",
                     decision, total_x, total_y,
                     BROWSER_TOUCH_AXIS_DECISION_PX);
+        }
+
+        /* Horizontal mobile carousels consume Touch Events, not wheel-axis
+         * events. Once direction is unambiguous, replay the origin and then
+         * continue this gesture through libwpe's native touch API. Vertical
+         * scrolling stays on the proven smooth-axis path. */
+        if (state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL &&
+                g_wpe_view_backend_dispatch_touch_event_fn) {
+            if (!state->browser_horizontal_touch_dispatched) {
+                browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_DOWN,
+                        state->browser_horizontal_touch_id,
+                        state->browser_touch_start_x,
+                        state->browser_touch_start_y, event_time);
+                state->browser_horizontal_touch_dispatched = true;
+                state->browser_scroll_pending_x = 0;
+                state->browser_scroll_pending_y = 0;
+                app_log("GATE9_HORIZONTAL_TOUCH_BEGIN id=%d origin=%d,%d",
+                        state->browser_horizontal_touch_id,
+                        state->browser_touch_start_x,
+                        state->browser_touch_start_y);
+            }
+            browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
+                    state->browser_horizontal_touch_id, web_x, web_y, event_time);
+            state->browser_touch_last_x = web_x;
+            state->browser_touch_last_y = web_y;
+            state->browser_scroll_dispatch_x = web_x;
+            state->browser_scroll_dispatch_y = web_y;
+            state->browser_scroll_velocity_x = 0.0;
+            state->browser_scroll_velocity_y = 0.0;
+            state->browser_scroll_velocity_sample_ms = now_ms();
+            return true;
         }
 
         if (state->browser_touch_axis == BROWSER_TOUCH_AXIS_VERTICAL)
@@ -10015,6 +10230,23 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             web_x = state->browser_touch_last_x;
             web_y = state->browser_touch_last_y;
         }
+        if (state->browser_horizontal_touch_dispatched) {
+            browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
+                    state->browser_horizontal_touch_id, web_x, web_y, event_time);
+            browser_touch_highlight_clear(0);
+            browser_publish_scroll_motion(0);
+            state->browser_touch_active = false;
+            state->browser_touch_moved = false;
+            state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+            state->browser_horizontal_touch_dispatched = false;
+            state->browser_scroll_pending_x = 0;
+            state->browser_scroll_pending_y = 0;
+            state->browser_last_web_x = web_x;
+            state->browser_last_web_y = web_y;
+            app_log("GATE9_HORIZONTAL_TOUCH_END id=%d web=%d,%d",
+                    state->browser_horizontal_touch_id, web_x, web_y);
+            return true;
+        }
         state->browser_scroll_dispatch_x = web_x;
         state->browser_scroll_dispatch_y = web_y;
         browser_flush_pending_scroll(state, true);
@@ -10049,6 +10281,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         }
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_horizontal_touch_dispatched = false;
     } else {
         return false;
     }
@@ -10165,11 +10398,45 @@ static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
 
 static bool browser_handle_touch_command(app_state_t *state, int type, int x, int y)
 {
+    int top_height;
+
     if (!state->browser_ready || type != SCREEN_EVENT_MTOUCH_TOUCH) {
         return false;
     }
 
-    if (g_webview_fullscreen_active || y >= BROWSER_TOOLBAR_HEIGHT) {
+    if (g_webview_fullscreen_active) {
+        if (state->browser_top_tab_visible) {
+            top_height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
+                BROWSER_TOP_TAB_HEIGHT;
+            if (y < top_height) {
+                browser_stop_kinetic_scroll(state, true);
+                if (!state->url_editing) {
+                    state->url_editing = true;
+                    state->browser_url_select_all = true;
+                    snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                            state->browser_committed_url[0] ?
+                            state->browser_committed_url : BROWSER_DEFAULT_URL);
+                    set_browser_status(state, "Editing URL");
+                    app_log("GATE9_TOP_TAB_EDIT_ENTER trigger=second-tap y=%d", y);
+                }
+                return true;
+            }
+
+            /* A content touch dismisses the tab and remains the first event
+             * of that page gesture, so hiding the bar never costs a swipe. */
+            browser_hide_top_tab(state, true, "content-touch");
+            return false;
+        }
+
+        if (y < BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
+            browser_stop_kinetic_scroll(state, true);
+            browser_show_top_tab(state);
+            return true;
+        }
+        return false;
+    }
+
+    if (y >= BROWSER_TOOLBAR_HEIGHT) {
         return false;
     }
 
