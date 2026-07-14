@@ -11,6 +11,8 @@
 - P0 계측: `/dev/shmem/bb10browser44-timing.log`만 사용; timer polling과 flash routine log 없음
 - 화면 유지: `SCREEN_PROPERTY_IDLE_MODE=SCREEN_IDLE_MODE_KEEP_AWAKE`, runtime rollback knob `keep-awake.txt`
 
+측정 완료 뒤 최종 `p1-optimized` 실사용 프로필은 `startup-timing=off`로 내렸다. 따라서 최종 앱에는 P0 `PerformanceObserver`와 post-load 질의도 실행되지 않으며, 재측정할 때만 `p0-benchmark` 프로필로 다시 켠다.
+
 최종 프로필 실행은 06:07:48부터 06:14:04까지 6분 16초간 사용자 입력 없이 유지했다. 5분 idle timeout을 지난 뒤에도 PID `927547527`가 실행 중이었고, 같은 세션 로그의 Screen property set/flush 결과는 모두 `0`이었다.
 
 스크롤 FPS/painting thread 수처럼 손으로 화면을 움직여야 판정 가능한 항목은 이번 결과에 포함하지 않았다.
