@@ -51,6 +51,9 @@ runtime knob for app-side measurement and logging. It defaults to `off`.
   Naver start URL, diagnostics/probes off, RAM timing and keep-awake on,
   prefault on, JSC RAM 512MB, RegExp JIT off, preconnect off, content and
   webfont filters on, and one Nicosia painting thread.
+- `tools/device/p1-optimized-settings` is the remotely validated production
+  profile. It differs only by setting JSC RAM to 768MB; the ABBA evidence and
+  rejected alternatives are recorded in `P0_P1_REMOTE_RESULTS_20260715.md`.
 
 The first Berry-shell build was removed from the design after both `testDev`
 and `testRel` device logs showed SIGBUS in
