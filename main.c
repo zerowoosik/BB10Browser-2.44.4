@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b36-navigator-foreground-restore-render100"
+#define APP_VERSION "b37-single-webprocess-window-render100"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -722,15 +722,6 @@ static bool g_browser_dom_probe_pending;
 static bool g_browser_use_webkit_default_ua;
 static char g_browser_dom_probe_reason[64];
 static WPERendererHostCreateClientFn g_wpe_renderer_host_create_client_fn;
-static WPERendererBackendEGLCreateFn g_wpe_renderer_backend_egl_create_fn;
-static WPERendererBackendEGLDestroyFn g_wpe_renderer_backend_egl_destroy_fn;
-static WPERendererBackendEGLGetNativeDisplayFn g_wpe_renderer_backend_egl_get_native_display_fn;
-static WPERendererBackendEGLTargetCreateFn g_wpe_renderer_backend_egl_target_create_fn;
-static WPERendererBackendEGLTargetDestroyFn g_wpe_renderer_backend_egl_target_destroy_fn;
-static WPERendererBackendEGLTargetInitializeFn g_wpe_renderer_backend_egl_target_initialize_fn;
-static WPERendererBackendEGLTargetGetNativeWindowFn g_wpe_renderer_backend_egl_target_get_native_window_fn;
-static void *g_wpe_renderer_backend;
-static void *g_wpe_renderer_target;
 
 typedef struct {
     char preedit_utf8[16];
@@ -3871,7 +3862,7 @@ static int bb10_wpe_view_backend_get_renderer_host_fd(void *data)
     if (g_wpe_renderer_host_create_client_fn) {
         request_count++;
         fd = g_wpe_renderer_host_create_client_fn();
-        app_log("wpe html backend get_renderer_host_fd created fd=%d request=%u ownership=adopt",
+        app_log("wpe html backend get_renderer_host_fd created fd=%d request=%u ownership=adopt ui_target=skipped",
                 fd, request_count);
         /* WebKit wraps the returned descriptor in UnixFileDescriptor::Adopt,
          * transfers it to the WebProcess, and closes the UIProcess copy.  It
@@ -3879,28 +3870,13 @@ static int bb10_wpe_view_backend_get_renderer_host_fd(void *data)
          * is a renderer reconnect and needs a fresh socketpair client. */
         if (smoke)
             smoke->renderer_fd = -1;
-        if (fd >= 0 &&
-                g_wpe_renderer_backend_egl_create_fn &&
-                g_wpe_renderer_backend_egl_target_create_fn &&
-                g_wpe_renderer_backend_egl_target_initialize_fn &&
-                !g_wpe_renderer_backend &&
-                !g_wpe_renderer_target) {
-            g_wpe_renderer_backend = g_wpe_renderer_backend_egl_create_fn(fd);
-            g_wpe_renderer_target = g_wpe_renderer_backend_egl_target_create_fn(fd);
-            app_log("wpe html renderer objects backend=%p target=%p",
-                    g_wpe_renderer_backend, g_wpe_renderer_target);
-            if (g_wpe_renderer_backend && g_wpe_renderer_target) {
-                g_wpe_renderer_backend_egl_target_initialize_fn(g_wpe_renderer_target,
-                        g_wpe_renderer_backend,
-                        smoke ? smoke->width : 0,
-                        smoke ? smoke->height : 0);
-                app_log("wpe html renderer initialized display=%p window=%p",
-                        g_wpe_renderer_backend_egl_get_native_display_fn ?
-                            (void *)g_wpe_renderer_backend_egl_get_native_display_fn(g_wpe_renderer_backend) : NULL,
-                        g_wpe_renderer_backend_egl_target_get_native_window_fn ?
-                            (void *)g_wpe_renderer_backend_egl_target_get_native_window_fn(g_wpe_renderer_target) : NULL);
-            }
-        }
+        /* b37: the client descriptor belongs to WebKit/WebProcess. Creating a
+         * renderer backend and target with the same fd in the UIProcess made
+         * a second 720x720 BB10Browser44-WPEView Screen child with no front
+         * buffer, no draws and no updates. Navigator could re-stack that
+         * empty child over the real WebProcess surface after cover exit,
+         * producing the white-but-responsive page. Let WebProcess create the
+         * only renderer target. */
         return fd;
     }
 
@@ -6857,6 +6833,13 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         WPERendererBackendEGLTargetInitializeFn wpe_renderer_backend_egl_target_initialize_fn,
         WPERendererBackendEGLTargetGetNativeWindowFn wpe_renderer_backend_egl_target_get_native_window_fn)
 {
+    (void)wpe_renderer_backend_egl_create_fn;
+    (void)wpe_renderer_backend_egl_destroy_fn;
+    (void)wpe_renderer_backend_egl_get_native_display_fn;
+    (void)wpe_renderer_backend_egl_target_create_fn;
+    (void)wpe_renderer_backend_egl_target_destroy_fn;
+    (void)wpe_renderer_backend_egl_target_initialize_fn;
+    (void)wpe_renderer_backend_egl_target_get_native_window_fn;
     static const char *html =
         "<!doctype html>"
         "<meta charset='utf-8'>"
@@ -7281,13 +7264,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
 
     ensure_glib_iteration_symbol();
     g_wpe_renderer_host_create_client_fn = wpe_renderer_host_create_client_fn;
-    g_wpe_renderer_backend_egl_create_fn = wpe_renderer_backend_egl_create_fn;
-    g_wpe_renderer_backend_egl_destroy_fn = wpe_renderer_backend_egl_destroy_fn;
-    g_wpe_renderer_backend_egl_get_native_display_fn = wpe_renderer_backend_egl_get_native_display_fn;
-    g_wpe_renderer_backend_egl_target_create_fn = wpe_renderer_backend_egl_target_create_fn;
-    g_wpe_renderer_backend_egl_target_destroy_fn = wpe_renderer_backend_egl_target_destroy_fn;
-    g_wpe_renderer_backend_egl_target_initialize_fn = wpe_renderer_backend_egl_target_initialize_fn;
-    g_wpe_renderer_backend_egl_target_get_native_window_fn = wpe_renderer_backend_egl_target_get_native_window_fn;
 
     state->browser_profile = 0;
     state->browser_view_width = browser_profile_size(0);
@@ -10444,16 +10420,6 @@ static void shutdown_native_shell(void)
     if (g_wpe_pacing_file[0]) {
         unlink(g_wpe_pacing_file);
         g_wpe_pacing_file[0] = '\0';
-    }
-
-    if (g_wpe_renderer_target && g_wpe_renderer_backend_egl_target_destroy_fn) {
-        g_wpe_renderer_backend_egl_target_destroy_fn(g_wpe_renderer_target);
-        g_wpe_renderer_target = NULL;
-    }
-
-    if (g_wpe_renderer_backend && g_wpe_renderer_backend_egl_destroy_fn) {
-        g_wpe_renderer_backend_egl_destroy_fn(g_wpe_renderer_backend);
-        g_wpe_renderer_backend = NULL;
     }
 
     if (g_wpe_html_smoke.renderer_fd >= 0) {
