@@ -1610,16 +1610,14 @@ static const char *package_name_from_home(const char *home)
  * The page renders smaller and screen upscales the webview: bigger elements
  * and less GPU pixel load in one knob. render-downscale.txt accepts a legacy
  * factor (1-4) or a percent (100-400). */
-/* b88: native-resolution profile. The 720x720 panel reserves 80px for the
- * native toolbar, leaving a pixel-exact 720x640 WebKit surface. */
-/* b117: use the proven BB10Browser comparison profile by default: render the
- * 720x640 web surface at native resolution, expose a 1.0 device scale, and
- * apply the separate 150% page zoom at gate5. Both remain file-overridable. */
+/* Native-resolution profile. With fullscreen-after-load enabled the WebKit
+ * child is created at 720x720 from startup; the legacy 720x640 fallback stays
+ * file-overridable. Page zoom remains an independent setting. */
 static int g_render_scale_pct = 100;
 static float g_device_scale_factor = 1.0f;
-/* Keep the 80px native toolbar while startup/loading is visible, then let the
- * WebKit child occupy the complete 720x720 panel. The transition remains a
- * shared-storage knob so a device can roll back without rebuilding. */
+/* The startup cover no longer draws the legacy toolbar. This knob retains the
+ * proven 720x640 compatibility fallback without changing the default 720x720
+ * WebKit surface. */
 static bool g_fullscreen_after_load_enabled = true;
 static bool g_webview_fullscreen_active = false;
 /* One worker uses the second Krait core without Berry's fully serialized
@@ -2952,8 +2950,12 @@ static void configure_wpe_child_environment(void)
     app_log("runtime tmp mkdir rc=%d errno=%d", tmp_mkdir_rc, tmp_mkdir_errno);
     ensure_runtime_symlink("data/wpe-lib", wpe_lib_runtime_dir);
     ensure_runtime_symlink("data/wpe-webkit-2.0", wpe_libexec_runtime_dir);
-    ensure_runtime_symlink("/tmp/wpe-lib", wpe_lib_runtime_dir);
-    ensure_runtime_symlink("/tmp/wpe-webkit-2.0", wpe_libexec_runtime_dir);
+    if (tmp_mkdir_rc == 0) {
+        ensure_runtime_symlink("/tmp/wpe-lib", wpe_lib_runtime_dir);
+        ensure_runtime_symlink("/tmp/wpe-webkit-2.0", wpe_libexec_runtime_dir);
+    } else {
+        app_log("runtime tmp symlinks skipped errno=%d", tmp_mkdir_errno);
+    }
 
     app_log("wpe env package=%s native=%s exec=%s old_ld=%s new_ld=%s locale=%s lang=%s language=%s lc_all=%s charset=%s gio_vfs=%s gio_tls=%s gio_modules=%s ssl_cert=%s cache=%s fontconfig_cache=%s dbus_session=%s",
             package_name,
