@@ -4723,7 +4723,7 @@ static void browser_probe_dom(const char *reason)
         "performanceEntries:(window.performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:-1,"
         "pageChatsDisplay:(function(){var n=document.getElementById('page-chats');return n?getComputedStyle(n).display:'missing';})(),"
         "errors:(window.__bb10Errors||[]).slice(-12),"
-        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script')},"
+        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat},"
         "htmlLength:html.length,"
         "preview:preview,"
         "htmlPreview:htmlPreview"
@@ -5211,9 +5211,21 @@ static void browser_install_document_start_policy(void)
     static const char *diagnostic_error_script =
         "(function(){'use strict';if(window.top!==window||window.__bb10Errors)return;"
         "var q=[];window.__bb10Errors=q;function s(v){try{if(v&&v.stack)return String(v.stack).slice(0,700);return String(v).slice(0,700);}catch(x){return '[unprintable]';}}"
-        "function p(k,m,u,l,c){q.push({kind:k,message:s(m),source:s(u||''),line:l||0,column:c||0,time:Date.now()});if(q.length>12)q.shift();}"
-        "addEventListener('error',function(e){p('error',e.error||e.message,e.filename,e.lineno,e.colno);},true);"
-        "addEventListener('unhandledrejection',function(e){p('rejection',e.reason,'',0,0);},true);})();";
+        "function p(k,m,u,l,c,x){q.push({kind:k,message:s(m),errorName:x&&x.name?s(x.name):'',errorMessage:x&&x.message?s(x.message):'',stack:x&&x.stack?s(x.stack):'',source:s(u||''),line:l||0,column:c||0,time:Date.now()});if(q.length>12)q.shift();}"
+        "addEventListener('error',function(e){p('error',e.message,e.filename,e.lineno,e.colno,e.error);},true);"
+        "addEventListener('unhandledrejection',function(e){p('rejection',e.reason,'',0,0,e.reason);},true);})();";
+    /* This build deliberately omits video playback. Telegram Web K performs
+     * unconditional HTMLMediaElement.canPlayType() feature checks and aborts
+     * when the reduced WPE port exposes a media element without that callable
+     * surface. For Telegram only, normalize missing/throwing probes to the
+     * standards-compatible unsupported result (the empty string). */
+    static const char *telegram_media_compat_script =
+        "(function(){'use strict';if(location.hostname!=='web.telegram.org'||window.__bb10TelegramMediaCompat)return;"
+        "window.__bb10TelegramMediaCompat=1;var original=document.createElement;"
+        "document.createElement=function(name,options){var el=original.call(this,name,options),tag=String(name||'').toLowerCase();"
+        "if(tag!=='video'&&tag!=='audio')return el;var probe=el.canPlayType;"
+        "var safe=function(type){try{return typeof probe==='function'?(probe.call(this,type)||''):'';}catch(e){return '';}};"
+        "try{el.canPlayType=safe;}catch(e){try{Object.defineProperty(el,'canPlayType',{configurable:true,value:safe});}catch(x){}}return el;};})();";
     static const char *touch_feedback_script =
         "(function(){'use strict';if(window.__bb10TouchFeedback)return;"
         "var active=null,timer=0,generation=0;"
@@ -5406,6 +5418,17 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         app_log("GATE6_JS_ERROR_CAPTURE installed=%d max_entries=12 frames=top",
+                content ? 1 : 0);
+    }
+
+    if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(telegram_media_compat_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_TELEGRAM_MEDIA_COMPAT installed=%d scope=web.telegram.org result=unsupported",
                 content ? 1 : 0);
     }
 
