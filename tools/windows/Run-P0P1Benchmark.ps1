@@ -1,0 +1,165 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Profile,
+    [ValidateRange(1, 20)]
+    [int]$Runs = 1,
+    [ValidateSet(512, 768, 1024)]
+    [int]$JscRam = 512,
+    [ValidateSet('off', 'on')]
+    [string]$RegexpJit = 'off',
+    [ValidateSet('off', 'naver')]
+    [string]$Preconnect = 'off',
+    [ValidateSet('off', 'on')]
+    [string]$ContentFilter = 'on',
+    [int]$WaitSeconds = 35,
+    [int]$RetryWaitSeconds = 20,
+    [string]$BarRel = 'BB10Browser44-WPE2444-P0P1-B46-Release-Rooted.bar',
+    [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
+    [string]$DeviceHost = '169.254.0.1',
+    [string]$DeviceUser = 'root',
+    [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$baseSettings = Join-Path $root 'tools\device\p0-benchmark-settings'
+$plink = Join-Path $PuttyDir 'PLINK.EXE'
+$pscp = Join-Path $PuttyDir 'PSCP.EXE'
+$target = "$DeviceUser@$DeviceHost"
+$remoteSettings = '/accounts/1000/shared/misc/BB10Browser44'
+$timingPath = '/dev/shmem/bb10browser44-timing.log'
+$remoteLaunch = '/var/tmp/bb10browser44-p0p1-launch.pps'
+$safeProfile = ($Profile -replace '[^A-Za-z0-9_.-]', '_')
+$sessionStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$deviceRoot = Join-Path $root '.device'
+$work = Join-Path $deviceRoot "p0p1-$safeProfile"
+$resultDir = Join-Path $root "device-results\p0p1-b46\$sessionStamp-$safeProfile"
+$bar = Join-Path $root $BarRel
+
+foreach ($required in @($baseSettings, $plink, $pscp, $KeyPath, $bar)) {
+    if (-not (Test-Path $required)) { throw "Required path not found: $required" }
+}
+New-Item -ItemType Directory -Force $deviceRoot, $resultDir | Out-Null
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+New-Item -ItemType Directory -Force $work | Out-Null
+Copy-Item (Join-Path $baseSettings '*.txt') $work
+
+function Write-AsciiSetting([string]$Name, [string]$Value) {
+    [IO.File]::WriteAllText((Join-Path $work $Name), "$Value`n",
+        [Text.Encoding]::ASCII)
+}
+
+Write-AsciiSetting 'jsc-ram.txt' "$JscRam"
+Write-AsciiSetting 'jsc-regexp-jit.txt' $RegexpJit
+Write-AsciiSetting 'preconnect.txt' $Preconnect
+Write-AsciiSetting 'content-filter.txt' $ContentFilter
+
+$manifest = Join-Path $work 'settings-manifest.txt'
+$manifestLines = Get-ChildItem -LiteralPath $work -Filter '*.txt' -File |
+    Sort-Object Name | ForEach-Object {
+        "$($_.Name)=$([IO.File]::ReadAllText($_.FullName).Trim())"
+    }
+[IO.File]::WriteAllLines($manifest, $manifestLines, [Text.Encoding]::ASCII)
+$settingsSha = (Get-FileHash -Algorithm SHA256 $manifest).Hash.ToLowerInvariant()
+$barSha = (Get-FileHash -Algorithm SHA256 $bar).Hash.ToLowerInvariant()
+
+function Invoke-Device([string]$Command, [switch]$AllowFailure) {
+    $output = & $plink -batch -ssh $target -i $KeyPath $Command 2>&1
+    $rc = $LASTEXITCODE
+    if (-not $AllowFailure -and $rc -ne 0) {
+        throw "Device command failed rc=$rc command=$Command output=$($output -join ' | ')"
+    }
+    return @($output | ForEach-Object { "$_" })
+}
+
+Invoke-Device "mkdir -p $remoteSettings" | Out-Null
+Get-ChildItem -LiteralPath $work -Filter '*.txt' -File |
+    Where-Object { $_.Name -ne 'settings-manifest.txt' } | Sort-Object Name |
+    ForEach-Object {
+        & $pscp -batch -scp -i $KeyPath $_.FullName "${target}:$remoteSettings/$($_.Name)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not upload setting: $($_.Name)" }
+    }
+
+$launchPath = Join-Path $work 'launch.pps'
+$requestBase = "bb10browser44-p0p1-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+$payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::$requestBase`n"
+[IO.File]::WriteAllText($launchPath, $payload, [Text.Encoding]::ASCII)
+& $pscp -batch -scp -i $KeyPath $launchPath "${target}:$remoteLaunch" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not upload navigator launch payload' }
+
+$rows = @()
+for ($run = 1; $run -le $Runs; $run++) {
+    $stopCommand = "slay BB10Browser44 >/dev/null 2>&1; sleep 2; rm -f $timingPath"
+    Invoke-Device $stopCommand -AllowFailure | Out-Null
+    Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+
+    Start-Sleep -Seconds $WaitSeconds
+    $lines = Invoke-Device "cat $timingPath" -AllowFailure
+    if (-not ($lines -match 'event=PAGE_TIMING ')) {
+        Start-Sleep -Seconds $RetryWaitSeconds
+        $lines = Invoke-Device "cat $timingPath" -AllowFailure
+    }
+
+    $logPath = Join-Path $resultDir ("run-{0:D2}.timing.log" -f $run)
+    [IO.File]::WriteAllLines($logPath, $lines, [Text.Encoding]::ASCII)
+    $keepLine = $lines | Where-Object { $_ -like '*event=KEEP_AWAKE *' } | Select-Object -Last 1
+    $prefaultLine = $lines | Where-Object { $_ -like '*event=PREFAULT_DONE *' } | Select-Object -Last 1
+    $loadLine = $lines | Where-Object { $_ -like '*event=NAV_LOAD_FINISHED *' } | Select-Object -Last 1
+    $pageLine = $lines | Where-Object { $_ -like '*event=PAGE_TIMING *' } | Select-Object -Last 1
+    $failureLine = $lines | Where-Object {
+        $_ -like '*event=NAV_FAILED *' -or $_ -like '*event=WEB_PROCESS_TERMINATED *'
+    } | Select-Object -Last 1
+
+    $prefaultMs = -1
+    $nativeLoadMs = -1
+    $fcpMs = -1
+    $loadEventMs = -1
+    $domContentMs = -1
+    $resourceCount = -1
+    $freeMb = -1
+    $keepAwakeApplied = $keepLine -match 'enabled=1.*property_rc=0.*flush_rc=0'
+    if ($prefaultLine -match 'event=PREFAULT_DONE .* ms=(\d+)$') {
+        $prefaultMs = [int]$Matches[1]
+    }
+    if ($loadLine -match 'nav_ms=(\d+)') { $nativeLoadMs = [int]$Matches[1] }
+    if ($loadLine -match 'free_mb=(\d+)') { $freeMb = [int]$Matches[1] }
+    if ($pageLine -match 'data=(\{.*\})$') {
+        $page = $Matches[1] | ConvertFrom-Json
+        $fcpMs = [int]$page.firstContentfulPaintMs
+        $loadEventMs = [int]$page.loadEventMs
+        $domContentMs = [int]$page.domContentMs
+        $resourceCount = [int]$page.resourceCount
+    }
+    $valid = $null -ne $pageLine -and $null -eq $failureLine -and $keepAwakeApplied
+    $failureText = if ($failureLine) { "$failureLine" } else { '' }
+    $row = [pscustomobject]@{
+        profile = $Profile
+        run = $run
+        valid = $valid
+        jsc_ram_mb = $JscRam
+        regexp_jit = $RegexpJit
+        preconnect = $Preconnect
+        content_filter = $ContentFilter
+        prefault_ms = $prefaultMs
+        fcp_ms = $fcpMs
+        dom_content_ms = $domContentMs
+        load_event_ms = $loadEventMs
+        native_load_finished_ms = $nativeLoadMs
+        resources = $resourceCount
+        free_mb = $freeMb
+        keep_awake_applied = $keepAwakeApplied
+        settings_sha256 = $settingsSha
+        bar_sha256 = $barSha
+        failure = $failureText
+    }
+    $rows += $row
+    $row | ConvertTo-Json -Compress | Write-Output
+    Invoke-Device $stopCommand -AllowFailure | Out-Null
+    Start-Sleep -Seconds 3
+}
+
+$summary = Join-Path $resultDir 'summary.csv'
+$rows | Export-Csv -NoTypeInformation -Encoding ASCII $summary
+"P0P1_BENCHMARK_OK profile=$Profile runs=$Runs result=$resultDir settings_sha256=$settingsSha bar_sha256=$barSha"
+if (@($rows | Where-Object { -not $_.valid }).Count -gt 0) { exit 2 }
