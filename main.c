@@ -457,6 +457,7 @@ typedef struct {
     bool browser_ready;
     bool url_editing;
     bool browser_url_select_all;
+    size_t browser_url_cursor;
     bool browser_top_tab_visible;
     int browser_profile;
     int browser_view_width;
@@ -3279,6 +3280,7 @@ static void browser_show_top_tab(app_state_t *state)
     snprintf(state->browser_url, sizeof(state->browser_url), "%s",
             state->browser_committed_url[0] ?
             state->browser_committed_url : BROWSER_DEFAULT_URL);
+    state->browser_url_cursor = strlen(state->browser_url);
     browser_set_native_overlay_alpha(255, "top-tab-show");
     g_native_overlay_dirty = true;
     app_log("GATE9_TOP_TAB visible=1 editing=0 url=%s",
@@ -3297,6 +3299,7 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     }
     state->url_editing = false;
     state->browser_url_select_all = false;
+    state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
     if (g_webview_fullscreen_active)
         browser_set_native_overlay_alpha(0, reason ? reason : "top-tab-hide");
@@ -3321,6 +3324,7 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
     state->browser_top_tab_visible = false;
     state->url_editing = false;
     state->browser_url_select_all = false;
+    state->browser_url_cursor = strlen(state->browser_url);
     browser_set_native_overlay_alpha(0, "load-finished-fullscreen");
     g_native_overlay_dirty = false;
     app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
@@ -8290,8 +8294,17 @@ static void draw_browser_top_tab(const app_state_t *state)
     if (state->url_editing) {
         draw_line("URL  [Enter: open] [Esc: cancel]",
                 12, state->screen_height - 25, 0.55f, 0.88f, 1.0f);
-        snprintf(line, sizeof(line), "> %s|",
-                state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL);
+        if (state->browser_url_select_all) {
+            snprintf(line, sizeof(line), "> [%s]",
+                    state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL);
+        } else {
+            size_t cursor = state->browser_url_cursor;
+            size_t length = strlen(state->browser_url);
+            if (cursor > length)
+                cursor = length;
+            snprintf(line, sizeof(line), "> %.*s|%s", (int)cursor,
+                    state->browser_url, state->browser_url + cursor);
+        }
         draw_line(line, 12, state->screen_height - 59,
                 0.96f, 0.98f, 1.0f);
     } else {
@@ -9001,6 +9014,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         if (is_enter_key(sym, cap)) {
             state->url_editing = false;
             state->browser_url_select_all = false;
+            state->browser_url_cursor = strlen(state->browser_url);
             browser_load_url(state, state->browser_url);
             return;
         }
@@ -9009,17 +9023,46 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             state->browser_url_select_all = false;
             snprintf(state->browser_url, sizeof(state->browser_url), "%s",
                     state->browser_committed_url[0] ? state->browser_committed_url : BROWSER_DEFAULT_URL);
+            state->browser_url_cursor = strlen(state->browser_url);
             set_browser_status(state, "URL edit canceled");
+            return;
+        }
+        if (sym == KEYCODE_LEFT || cap == KEYCODE_LEFT) {
+            if (state->browser_url_select_all) {
+                state->browser_url_select_all = false;
+                state->browser_url_cursor = 0;
+            } else if (state->browser_url_cursor > 0) {
+                state->browser_url_cursor--;
+            }
+            set_browser_status(state, "Editing URL");
+            return;
+        }
+        if (sym == KEYCODE_RIGHT || cap == KEYCODE_RIGHT) {
+            length = strlen(state->browser_url);
+            if (state->browser_url_select_all) {
+                state->browser_url_select_all = false;
+                state->browser_url_cursor = length;
+            } else if (state->browser_url_cursor < length) {
+                state->browser_url_cursor++;
+            }
+            set_browser_status(state, "Editing URL");
             return;
         }
         if (is_backspace_key(sym, cap)) {
             if (state->browser_url_select_all) {
                 state->browser_url[0] = '\0';
                 state->browser_url_select_all = false;
+                state->browser_url_cursor = 0;
             } else {
                 length = strlen(state->browser_url);
-                if (length > 0)
-                    state->browser_url[length - 1] = '\0';
+                if (state->browser_url_cursor > length)
+                    state->browser_url_cursor = length;
+                if (state->browser_url_cursor > 0) {
+                    memmove(state->browser_url + state->browser_url_cursor - 1,
+                            state->browser_url + state->browser_url_cursor,
+                            length - state->browser_url_cursor + 1);
+                    state->browser_url_cursor--;
+                }
             }
             set_browser_status(state, "Editing URL");
             return;
@@ -9028,11 +9071,16 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             if (state->browser_url_select_all) {
                 state->browser_url[0] = '\0';
                 state->browser_url_select_all = false;
+                state->browser_url_cursor = 0;
             }
             length = strlen(state->browser_url);
+            if (state->browser_url_cursor > length)
+                state->browser_url_cursor = length;
             if (length + 1 < sizeof(state->browser_url)) {
-                state->browser_url[length] = ch;
-                state->browser_url[length + 1] = '\0';
+                memmove(state->browser_url + state->browser_url_cursor + 1,
+                        state->browser_url + state->browser_url_cursor,
+                        length - state->browser_url_cursor + 1);
+                state->browser_url[state->browser_url_cursor++] = ch;
             }
             set_browser_status(state, "Editing URL");
             return;
@@ -10416,6 +10464,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                     snprintf(state->browser_url, sizeof(state->browser_url), "%s",
                             state->browser_committed_url[0] ?
                             state->browser_committed_url : BROWSER_DEFAULT_URL);
+                    state->browser_url_cursor = strlen(state->browser_url);
                     set_browser_status(state, "Editing URL");
                     app_log("GATE9_TOP_TAB_EDIT_ENTER trigger=second-tap y=%d", y);
                 }
