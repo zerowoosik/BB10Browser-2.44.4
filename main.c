@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b43-app-single-view-horizontal-coalesce"
+#define APP_VERSION "b44-site-motion-preserved"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5045,8 +5045,7 @@ static void browser_install_content_filters(void *manager)
 static void browser_install_document_start_policy(void)
 {
     static const char *fast_style =
-        "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}"
-        "*,*::before,*::after{animation-duration:.001s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;}";
+        "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}";
     static const char *scrollbar_style =
         "*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}"
         "html,body{scrollbar-width:none!important;-ms-overflow-style:none!important;}";
@@ -5343,7 +5342,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_DOCUMENT_START_POLICY enabled=1 font=MalgunGothic animation=snap font_preload=remove source=%s",
+        app_log("GATE6_DOCUMENT_START_POLICY enabled=1 font=MalgunGothic motion=site-default font_preload=remove source=%s",
                 policy_source ? policy_source : "default-on");
     } else {
         app_log("GATE6_DOCUMENT_START_POLICY enabled=0 source=%s",
@@ -5396,7 +5395,6 @@ static void browser_apply_fast_page_policy(const char *reason)
         "var d=document,h=d.head||d.documentElement,s=d.getElementById('__bb10_fast_policy');"
         "if(!s&&h){s=d.createElement('style');s.id='__bb10_fast_policy';"
         "s.textContent=\"html,body,button,input,textarea,select{font-family:'Malgun Gothic',Arial,sans-serif!important;}"
-        "*:not([class*='icon']):not([class*='ico']):not([class*='symbol']){animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:0s!important;}"
         "video:not([controls]),audio:not([controls]){display:none!important;}\";h.appendChild(s);}"
         "var q=d.querySelectorAll(\"link[rel='preload'][as='font']\");"
         "for(var i=0;i<q.length;i++){if(q[i].parentNode)q[i].parentNode.removeChild(q[i]);}"
@@ -5417,7 +5415,7 @@ static void browser_apply_fast_page_policy(const char *reason)
     }
 
     g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
-    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic webfont_preload=remove media=defer ads=network-filter single_tab=1",
+    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=defer ads=network-filter single_tab=1",
             reason ? reason : "unknown");
 }
 
