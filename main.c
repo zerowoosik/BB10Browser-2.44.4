@@ -301,6 +301,7 @@ typedef void (*WebKitWebsiteDataManagerClearFn)(void *manager,
 typedef void (*WebKitWebContextPrefetchDNSFn)(void *context, const char *hostname);
 typedef void *(*WebKitNetworkSessionGetDefaultFn)(void);
 typedef void *(*WebKitNetworkSessionGetCookieManagerFn)(void *session);
+typedef void *(*WebKitNetworkSessionGetWebsiteDataManagerFn)(void *session);
 typedef void (*WebKitNetworkSessionPrefetchDNSFn)(void *session, const char *hostname);
 typedef void (*WebKitCookieManagerSetPersistentStorageFn)(void *manager,
         const char *filename, int storage_type);
@@ -699,6 +700,8 @@ static WebKitWebContextSetPreferredLanguagesFn
 static WebKitNetworkSessionGetDefaultFn g_webkit_network_session_get_default_fn;
 static WebKitNetworkSessionGetCookieManagerFn
     g_webkit_network_session_get_cookie_manager_fn;
+static WebKitNetworkSessionGetWebsiteDataManagerFn
+    g_webkit_network_session_get_website_data_manager_fn;
 static WebKitNetworkSessionPrefetchDNSFn g_webkit_network_session_prefetch_dns_fn;
 static WebKitCookieManagerSetPersistentStorageFn
     g_webkit_cookie_manager_set_persistent_storage_fn;
@@ -6534,6 +6537,18 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
                         NULL, NULL, NULL);
                 clear_path = "website-data-memory-cache";
             }
+        } else if (g_webkit_network_session &&
+                g_webkit_network_session_get_website_data_manager_fn &&
+                g_webkit_website_data_manager_clear_fn) {
+            void *manager = g_webkit_network_session_get_website_data_manager_fn(
+                    g_webkit_network_session);
+            if (manager) {
+                /* Same MEMORY_CACHE-only scope as above; this is the branch
+                 * the 2.44 engine can actually reach. */
+                g_webkit_website_data_manager_clear_fn(manager, 1u, 0,
+                        NULL, NULL, NULL);
+                clear_path = "network-session-memory-cache";
+            }
         }
         if (clear_path) {
             state->browser_last_cache_clear_ms = now;
@@ -8185,6 +8200,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_context_get_website_data_manager_fn,
             WebKitWebContextGetWebsiteDataManagerFn,
             "webkit_web_context_get_website_data_manager");
+    /* b59: 2.44 API 2.0 moved the data manager to the network session. The
+     * legacy web-context getter above resolves to nothing on this engine, so
+     * without this symbol the 800MB governor cache clear was dead code. */
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_network_session_get_website_data_manager_fn,
+            WebKitNetworkSessionGetWebsiteDataManagerFn,
+            "webkit_network_session_get_website_data_manager");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_website_data_manager_clear_fn,
             WebKitWebsiteDataManagerClearFn,
             "webkit_website_data_manager_clear");
