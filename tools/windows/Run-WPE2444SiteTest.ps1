@@ -111,7 +111,10 @@ try {
     & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not upload navigator launch payload' }
 
-    Invoke-Device "slay -f BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    # Match the proven benchmark runner. QNX slay -f leaves the Navigator
+    # relaunch in a closing/force-stop race on this device, while plain slay
+    # followed by a short quiet period relaunches reliably.
+    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $testStarted = $true
     "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds url=$StartUrl"
     Start-Sleep -Seconds $WaitSeconds
@@ -132,7 +135,7 @@ catch {
 }
 finally {
     if ($backupCreated) {
-        $restore = Invoke-Device "cp -p $remoteBackup $remoteSettings; chmod 644 $remoteSettings; sync; slay -f BB10Browser44 >/dev/null 2>&1; sleep 3; cat $remoteLaunch > /pps/system/navigator/control" -AllowFailure
+        $restore = Invoke-Device "cp -p $remoteBackup $remoteSettings; chmod 644 $remoteSettings; sync; slay BB10Browser44 >/dev/null 2>&1; sleep 3; cat $remoteLaunch > /pps/system/navigator/control" -AllowFailure
         Write-Lines (Join-Path $work 'restore.log') $restore
         Start-Sleep -Seconds 8
     }
@@ -164,7 +167,9 @@ foreach ($line in $domLines) {
         break
     }
 }
-$processAlive = $processText -match 'BB10Browser44'
+$processAlive = @($processes | Where-Object {
+        $_ -match 'BB10Browser44' -and $_ -notmatch '\bgrep\b'
+    }).Count -gt 0
 $fatal = $debugText -match $fatalPattern
 $success = $committed -and $loadFinished -and $domSubstantial -and $processAlive -and -not $fatal
 
