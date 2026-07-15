@@ -19,6 +19,9 @@ param(
         'p3-network-host8', 'p3-network-8x32', 'p3-memory-cache-64',
         'p3-combined-8x32-cache64')]
     [string]$SettingsProfile = 'p0-benchmark',
+    [ValidateSet('consolidated', 'legacy-txt')]
+    [string]$SettingsFormat = 'consolidated',
+    [string]$ResultSet = 'p0-p3-b48',
     [string]$BarRel = 'BB10Browser44-WPE2444-B48-Release-Rooted.bar',
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
     [string]$DeviceHost = '169.254.0.1',
@@ -40,7 +43,8 @@ $safeProfile = ($Profile -replace '[^A-Za-z0-9_.-]', '_')
 $sessionStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $deviceRoot = Join-Path $root '.device'
 $work = Join-Path $deviceRoot "p0p1-$safeProfile"
-$resultDir = Join-Path $root "device-results\p0-p3-b48\$sessionStamp-$safeProfile"
+$safeResultSet = ($ResultSet -replace '[^A-Za-z0-9_.-]', '_')
+$resultDir = Join-Path $root "device-results\$safeResultSet\$sessionStamp-$safeProfile"
 $bar = Join-Path $root $BarRel
 $barProvenance = "$bar.provenance.json"
 
@@ -99,9 +103,35 @@ function Invoke-Device([string]$Command, [switch]$AllowFailure) {
 }
 
 Invoke-Device "mkdir -p $remoteSettings" | Out-Null
-& $pscp -batch -scp -i $KeyPath $settingsFile "${target}:$remoteSettings/settings.conf.new" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Could not upload consolidated settings' }
-Invoke-Device "chmod 644 $remoteSettings/settings.conf.new; mv $remoteSettings/settings.conf.new $remoteSettings/settings.conf; rm -f $remoteSettings/*.txt; sync" | Out-Null
+if ($SettingsFormat -eq 'consolidated') {
+    & $pscp -batch -scp -i $KeyPath $settingsFile "${target}:$remoteSettings/settings.conf.new" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not upload consolidated settings' }
+    Invoke-Device "chmod 644 $remoteSettings/settings.conf.new; mv $remoteSettings/settings.conf.new $remoteSettings/settings.conf; rm -f $remoteSettings/*.txt; sync" | Out-Null
+} else {
+    # B47 predates settings.conf. Materialize the exact same profile as
+    # temporary legacy key files solely for a current-network cross-check.
+    # Production B48+ packaging remains consolidated-only.
+    $legacyDir = Join-Path $work 'legacy-settings'
+    New-Item -ItemType Directory -Force $legacyDir | Out-Null
+    foreach ($line in [IO.File]::ReadAllLines($settingsFile)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+        if ($trimmed -notmatch '^([A-Za-z0-9_.-]+)=(.*)$') {
+            throw "Invalid consolidated setting while generating legacy files: $line"
+        }
+        [IO.File]::WriteAllText(
+            (Join-Path $legacyDir "$($Matches[1]).txt"),
+            "$($Matches[2])`n",
+            [Text.Encoding]::ASCII)
+    }
+    Invoke-Device "rm -f $remoteSettings/settings.conf $remoteSettings/*.txt" | Out-Null
+    Get-ChildItem -LiteralPath $legacyDir -File -Filter '*.txt' | Sort-Object Name |
+        ForEach-Object {
+            & $pscp -batch -scp -i $KeyPath $_.FullName "${target}:$remoteSettings/$($_.Name)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Could not upload legacy setting: $($_.Name)" }
+        }
+    Invoke-Device "chmod 644 $remoteSettings/*.txt; sync" | Out-Null
+}
 
 $launchPath = Join-Path $work 'launch.pps'
 $requestBase = "bb10browser44-p0p1-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
@@ -161,6 +191,7 @@ for ($run = 1; $run -le $Runs; $run++) {
     $row = [pscustomobject]@{
         profile = $Profile
         settings_profile = $SettingsProfile
+        settings_format = $SettingsFormat
         run = $run
         valid = $valid
         jsc_ram_mb = $JscRam
