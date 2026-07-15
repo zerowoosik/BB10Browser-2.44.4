@@ -110,6 +110,12 @@ static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
 static bool g_smooth_first_enabled = true;
 static bool g_kinetic_scroll_enabled = false;
+/* Physical-input candidates stay rollback-only until they are exercised on
+ * the Q20.  Their defaults exactly preserve the P1 winner. */
+static int g_touch_tap_slop_px = 8;
+static int g_touch_axis_decision_px = 24;
+static int g_touch_dispatch_ms = 16;
+static bool g_touch_early_scroll_priority = false;
 static bool g_idle_prepaint_ready = false;
 static unsigned int g_browser_navigation_generation;
 #define CWD_LOG_DIR "logs"
@@ -3020,8 +3026,13 @@ static void configure_wpe_child_environment(void)
     {
         char smooth_buf[16];
         char kinetic_buf[16];
+        char touch_buf[32];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
+        const char *touch_priority_source = NULL;
+        const char *tap_slop_source = NULL;
+        const char *axis_decision_source = NULL;
+        const char *dispatch_source = NULL;
         const char initial_state[] = "0 0 0 0\n";
 
         g_smooth_first_enabled = true;
@@ -3037,6 +3048,36 @@ static void configure_wpe_child_environment(void)
         if (read_config_text(LOG_DIR "/kinetic-scroll.txt", "data/kinetic-scroll.txt",
                     kinetic_buf, sizeof(kinetic_buf), &kinetic_source)) {
             g_kinetic_scroll_enabled = browser_text_is_true(kinetic_buf);
+        }
+        if (read_config_text(LOG_DIR "/touch-early-scroll-priority.txt",
+                    "data/touch-early-scroll-priority.txt", touch_buf,
+                    sizeof(touch_buf), &touch_priority_source)) {
+            g_touch_early_scroll_priority = browser_text_is_true(touch_buf);
+        }
+        if (read_config_text(LOG_DIR "/touch-tap-slop-px.txt",
+                    "data/touch-tap-slop-px.txt", touch_buf,
+                    sizeof(touch_buf), &tap_slop_source)) {
+            char *end = NULL;
+            long parsed = strtol(touch_buf, &end, 10);
+            if (end != touch_buf && !*end && parsed >= 2 && parsed <= 24)
+                g_touch_tap_slop_px = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/touch-axis-decision-px.txt",
+                    "data/touch-axis-decision-px.txt", touch_buf,
+                    sizeof(touch_buf), &axis_decision_source)) {
+            char *end = NULL;
+            long parsed = strtol(touch_buf, &end, 10);
+            if (end != touch_buf && !*end && parsed >= g_touch_tap_slop_px &&
+                    parsed <= 64)
+                g_touch_axis_decision_px = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/touch-dispatch-ms.txt",
+                    "data/touch-dispatch-ms.txt", touch_buf,
+                    sizeof(touch_buf), &dispatch_source)) {
+            char *end = NULL;
+            long parsed = strtol(touch_buf, &end, 10);
+            if (end != touch_buf && !*end && parsed >= 4 && parsed <= 50)
+                g_touch_dispatch_ms = (int)parsed;
         }
 
         snprintf(g_wpe_scroll_state_file, sizeof(g_wpe_scroll_state_file),
@@ -3062,11 +3103,19 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
                 g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
-        app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=16",
+        app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
                 smooth_source ? smooth_source : "default-on",
                 g_kinetic_scroll_enabled ? 1 : 0,
-                kinetic_source ? kinetic_source : "default-off");
+                kinetic_source ? kinetic_source : "default-off",
+                g_touch_dispatch_ms,
+                g_touch_early_scroll_priority ? 1 : 0,
+                touch_priority_source ? touch_priority_source : "default-off",
+                g_touch_tap_slop_px,
+                tap_slop_source ? tap_slop_source : "default-8",
+                g_touch_axis_decision_px,
+                axis_decision_source ? axis_decision_source : "default-24",
+                dispatch_source ? dispatch_source : "default-16");
     }
     /* Compositor frame pacing (backend BB10_WPE_MIN_FRAME_MS): naver's
      * JS animation storm right after commit is the prime suspect for the
@@ -10086,10 +10135,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
 
 /* Tap classification uses physical Screen coordinates. Eight pixels filters
  * finger jitter without the old 20px dead zone and its first-frame jump. */
-#define BROWSER_TOUCH_TAP_SLOP_PX 8
-#define BROWSER_TOUCH_AXIS_DECISION_PX 24
 #define BROWSER_TOUCH_TAP_MAX_MS 700
-#define BROWSER_SCROLL_DISPATCH_MS 16
 #define BROWSER_TRACKPAD_SETTLE_IDLE_MS 90
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
 #define BROWSER_SCROLL_SMOOTH_SETTLE_MS 1400
@@ -10799,7 +10845,7 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
         return;
     now = now_ms();
     if (!force && state->browser_scroll_last_dispatch_ms > 0 &&
-            now - state->browser_scroll_last_dispatch_ms < BROWSER_SCROLL_DISPATCH_MS)
+            now - state->browser_scroll_last_dispatch_ms < g_touch_dispatch_ms)
         return;
 
     delta_x = state->browser_scroll_pending_x;
@@ -10861,7 +10907,7 @@ static void browser_step_kinetic_scroll(app_state_t *state)
         return;
     now = now_ms();
     elapsed = now - state->browser_scroll_kinetic_last_ms;
-    if (elapsed < BROWSER_SCROLL_DISPATCH_MS)
+    if (elapsed < g_touch_dispatch_ms)
         return;
     if (elapsed > 64)
         elapsed = 64;
@@ -10889,7 +10935,7 @@ static void browser_step_kinetic_scroll(app_state_t *state)
         browser_publish_scroll_motion(now);
     }
 
-    decay = pow(0.90, (double)elapsed / BROWSER_SCROLL_DISPATCH_MS);
+    decay = pow(0.90, (double)elapsed / g_touch_dispatch_ms);
     state->browser_scroll_kinetic_x *= decay;
     state->browser_scroll_kinetic_y *= decay;
     if (hypot(state->browser_scroll_kinetic_x,
@@ -11021,7 +11067,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
 
         if (!state->browser_touch_moved) {
             if (total_x * total_x + total_y * total_y <
-                    BROWSER_TOUCH_TAP_SLOP_PX * BROWSER_TOUCH_TAP_SLOP_PX) {
+                    g_touch_tap_slop_px * g_touch_tap_slop_px) {
                 state->browser_touch_last_x = web_x;
                 state->browser_touch_last_y = web_y;
                 state->browser_scroll_velocity_sample_ms = now_ms();
@@ -11031,6 +11077,12 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             browser_touch_highlight_clear(0);
             if (state->browser_top_tab_visible)
                 browser_hide_top_tab(state, true, "content-scroll");
+            /* Experimental only: reserve the compositor for direct movement
+             * as soon as the gesture is no longer a tap.  Direction and event
+             * dispatch still wait for the existing axis lock, so horizontal
+             * carousels keep their native TouchEvent path. */
+            if (g_touch_early_scroll_priority && g_smooth_first_enabled)
+                browser_publish_scroll_motion(now_ms());
         }
 
         if (!browser_touch_horizontal_scroll_enabled() &&
@@ -11046,8 +11098,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 state->browser_touch_axis = BROWSER_TOUCH_AXIS_HORIZONTAL;
             else if (absolute_y * 4 >= absolute_x * 5)
                 state->browser_touch_axis = BROWSER_TOUCH_AXIS_VERTICAL;
-            else if (absolute_x >= BROWSER_TOUCH_AXIS_DECISION_PX ||
-                    absolute_y >= BROWSER_TOUCH_AXIS_DECISION_PX) {
+            else if (absolute_x >= g_touch_axis_decision_px ||
+                    absolute_y >= g_touch_axis_decision_px) {
                 decision = "distance-cap";
                 state->browser_touch_axis = absolute_x > absolute_y ?
                     BROWSER_TOUCH_AXIS_HORIZONTAL : BROWSER_TOUCH_AXIS_VERTICAL;
@@ -11066,7 +11118,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL ?
                         "horizontal" : "vertical",
                     decision, total_x, total_y,
-                    BROWSER_TOUCH_AXIS_DECISION_PX);
+                    g_touch_axis_decision_px);
         }
 
         /* Horizontal mobile carousels consume Touch Events, not wheel-axis
@@ -11099,7 +11151,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_horizontal_motion_pending = true;
             if (state->browser_horizontal_last_dispatch_ms <= 0 ||
                     motion_ms - state->browser_horizontal_last_dispatch_ms >=
-                        BROWSER_SCROLL_DISPATCH_MS) {
+                        g_touch_dispatch_ms) {
                 browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
                         state->browser_horizontal_touch_id,
                         state->browser_horizontal_pending_x,
@@ -11186,7 +11238,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     state->browser_horizontal_touch_id, web_x, web_y,
                     state->browser_horizontal_moves_dispatched,
                     state->browser_horizontal_moves_coalesced,
-                    BROWSER_SCROLL_DISPATCH_MS);
+                    g_touch_dispatch_ms);
             state->browser_horizontal_last_dispatch_ms = 0;
             state->browser_horizontal_moves_dispatched = 0;
             state->browser_horizontal_moves_coalesced = 0;
