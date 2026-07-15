@@ -8314,9 +8314,15 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         setenv("BB10_WPE_MEMORY_PRESSURE_TRACE", trace_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_MEMORY_KILL", kill_enabled ? "1" : "0", 1);
 
-        if (!g_gobject_handle)
+        /* A disabled P2 monitor must preserve the pre-P2 context exactly.
+         * Merely installing a 256MB custom pressure configuration changes
+         * currentMemoryUsagePolicy() outside the periodic timer too, so the
+         * visible compositor can enter Strict policy even while the timer is
+         * explicitly off. */
+        if (monitor_enabled && !g_gobject_handle)
             g_gobject_handle = dlopen("libgobject-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
-        if (resolve_jsc_symbol(webkit_handle, "webkit_memory_pressure_settings_new",
+        if (monitor_enabled &&
+                resolve_jsc_symbol(webkit_handle, "webkit_memory_pressure_settings_new",
                     (void **)&mps_new_fn, error, sizeof(error)) &&
                 resolve_jsc_symbol(webkit_handle, "webkit_memory_pressure_settings_set_memory_limit",
                     (void **)&mps_set_limit_fn, error, sizeof(error)) &&
@@ -8392,8 +8398,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
                 flush_runtime_logs_if_due(true);
             } else
                 app_log("GATE7_MEMPRESSURE_UNAVAILABLE reason=settings-new-null");
-        } else
+        } else if (monitor_enabled)
             app_log("GATE7_MEMPRESSURE_UNAVAILABLE reason=%s", error);
+        else
+            app_log("GATE7_MEMPRESSURE_INACTIVE context=upstream-default");
     }
     if (!g_webkit_context) {
         app_log("GATE0_WPE_HTML stage=default-context-new-enter");
