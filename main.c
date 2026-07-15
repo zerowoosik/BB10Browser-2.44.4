@@ -3237,8 +3237,13 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_GPU_FENCE interval=%d source=%s", fence_interval,
                 fence_source ? fence_source : "default");
     }
-    /* GPU live-texture budget for the WebKit backpressure patch. The current
-     * device profile selected 128MB; 64..128MB remains a rollback range. */
+    /* GPU live-texture budget for the WebKit backpressure patch. The proven
+     * device profile is 128MB. b59 widens the permitted range to 256MB so the
+     * layer-only engine can retain more composited tiles on the ~1GB-free
+     * device; retention v7 already converts FBO OOM into global texture
+     * pressure, so an oversized budget degrades by eviction, not by the
+     * b34-era driver death. Raise stepwise (192 first) and only under the
+     * scroll gate. */
     {
         char budget_buf[32];
         const char *budget_source = NULL;
@@ -3249,7 +3254,7 @@ static void configure_wpe_child_environment(void)
                     budget_buf, sizeof(budget_buf), &budget_source)) {
             char *end = NULL;
             long parsed = strtol(budget_buf, &end, 10);
-            if (end != budget_buf && parsed >= 64 && parsed <= 128) {
+            if (end != budget_buf && parsed >= 64 && parsed <= 256) {
                 snprintf(budget_override, sizeof(budget_override), "%ld", parsed);
                 budget_mb = budget_override;
             }
