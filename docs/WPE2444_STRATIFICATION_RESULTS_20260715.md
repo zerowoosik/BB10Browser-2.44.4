@@ -131,8 +131,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\windows\Build-WPE244
 
 결과는 본문 하단 §5에 기록.
 
-## 5. 실행 로그
+## 5. 실행 로그 (2026-07-15 저녁)
 
-- 층화 분석: 완료 (§1)
-- 코드/문서/스크립트/remote: 커밋·push 완료 (커밋 해시는 git log 참조)
-- B58 BAR: 아래 상태 참조
+- 층화 분석: **완료** (§1)
+- 커밋: 앱 `451a573`, 엔진 `57f0bb3` — **양쪽 `winlan`(192.168.0.9)으로 push 완료,
+  Windows HEAD 일치 확인**
+- winlan remote에는 `remote.winlan.{upload,receive}pack = powershell -NoProfile -Command …`
+  설정이 필요했다 (`win` remote와 동일 — Windows cmd가 scp식 경로의 작은따옴표를 못 벗김).
+  두 저장소 모두 설정 완료.
+- **B58 BAR: 미조립.** Docker Desktop Linux engine이 정지 상태
+  (`failed to connect … dockerDesktopLinuxEngine`)이며, AGENTS.md 규칙상 Docker Desktop
+  기동은 사용자 승인 필요. **Docker Desktop을 켜고 §4의 명령을 그대로 실행하면 된다**
+  (스크립트 강화로 인자 누락 시 즉시 throw하므로 안전).
+- 기기: 설정·설치 무변경. 현재 설치본 B56/B57(progressive), 설정은 터치 후보 활성 상태 그대로.
