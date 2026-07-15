@@ -5673,7 +5673,12 @@ static void browser_install_document_start_policy(void)
     static const char *naver_preconnect_script =
         "(function(){'use strict';if(!/(^|\\.)naver\\.com$/i.test(location.hostname))return;"
         "if(window.__bb10_preconnect)return;window.__bb10_preconnect=1;"
-        "var hs=['https://ssl.pstatic.net','https://mm.pstatic.net'];"
+        /* b59: the 2026-07-15 load-finished waterfall put its three slowest
+         * chains (d=2461..2929ms) on mml.pstatic.net and another on
+         * s.pstatic.net - both were missing here while already-listed hosts
+         * never topped the list. */
+        "var hs=['https://ssl.pstatic.net','https://mm.pstatic.net',"
+        "'https://mml.pstatic.net','https://s.pstatic.net'];"
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
         "if(!add()){new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}})();";
