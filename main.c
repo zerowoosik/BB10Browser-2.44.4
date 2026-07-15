@@ -116,6 +116,13 @@ static bool g_kinetic_scroll_enabled = false;
  * the Q20.  Their defaults exactly preserve the P1 winner. */
 static int g_touch_tap_slop_px = 8;
 static int g_touch_axis_decision_px = 24;
+/* b58: with tap-slop=2 the very first post-slop sample decided the axis, so
+ * 2-4px of finger noise locked vertical scrolls into the horizontal
+ * TouchEvent path (measured on 2026-07-15: total=-4,2 -> horizontal). Defer
+ * the axis decision until either a second sample arrives or one axis moved
+ * at least this many pixels; the accumulated displacement is still replayed
+ * from touch-down once the axis locks. 0 restores the old immediate lock. */
+static int g_touch_axis_min_px = 6;
 static int g_touch_dispatch_ms = 16;
 static bool g_touch_early_scroll_priority = false;
 static bool g_idle_prepaint_ready = false;
@@ -501,6 +508,7 @@ typedef struct {
     bool browser_touch_active;
     bool browser_touch_moved;
     browser_touch_axis_t browser_touch_axis;
+    int browser_touch_axis_samples;
     bool browser_horizontal_touch_dispatched;
     int browser_horizontal_touch_id;
     bool browser_horizontal_motion_pending;
@@ -3061,6 +3069,7 @@ static void configure_wpe_child_environment(void)
         const char *touch_priority_source = NULL;
         const char *tap_slop_source = NULL;
         const char *axis_decision_source = NULL;
+        const char *axis_min_source = NULL;
         const char *dispatch_source = NULL;
         const char initial_state[] = "0 0 0 0 0\n";
 
@@ -3099,6 +3108,15 @@ static void configure_wpe_child_environment(void)
             if (end != touch_buf && !*end && parsed >= g_touch_tap_slop_px &&
                     parsed <= 64)
                 g_touch_axis_decision_px = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/touch-axis-min-px.txt",
+                    "data/touch-axis-min-px.txt", touch_buf,
+                    sizeof(touch_buf), &axis_min_source)) {
+            char *end = NULL;
+            long parsed = strtol(touch_buf, &end, 10);
+            if (end != touch_buf && !*end && parsed >= 0 &&
+                    parsed <= g_touch_axis_decision_px)
+                g_touch_axis_min_px = (int)parsed;
         }
         if (read_config_text(LOG_DIR "/touch-dispatch-ms.txt",
                     "data/touch-dispatch-ms.txt", touch_buf,
@@ -3145,6 +3163,9 @@ static void configure_wpe_child_environment(void)
                 g_touch_axis_decision_px,
                 axis_decision_source ? axis_decision_source : "default-24",
                 dispatch_source ? dispatch_source : "default-16");
+        app_log("GATE9_TOUCH_AXIS_MIN px=%d source=%s",
+                g_touch_axis_min_px,
+                axis_min_source ? axis_min_source : "default-6");
     }
     /* Compositor frame pacing (backend BB10_WPE_MIN_FRAME_MS): naver's
      * JS animation storm right after commit is the prime suspect for the
@@ -6914,6 +6935,7 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_touch_active = false;
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_touch_axis_samples = 0;
         state->browser_trackpad_scroll_active = false;
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
@@ -11087,6 +11109,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_active = true;
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_touch_axis_samples = 0;
         state->browser_horizontal_touch_dispatched = false;
         state->browser_horizontal_touch_id = effective_touch_id;
         state->browser_horizontal_motion_pending = false;
@@ -11160,6 +11183,25 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 state->browser_touch_axis == BROWSER_TOUCH_AXIS_UNDECIDED) {
             const char *decision = "dominant";
 
+            /* b58: never decide the axis before one axis has moved at least
+             * min_px from touch-down. With tap-slop=2, 2-4px of touch-down
+             * noise satisfied the 1.25x ratio on the first sample and locked
+             * vertical scrolls into the horizontal TouchEvent path — and the
+             * measured noise stays that small for several samples, so a
+             * sample count alone cannot gate it. Distance is the only safe
+             * gate: min_px=6 is still more responsive than the proven old
+             * tap-slop=8, the compositor reservation above already ran, and
+             * the undecided branch keeps accumulating from touch-down, so
+             * deferring loses no motion. touch-axis-min-px=0 rolls back to
+             * the immediate first-sample lock. */
+            state->browser_touch_axis_samples++;
+            if (absolute_x < g_touch_axis_min_px &&
+                    absolute_y < g_touch_axis_min_px) {
+                state->browser_touch_last_x = web_x;
+                state->browser_touch_last_y = web_y;
+                return true;
+            }
+
             /* Lock only after one axis leads by at least 1.25x. A diagonal
              * start remains undispatched until the direction becomes clear.
              * At 24px, choose the larger axis so a perfectly diagonal finger
@@ -11185,11 +11227,13 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             axis_just_decided = true;
             delta_x = web_x - state->browser_touch_start_x;
             delta_y = web_y - state->browser_touch_start_y;
-            app_log("GATE9_TOUCH_AXIS_LOCK axis=%s decision=%s total=%d,%d threshold=%d ratio=5:4",
+            app_log("GATE9_TOUCH_AXIS_LOCK axis=%s decision=%s total=%d,%d threshold=%d ratio=5:4 samples=%d min_px=%d",
                     state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL ?
                         "horizontal" : "vertical",
                     decision, total_x, total_y,
-                    g_touch_axis_decision_px);
+                    g_touch_axis_decision_px,
+                    state->browser_touch_axis_samples,
+                    g_touch_axis_min_px);
         }
 
         /* Horizontal mobile carousels consume Touch Events, not wheel-axis
@@ -11300,6 +11344,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_touch_active = false;
             state->browser_touch_moved = false;
             state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+            state->browser_touch_axis_samples = 0;
             state->browser_horizontal_touch_dispatched = false;
             state->browser_scroll_pending_x = 0;
             state->browser_scroll_pending_y = 0;
@@ -11349,6 +11394,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         }
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_touch_axis_samples = 0;
         state->browser_horizontal_touch_dispatched = false;
         state->browser_horizontal_motion_pending = false;
     } else {

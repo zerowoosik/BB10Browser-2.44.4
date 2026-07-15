@@ -1,8 +1,10 @@
 param(
     [string]$TlsRuntimeRoot = 'C:\bb10dev\BB10Browser44-Inputs\TLS-OpenSSL11-r1',
     [string]$OutputBar = '',
-    [string]$ArtifactVolume = 'bb10browser-2444-artifacts-p3-network-cache-r1',
-    [string]$DepsVolume = 'bb10browser-2444-deps-p3-network-cache-r1',
+    # No engine defaults on purpose: a forgotten argument used to silently
+    # repackage a historical engine. Always name the exact volumes.
+    [string]$ArtifactVolume = '',
+    [string]$DepsVolume = '',
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
@@ -12,6 +14,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
+    throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
+}
+if ([string]::IsNullOrWhiteSpace($DepsVolume)) {
+    throw 'DepsVolume is required (e.g. bb10browser-2444-deps-p234-integrated-r1). No default: an omitted argument must never repackage an older dependency set.'
+}
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
