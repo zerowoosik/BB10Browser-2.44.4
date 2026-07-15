@@ -2,6 +2,8 @@ param(
     [string]$Name = 'telegram-baseline',
     [string]$StartUrl = 'https://web.telegram.org/k/',
     [string]$ExpectedHost = 'web.telegram.org',
+    [string]$RequiredDomText = '',
+    [switch]$RequireWebAssembly,
     [ValidateSet('compat-js', 'full-js')]
     [string]$Mode = 'compat-js',
     [ValidateSet('safari', 'chromium', 'android', 'bb10', 'webkit-default')]
@@ -23,19 +25,23 @@ $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
 $remoteDir = '/accounts/1000/shared/misc/BB10Browser44'
 $remoteSettings = "$remoteDir/settings.conf"
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$stamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
 $safeName = ($Name -replace '[^A-Za-z0-9_.-]', '_')
 $remoteBackup = "$remoteDir/settings.pre-site-test-$stamp.conf"
+$remoteRestoreTemp = "$remoteDir/settings.restore-site-test-$stamp.conf"
 $remoteLaunch = "/var/tmp/bb10browser44-site-test-$stamp.pps"
 $work = Join-Path $root ".device\site-tests\$stamp-$safeName"
 $launchFile = Join-Path $work 'launch.pps'
 $settingsBefore = Join-Path $work 'settings.before.conf'
+$settingsRestored = Join-Path $work 'settings.restored.conf'
 $settingsTest = Join-Path $work 'settings.test.conf'
 $debugLog = Join-Path $work 'debug.log'
 $stderrLog = Join-Path $work 'stderr.log'
 $timingLog = Join-Path $work 'timing.log'
 $childLog = Join-Path $work 'child.stderr.log'
 $processLog = Join-Path $work 'processes.log'
+$domDump = Join-Path $work 'dom-dump.html'
+$remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
 $resultJson = Join-Path $work 'result.json'
 
 foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
@@ -79,6 +85,7 @@ $payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10b
 $backupCreated = $false
 $testStarted = $false
 $testError = $null
+$restoreError = ''
 $debug = @()
 $stderr = @()
 $timing = @()
@@ -114,7 +121,7 @@ try {
     # Match the proven benchmark runner. QNX slay -f leaves the Navigator
     # relaunch in a closing/force-stop race on this device, while plain slay
     # followed by a short quiet period relaunches reliably.
-    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteDomDump; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $testStarted = $true
     "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds url=$StartUrl"
     Start-Sleep -Seconds $WaitSeconds
@@ -129,18 +136,66 @@ try {
     Write-Lines $timingLog $timing
     Write-Lines $childLog $children
     Write-Lines $processLog $processes
+    Copy-FromDevice $remoteDomDump $domDump -AllowFailure | Out-Null
 }
 catch {
     $testError = $_
 }
 finally {
     if ($backupCreated) {
-        $restore = Invoke-Device "cp -p $remoteBackup $remoteSettings; chmod 644 $remoteSettings; sync; slay BB10Browser44 >/dev/null 2>&1; sleep 3; cat $remoteLaunch > /pps/system/navigator/control" -AllowFailure
-        Write-Lines (Join-Path $work 'restore.log') $restore
-        Start-Sleep -Seconds 8
+        $restoreFailure = ''
+        $relaunchFailure = ''
+        try {
+            $restore = Invoke-Device "cp -p $remoteBackup $remoteSettings; chmod 644 $remoteSettings; sync"
+            Write-Lines (Join-Path $work 'restore.log') $restore
+            Copy-FromDevice $remoteSettings $settingsRestored | Out-Null
+            $beforeHash = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash
+            $restoredHash = (Get-FileHash -Algorithm SHA256 $settingsRestored).Hash
+            if ($beforeHash -ne $restoredHash) {
+                throw "Restored settings hash mismatch before=$beforeHash restored=$restoredHash"
+            }
+        }
+        catch {
+            $primaryRestoreFailure = $_.Exception.Message
+            try {
+                & $pscp -batch -scp -i $KeyPath $settingsBefore "${target}:$remoteRestoreTemp" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Could not upload local settings backup for restore fallback' }
+                Invoke-Device "chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync" | Out-Null
+                Copy-FromDevice $remoteSettings $settingsRestored | Out-Null
+                $beforeHash = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash
+                $restoredHash = (Get-FileHash -Algorithm SHA256 $settingsRestored).Hash
+                if ($beforeHash -ne $restoredHash) {
+                    throw "Fallback settings hash mismatch before=$beforeHash restored=$restoredHash"
+                }
+            }
+            catch {
+                $restoreFailure = "primary=$primaryRestoreFailure fallback=$($_.Exception.Message)"
+            }
+        }
+        try {
+            # Re-upload the known launch payload so relaunch never depends on a
+            # partially completed test setup.
+            & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not upload production relaunch payload' }
+            Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+            Start-Sleep -Seconds 8
+        }
+        catch {
+            $relaunchFailure = $_.Exception.Message
+        }
+        Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch" -AllowFailure | Out-Null
+        if (-not $restoreFailure) {
+            Invoke-Device "rm -f $remoteBackup" -AllowFailure | Out-Null
+        }
+        if ($restoreFailure -or $relaunchFailure) {
+            $restoreError = "restore=$restoreFailure relaunch=$relaunchFailure"
+        }
     }
 }
 
+if ($restoreError) {
+    throw "Site test restore failed: $restoreError"
+}
 if ($testError) {
     throw $testError
 }
@@ -149,15 +204,24 @@ if (-not $testStarted) {
 }
 
 $debugText = $debug -join "`n"
-$processText = $processes -join "`n"
 $hostPattern = [Regex]::Escape($ExpectedHost)
-$fatalPattern = 'APP CRASH_SIGNAL|GATE7_WEB_PROCESS_TERMINATED|WEB_PROCESS_DEAD_FINAL|GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE|webkit load-failed'
+$fatalPattern = 'APP CRASH_SIGNAL|GATE7_WEB_PROCESS_TERMINATED|WEB_PROCESS_DEAD_FINAL|GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE|webkit load-failed|ASSERTION FAILED|Segmentation fault|SIG(?:SEGV|BUS|ABRT)|signal=0?(?:6|7|11)\b|Abort trap'
 $committed = $debugText -match "GATE5_URI_CHANGED uri=https?://$hostPattern" -or
     $debugText -match "GATE8_COMMIT_BEGIN url=https?://$hostPattern"
 $loadFinished = $debugText -match "GATE5_LOAD_FINISHED .*url=https?://$hostPattern"
 $domLines = @($debug | Where-Object { $_ -match 'GATE6_DOM_DIAG_OK' -and $_ -match $hostPattern })
 $domSubstantial = $false
+$latestDom = $null
 foreach ($line in $domLines) {
+    if ($line -match ' value=(\{.*\})$') {
+        try { $latestDom = $Matches[1] | ConvertFrom-Json } catch { }
+    }
+}
+foreach ($line in $domLines) {
+    if ($line -match '\"visibleTextLength\":([0-9]+)' -and [int]$Matches[1] -ge 20) {
+        $domSubstantial = $true
+        break
+    }
     if ($line -match '\"bodyTextLength\":([0-9]+)' -and [int]$Matches[1] -ge 40) {
         $domSubstantial = $true
         break
@@ -167,11 +231,44 @@ foreach ($line in $domLines) {
         break
     }
 }
-$processAlive = @($processes | Where-Object {
-        $_ -match 'BB10Browser44' -and $_ -notmatch '\bgrep\b'
+$dnamePattern = [Regex]::Escape($DName)
+$appProcessAlive = @($processes | Where-Object {
+        $_ -match "^\s*\d+\s+$dnamePattern(?:\s|$)"
     }).Count -gt 0
-$fatal = $debugText -match $fatalPattern
-$success = $committed -and $loadFinished -and $domSubstantial -and $processAlive -and -not $fatal
+$webProcessAlive = @($processes | Where-Object {
+        $_ -match "^\s*\d+\s+/apps/$dnamePattern/native/libexec/wpe-webkit-2\.0/WPEWebProcess\.bin(?:\s|$)"
+    }).Count -gt 0
+$networkProcessAlive = @($processes | Where-Object {
+        $_ -match "^\s*\d+\s+/apps/$dnamePattern/native/libexec/wpe-webkit-2\.0/WPENetworkProcess\.bin(?:\s|$)"
+    }).Count -gt 0
+$processAlive = $appProcessAlive -and $webProcessAlive
+$allLogText = @($debug + $stderr + $children) -join "`n"
+$fatal = $allLogText -match $fatalPattern
+$requiredTextFound = $true
+if (-not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
+    $requiredTextFound = $debugText.Contains($RequiredDomText)
+    if (-not $requiredTextFound -and (Test-Path $domDump)) {
+        $requiredTextFound = [IO.File]::ReadAllText($domDump).Contains($RequiredDomText)
+    }
+}
+$telegramReady = $true
+if ($ExpectedHost -ieq 'web.telegram.org') {
+    $visibleAuth = if ($latestDom -and $null -ne $latestDom.visibleAuthCandidates) {
+        [int]$latestDom.visibleAuthCandidates
+    } else { 0 }
+    $pageChatsDisplay = if ($latestDom) { "$($latestDom.pageChatsDisplay)" } else { '' }
+    $pageChatsVisible = $latestDom -and $latestDom.pageChatsVisible -eq $true
+    $telegramReady = $visibleAuth -gt 0 -or
+        $pageChatsVisible
+}
+$wasmReady = $true
+if ($RequireWebAssembly) {
+    $wasmReady = $latestDom -and $latestDom.capabilities -and
+        "$($latestDom.capabilities.webAssembly.status)" -eq 'ok'
+}
+$success = $committed -and $loadFinished -and $domSubstantial -and
+    $telegramReady -and $requiredTextFound -and $wasmReady -and
+    $processAlive -and -not $fatal
 
 $result = [ordered]@{
     name = $Name
@@ -184,6 +281,19 @@ $result = [ordered]@{
     load_finished = $loadFinished
     dom_probe_count = $domLines.Count
     dom_substantial = $domSubstantial
+    telegram_ui_ready = $telegramReady
+    required_dom_text = $RequiredDomText
+    required_dom_text_found = $requiredTextFound
+    require_webassembly = [bool]$RequireWebAssembly
+    webassembly_ready = $wasmReady
+    visible_auth_candidates = if ($latestDom -and $null -ne $latestDom.visibleAuthCandidates) { [int]$latestDom.visibleAuthCandidates } else { -1 }
+    visible_inputs = if ($latestDom -and $null -ne $latestDom.visibleInputs) { [int]$latestDom.visibleInputs } else { -1 }
+    page_chats_display = if ($latestDom) { "$($latestDom.pageChatsDisplay)" } else { '' }
+    page_chats_visible = if ($latestDom) { [bool]$latestDom.pageChatsVisible } else { $false }
+    capabilities = if ($latestDom) { $latestDom.capabilities } else { $null }
+    app_process_alive = $appProcessAlive
+    web_process_alive = $webProcessAlive
+    network_process_alive = $networkProcessAlive
     process_alive = $processAlive
     fatal_marker = $fatal
     success = $success
@@ -191,7 +301,7 @@ $result = [ordered]@{
     settings_test_sha256 = (Get-FileHash -Algorithm SHA256 $settingsTest).Hash.ToLowerInvariant()
     result_dir = "$work"
 }
-$result | ConvertTo-Json | Set-Content -Encoding ASCII $resultJson
-$result | ConvertTo-Json -Compress | Write-Output
+$result | ConvertTo-Json -Depth 8 | Set-Content -Encoding ASCII $resultJson
+$result | ConvertTo-Json -Depth 8 -Compress | Write-Output
 if (-not $success) { exit 2 }
 "WPE2444_SITE_TEST_OK name=$Name result=$work"

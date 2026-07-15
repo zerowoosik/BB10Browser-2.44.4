@@ -2511,13 +2511,16 @@ static void configure_wpe_child_environment(void)
         char jit_buf[16];
         char regexp_buf[16];
         char concurrent_buf[16];
+        char webassembly_buf[16];
         const char *jit_source = NULL;
         const char *regexp_source = NULL;
         const char *concurrent_source = NULL;
+        const char *webassembly_source = NULL;
         bool jit_on = true;
         bool jit_dfg = true;
         bool regexp_jit = false;
         bool concurrent_jit = true;
+        bool webassembly = true;
 
         if (read_config_text(LOG_DIR "/jsc-jit.txt", "data/jsc-jit.txt",
                     jit_buf, sizeof(jit_buf), &jit_source)) {
@@ -2545,6 +2548,10 @@ static void configure_wpe_child_environment(void)
                     "data/jsc-concurrent-jit.txt",
                     concurrent_buf, sizeof(concurrent_buf), &concurrent_source))
             concurrent_jit = browser_text_is_true(concurrent_buf);
+        if (read_config_text(LOG_DIR "/webassembly.txt",
+                    "data/webassembly.txt",
+                    webassembly_buf, sizeof(webassembly_buf), &webassembly_source))
+            webassembly = browser_text_is_true(webassembly_buf);
         setenv("JSC_useJIT", jit_on ? "true" : "false", 1);
         setenv("JSC_useBaselineJIT", jit_on ? "true" : "false", 1);
         setenv("JSC_usePollingTraps", jit_on ? "true" : "false", 1);
@@ -2553,21 +2560,47 @@ static void configure_wpe_child_environment(void)
         setenv("JSC_useOMGJIT", "false", 1);
         setenv("JSC_useRegExpJIT", (jit_on && regexp_jit) ? "true" : "false", 1);
         setenv("JSC_useConcurrentJIT", (jit_on && concurrent_jit) ? "true" : "false", 1);
-        setenv("JSC_useWebAssembly", "false", 1);
+        setenv("JSC_useWebAssembly", webassembly ? "true" : "false", 1);
+        /* QNX ARM32 uses bounds-checked Wasm LLInt only. It has neither the
+         * 4GiB virtual-address fast-memory model nor a proven Wasm fault
+         * signal handler, and the generic ARM header is patched not to build
+         * BBQ/OMG. Keep the matching runtime tiers explicit. */
+        setenv("JSC_useWebAssemblyFastMemory", "false", 1);
+        setenv("JSC_useWasmFaultSignalHandler", "false", 1);
+        setenv("JSC_useWasmLLInt", webassembly ? "true" : "false", 1);
+        setenv("JSC_useWasmIPInt", "false", 1);
+        setenv("JSC_useBBQJIT", "false", 1);
+        setenv("JSC_useOMGJIT", "false", 1);
+        setenv("JSC_useWebAssemblyOSR", "false", 1);
+        setenv("JSC_wasmLLIntTiersUpToBBQ", "false", 1);
+        setenv("JSC_useWasmLLIntPrologueOSR", "false", 1);
+        setenv("JSC_useWasmLLIntLoopOSR", "false", 1);
+        setenv("JSC_useWasmLLIntEpilogueOSR", "false", 1);
+        setenv("JSC_useWasmIPIntPrologueOSR", "false", 1);
+        setenv("JSC_useWasmIPIntLoopOSR", "false", 1);
+        setenv("JSC_useWasmIPIntEpilogueOSR", "false", 1);
+        setenv("JSC_useWebAssemblyThreading", "false", 1);
+        setenv("JSC_useSharedArrayBuffer", "false", 1);
+        setenv("JSC_useWebAssemblySIMD", "false", 1);
+        setenv("JSC_useWebAssemblyRelaxedSIMD", "false", 1);
+        setenv("JSC_numberOfWasmCompilerThreads", "1", 1);
         /* b66: JSC_watchdog removed - it armed an 8s timer in the APP
          * process's smoke-test VM too, which fired into the idle VM and
          * segfaulted the app ~9.8s after launch (b65 was unlaunchable). */
-        app_log("GATE8_JSC_JIT baseline=%d dfg=%d regexp=%d concurrent=%d jit_source=%s regexp_source=%s concurrent_source=%s",
+        app_log("GATE8_JSC_JIT baseline=%d dfg=%d regexp=%d concurrent=%d wasm=%d jit_source=%s regexp_source=%s concurrent_source=%s wasm_source=%s",
                 jit_on ? 1 : 0, (jit_on && jit_dfg) ? 1 : 0,
                 (jit_on && regexp_jit) ? 1 : 0,
                 (jit_on && concurrent_jit) ? 1 : 0,
+                webassembly ? 1 : 0,
                 jit_source ? jit_source : "default-dfg",
                 regexp_source ? regexp_source : "default-off",
-                concurrent_source ? concurrent_source : "default-on");
-        startup_timing_log("event=JSC_CONFIG baseline=%d dfg=%d regexp=%d concurrent=%d",
+                concurrent_source ? concurrent_source : "default-on",
+                webassembly_source ? webassembly_source : "default-on");
+        startup_timing_log("event=JSC_CONFIG baseline=%d dfg=%d regexp=%d concurrent=%d wasm=%d",
                 jit_on ? 1 : 0, (jit_on && jit_dfg) ? 1 : 0,
                 (jit_on && regexp_jit) ? 1 : 0,
-                (jit_on && concurrent_jit) ? 1 : 0);
+                (jit_on && concurrent_jit) ? 1 : 0,
+                webassembly ? 1 : 0);
     }
     {
         /* Diagnostic only. Compile-time reporting is disabled by default
@@ -5270,9 +5303,15 @@ static void browser_probe_dom(const char *reason)
         "(function(){"
         "var body=document.body;"
         "var text=body?(body.innerText||body.textContent||''):'';"
+        "var normalized=text.replace(/\\s+/g,' ').trim();"
         "var html=document.documentElement?document.documentElement.outerHTML:'';"
-        "var preview=text.replace(/\\s+/g,' ').slice(0,160);"
+        "var preview=normalized.slice(0,160);"
         "var htmlPreview=html.replace(/\\s+/g,' ').slice(0,900);"
+        "function visible(n){try{var s=getComputedStyle(n),r=n.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;}catch(e){return false;}}"
+        "var authNodes=document.querySelectorAll('.auth-pages canvas,.auth-page canvas,[class*=qr-code],[class*=qr-container],[class*=phone-input],input[type=tel],input[name=phone_number]');"
+        "var visibleAuth=0;for(var ai=0;ai<authNodes.length;ai++)if(visible(authNodes[ai]))visibleAuth++;"
+        "var visibleInputs=0,inputs=document.querySelectorAll('input');for(var ii=0;ii<inputs.length;ii++)if(visible(inputs[ii]))visibleInputs++;"
+        "var pageChats=document.getElementById('page-chats'),pageChatsText=pageChats?(pageChats.innerText||pageChats.textContent||'').replace(/\\s+/g,' ').trim():'';"
         "return JSON.stringify({"
         "ready:document.readyState,"
         "url:location.href,"
@@ -5280,14 +5319,18 @@ static void browser_probe_dom(const char *reason)
         "viewport:(window.innerWidth||0)+'x'+(window.innerHeight||0),"
         "scrollHeight:document.documentElement?document.documentElement.scrollHeight:0,"
         "bodyTextLength:text.length,"
+        "visibleTextLength:normalized.length,"
         "bodyChildren:body?body.children.length:-1,"
         "scripts:document.scripts?document.scripts.length:-1,"
         "images:document.images?document.images.length:-1,"
         "links:document.links?document.links.length:-1,"
         "stylesheets:document.styleSheets?document.styleSheets.length:-1,"
         "performanceEntries:(window.performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:-1,"
-        "pageChatsDisplay:(function(){var n=document.getElementById('page-chats');return n?getComputedStyle(n).display:'missing';})(),"
+        "pageChatsDisplay:pageChats?getComputedStyle(pageChats).display:'missing',"
+        "pageChatsVisible:!!(pageChats&&visible(pageChats)&&(pageChats.children.length>0||pageChatsText.length>0)),pageChatsTextLength:pageChatsText.length,"
+        "authCandidates:authNodes.length,visibleAuthCandidates:visibleAuth,visibleInputs:visibleInputs,"
         "errors:(window.__bb10Errors||[]).slice(-12),"
+        "capabilities:window.__bb10CapabilityProbe||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat},"
         "htmlLength:html.length,"
         "preview:preview,"
@@ -5808,10 +5851,40 @@ static void browser_install_document_start_policy(void)
      * identify applications that download successfully but stop before FCP. */
     static const char *diagnostic_error_script =
         "(function(){'use strict';if(window.top!==window||window.__bb10Errors)return;"
-        "var q=[];window.__bb10Errors=q;function s(v){try{if(v&&v.stack)return String(v.stack).slice(0,700);return String(v).slice(0,700);}catch(x){return '[unprintable]';}}"
+        "var q=[];window.__bb10Errors=q;function s(v){try{if(v&&v.stack)return String(v.stack).slice(0,700);"
+        "if(v&&typeof v==='object'){var o={},ks=[];try{ks=Object.getOwnPropertyNames(v);}catch(x){}"
+        "for(var i=0;i<ks.length&&i<16;i++){var k=ks[i];try{var x=v[k];o[k]=x&&typeof x==='object'?String(x):x;}catch(y){o[k]='[throws]';}}"
+        "var j=JSON.stringify(o);if(j&&j!=='{}')return j.slice(0,700);}return String(v).slice(0,700);}catch(x){return '[unprintable]';}}"
         "function p(k,m,u,l,c,x){q.push({kind:k,message:s(m),errorName:x&&x.name?s(x.name):'',errorMessage:x&&x.message?s(x.message):'',stack:x&&x.stack?s(x.stack):'',source:s(u||''),line:l||0,column:c||0,time:Date.now()});if(q.length>12)q.shift();}"
         "addEventListener('error',function(e){p('error',e.message,e.filename,e.lineno,e.colno,e.error);},true);"
         "addEventListener('unhandledrejection',function(e){p('rejection',e.reason,'',0,0,e.reason);},true);})();";
+    /* Diagnostics must prove that capability objects actually work. Telegram
+     * exposes IndexedDB, ServiceWorker and WebCrypto feature objects even on
+     * reduced ports, so `typeof` alone misclassified the empty login shell as
+     * usable. Run bounded, side-effect-free operations and leave one JSON
+     * object for the normal DOM probe to collect. */
+    static const char *diagnostic_capability_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10CapabilityProbe)return;"
+        "function h(f){try{return !!f();}catch(x){return false;}}"
+        "var r={version:2,started:Date.now(),localStorage:{present:h(function(){return window.localStorage;}),status:'pending'},"
+        "indexedDB:{present:h(function(){return window.indexedDB;}),status:'pending',cleanupStatus:'not-started'},"
+        "webCrypto:{present:h(function(){return window.crypto&&crypto.subtle;}),status:'pending'},"
+        "serviceWorker:{present:h(function(){return navigator.serviceWorker;}),status:'pending'},"
+        "worker:{present:typeof Worker==='function',status:'pending'},"
+        "webAssembly:{present:typeof WebAssembly==='object',status:'pending'}};window.__bb10CapabilityProbe=r;"
+        "function e(x){try{return String(x&&x.message||x&&x.name||x).slice(0,180);}catch(y){return '[unprintable]';}}"
+        "function f(){var a=[r.localStorage,r.indexedDB,r.webCrypto,r.serviceWorker,r.worker,r.webAssembly];for(var i=0;i<a.length;i++)if(a[i].status==='pending')return;if(r.indexedDB.cleanupStatus==='pending')return;if(!r.finished)r.finished=Date.now();}"
+        "var suffix=Date.now().toString(36)+Math.random().toString(36).slice(2),ls='__bb10_capability_probe__'+suffix;"
+        "if(r.localStorage.present){try{localStorage.setItem(ls,'1');r.localStorage.status=localStorage.getItem(ls)==='1'?'ok':'mismatch';localStorage.removeItem(ls);}catch(x){r.localStorage.status='error';r.localStorage.error=e(x);}}else r.localStorage.status='missing';"
+        "if(r.indexedDB.present){try{var n='__bb10_capability_probe__'+suffix,q=indexedDB.open(n,1);"
+        "q.onupgradeneeded=function(){try{if(!q.result.objectStoreNames.contains('s'))q.result.createObjectStore('s');}catch(x){r.indexedDB.upgradeError=e(x);}};"
+        "q.onsuccess=function(){r.indexedDB.status='ok';r.indexedDB.cleanupStatus='pending';try{q.result.close();var d=indexedDB.deleteDatabase(n);d.onsuccess=function(){r.indexedDB.cleanupStatus='ok';f();};d.onerror=function(){r.indexedDB.cleanupStatus='error';r.indexedDB.cleanupError=e(d.error);f();};d.onblocked=function(){r.indexedDB.cleanupStatus='blocked';f();};}catch(x){r.indexedDB.cleanupStatus='error';r.indexedDB.cleanupError=e(x);f();}};"
+        "q.onerror=function(){r.indexedDB.status='error';r.indexedDB.cleanupStatus='skipped';r.indexedDB.error=e(q.error);f();};q.onblocked=function(){r.indexedDB.status='blocked';r.indexedDB.cleanupStatus='skipped';f();};}catch(x){r.indexedDB.status='error';r.indexedDB.cleanupStatus='skipped';r.indexedDB.error=e(x);}}else{r.indexedDB.status='missing';r.indexedDB.cleanupStatus='skipped';}"
+        "if(r.webCrypto.present){try{crypto.subtle.digest('SHA-256',new Uint8Array([1,2,3])).then(function(v){r.webCrypto.status=v&&v.byteLength===32?'ok':'bad-length';f();},function(x){r.webCrypto.status='error';r.webCrypto.error=e(x);f();});}catch(x){r.webCrypto.status='error';r.webCrypto.error=e(x);}}else r.webCrypto.status='missing';"
+        "if(r.serviceWorker.present&&typeof navigator.serviceWorker.getRegistrations==='function'){try{navigator.serviceWorker.getRegistrations().then(function(v){r.serviceWorker.status=Array.isArray(v)||typeof v.length==='number'?'ok':'bad-result';f();},function(x){r.serviceWorker.status='error';r.serviceWorker.error=e(x);f();});}catch(x){r.serviceWorker.status='error';r.serviceWorker.error=e(x);}}else r.serviceWorker.status=r.serviceWorker.present?'no-getRegistrations':'missing';"
+        "if(r.worker.present&&window.Blob&&window.URL&&URL.createObjectURL){try{var u=URL.createObjectURL(new Blob(['onmessage=function(){postMessage(42)}'],{type:'text/javascript'})),w=new Worker(u),to=setTimeout(function(){r.worker.status='timeout';try{w.terminate();URL.revokeObjectURL(u);}catch(x){}f();},4000);w.onmessage=function(x){clearTimeout(to);r.worker.status=x.data===42?'ok':'bad-message';try{w.terminate();URL.revokeObjectURL(u);}catch(y){}f();};w.onerror=function(x){clearTimeout(to);r.worker.status='error';r.worker.error=e(x);try{w.terminate();URL.revokeObjectURL(u);}catch(y){}f();};w.postMessage(1);}catch(x){r.worker.status='error';r.worker.error=e(x);}}else r.worker.status=r.worker.present?'no-blob-url':'missing';"
+        "if(r.webAssembly.present){try{var b=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,7,1,3,114,117,110,0,0,10,6,1,4,0,65,42,11]);WebAssembly.instantiate(b).then(function(v){var i=v&&v.instance?v.instance:v,fn=i&&i.exports&&i.exports.run;r.webAssembly.status=typeof fn==='function'&&fn()===42?'ok':'bad-result';f();},function(x){r.webAssembly.status='error';r.webAssembly.error=e(x);f();});}catch(x){r.webAssembly.status='error';r.webAssembly.error=e(x);}}else r.webAssembly.status='missing';"
+        "setTimeout(function(){var a=[r.localStorage,r.indexedDB,r.webCrypto,r.serviceWorker,r.worker,r.webAssembly];for(var i=0;i<a.length;i++)if(a[i].status==='pending')a[i].status='timeout';if(r.indexedDB.cleanupStatus==='pending')r.indexedDB.cleanupStatus='timeout';f();},5000);f();})();";
     /* This build deliberately omits video playback. Telegram Web K performs
      * unconditional HTMLMediaElement.canPlayType() feature checks and aborts
      * when the reduced WPE port exposes a media element without that callable
@@ -6057,6 +6130,15 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         app_log("GATE6_JS_ERROR_CAPTURE installed=%d max_entries=12 frames=top",
+                content ? 1 : 0);
+
+        content = g_webkit_user_script_new_fn(diagnostic_capability_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_CAPABILITY_PROBE installed=%d operations=idb,webcrypto,serviceworker,worker,wasm-execute",
                 content ? 1 : 0);
     }
 

@@ -96,6 +96,13 @@ static int environment_is_enabled(const char *name)
     return value && value[0] == '1';
 }
 
+static int environment_is_true(const char *name)
+{
+    const char *value = getenv(name);
+    return value && (!strcmp(value, "true") || !strcmp(value, "1") ||
+            !strcmp(value, "on"));
+}
+
 /* Rooted Release launches inherit /dev/null for stdout/stderr. Redirect only
  * when an explicit RAM-backed trace is requested; production-off runs retain
  * the zero-I/O /dev/null path. The fixed names also keep the existing app-side
@@ -293,7 +300,29 @@ int main(int argc, char **argv)
     set_env_default("JSC_useOMGJIT", "false");
     set_env_default("JSC_useRegExpJIT", "false");
     set_env_default("JSC_useConcurrentJIT", "false");
-    set_env_default("JSC_useWebAssembly", "false");
+    /* The app normally supplies the webassembly knob. Standalone child
+     * launches default to the capability-enabled engine profile as well. */
+    set_env_default("JSC_useWebAssembly", "true");
+    set_env_default("JSC_useWebAssemblyFastMemory", "false");
+    set_env_default("JSC_useWasmFaultSignalHandler", "false");
+    set_env_default("JSC_useWasmLLInt",
+            environment_is_true("JSC_useWebAssembly") ? "true" : "false");
+    set_env_default("JSC_useWasmIPInt", "false");
+    set_env_default("JSC_useBBQJIT", "false");
+    set_env_default("JSC_useOMGJIT", "false");
+    set_env_default("JSC_useWebAssemblyOSR", "false");
+    set_env_default("JSC_wasmLLIntTiersUpToBBQ", "false");
+    set_env_default("JSC_useWasmLLIntPrologueOSR", "false");
+    set_env_default("JSC_useWasmLLIntLoopOSR", "false");
+    set_env_default("JSC_useWasmLLIntEpilogueOSR", "false");
+    set_env_default("JSC_useWasmIPIntPrologueOSR", "false");
+    set_env_default("JSC_useWasmIPIntLoopOSR", "false");
+    set_env_default("JSC_useWasmIPIntEpilogueOSR", "false");
+    set_env_default("JSC_useWebAssemblyThreading", "false");
+    set_env_default("JSC_useSharedArrayBuffer", "false");
+    set_env_default("JSC_useWebAssemblySIMD", "false");
+    set_env_default("JSC_useWebAssemblyRelaxedSIMD", "false");
+    set_env_default("JSC_numberOfWasmCompilerThreads", "1");
     set_env_value("LANG", "en_US.UTF-8");
     set_env_value("LC_ALL", "en_US.UTF-8");
     set_env_value("LC_CTYPE", "en_US.UTF-8");
