@@ -1,0 +1,192 @@
+param(
+    [string]$Name = 'telegram-baseline',
+    [string]$StartUrl = 'https://web.telegram.org/k/',
+    [string]$ExpectedHost = 'web.telegram.org',
+    [ValidateSet('compat-js', 'full-js')]
+    [string]$Mode = 'compat-js',
+    [ValidateSet('safari', 'chromium', 'android', 'bb10', 'webkit-default')]
+    [string]$Ua = 'safari',
+    [ValidateRange(20, 240)]
+    [int]$WaitSeconds = 75,
+    [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
+    [string]$DeviceHost = '169.254.0.1',
+    [string]$DeviceUser = 'root',
+    [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$settingsHelper = Join-Path $root 'tools\device\SettingsFile.ps1'
+$plink = Join-Path $PuttyDir 'PLINK.EXE'
+$pscp = Join-Path $PuttyDir 'PSCP.EXE'
+$target = "$DeviceUser@$DeviceHost"
+$remoteDir = '/accounts/1000/shared/misc/BB10Browser44'
+$remoteSettings = "$remoteDir/settings.conf"
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$safeName = ($Name -replace '[^A-Za-z0-9_.-]', '_')
+$remoteBackup = "$remoteDir/settings.pre-site-test-$stamp.conf"
+$remoteLaunch = "/var/tmp/bb10browser44-site-test-$stamp.pps"
+$work = Join-Path $root ".device\site-tests\$stamp-$safeName"
+$launchFile = Join-Path $work 'launch.pps'
+$settingsBefore = Join-Path $work 'settings.before.conf'
+$settingsTest = Join-Path $work 'settings.test.conf'
+$debugLog = Join-Path $work 'debug.log'
+$stderrLog = Join-Path $work 'stderr.log'
+$timingLog = Join-Path $work 'timing.log'
+$childLog = Join-Path $work 'child.stderr.log'
+$processLog = Join-Path $work 'processes.log'
+$resultJson = Join-Path $work 'result.json'
+
+foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
+    if (-not (Test-Path $required)) { throw "Required path not found: $required" }
+}
+New-Item -ItemType Directory -Force $work | Out-Null
+. $settingsHelper
+
+function Invoke-Device {
+    param([Parameter(Mandatory = $true)][string]$Command, [switch]$AllowFailure)
+    $output = & $plink -batch -ssh $target -i $KeyPath $Command 2>&1
+    $rc = $LASTEXITCODE
+    if (-not $AllowFailure -and $rc -ne 0) {
+        throw "Device command failed rc=$rc command=$Command output=$($output -join ' | ')"
+    }
+    return @($output | ForEach-Object { "$_" })
+}
+
+function Copy-FromDevice {
+    param([Parameter(Mandatory = $true)][string]$Remote,
+          [Parameter(Mandatory = $true)][string]$Local,
+          [switch]$AllowFailure)
+    & $pscp -batch -scp -i $KeyPath "${target}:$Remote" $Local 2>&1 | Out-Null
+    $rc = $LASTEXITCODE
+    if (-not $AllowFailure -and $rc -ne 0) {
+        throw "Could not copy device file: $Remote"
+    }
+    return $rc -eq 0
+}
+
+function Write-Lines {
+    param([Parameter(Mandatory = $true)][string]$Path,
+          [AllowNull()][AllowEmptyCollection()][object[]]$Lines)
+    if ($null -eq $Lines) { $Lines = @() }
+    [IO.File]::WriteAllLines($Path, [string[]]@($Lines), [Text.Encoding]::UTF8)
+}
+
+$payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10browser44-site-test-$stamp`n"
+[IO.File]::WriteAllText($launchFile, $payload, [Text.Encoding]::ASCII)
+
+$backupCreated = $false
+$testStarted = $false
+$testError = $null
+$debug = @()
+$stderr = @()
+$timing = @()
+$children = @()
+$processes = @()
+
+try {
+    Invoke-Device "mkdir -p $remoteDir; test -f $remoteSettings; cp -p $remoteSettings $remoteBackup; sync" | Out-Null
+    $backupCreated = $true
+    Copy-FromDevice $remoteBackup $settingsBefore | Out-Null
+
+    Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values @{
+        'start-url' = $StartUrl
+        'mode' = $Mode
+        'ua' = $Ua
+        'app-diagnostics' = 'on'
+        'dom-probe' = 'on'
+        'startup-timing' = 'on'
+        'performance-probe' = 'off'
+        'diagnostic-trace' = 'off'
+        'network-trace' = 'off'
+        'webkit-ipc-trace' = 'off'
+        'content-filter' = 'off'
+        'webfont-block' = 'off'
+        'auto-recover' = 'off'
+        'keep-awake' = 'on'
+    } | Write-Output
+    Copy-FromDevice $remoteSettings $settingsTest | Out-Null
+
+    & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not upload navigator launch payload' }
+
+    Invoke-Device "slay -f BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    $testStarted = $true
+    "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds url=$StartUrl"
+    Start-Sleep -Seconds $WaitSeconds
+
+    $debug = Invoke-Device "cat $remoteDir/debug.log 2>/dev/null" -AllowFailure
+    $stderr = Invoke-Device "cat $remoteDir/stderr.log 2>/dev/null" -AllowFailure
+    $timing = Invoke-Device 'cat /dev/shmem/bb10browser44-timing.log 2>/dev/null' -AllowFailure
+    $children = Invoke-Device 'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure
+    $processes = Invoke-Device 'pidin ar 2>/dev/null | grep BB10Browser44' -AllowFailure
+    Write-Lines $debugLog $debug
+    Write-Lines $stderrLog $stderr
+    Write-Lines $timingLog $timing
+    Write-Lines $childLog $children
+    Write-Lines $processLog $processes
+}
+catch {
+    $testError = $_
+}
+finally {
+    if ($backupCreated) {
+        $restore = Invoke-Device "cp -p $remoteBackup $remoteSettings; chmod 644 $remoteSettings; sync; slay -f BB10Browser44 >/dev/null 2>&1; sleep 3; cat $remoteLaunch > /pps/system/navigator/control" -AllowFailure
+        Write-Lines (Join-Path $work 'restore.log') $restore
+        Start-Sleep -Seconds 8
+    }
+}
+
+if ($testError) {
+    throw $testError
+}
+if (-not $testStarted) {
+    throw 'Site test did not launch'
+}
+
+$debugText = $debug -join "`n"
+$processText = $processes -join "`n"
+$hostPattern = [Regex]::Escape($ExpectedHost)
+$fatalPattern = 'APP CRASH_SIGNAL|GATE7_WEB_PROCESS_TERMINATED|WEB_PROCESS_DEAD_FINAL|GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE|webkit load-failed'
+$committed = $debugText -match "GATE5_URI_CHANGED uri=https?://$hostPattern" -or
+    $debugText -match "GATE8_COMMIT_BEGIN url=https?://$hostPattern"
+$loadFinished = $debugText -match "GATE5_LOAD_FINISHED .*url=https?://$hostPattern"
+$domLines = @($debug | Where-Object { $_ -match 'GATE6_DOM_DIAG_OK' -and $_ -match $hostPattern })
+$domSubstantial = $false
+foreach ($line in $domLines) {
+    if ($line -match '\"bodyTextLength\":([0-9]+)' -and [int]$Matches[1] -ge 40) {
+        $domSubstantial = $true
+        break
+    }
+    if ($line -match '\"htmlLength\":([0-9]+)' -and [int]$Matches[1] -ge 2000) {
+        $domSubstantial = $true
+        break
+    }
+}
+$processAlive = $processText -match 'BB10Browser44'
+$fatal = $debugText -match $fatalPattern
+$success = $committed -and $loadFinished -and $domSubstantial -and $processAlive -and -not $fatal
+
+$result = [ordered]@{
+    name = $Name
+    url = $StartUrl
+    expected_host = $ExpectedHost
+    mode = $Mode
+    ua = $Ua
+    waited_seconds = $WaitSeconds
+    committed = $committed
+    load_finished = $loadFinished
+    dom_probe_count = $domLines.Count
+    dom_substantial = $domSubstantial
+    process_alive = $processAlive
+    fatal_marker = $fatal
+    success = $success
+    settings_before_sha256 = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash.ToLowerInvariant()
+    settings_test_sha256 = (Get-FileHash -Algorithm SHA256 $settingsTest).Hash.ToLowerInvariant()
+    result_dir = "$work"
+}
+$result | ConvertTo-Json | Set-Content -Encoding ASCII $resultJson
+$result | ConvertTo-Json -Compress | Write-Output
+if (-not $success) { exit 2 }
+"WPE2444_SITE_TEST_OK name=$Name result=$work"
