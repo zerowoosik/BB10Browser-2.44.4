@@ -13,6 +13,7 @@ param(
     [string]$ContentFilter = 'on',
     [ValidateSet('off', 'on')]
     [string]$NetworkTrace = 'off',
+    [switch]$AllowMissingFcp,
     [int]$WaitSeconds = 45,
     [int]$RetryWaitSeconds = 40,
     [ValidateSet('p0-benchmark', 'p1-optimized', 'p2-memory-observe',
@@ -184,7 +185,7 @@ for ($run = 1; $run -le $Runs; $run++) {
         $resourceCount = [int]$page.resourceCount
     }
     $valid = (
-        $null -ne $pageLine -and $fcpMs -ge 0 -and
+        $null -ne $pageLine -and ($AllowMissingFcp -or $fcpMs -ge 0) -and
         $loadEventMs -ge 0 -and $null -eq $failureLine -and $keepAwakeApplied
     )
     $failureText = if ($failureLine) { "$failureLine" } else { '' }
@@ -199,6 +200,7 @@ for ($run = 1; $run -le $Runs; $run++) {
         preconnect = $Preconnect
         content_filter = $ContentFilter
         network_trace = $NetworkTrace
+        allow_missing_fcp = [bool]$AllowMissingFcp
         prefault_ms = $prefaultMs
         fcp_ms = $fcpMs
         dom_content_ms = $domContentMs

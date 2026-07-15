@@ -1,8 +1,11 @@
 param(
+    [Parameter(Mandatory=$true)]
+    [string]$BarRel,
     [ValidateRange(1, 3)]
     [int]$PairsPerVariant = 2,
     [int]$WaitSeconds = 45,
-    [int]$RetryWaitSeconds = 40
+    [int]$RetryWaitSeconds = 40,
+    [string]$ResultSet = 'p3-matrix'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +44,9 @@ foreach ($experiment in $experiments) {
             '-JscRam', '768', '-RegexpJit', 'off',
             '-Preconnect', 'off', '-ContentFilter', 'on',
             '-NetworkTrace', 'off',
+            '-AllowMissingFcp',
+            '-BarRel', $BarRel,
+            '-ResultSet', $ResultSet,
             '-WaitSeconds', "$WaitSeconds",
             '-RetryWaitSeconds', "$RetryWaitSeconds"
         )
