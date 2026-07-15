@@ -3,6 +3,8 @@ param(
     [int]$DurationMinutes = 10,
     [ValidateRange(5, 300)]
     [int]$PollSeconds = 10,
+    [ValidatePattern('^[A-Za-z0-9_.-]+$')]
+    [string]$ResultSet = 'p2-memory-r2',
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
@@ -19,7 +21,7 @@ $target = "$DeviceUser@$DeviceHost"
 $remoteSettingsDir = '/accounts/1000/shared/misc/BB10Browser44'
 $remoteLaunch = '/var/tmp/bb10browser44-p2-soak-launch.pps'
 $sessionStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$resultDir = Join-Path $root "device-results\p2-memory-b48\$sessionStamp"
+$resultDir = Join-Path $root "device-results\$ResultSet\$sessionStamp"
 $samplePath = Join-Path $resultDir 'samples.log'
 $childPath = Join-Path $resultDir 'child-stderr.log'
 
@@ -82,6 +84,7 @@ $summary = [pscustomobject]@{
     positive_footprint_samples = $positiveSamples.Count
     kill_enabled_samples = $killEnabledSamples.Count
     settings_sha256 = (Get-FileHash -Algorithm SHA256 $settings).Hash.ToLowerInvariant()
+    result_set = $ResultSet
     result_dir = "$resultDir"
 }
 $summary | ConvertTo-Json | Set-Content -Encoding ASCII (Join-Path $resultDir 'summary.json')
