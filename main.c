@@ -109,9 +109,16 @@ static char g_child_log_dir[128] = "/dev/shmem";
 static char g_wpe_pacing_file[WPE_PACING_PATH_LEN];
 #define WPE_SCROLL_STATE_PATH_LEN 128
 static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
+static char g_wpe_scrollbar_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
 static bool g_smooth_first_enabled = true;
 static bool g_kinetic_scroll_enabled = false;
+enum {
+    BROWSER_SCROLL_INDICATOR_COMPOSITOR = 0,
+    BROWSER_SCROLL_INDICATOR_WEBCORE,
+    BROWSER_SCROLL_INDICATOR_LEGACY_JS,
+};
+static int g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_COMPOSITOR;
 /* Physical-input candidates stay rollback-only until they are exercised on
  * the Q20.  Their defaults exactly preserve the P1 winner. */
 static int g_touch_tap_slop_px = 8;
@@ -123,8 +130,12 @@ static int g_touch_axis_decision_px = 24;
  * at least this many pixels; the accumulated displacement is still replayed
  * from touch-down once the axis locks. 0 restores the old immediate lock. */
 static int g_touch_axis_min_px = 6;
+/* A true horizontal carousel must travel farther and dominate by 1.5x before
+ * it can take ownership of the whole gesture. This prevents 6-9px of initial
+ * X jitter from turning a long vertical drag into a native TouchEvent swipe. */
+static int g_touch_horizontal_axis_min_px = 16;
 static int g_touch_dispatch_ms = 16;
-/* Layer-only V5 holds scene/tile work until this quiet interval expires.
+/* Layer-only V6 holds the newest scene/tile work until this quiet interval.
  * 350ms is long enough to cover the final async-wheel callbacks without the
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
 static int g_scroll_smooth_settle_ms = 350;
@@ -3071,15 +3082,19 @@ static void configure_wpe_child_environment(void)
         char smooth_buf[16];
         char kinetic_buf[16];
         char touch_buf[32];
+        char scroll_indicator_buf[24];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
         const char *touch_priority_source = NULL;
         const char *tap_slop_source = NULL;
         const char *axis_decision_source = NULL;
         const char *axis_min_source = NULL;
+        const char *horizontal_axis_min_source = NULL;
+        const char *scroll_indicator_source = NULL;
         const char *dispatch_source = NULL;
         const char *settle_source = NULL;
         const char initial_state[] = "0 0 0 0 0\n";
+        const char scrollbar_initial_state[] = "0 0 0 0\n";
 
         g_smooth_first_enabled = true;
         /* Precise WPE wheel events already feed WebCore's kinetic controller
@@ -3126,6 +3141,28 @@ static void configure_wpe_child_environment(void)
                     parsed <= g_touch_axis_decision_px)
                 g_touch_axis_min_px = (int)parsed;
         }
+        if (read_config_text(LOG_DIR "/touch-horizontal-axis-min-px.txt",
+                    "data/touch-horizontal-axis-min-px.txt", touch_buf,
+                    sizeof(touch_buf), &horizontal_axis_min_source)) {
+            char *end = NULL;
+            long parsed = strtol(touch_buf, &end, 10);
+            if (end != touch_buf && !*end && parsed >= 8 &&
+                    parsed <= g_touch_axis_decision_px)
+                g_touch_horizontal_axis_min_px = (int)parsed;
+        }
+        if (read_config_text(LOG_DIR "/scroll-indicator.txt",
+                    "data/scroll-indicator.txt", scroll_indicator_buf,
+                    sizeof(scroll_indicator_buf), &scroll_indicator_source)) {
+            if (!strcasecmp(scroll_indicator_buf, "legacy-js") ||
+                    !strcasecmp(scroll_indicator_buf, "js"))
+                g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_LEGACY_JS;
+            else if (!strcasecmp(scroll_indicator_buf, "webcore") ||
+                    !strcasecmp(scroll_indicator_buf, "async") ||
+                    !strcasecmp(scroll_indicator_buf, "css"))
+                g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_WEBCORE;
+            else
+                g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_COMPOSITOR;
+        }
         if (read_config_text(LOG_DIR "/touch-dispatch-ms.txt",
                     "data/touch-dispatch-ms.txt", touch_buf,
                     sizeof(touch_buf), &dispatch_source)) {
@@ -3166,8 +3203,44 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
                 g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
-        /* b59: while a finger or the kinetic settle window is active, the
-         * engine holds incoming scene commits and recomposites retained
+        if (g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_COMPOSITOR) {
+            int scrollbar_fd;
+
+            snprintf(g_wpe_scrollbar_state_file,
+                    sizeof(g_wpe_scrollbar_state_file),
+                    "/dev/shmem/bb10browser-scrollbar-%ld.txt", (long)getpid());
+            scrollbar_fd = open(g_wpe_scrollbar_state_file,
+                    O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (scrollbar_fd < 0 ||
+                    write(scrollbar_fd, scrollbar_initial_state,
+                        sizeof(scrollbar_initial_state) - 1) < 0) {
+                app_log("GATE9_COMPOSITOR_SCROLLBAR_STATE_INIT_FAIL path=%s errno=%d %s fallback=webcore",
+                        g_wpe_scrollbar_state_file, errno, strerror(errno));
+                if (scrollbar_fd >= 0)
+                    close(scrollbar_fd);
+                unlink(g_wpe_scrollbar_state_file);
+                g_wpe_scrollbar_state_file[0] = '\0';
+                g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_WEBCORE;
+            } else {
+                close(scrollbar_fd);
+            }
+        }
+        setenv("BB10_WPE_SCROLLBAR_STATE_FILE",
+                g_wpe_scrollbar_state_file, 1);
+        setenv("BB10_WPE_COMPOSITOR_SCROLLBAR",
+                g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_COMPOSITOR ?
+                    "1" : "0", 1);
+        app_log("GATE9_SCROLL_INDICATOR_BOOT mode=%s state=%s source=%s",
+                g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_COMPOSITOR ?
+                    "compositor" :
+                    (g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE ?
+                        "webcore" : "legacy-js"),
+                g_wpe_scrollbar_state_file[0] ?
+                    g_wpe_scrollbar_state_file : "none",
+                scroll_indicator_source ? scroll_indicator_source :
+                    "default-compositor");
+        /* While a finger or the kinetic settle window is active, the V6
+         * engine holds only the newest scene commit and recomposites retained
          * tiles only, so hydration paint can no longer stall the gesture
          * frame (measured 60-90ms paints during loading). Requires the
          * layer-only engine; older engines ignore the variable. Rollback:
@@ -3205,6 +3278,10 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_TOUCH_AXIS_MIN px=%d source=%s",
                 g_touch_axis_min_px,
                 axis_min_source ? axis_min_source : "default-6");
+        app_log("GATE9_TOUCH_HORIZONTAL_AXIS_MIN px=%d ratio=3:2 source=%s",
+                g_touch_horizontal_axis_min_px,
+                horizontal_axis_min_source ? horizontal_axis_min_source :
+                    "default-16");
     }
     /* Compositor frame pacing (backend BB10_WPE_MIN_FRAME_MS): naver's
      * JS animation storm right after commit is the prime suspect for the
@@ -5658,10 +5735,9 @@ static void browser_install_document_start_policy(void)
     static const char *scrollbar_style_hidden =
         "*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}"
         "html,body{scrollbar-width:none!important;-ms-overflow-style:none!important;}";
-    /* Keep the indicator in WebCore's scrolling tree. Unlike the legacy DOM
-     * div below, its layer position follows async scrolling without waiting
-     * for a main-thread scroll event. Three pixels minimizes the hit-test
-     * strip; pointer-events:none is honored by ports that support it. */
+    /* Rollback-only CSS indicator. On this QNX coordinated port the native
+     * scrollbar layer is not repositioned by ScrollingTree, so it follows the
+     * later main-thread scene commit rather than the direct scrolling layer. */
     static const char *scrollbar_style_async =
         "*::-webkit-scrollbar{width:3px!important;height:0!important;background:transparent!important;pointer-events:none!important;}"
         "*::-webkit-scrollbar-track,*::-webkit-scrollbar-track-piece{background:transparent!important;border:0!important;pointer-events:none!important;}"
@@ -5824,13 +5900,16 @@ static void browser_install_document_start_policy(void)
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
-    bool async_scroll_indicator = true;
+    bool webcore_scroll_indicator =
+        g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
+    bool legacy_scroll_indicator =
+        g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_LEGACY_JS;
     char *input_bridge_script = NULL;
     size_t input_bridge_length = 0;
     char input_bridge_path[768];
     const char *input_bridge_path_used = INPUT_BRIDGE_SCRIPT_FILE;
     void *manager;
-    void *content;
+    void *content = NULL;
 
     if (read_config_text(LOG_DIR "/document-start-fast-policy.txt",
                 "data/document-start-fast-policy.txt",
@@ -5857,13 +5936,12 @@ static void browser_install_document_start_policy(void)
         g_pinch_zoom_enabled = strcasecmp(pinch_buf, "off") != 0 &&
             pinch_buf[0] != '0';
     }
-    if (read_config_text(LOG_DIR "/scroll-indicator.txt",
-                "data/scroll-indicator.txt", scroll_indicator_buf,
-                sizeof(scroll_indicator_buf), &scroll_indicator_source)) {
-        async_scroll_indicator =
-            strcasecmp(scroll_indicator_buf, "legacy-js") != 0 &&
-            strcasecmp(scroll_indicator_buf, "js") != 0;
-    }
+    /* The mode was parsed before WPE spawned its child process so the engine
+     * received the compositor state-file environment. Read again only to keep
+     * the diagnostic source path accurate. */
+    read_config_text(LOG_DIR "/scroll-indicator.txt",
+            "data/scroll-indicator.txt", scroll_indicator_buf,
+            sizeof(scroll_indicator_buf), &scroll_indicator_source);
     if (g_app_diagnostics_enabled &&
             read_config_text(LOG_DIR "/performance-probe.txt",
                 "data/performance-probe.txt", performance_buf,
@@ -5892,19 +5970,19 @@ static void browser_install_document_start_policy(void)
 
     if (g_webkit_user_style_sheet_new_fn && g_webkit_user_style_sheet_unref_fn) {
         content = g_webkit_user_style_sheet_new_fn(
-                async_scroll_indicator ? scrollbar_style_async :
+                webcore_scroll_indicator ? scrollbar_style_async :
                 scrollbar_style_hidden, 0, 0, NULL, NULL);
         if (content) {
             g_webkit_user_content_manager_add_style_sheet_fn(manager, content);
             g_webkit_user_style_sheet_unref_fn(content);
         }
         app_log("GATE9_PAGE_SCROLLBAR mode=%s width_px=%d frames=all installed=%d source=%s",
-                async_scroll_indicator ? "webcore-async" : "hidden",
-                async_scroll_indicator ? 3 : 0, content ? 1 : 0,
+                webcore_scroll_indicator ? "webcore" : "hidden",
+                webcore_scroll_indicator ? 3 : 0, content ? 1 : 0,
                 scroll_indicator_source ? scroll_indicator_source :
-                "default-webcore-async");
+                "default-compositor");
     }
-    if (!async_scroll_indicator && g_webkit_user_script_new_fn &&
+    if (legacy_scroll_indicator && g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
         content = g_webkit_user_script_new_fn(scroll_indicator_script, 1, 0, NULL, NULL);
         if (content) {
@@ -5913,8 +5991,11 @@ static void browser_install_document_start_policy(void)
         }
         app_log("GATE9_SCROLL_INDICATOR installed=%d owner=legacy-js pointer_events=none",
                 content ? 1 : 0);
+    } else if (g_scroll_indicator_mode ==
+            BROWSER_SCROLL_INDICATOR_COMPOSITOR) {
+        app_log("GATE9_SCROLL_INDICATOR installed=1 owner=texturemapper-compositor pointer_events=none");
     } else {
-        app_log("GATE9_SCROLL_INDICATOR installed=1 owner=webcore-scrolling-tree pointer_events=none-or-3px-hit-strip");
+        app_log("GATE9_SCROLL_INDICATOR installed=1 owner=webcore-main-commit pointer_events=none-or-3px-hit-strip");
     }
 
     snprintf(language_script, sizeof(language_script),
@@ -11276,17 +11357,12 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 state->browser_touch_axis == BROWSER_TOUCH_AXIS_UNDECIDED) {
             const char *decision = "dominant";
 
-            /* b58: never decide the axis before one axis has moved at least
-             * min_px from touch-down. With tap-slop=2, 2-4px of touch-down
-             * noise satisfied the 1.25x ratio on the first sample and locked
-             * vertical scrolls into the horizontal TouchEvent path — and the
-             * measured noise stays that small for several samples, so a
-             * sample count alone cannot gate it. Distance is the only safe
-             * gate: min_px=6 is still more responsive than the proven old
-             * tap-slop=8, the compositor reservation above already ran, and
-             * the undecided branch keeps accumulating from touch-down, so
-             * deferring loses no motion. touch-axis-min-px=0 rolls back to
-             * the immediate first-sample lock. */
+            /* V6 uses asymmetric hysteresis. Vertical navigation may lock at
+             * 6px/1.25x, but a horizontal carousel needs 16px/1.5x. Device
+             * evidence showed a long vertical drag starting at -7,+5 was
+             * permanently misclassified as horizontal by the old symmetric
+             * rule. Undecided motion is retained from touch-down, so the
+             * stronger horizontal gate does not discard carousel distance. */
             state->browser_touch_axis_samples++;
             if (absolute_x < g_touch_axis_min_px &&
                     absolute_y < g_touch_axis_min_px) {
@@ -11295,20 +11371,25 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 return true;
             }
 
-            /* Lock only after one axis leads by at least 1.25x. A diagonal
-             * start remains undispatched until the direction becomes clear.
-             * At 24px, choose the larger axis so a perfectly diagonal finger
-             * does not leave the gesture permanently stuck; ties are vertical
-             * because ordinary browser navigation is vertically dominant. */
-            if (absolute_x * 4 >= absolute_y * 5)
-                state->browser_touch_axis = BROWSER_TOUCH_AXIS_HORIZONTAL;
-            else if (absolute_y * 4 >= absolute_x * 5)
+            /* Prefer the vertical browser axis immediately when it clearly
+             * dominates. Horizontal ownership is intentionally later and
+             * stricter because it switches to native TouchEvents for the
+             * remainder of the gesture. At the distance cap, ambiguous
+             * diagonals resolve vertically instead of translating the page. */
+            if (absolute_y >= g_touch_axis_min_px &&
+                    absolute_y * 4 >= absolute_x * 5)
                 state->browser_touch_axis = BROWSER_TOUCH_AXIS_VERTICAL;
+            else if (absolute_x >= g_touch_horizontal_axis_min_px &&
+                    absolute_x * 2 >= absolute_y * 3)
+                state->browser_touch_axis = BROWSER_TOUCH_AXIS_HORIZONTAL;
             else if (absolute_x >= g_touch_axis_decision_px ||
                     absolute_y >= g_touch_axis_decision_px) {
                 decision = "distance-cap";
-                state->browser_touch_axis = absolute_x > absolute_y ?
-                    BROWSER_TOUCH_AXIS_HORIZONTAL : BROWSER_TOUCH_AXIS_VERTICAL;
+                state->browser_touch_axis =
+                    absolute_x >= g_touch_horizontal_axis_min_px &&
+                    absolute_x * 2 >= absolute_y * 3 ?
+                        BROWSER_TOUCH_AXIS_HORIZONTAL :
+                        BROWSER_TOUCH_AXIS_VERTICAL;
             } else {
                 /* Preserve the full displacement from touch-down for the
                  * eventual chosen axis, but show no diagonal motion yet. */
@@ -11320,13 +11401,14 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             axis_just_decided = true;
             delta_x = web_x - state->browser_touch_start_x;
             delta_y = web_y - state->browser_touch_start_y;
-            app_log("GATE9_TOUCH_AXIS_LOCK axis=%s decision=%s total=%d,%d threshold=%d ratio=5:4 samples=%d min_px=%d",
+            app_log("GATE9_TOUCH_AXIS_LOCK axis=%s decision=%s total=%d,%d threshold=%d vertical_ratio=5:4 horizontal_ratio=3:2 samples=%d min_px=%d horizontal_min_px=%d",
                     state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL ?
                         "horizontal" : "vertical",
                     decision, total_x, total_y,
                     g_touch_axis_decision_px,
                     state->browser_touch_axis_samples,
-                    g_touch_axis_min_px);
+                    g_touch_axis_min_px,
+                    g_touch_horizontal_axis_min_px);
         }
 
         /* Horizontal mobile carousels consume Touch Events, not wheel-axis
@@ -11963,6 +12045,10 @@ static void shutdown_native_shell(void)
     if (g_wpe_scroll_state_file[0]) {
         unlink(g_wpe_scroll_state_file);
         g_wpe_scroll_state_file[0] = '\0';
+    }
+    if (g_wpe_scrollbar_state_file[0]) {
+        unlink(g_wpe_scrollbar_state_file);
+        g_wpe_scrollbar_state_file[0] = '\0';
     }
     if (g_wpe_pacing_file[0]) {
         unlink(g_wpe_pacing_file);
