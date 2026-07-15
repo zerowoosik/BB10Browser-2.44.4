@@ -30,9 +30,9 @@ as a migration fallback when no consolidated file exists.
 `app-diagnostics` is the master runtime knob for app-side measurement and
 logging. It defaults to `off`.
 
-- `off`: no 500ms FCP JavaScript polling, load-finished/10-second waterfall,
-  5-second loading heartbeat, login/language/DOM probes, console diagnostics,
-  touch log, or routine app debug log.
+- `off`: no diagnostic waterfall, 5-second loading heartbeat,
+  login/language/DOM probes, console diagnostics, touch log, or routine app
+  debug log. It does not override the separate `cover-fcp` policy below.
 - `on`: restores those diagnostics after an app restart.
 - `performance-probe=on` takes effect only while this master knob is also
   `on`; its independent default remains `off`.
