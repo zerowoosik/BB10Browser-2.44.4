@@ -39,6 +39,14 @@ function Invoke-Device([string]$Command, [switch]$AllowFailure) {
     return @($output | ForEach-Object { "$_" })
 }
 
+trap {
+    try {
+        Invoke-Device "slay BB10Browser44 >/dev/null 2>&1" -AllowFailure | Out-Null
+    }
+    catch { }
+    throw
+}
+
 Invoke-Device "mkdir -p $remoteSettingsDir" | Out-Null
 & $pscp -batch -scp -i $KeyPath $settings "${target}:$remoteSettingsDir/settings.conf.new" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not upload P2 consolidated settings' }
@@ -51,7 +59,7 @@ $payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::$requ
 & $pscp -batch -scp -i $KeyPath $launchLocal "${target}:$remoteLaunch" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not upload P2 launch request' }
 
-Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 2; rm -f /dev/shmem/wpe-child-0-9.stderr.log /dev/shmem/wpe-child-1-12.stderr.log" -AllowFailure | Out-Null
+Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 2; rm -f /dev/shmem/wpe-child-*.stderr.log /dev/shmem/wpe-child-*.stdout.log" -AllowFailure | Out-Null
 Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
 
 $deadline = (Get-Date).AddMinutes($DurationMinutes)
@@ -67,8 +75,13 @@ while ((Get-Date) -lt $deadline) {
     Add-Content -Encoding ASCII $samplePath $snapshot
 }
 
-$child = Invoke-Device "cat /dev/shmem/wpe-child-0-9.stderr.log /dev/shmem/wpe-child-1-12.stderr.log 2>/dev/null" -AllowFailure
-[IO.File]::WriteAllLines($childPath, $child, [Text.Encoding]::ASCII)
+$child = @(Invoke-Device "cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null" -AllowFailure)
+if ($child.Count -gt 0) {
+    [IO.File]::WriteAllLines($childPath, [string[]]$child, [Text.Encoding]::ASCII)
+}
+else {
+    [IO.File]::WriteAllText($childPath, '', [Text.Encoding]::ASCII)
+}
 $memorySamples = @($child | Where-Object { $_ -like '*BB10_WPE2444_QNX_MEMORY_PRESSURE_P2 sample*' })
 $positiveSamples = @($memorySamples | Where-Object { $_ -match 'footprint_mb=([1-9][0-9]*)' })
 $killEnabledSamples = @($memorySamples | Where-Object { $_ -match 'kill_enabled=1' })

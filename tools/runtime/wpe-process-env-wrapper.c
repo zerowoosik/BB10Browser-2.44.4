@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +88,53 @@ static void mkdir_if_needed(const char *path)
 {
     if (mkdir(path, 0777) != 0 && errno != EEXIST)
         fprintf(stderr, "wpe-wrapper: mkdir %s failed: %s\n", path, strerror(errno));
+}
+
+static int environment_is_enabled(const char *name)
+{
+    const char *value = getenv(name);
+    return value && value[0] == '1';
+}
+
+/* Rooted Release launches inherit /dev/null for stdout/stderr. Redirect only
+ * when an explicit RAM-backed trace is requested; production-off runs retain
+ * the zero-I/O /dev/null path. The fixed names also keep the existing app-side
+ * watchdog compatible with the diagnostic run. */
+static void redirect_child_stdio_if_tracing(const char *base)
+{
+    const char *log_dir;
+    const char *stem;
+    char path[1200];
+    int fd;
+
+    if (!diagnostic_trace_enabled() &&
+            !environment_is_enabled("BB10_WPE_MEMORY_PRESSURE_TRACE"))
+        return;
+    log_dir = getenv("BB10_WPE_CHILD_LOG_DIR");
+    if (!log_dir || !log_dir[0])
+        return;
+    if (strcmp(base, "WPENetworkProcess") == 0)
+        stem = "wpe-child-0-9";
+    else if (strcmp(base, "WPEWebProcess") == 0)
+        stem = "wpe-child-1-12";
+    else
+        return;
+
+    mkdir_if_needed(log_dir);
+    if (format_buffer(path, sizeof(path), "%s/%s.stdout.log", log_dir, stem) == 0) {
+        fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd >= 0) {
+            dup2(fd, STDOUT_FILENO);
+            close(fd);
+        }
+    }
+    if (format_buffer(path, sizeof(path), "%s/%s.stderr.log", log_dir, stem) == 0) {
+        fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (fd >= 0) {
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+    }
 }
 
 static void write_fontconfig_file(const char *path, const char *cache_dir)
@@ -214,6 +262,7 @@ int main(int argc, char **argv)
     char **child_argv;
     int i;
 
+    redirect_child_stdio_if_tracing(base);
     if (copy_directory(dir, sizeof(dir), argv0) != 0) {
         fprintf(stderr, "wpe-wrapper: executable directory is too long\n");
         return 127;
