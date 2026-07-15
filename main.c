@@ -45,7 +45,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b49-memory-pressure-default-gate"
+#define APP_VERSION "b50-progressive-first-paint"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -67,6 +67,7 @@
 #define STARTUP_SMOKE_FILE LOG_DIR "/startup-smoke.txt"
 #define APP_DIAGNOSTICS_FILE LOG_DIR "/app-diagnostics.txt"
 #define STARTUP_TIMING_FILE LOG_DIR "/startup-timing.txt"
+#define COVER_FCP_FILE LOG_DIR "/cover-fcp.txt"
 #define KEEP_AWAKE_FILE LOG_DIR "/keep-awake.txt"
 #define TILE_COALESCE_FILE LOG_DIR "/tile-coalesce.txt"
 #define ALLOW_HEAVY_JS_FILE LOG_DIR "/allow-heavy-js.txt"
@@ -80,6 +81,7 @@
 #define SANDBOX_STARTUP_SMOKE_FILE "data/startup-smoke.txt"
 #define SANDBOX_APP_DIAGNOSTICS_FILE "data/app-diagnostics.txt"
 #define SANDBOX_STARTUP_TIMING_FILE "data/startup-timing.txt"
+#define SANDBOX_COVER_FCP_FILE "data/cover-fcp.txt"
 #define SANDBOX_KEEP_AWAKE_FILE "data/keep-awake.txt"
 #define SANDBOX_TILE_COALESCE_FILE "data/tile-coalesce.txt"
 #define SANDBOX_ALLOW_HEAVY_JS_FILE "data/allow-heavy-js.txt"
@@ -650,16 +652,15 @@ static int g_crash_sandbox_fd = -1;
 static const char *g_runtime_debug_log_path;
 static bool g_native_overlay_dirty = true;
 static int g_native_overlay_alpha = 255;
-/* b86: keep an opaque, light native cover above the child WebKit window
- * until the remote document reports a real first-contentful-paint. */
+/* Keep the opaque native cover only for startup/recovery. A lightweight,
+ * independent FCP probe retires it without enabling the diagnostic suite. */
 static bool g_loading_cover_visible = true;
-/* Every main-frame navigation re-arms the opaque native cover. Keeping the
- * previous remote surface visible is attractive when it remains valid, but
- * WPE process swaps expose a black child surface before the new layer tree is
- * committed. The cover therefore owns that transition until the new page
- * paints or finishes. */
+/* Once useful content has been exposed, normal navigations retain the old
+ * surface until the replacement child has committed a renderable frame. */
 static bool g_loading_cover_retired;
 static bool g_loading_cover_failed;
+static bool g_loading_surface_ready;
+static bool g_loading_cover_fcp_enabled = true;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
@@ -2379,6 +2380,34 @@ static void configure_wpe_child_environment(void)
     }
 
     {
+        char cover_buf[16];
+        const char *cover_source = NULL;
+
+        g_loading_cover_fcp_enabled = true;
+        if (read_config_text(COVER_FCP_FILE, SANDBOX_COVER_FCP_FILE,
+                    cover_buf, sizeof(cover_buf), &cover_source)) {
+            if (strcasecmp(cover_buf, "1") == 0 ||
+                    strcasecmp(cover_buf, "true") == 0 ||
+                    strcasecmp(cover_buf, "yes") == 0 ||
+                    strcasecmp(cover_buf, "on") == 0 ||
+                    strcasecmp(cover_buf, "auto") == 0) {
+                g_loading_cover_fcp_enabled = true;
+            } else if (strcasecmp(cover_buf, "0") == 0 ||
+                    strcasecmp(cover_buf, "false") == 0 ||
+                    strcasecmp(cover_buf, "no") == 0 ||
+                    strcasecmp(cover_buf, "off") == 0) {
+                g_loading_cover_fcp_enabled = false;
+            } else {
+                app_log("GATE0_LOADING_COVER_FCP_INVALID raw=%s fallback=on",
+                        cover_buf);
+            }
+        }
+        app_log("GATE0_LOADING_COVER_FCP enabled=%d source=%s",
+                g_loading_cover_fcp_enabled ? 1 : 0,
+                cover_source ? cover_source : "default-on");
+    }
+
+    {
         char poll_buf[16];
         const char *poll_source = NULL;
 
@@ -3033,7 +3062,7 @@ static void configure_wpe_child_environment(void)
         const char *tap_slop_source = NULL;
         const char *axis_decision_source = NULL;
         const char *dispatch_source = NULL;
-        const char initial_state[] = "0 0 0 0\n";
+        const char initial_state[] = "0 0 0 0 0\n";
 
         g_smooth_first_enabled = true;
         /* Precise WPE wheel events already feed WebCore's kinetic controller
@@ -4132,6 +4161,7 @@ static void browser_show_navigation_cover(const char *reason)
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
     g_loading_cover_failed = false;
+    g_loading_surface_ready = false;
     g_loading_paint_probe_pending = false;
     g_loading_paint_last_probe_ms = 0;
     g_loading_cover_started_ms = now_ms();
@@ -4141,6 +4171,31 @@ static void browser_show_navigation_cover(const char *reason)
     g_native_overlay_dirty = true;
     app_log("GATE0_LOADING_COVER_SHOW reason=%s generation=%u",
             reason ? reason : "navigation", g_loading_cover_generation);
+    browser_publish_scroll_motion(0);
+}
+
+static void browser_prepare_navigation_cover(const char *reason, bool force)
+{
+    if (!force && g_loading_cover_retired && !g_loading_cover_failed) {
+        /* Invalidate an older asynchronous FCP reply, but keep the last web
+         * frame visible while WebKit prepares this navigation. */
+        g_loading_cover_generation++;
+        g_loading_paint_probe_pending = false;
+        g_loading_paint_last_probe_ms = 0;
+        g_loading_cover_started_ms = 0;
+        g_loading_surface_ready = false;
+        browser_publish_scroll_motion(0);
+        app_log("GATE0_LOADING_COVER_SKIP reason=%s generation=%u mode=retain-previous-frame",
+                reason ? reason : "navigation", g_loading_cover_generation);
+        return;
+    }
+    if (!force && g_loading_cover_visible && !g_loading_cover_failed &&
+            g_loading_cover_started_ms > 0) {
+        app_log("GATE0_LOADING_COVER_KEEP reason=%s generation=%u",
+                reason ? reason : "navigation", g_loading_cover_generation);
+        return;
+    }
+    browser_show_navigation_cover(reason);
 }
 
 static void browser_load_url(app_state_t *state, const char *input)
@@ -4171,8 +4226,8 @@ static void browser_load_url(app_state_t *state, const char *input)
 
     was_parked = state->browser_engine_parked;
     state->browser_engine_parked = false;
-    browser_show_navigation_cover(was_parked ?
-            "load-url-engine-restart" : "load-url");
+    browser_prepare_navigation_cover(was_parked ?
+            "load-url-engine-restart" : "load-url", was_parked);
     if (was_parked) {
         app_log("GATE9_ENGINE_RESTART_REQUEST source=load-url");
     }
@@ -4195,8 +4250,9 @@ static void browser_reload(app_state_t *state)
 {
     browser_hide_top_tab(state, true, "reload");
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
-        browser_show_navigation_cover(state->browser_engine_parked ?
-                "reload-engine-restart" : "reload");
+        browser_prepare_navigation_cover(state->browser_engine_parked ?
+                "reload-engine-restart" : "reload",
+                state->browser_engine_parked);
         if (state->browser_engine_parked) {
             state->browser_engine_parked = false;
             app_log("GATE9_ENGINE_RESTART_REQUEST source=reload");
@@ -4216,7 +4272,7 @@ static void browser_go_back(app_state_t *state)
     browser_hide_top_tab(state, true, "back");
     if (g_webkit_view && g_webkit_web_view_go_back_fn &&
             (!g_webkit_web_view_can_go_back_fn || g_webkit_web_view_can_go_back_fn(g_webkit_view))) {
-        browser_show_navigation_cover("back");
+        browser_prepare_navigation_cover("back", false);
         set_browser_status(state, "Back");
         app_log("GATE5_BACK");
         g_webkit_web_view_go_back_fn(g_webkit_view);
@@ -4234,7 +4290,7 @@ static void browser_go_forward(app_state_t *state)
     browser_hide_top_tab(state, true, "forward");
     if (g_webkit_view && g_webkit_web_view_go_forward_fn &&
             (!g_webkit_web_view_can_go_forward_fn || g_webkit_web_view_can_go_forward_fn(g_webkit_view))) {
-        browser_show_navigation_cover("forward");
+        browser_prepare_navigation_cover("forward", false);
         set_browser_status(state, "Forward");
         app_log("GATE5_FORWARD");
         g_webkit_web_view_go_forward_fn(g_webkit_view);
@@ -4948,6 +5004,8 @@ static void browser_loading_paint_finished_cb(void *source_object, void *result,
 
     if (generation == g_loading_cover_generation &&
             fcp_ms > 0 && g_loading_cover_visible) {
+        g_loading_surface_ready = true;
+        browser_publish_scroll_motion(0);
         g_loading_cover_visible = false;
         g_loading_cover_retired = true;
         g_native_overlay_dirty = true;
@@ -4983,6 +5041,8 @@ static void browser_probe_loading_paint(app_state_t *state)
     now = now_ms();
     if (!g_loading_cover_failed && g_loading_cover_started_ms > 0 &&
             now - g_loading_cover_started_ms >= 20000) {
+        g_loading_surface_ready = true;
+        browser_publish_scroll_motion(0);
         g_loading_cover_visible = false;
         g_loading_cover_retired = true;
         g_native_overlay_dirty = true;
@@ -4990,9 +5050,9 @@ static void browser_probe_loading_paint(app_state_t *state)
                 now - g_loading_cover_started_ms);
         return;
     }
-    /* Keep the native timeout above, but production-off mode never injects
-     * the 500ms performance-entry polling JavaScript. */
-    if (!g_app_diagnostics_enabled) {
+    /* This bounded first-paint check is independent of diagnostics. It stops
+     * permanently as soon as the startup/recovery cover is retired. */
+    if (!g_loading_cover_fcp_enabled) {
         return;
     }
     if (g_loading_paint_probe_pending) {
@@ -6066,9 +6126,10 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_committed_url : "(unknown)",
                     device_free_memory_mb());
             g_idle_prepaint_ready = false;
+            g_loading_surface_ready = false;
             browser_publish_scroll_motion(0);
             g_state.browser_engine_parked = false;
-            browser_show_navigation_cover("load-start");
+            browser_prepare_navigation_cover("load-start", false);
             g_state.browser_load_in_progress = true;
             g_state.browser_load_progress_pct = 5;
             g_state.browser_last_progress_refresh_ms = 0;
@@ -6088,6 +6149,11 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
         } else if (load_event == 2) {
             g_state.browser_load_committed = true;
+            /* This field is separate from idle-prepaint readiness. It lets a
+             * new renderer target replace the retained surface after commit
+             * without enabling offscreen prepaint during page loading. */
+            g_loading_surface_ready = true;
+            browser_publish_scroll_motion(0);
             startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
                     g_timing_navigation_started_ms > 0 ?
@@ -6142,6 +6208,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
              * load-finished. From here the engine may retain completed tiles
              * and paint farther viewports one tile at a time while idle. */
             g_idle_prepaint_ready = true;
+            g_loading_surface_ready = true;
             browser_publish_scroll_motion(0);
             set_browser_status(&g_state, "Loaded %s",
                     g_state.browser_title[0] ? g_state.browser_title : "(untitled)");
@@ -6213,6 +6280,7 @@ static int webkit_load_failed_cb(void *web_view,
          * white cover and its status text above the child rather than
          * revealing the backend's black clear color. */
         g_idle_prepaint_ready = false;
+        g_loading_surface_ready = false;
         browser_publish_scroll_motion(0);
         g_state.browser_load_in_progress = false;
         g_state.browser_load_progress_pct = 0;
@@ -6291,8 +6359,10 @@ static void browser_recover_after_web_process_death(const char *cause)
     state->browser_engine_parked = true;
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
+    g_loading_surface_ready = false;
     g_loading_cover_started_ms = 0;
     g_loading_paint_probe_pending = false;
+    browser_publish_scroll_motion(0);
     g_native_overlay_dirty = true;
 
     /* Loading the crash page relaunches the WebProcess; if that relaunch also
@@ -10788,9 +10858,10 @@ static void browser_publish_scroll_state(long long motion_ms,
 
     if (g_wpe_scroll_state_fd < 0)
         return;
-    length = snprintf(buffer, sizeof(buffer), "%lld %lld %d %u\n",
+    length = snprintf(buffer, sizeof(buffer), "%lld %lld %d %u %d\n",
             motion_ms, settle_until_ms, g_idle_prepaint_ready ? 1 : 0,
-            g_browser_navigation_generation);
+            g_browser_navigation_generation,
+            g_loading_surface_ready ? 1 : 0);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||

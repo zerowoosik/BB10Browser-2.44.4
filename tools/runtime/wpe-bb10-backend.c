@@ -76,9 +76,9 @@ typedef struct {
     int window_visible;
     int visibility_state_fd;
     char visibility_state_file[128];
-    int initial_load_ready;
+    int initial_surface_ready;
     unsigned int initial_load_generation;
-    int saw_load_not_ready;
+    int saw_surface_not_ready;
     struct timespec visibility_started;
     int direct_scroll_active;
     struct timespec direct_scroll_started;
@@ -150,17 +150,18 @@ static int64_t bb10_timespec_diff_ms(const struct timespec* start, const struct 
 }
 
 static int bb10_read_load_state(BB10RendererTargetEGL* target,
-        int* load_ready, unsigned int* generation)
+        int* load_ready, int* surface_ready, unsigned int* generation)
 {
     char buffer[64] = { 0 };
     long long motion_ms = 0;
     long long settle_until_ms = 0;
     int ready = 0;
+    int renderable = 0;
     unsigned int current_generation = 0;
     int fields;
     ssize_t count;
 
-    if (!target || !load_ready || !generation)
+    if (!target || !load_ready || !surface_ready || !generation)
         return 0;
     if (target->visibility_state_fd == -2) {
         target->visibility_state_fd = target->visibility_state_file[0] ?
@@ -171,14 +172,17 @@ static int bb10_read_load_state(BB10RendererTargetEGL* target,
     count = pread(target->visibility_state_fd, buffer, sizeof(buffer) - 1, 0);
     if (count <= 0)
         return 0;
-    fields = sscanf(buffer, "%lld %lld %d %u", &motion_ms,
-            &settle_until_ms, &ready, &current_generation);
+    fields = sscanf(buffer, "%lld %lld %d %u %d", &motion_ms,
+            &settle_until_ms, &ready, &current_generation, &renderable);
     if (fields < 3)
         return 0;
     (void)motion_ms;
     (void)settle_until_ms;
     *load_ready = ready ? 1 : 0;
     *generation = fields >= 4 ? current_generation : 0;
+    /* Four-field publishers predate the progressive-surface gate. Preserve
+     * their load-finished behavior when paired with this newer backend. */
+    *surface_ready = fields >= 5 ? (renderable ? 1 : 0) : *load_ready;
     return 1;
 }
 
@@ -186,6 +190,7 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         const struct timespec* now)
 {
     int load_ready = 0;
+    int surface_ready = 0;
     unsigned int generation = 0;
     int have_state;
     int show = 0;
@@ -195,14 +200,15 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     if (!target || !now || !target->defer_visibility ||
             target->window_visible || !target->screen_window)
         return;
-    have_state = bb10_read_load_state(target, &load_ready, &generation);
-    if (have_state && !load_ready)
-        target->saw_load_not_ready = 1;
-    if (have_state && load_ready &&
-            (target->saw_load_not_ready ||
+    have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
+            &generation);
+    if (have_state && !surface_ready)
+        target->saw_surface_not_ready = 1;
+    if (have_state && surface_ready &&
+            (target->saw_surface_not_ready ||
              generation > target->initial_load_generation)) {
         show = 1;
-        reason = "load-ready-frame";
+        reason = "committed-renderable-frame";
     }
     hidden_ms = bb10_timespec_diff_ms(&target->visibility_started, now);
     if (!show && hidden_ms >= 20000) {
@@ -220,10 +226,10 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         if (target->screen_context)
             screen_flush_context(target->screen_context, 0);
         target->window_visible = 1;
-        bb10_log("deferred-visible shown window=%p reason=%s hidden_ms=%lld generation=%u initial_generation=%u frames=%llu",
+        bb10_log("deferred-visible shown window=%p reason=%s hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d frames=%llu",
                 (void*)target->screen_window, reason ? reason : "unknown",
                 (long long)hidden_ms, generation,
-                target->initial_load_generation,
+                target->initial_load_generation, load_ready, surface_ready,
                 (unsigned long long)target->frame_count);
     }
 }
@@ -594,11 +600,15 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     target->screen_context = backend->screen_context;
     visible = target->defer_visibility ? 0 : 1;
     target->window_visible = visible;
-    target->initial_load_ready = 0;
-    target->initial_load_generation = 0;
-    bb10_read_load_state(target, &target->initial_load_ready,
-            &target->initial_load_generation);
-    target->saw_load_not_ready = !target->initial_load_ready;
+    {
+        int initial_load_ready = 0;
+        target->initial_surface_ready = 0;
+        target->initial_load_generation = 0;
+        bb10_read_load_state(target, &initial_load_ready,
+                &target->initial_surface_ready,
+                &target->initial_load_generation);
+    }
+    target->saw_surface_not_ready = !target->initial_surface_ready;
     clock_gettime(CLOCK_MONOTONIC, &target->visibility_started);
 
     bb10_renderer_target_clear_window(target);

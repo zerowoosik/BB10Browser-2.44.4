@@ -36,8 +36,12 @@ logging. It defaults to `off`.
 - `on`: restores those diagnostics after an app restart.
 - `performance-probe=on` takes effect only while this master knob is also
   `on`; its independent default remains `off`.
-- The native loading cover still retires at `load-finished`, with a 20-second
-  non-JavaScript timeout as a safety fallback.
+- `cover-fcp=on` is independent of diagnostics. It uses only the bounded
+  first-contentful-paint check while the startup/recovery cover is visible,
+  then stops. Normal later navigations retain the previous page surface while
+  the replacement renderer reaches its first committed frame.
+- `cover-fcp=off` restores the conservative `load-finished` cover release;
+  the 20-second non-JavaScript timeout remains the final safety fallback.
 - Async-signal-safe crash records remain enabled even when routine diagnostics
   are off.
 
