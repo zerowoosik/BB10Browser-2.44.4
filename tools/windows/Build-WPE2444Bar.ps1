@@ -1,5 +1,5 @@
 param(
-    [string]$TlsRuntimeRoot = 'C:\bb10dev\berrybrowser-wpe\native',
+    [string]$TlsRuntimeRoot = 'C:\bb10dev\BB10Browser44-Inputs\TLS-OpenSSL11-r1',
     [string]$OutputBar = '',
     [string]$ArtifactVolume = 'bb10browser-2444-artifacts-p3-network-cache-r1',
     [string]$DepsVolume = 'bb10browser-2444-deps-p3-network-cache-r1',
@@ -43,7 +43,8 @@ foreach ($required in @(
     (Join-Path $TlsRuntimeRoot 'lib\libssl.so.1.1'),
     (Join-Path $TlsRuntimeRoot 'lib\libcrypto.so.1.1'),
     (Join-Path $TlsRuntimeRoot 'lib\libintl.so.1'),
-    (Join-Path $TlsRuntimeRoot 'cacert.pem')
+    (Join-Path $TlsRuntimeRoot 'cacert.pem'),
+    (Join-Path $TlsRuntimeRoot 'SHA256SUMS.txt')
 )) {
     if (-not (Test-Path $required)) { throw "Required input not found: $required" }
 }
@@ -116,6 +117,9 @@ foreach ($library in @('libssl.so.1.1', 'libcrypto.so.1.1', 'libintl.so.1')) {
 }
 Copy-Item (Join-Path $TlsRuntimeRoot 'cacert.pem') (Join-Path $staging 'lib\cacert.pem')
 Copy-Item (Join-Path $root 'config\settings.conf') (Join-Path $staging 'data\settings.conf')
+$tlsManifestPath = Join-Path $TlsRuntimeRoot 'SHA256SUMS.txt'
+$tlsManifestHash = (Get-FileHash -Algorithm SHA256 $tlsManifestPath).Hash.ToLowerInvariant()
+Copy-Item $tlsManifestPath (Join-Path $staging 'lib\build-provenance\TLS_INPUT_SHA256SUMS.txt')
 $appCommit = (git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
 @(
@@ -123,6 +127,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
+    "tls_runtime_root=$TlsRuntimeRoot"
+    "tls_manifest_sha256=$tlsManifestHash"
     "build_flavor=$BuildFlavor"
     "build_id_override=$BuildId"
 ) | Set-Content -Encoding ASCII (Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt')
@@ -189,6 +195,8 @@ $provenance = [pscustomobject]@{
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
     runtime_volume = $RuntimeVolume
+    tls_runtime_root = $TlsRuntimeRoot
+    tls_manifest_sha256 = $tlsManifestHash
     staging_dir = $staging
     build_flavor = $BuildFlavor
     bar_file = (Split-Path $barPath -Leaf)
