@@ -28,7 +28,7 @@ $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $stagingLeaf = ".staging-$safeOutput-$buildStamp"
 $staging = Join-Path $root $stagingLeaf
 $barPath = Join-Path $root $OutputBar
-$packageDescriptor = Join-Path $staging 'bar-descriptor.package.xml'
+$packageDescriptor = Join-Path $root ".descriptor-$safeOutput-$buildStamp.xml"
 $copyStage = Join-Path $env:TEMP "bb10browser44-$safeVolumeSlug-$buildStamp"
 $copyArchive = "$copyStage.tar"
 
@@ -151,7 +151,7 @@ try {
     }
     [IO.File]::WriteAllText($packageDescriptor, $descriptorText,
         [Text.UTF8Encoding]::new($false))
-    $descriptorForPackage = Join-Path $stagingLeaf (Split-Path $packageDescriptor -Leaf)
+    $descriptorForPackage = Split-Path $packageDescriptor -Leaf
     $packageArgs = @('-package', $barPath, $descriptorForPackage)
     & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
