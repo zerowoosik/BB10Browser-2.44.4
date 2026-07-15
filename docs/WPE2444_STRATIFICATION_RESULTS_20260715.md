@@ -139,8 +139,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\windows\Build-WPE244
 - winlan remote에는 `remote.winlan.{upload,receive}pack = powershell -NoProfile -Command …`
   설정이 필요했다 (`win` remote와 동일 — Windows cmd가 scp식 경로의 작은따옴표를 못 벗김).
   두 저장소 모두 설정 완료.
-- **B58 BAR: 미조립.** Docker Desktop Linux engine이 정지 상태
-  (`failed to connect … dockerDesktopLinuxEngine`)이며, AGENTS.md 규칙상 Docker Desktop
-  기동은 사용자 승인 필요. **Docker Desktop을 켜고 §4의 명령을 그대로 실행하면 된다**
-  (스크립트 강화로 인자 누락 시 즉시 throw하므로 안전).
+- **B58 BAR: 조립 완료** (Docker Desktop 재기동 후 §4 명령 그대로 실행, AUDIT_OK):
+
+  ```text
+  파일:      C:\bb10dev\BB10Browser44\BB10Browser44-WPE2444-B58-TouchAxis-Release-Rooted.bar
+  BuildId:   48 / Release
+  BAR SHA:   2C0684DCEAFDBE740D631F5E61DE0DDE8FB59DC01FDBD73F55419086526ABCE9
+  엔진 SHA:  966F886D…F250A3   ← B54~B57과 동일 (엔진 무변경 증명)
+  entry SHA: 26776A7EAAAF9161…F99E5B60
+  감사:      AUDIT_OK elf=60 edges=306 missing=0
+  검증:      runtime 볼륨의 앱 바이너리에서 touch-axis-min-px / GATE9_TOUCH_AXIS_MIN /
+             min_px=%d 문자열 확인, entry SHA 일치
+  ```
+
+  변경분은 터치 축 패치 하나뿐이다. **설치는 미실시** — 런북 세션 2에서 설치·검증.
 - 기기: 설정·설치 무변경. 현재 설치본 B56/B57(progressive), 설정은 터치 후보 활성 상태 그대로.
