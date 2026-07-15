@@ -124,6 +124,10 @@ static int g_touch_axis_decision_px = 24;
  * from touch-down once the axis locks. 0 restores the old immediate lock. */
 static int g_touch_axis_min_px = 6;
 static int g_touch_dispatch_ms = 16;
+/* Layer-only V5 holds scene/tile work until this quiet interval expires.
+ * 350ms is long enough to cover the final async-wheel callbacks without the
+ * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
+static int g_scroll_smooth_settle_ms = 350;
 static bool g_touch_early_scroll_priority = false;
 static bool g_idle_prepaint_ready = false;
 static unsigned int g_browser_navigation_generation;
@@ -3074,6 +3078,7 @@ static void configure_wpe_child_environment(void)
         const char *axis_decision_source = NULL;
         const char *axis_min_source = NULL;
         const char *dispatch_source = NULL;
+        const char *settle_source = NULL;
         const char initial_state[] = "0 0 0 0 0\n";
 
         g_smooth_first_enabled = true;
@@ -3129,6 +3134,14 @@ static void configure_wpe_child_environment(void)
             if (end != touch_buf && !*end && parsed >= 4 && parsed <= 50)
                 g_touch_dispatch_ms = (int)parsed;
         }
+        if (read_config_text(LOG_DIR "/scroll-settle-ms.txt",
+                    "data/scroll-settle-ms.txt", touch_buf,
+                    sizeof(touch_buf), &settle_source)) {
+            char *end = NULL;
+            long parsed = strtol(touch_buf, &end, 10);
+            if (end != touch_buf && !*end && parsed >= 80 && parsed <= 2000)
+                g_scroll_smooth_settle_ms = (int)parsed;
+        }
 
         snprintf(g_wpe_scroll_state_file, sizeof(g_wpe_scroll_state_file),
                 "/dev/shmem/bb10browser-scroll-%ld.txt", (long)getpid());
@@ -3174,7 +3187,7 @@ static void configure_wpe_child_environment(void)
                     (layer_only && g_smooth_first_enabled) ? 1 : 0,
                     lo_source ? lo_source : "default-on");
         }
-        app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s",
+        app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s settle_ms=%d settle_source=%s",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
                 smooth_source ? smooth_source : "default-on",
                 g_kinetic_scroll_enabled ? 1 : 0,
@@ -3186,7 +3199,9 @@ static void configure_wpe_child_environment(void)
                 tap_slop_source ? tap_slop_source : "default-8",
                 g_touch_axis_decision_px,
                 axis_decision_source ? axis_decision_source : "default-24",
-                dispatch_source ? dispatch_source : "default-16");
+                dispatch_source ? dispatch_source : "default-16",
+                g_scroll_smooth_settle_ms,
+                settle_source ? settle_source : "default-350");
         app_log("GATE9_TOUCH_AXIS_MIN px=%d source=%s",
                 g_touch_axis_min_px,
                 axis_min_source ? axis_min_source : "default-6");
@@ -5640,9 +5655,18 @@ static void browser_install_document_start_policy(void)
 {
     static const char *fast_style =
         "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}";
-    static const char *scrollbar_style =
+    static const char *scrollbar_style_hidden =
         "*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}"
         "html,body{scrollbar-width:none!important;-ms-overflow-style:none!important;}";
+    /* Keep the indicator in WebCore's scrolling tree. Unlike the legacy DOM
+     * div below, its layer position follows async scrolling without waiting
+     * for a main-thread scroll event. Three pixels minimizes the hit-test
+     * strip; pointer-events:none is honored by ports that support it. */
+    static const char *scrollbar_style_async =
+        "*::-webkit-scrollbar{width:3px!important;height:0!important;background:transparent!important;pointer-events:none!important;}"
+        "*::-webkit-scrollbar-track,*::-webkit-scrollbar-track-piece{background:transparent!important;border:0!important;pointer-events:none!important;}"
+        "*::-webkit-scrollbar-thumb{min-height:28px!important;border:0!important;border-radius:2px!important;background:rgba(30,145,235,.78)!important;pointer-events:none!important;}"
+        "*::-webkit-scrollbar-button,*::-webkit-scrollbar-corner{display:none!important;width:0!important;height:0!important;background:transparent!important;}";
     static const char *scroll_indicator_script =
         "(function(){'use strict';if(window.top!==window||window.__bb10ScrollIndicator)return;"
         "var bar=null,pending=0,timer=0;window.__bb10ScrollIndicator=1;"
@@ -5789,15 +5813,18 @@ static void browser_install_document_start_policy(void)
     char touch_buf[24];
     char pinch_buf[24];
     char performance_buf[24];
+    char scroll_indicator_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
     const char *hangul_source = NULL;
     const char *touch_source = NULL;
     const char *pinch_source = NULL;
     const char *performance_source = NULL;
+    const char *scroll_indicator_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
+    bool async_scroll_indicator = true;
     char *input_bridge_script = NULL;
     size_t input_bridge_length = 0;
     char input_bridge_path[768];
@@ -5830,6 +5857,13 @@ static void browser_install_document_start_policy(void)
         g_pinch_zoom_enabled = strcasecmp(pinch_buf, "off") != 0 &&
             pinch_buf[0] != '0';
     }
+    if (read_config_text(LOG_DIR "/scroll-indicator.txt",
+                "data/scroll-indicator.txt", scroll_indicator_buf,
+                sizeof(scroll_indicator_buf), &scroll_indicator_source)) {
+        async_scroll_indicator =
+            strcasecmp(scroll_indicator_buf, "legacy-js") != 0 &&
+            strcasecmp(scroll_indicator_buf, "js") != 0;
+    }
     if (g_app_diagnostics_enabled &&
             read_config_text(LOG_DIR "/performance-probe.txt",
                 "data/performance-probe.txt", performance_buf,
@@ -5857,22 +5891,30 @@ static void browser_install_document_start_policy(void)
     browser_install_content_filters(manager);
 
     if (g_webkit_user_style_sheet_new_fn && g_webkit_user_style_sheet_unref_fn) {
-        content = g_webkit_user_style_sheet_new_fn(scrollbar_style, 0, 0, NULL, NULL);
+        content = g_webkit_user_style_sheet_new_fn(
+                async_scroll_indicator ? scrollbar_style_async :
+                scrollbar_style_hidden, 0, 0, NULL, NULL);
         if (content) {
             g_webkit_user_content_manager_add_style_sheet_fn(manager, content);
             g_webkit_user_style_sheet_unref_fn(content);
         }
-        app_log("GATE9_PAGE_SCROLLBAR hidden=1 frames=all installed=%d",
-                content ? 1 : 0);
+        app_log("GATE9_PAGE_SCROLLBAR mode=%s width_px=%d frames=all installed=%d source=%s",
+                async_scroll_indicator ? "webcore-async" : "hidden",
+                async_scroll_indicator ? 3 : 0, content ? 1 : 0,
+                scroll_indicator_source ? scroll_indicator_source :
+                "default-webcore-async");
     }
-    if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
+    if (!async_scroll_indicator && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
         content = g_webkit_user_script_new_fn(scroll_indicator_script, 1, 0, NULL, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE9_SCROLL_INDICATOR installed=%d owner=app pointer_events=none",
+        app_log("GATE9_SCROLL_INDICATOR installed=%d owner=legacy-js pointer_events=none",
                 content ? 1 : 0);
+    } else {
+        app_log("GATE9_SCROLL_INDICATOR installed=1 owner=webcore-scrolling-tree pointer_events=none-or-3px-hit-strip");
     }
 
     snprintf(language_script, sizeof(language_script),
@@ -10282,7 +10324,6 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
 #define BROWSER_TOUCH_TAP_MAX_MS 700
 #define BROWSER_TRACKPAD_SETTLE_IDLE_MS 90
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
-#define BROWSER_SCROLL_SMOOTH_SETTLE_MS 1400
 #define BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS 0.15
 #define BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS 0.035
 #define BROWSER_SCROLL_KINETIC_MAX_PX_PER_MS 2.5
@@ -10953,7 +10994,7 @@ static void browser_publish_scroll_motion(long long motion_ms)
 {
     if (motion_ms > 0) {
         browser_publish_scroll_state(motion_ms,
-                motion_ms + BROWSER_SCROLL_SMOOTH_SETTLE_MS);
+                motion_ms + g_scroll_smooth_settle_ms);
         return;
     }
     browser_publish_scroll_state(0, 0);
@@ -10963,7 +11004,7 @@ static void browser_publish_scroll_settle(void)
 {
     long long now = now_ms();
     browser_publish_scroll_state(0,
-            now + BROWSER_SCROLL_SMOOTH_SETTLE_MS);
+            now + g_scroll_smooth_settle_ms);
 }
 
 static void browser_stop_kinetic_scroll(app_state_t *state, bool publish_idle)
