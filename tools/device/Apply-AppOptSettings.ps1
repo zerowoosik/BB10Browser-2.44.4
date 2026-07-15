@@ -5,7 +5,7 @@ param(
         'p3-memory-cache-64',
         'p3-combined-8x32-cache64', 'touch-response-candidate',
         'scroll-diag-baseline', 'scroll-diag-drain16', 'scroll-diag-band128',
-        'scroll-diag-loading33', 'scroll-diag-prepaint2', 'scroll-diag-gpuram', 'feel-classic-drain16', 'feel-p1-drain16', 'feel-p1-v2')]
+        'scroll-diag-loading33', 'scroll-diag-prepaint2', 'scroll-diag-gpuram', 'feel-classic-drain16', 'feel-p1-drain16', 'feel-p1-v2', 'feel-p1-layer-v5')]
     [string]$Profile = 'appopt'
 )
 
