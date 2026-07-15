@@ -1,10 +1,17 @@
 param(
-    [string]$BarRel = 'BB10Browser44-WPE2444-Rooted.bar'
+    [string]$BarRel = 'BB10Browser44-WPE2444-Rooted.bar',
+    [string]$StagingDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$staging = Join-Path $root 'staging'
+$staging = if ([string]::IsNullOrWhiteSpace($StagingDir)) {
+    Join-Path $root 'staging'
+} elseif ([IO.Path]::IsPathRooted($StagingDir)) {
+    $StagingDir
+} else {
+    Join-Path $root $StagingDir
+}
 $bar = Join-Path $root $BarRel
 $readelf = (Get-Command ntoarmv7-readelf.exe).Source
 

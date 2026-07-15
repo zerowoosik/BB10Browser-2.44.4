@@ -11,21 +11,28 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $image = 'bb10browser-clang17-qnx:2444-r1'
-$flavorKey = $BuildFlavor.ToLowerInvariant()
+$buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
-    $OutputBar = "BB10Browser44-WPE2444-B48-$BuildFlavor-Rooted.bar"
+    $OutputBar = "BB10Browser44-WPE2444-$buildStamp-$BuildFlavor-Rooted.bar"
 }
+$safeOutput = ([IO.Path]::GetFileNameWithoutExtension($OutputBar) -replace '[^A-Za-z0-9_.-]', '_')
+$safeVolumeSlug = $safeOutput.ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($RuntimeVolume)) {
-    $RuntimeVolume = "bb10browser44-runtime-b48-$flavorKey-r1"
+    $RuntimeVolume = "bb10browser44-runtime-$safeVolumeSlug"
 }
 if ([string]::IsNullOrWhiteSpace($ContainerName)) {
-    $ContainerName = "bb10browser44-runtime-b48-$flavorKey-assemble"
+    $ContainerName = "bb10browser44-$safeVolumeSlug-assemble"
 }
 $container = $ContainerName
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$staging = Join-Path $root 'staging'
+$stagingLeaf = ".staging-$safeOutput-$buildStamp"
+$staging = Join-Path $root $stagingLeaf
 $barPath = Join-Path $root $OutputBar
-$packageDescriptor = Join-Path $root 'bar-descriptor.package.xml'
+$packageDescriptor = Join-Path $staging 'bar-descriptor.package.xml'
+
+if (Test-Path $barPath) {
+    throw "Output BAR already exists; use a fresh experiment name: $barPath"
+}
 
 foreach ($required in @(
     (Join-Path $TlsRuntimeRoot 'lib\gio\modules\libgioopenssl.so'),
@@ -49,6 +56,11 @@ if ($RuntimeVolume -notin $volumeNames) {
     docker volume create $RuntimeVolume | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not create volume: $RuntimeVolume" }
 }
+$existingRuntime = docker run --rm `
+    --mount type=volume,src=$RuntimeVolume,dst=/runtime,readonly `
+    $image find /runtime -mindepth 1 -print -quit
+if ($LASTEXITCODE -ne 0) { throw "Could not inspect runtime volume: $RuntimeVolume" }
+if ($existingRuntime) { throw "Fresh runtime volume is not empty: $RuntimeVolume" }
 if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) {
     throw "Unexpected existing container: $container"
 }
@@ -113,10 +125,11 @@ Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {
 . C:\bb10dev\_scripts\bb10-env.ps1
 Push-Location $root
 try {
-    if (Test-Path $barPath) { Remove-Item -Force $barPath }
-    $descriptorForPackage = 'bar-descriptor.xml'
+    $descriptorText = [IO.File]::ReadAllText((Join-Path $root 'bar-descriptor.xml'))
+    $descriptorText = $descriptorText.Replace(
+        'path="staging/',
+        "path=`"$stagingLeaf/")
     if ($BuildFlavor -eq 'Debug') {
-        $descriptorText = [IO.File]::ReadAllText((Join-Path $root 'bar-descriptor.xml'))
         $descriptorText = $descriptorText.Replace(
             '<id>com.example.BB10Browser44</id>',
             '<id>com.example.BB10Browser44Debug</id>')
@@ -126,17 +139,17 @@ try {
         $descriptorText = $descriptorText.Replace(
             '<image>icon-release.png</image>',
             '<image>icon-debug.png</image>')
-        [IO.File]::WriteAllText($packageDescriptor, $descriptorText,
-            [Text.UTF8Encoding]::new($false))
-        $descriptorForPackage = Split-Path $packageDescriptor -Leaf
     }
+    [IO.File]::WriteAllText($packageDescriptor, $descriptorText,
+        [Text.UTF8Encoding]::new($false))
+    $descriptorForPackage = Join-Path $stagingLeaf (Split-Path $packageDescriptor -Leaf)
     $packageArgs = @('-package', $barPath, $descriptorForPackage)
     & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
-    & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') -BarRel $OutputBar
+    & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') `
+        -BarRel $OutputBar -StagingDir $staging
 }
 finally {
-    if (Test-Path $packageDescriptor) { Remove-Item -Force $packageDescriptor }
     Pop-Location
 }
 
@@ -149,6 +162,7 @@ $provenance = [pscustomobject]@{
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
     runtime_volume = $RuntimeVolume
+    staging_dir = $staging
     build_flavor = $BuildFlavor
     bar_file = (Split-Path $barPath -Leaf)
     bar_sha256 = $barHash.ToLowerInvariant()
