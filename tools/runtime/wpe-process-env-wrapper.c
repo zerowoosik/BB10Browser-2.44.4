@@ -108,7 +108,9 @@ static void redirect_child_stdio_if_tracing(const char *base)
     int fd;
 
     if (!diagnostic_trace_enabled() &&
-            !environment_is_enabled("BB10_WPE_MEMORY_PRESSURE_TRACE"))
+            !environment_is_enabled("BB10_WPE_MEMORY_PRESSURE_TRACE") &&
+            !environment_is_enabled("BB10_WPE_NETWORK_TRACE") &&
+            !environment_is_enabled("BB10_WPE_IPC_TRACE"))
         return;
     log_dir = getenv("BB10_WPE_CHILD_LOG_DIR");
     if (!log_dir || !log_dir[0])

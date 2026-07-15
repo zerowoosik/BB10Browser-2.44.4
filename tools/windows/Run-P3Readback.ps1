@@ -62,9 +62,14 @@ try {
             -RetryWaitSeconds $RetryWaitSeconds
         if ($LASTEXITCODE -ne 0) { throw "P3 readback navigation failed: $($check.Name)" }
 
-        $child = Invoke-Device 'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure
+        $child = @(Invoke-Device 'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure)
         $logPath = Join-Path $resultDir "$($check.Name)-child-stderr.log"
-        [IO.File]::WriteAllLines($logPath, $child, [Text.Encoding]::ASCII)
+        if ($child.Count -gt 0) {
+            [IO.File]::WriteAllLines($logPath, [string[]]$child, [Text.Encoding]::ASCII)
+        }
+        else {
+            [IO.File]::WriteAllText($logPath, '', [Text.Encoding]::ASCII)
+        }
         $joined = $child -join "`n"
         foreach ($requiredLine in $check.Required) {
             if (-not $joined.Contains($requiredLine)) {
