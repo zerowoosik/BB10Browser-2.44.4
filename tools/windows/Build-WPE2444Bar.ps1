@@ -29,6 +29,8 @@ $stagingLeaf = ".staging-$safeOutput-$buildStamp"
 $staging = Join-Path $root $stagingLeaf
 $barPath = Join-Path $root $OutputBar
 $packageDescriptor = Join-Path $staging 'bar-descriptor.package.xml'
+$copyStage = Join-Path $env:TEMP "bb10browser44-$safeVolumeSlug-$buildStamp"
+$copyArchive = "$copyStage.tar"
 
 if (Test-Path $barPath) {
     throw "Output BAR already exists; use a fresh experiment name: $barPath"
@@ -75,7 +77,12 @@ docker create --name $container `
 if ($LASTEXITCODE -ne 0) { throw 'Could not create runtime assembly container' }
 
 try {
-    docker cp "$root\." "${container}:/project"
+    New-Item -ItemType Directory -Force $copyStage | Out-Null
+    & git -C $root archive --format=tar --output=$copyArchive HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Could not archive tracked app source' }
+    & tar -xf $copyArchive -C $copyStage
+    if ($LASTEXITCODE -ne 0) { throw 'Could not expand tracked app source archive' }
+    docker cp "$copyStage\." "${container}:/project"
     if ($LASTEXITCODE -ne 0) { throw 'docker cp into runtime assembly container failed' }
 
     $mountTypes = docker inspect --format '{{range .Mounts}}{{println .Type}}{{end}}' $container
@@ -93,6 +100,8 @@ try {
 }
 finally {
     docker rm -f $container | Out-Null
+    if (Test-Path $copyStage) { Remove-Item -Recurse -Force $copyStage }
+    if (Test-Path $copyArchive) { Remove-Item -Force $copyArchive }
 }
 
 New-Item -ItemType Directory -Force (Join-Path $staging 'lib\gio\modules') | Out-Null
