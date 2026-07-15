@@ -4,7 +4,7 @@ param(
     [ValidateRange(5, 300)]
     [int]$PollSeconds = 10,
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
-    [string]$ResultSet = 'p2-memory-r2',
+    [string]$ResultSet = 'p2-memory-r3',
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
