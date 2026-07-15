@@ -5,6 +5,8 @@ param(
     [string]$DepsVolume = 'bb10browser-2444-deps-p3-network-cache-r1',
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
+    [ValidateRange(0, 65535)]
+    [int]$BuildId = 0,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug'
 )
@@ -122,6 +124,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
     "build_flavor=$BuildFlavor"
+    "build_id_override=$BuildId"
 ) | Set-Content -Encoding ASCII (Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt')
 
 $manifest = Join-Path $staging 'runtime-windows-sha256.txt'
@@ -138,6 +141,20 @@ try {
     $descriptorText = $descriptorText.Replace(
         'path="staging/',
         "path=`"$stagingLeaf/")
+    if ($BuildId -gt 0) {
+        if ([Regex]::Matches($descriptorText,
+                '<buildId>[0-9]+</buildId>').Count -ne 1) {
+            throw 'BAR descriptor must contain exactly one numeric buildId'
+        }
+        $descriptorText = [Regex]::Replace($descriptorText,
+            '<buildId>[0-9]+</buildId>', "<buildId>$BuildId</buildId>")
+    }
+    $buildIdMatch = [Regex]::Match($descriptorText,
+        '<buildId>([0-9]+)</buildId>')
+    if (-not $buildIdMatch.Success) {
+        throw 'BAR descriptor has no numeric buildId'
+    }
+    $effectiveBuildId = [int]$buildIdMatch.Groups[1].Value
     if ($BuildFlavor -eq 'Debug') {
         $descriptorText = $descriptorText.Replace(
             '<id>com.example.BB10Browser44</id>',
@@ -168,6 +185,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
+    build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
     runtime_volume = $RuntimeVolume
