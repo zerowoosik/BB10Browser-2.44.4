@@ -3,7 +3,9 @@ param(
     [ValidateSet('appopt', 'fbo-diagnostic', 'p0-benchmark', 'p1-optimized',
         'p2-memory-observe', 'p3-network-host8', 'p3-network-8x32',
         'p3-memory-cache-64',
-        'p3-combined-8x32-cache64', 'touch-response-candidate')]
+        'p3-combined-8x32-cache64', 'touch-response-candidate',
+        'scroll-diag-baseline', 'scroll-diag-drain16', 'scroll-diag-band128',
+        'scroll-diag-loading33', 'scroll-diag-prepaint2')]
     [string]$Profile = 'appopt'
 )
 
