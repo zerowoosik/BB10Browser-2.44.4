@@ -14,16 +14,27 @@ executing the prebuilt BerryBrowser-WPE 2.42 shell.
   mounts.
 - The default remote URL is `https://m.naver.com/`.
 
+## Consolidated runtime settings
+
+All production and experiment knobs are now `key=value` entries in one file:
+
+`/accounts/1000/shared/misc/BB10Browser44/settings.conf`
+
+The shared file wins over the BAR's `data/settings.conf`; a missing key uses
+the compiled default. Device apply/benchmark scripts atomically replace this
+file and remove legacy `*.txt` files. The individual-file readers remain only
+as a migration fallback when no consolidated file exists.
+
 ## App diagnostics knob
 
-`/accounts/1000/shared/misc/BB10Browser44/app-diagnostics.txt` is the master
-runtime knob for app-side measurement and logging. It defaults to `off`.
+`app-diagnostics` is the master runtime knob for app-side measurement and
+logging. It defaults to `off`.
 
 - `off`: no 500ms FCP JavaScript polling, load-finished/10-second waterfall,
   5-second loading heartbeat, login/language/DOM probes, console diagnostics,
   touch log, or routine app debug log.
 - `on`: restores those diagnostics after an app restart.
-- `performance-probe.txt=on` takes effect only while this master knob is also
+- `performance-probe=on` takes effect only while this master knob is also
   `on`; its independent default remains `off`.
 - The native loading cover still retires at `load-finished`, with a 20-second
   non-JavaScript timeout as a safety fallback.
@@ -32,17 +43,17 @@ runtime knob for app-side measurement and logging. It defaults to `off`.
 
 ## Screen idle and P0 timing knobs
 
-- `keep-awake.txt` defaults to `on`. While the app's native Screen window is
+- `keep-awake` defaults to `on`. While the app's native Screen window is
   visible it applies `SCREEN_IDLE_MODE_KEEP_AWAKE`, so the five-minute display
   timeout does not interrupt an unattended run. `off` restores the normal
   system idle policy after an app restart; closing or backgrounding the app
   also releases the visible-window keep-awake condition.
-- `startup-timing.txt` defaults to `off`. `on` creates the RAM-only
+- `startup-timing` defaults to `off`. `on` creates the RAM-only
   `/dev/shmem/bb10browser44-timing.log` and records native startup checkpoints,
   every prefault HIT/MISS and duration, effective JSC/Nicosia/filter/preconnect
   settings, navigation start/commit/finish, and one post-load Performance API
   snapshot.
-- Startup timing does not enable `app-diagnostics.txt`: it performs no 500ms
+- Startup timing does not enable `app-diagnostics`: it performs no 500ms
   FCP polling, heartbeat, DOM/login/language probe, full waterfall, touch log,
   or persistent routine log writes. A timer-free document-start
   `PerformanceObserver` retains the paint entries; the one post-load query
@@ -55,6 +66,23 @@ runtime knob for app-side measurement and logging. It defaults to `off`.
   profile. It sets JSC RAM to 768MB and turns the completed P0 timing path back
   off; the ABBA evidence and rejected alternatives are recorded in
   `P0_P1_REMOTE_RESULTS_20260715.md`.
+
+## Physical touch response candidate
+
+The production P1 profile retains the tested input values. The separate
+`tools/device/profiles/touch-response-candidate.conf` exposes four restart-time
+knobs for a later physical-Q20 A/B:
+
+- `touch-tap-slop-px`: default 8, accepted 2..24.
+- `touch-axis-decision-px`: default 24, accepted tap slop..64.
+- `touch-dispatch-ms`: default 16, accepted 4..50.
+- `touch-early-scroll-priority`: default `off`. The candidate profile turns it
+  on so the compositor gets direct-scroll priority after tap slop is crossed,
+  before the horizontal/vertical axis is committed.
+
+The candidate does not change production defaults and must not be promoted
+until click accuracy, Naver horizontal carousels, vertical loading-time scroll,
+and diagonal axis locking are exercised by hand.
 
 The first Berry-shell build was removed from the design after both `testDev`
 and `testRel` device logs showed SIGBUS in
