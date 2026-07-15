@@ -3153,6 +3153,27 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
                 g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
+        /* b59: while a finger or the kinetic settle window is active, the
+         * engine holds incoming scene commits and recomposites retained
+         * tiles only, so hydration paint can no longer stall the gesture
+         * frame (measured 60-90ms paints during loading). Requires the
+         * layer-only engine; older engines ignore the variable. Rollback:
+         * layer-only-scroll=off. */
+        {
+            char lo_buf[16];
+            const char *lo_source = NULL;
+            bool layer_only = true;
+
+            if (read_config_text(LOG_DIR "/layer-only-scroll.txt",
+                        "data/layer-only-scroll.txt",
+                        lo_buf, sizeof(lo_buf), &lo_source))
+                layer_only = browser_text_is_true(lo_buf);
+            setenv("BB10_WPE_LAYER_ONLY_SCROLL",
+                    (layer_only && g_smooth_first_enabled) ? "1" : "0", 1);
+            app_log("GATE9_LAYER_ONLY_SCROLL enabled=%d source=%s",
+                    (layer_only && g_smooth_first_enabled) ? 1 : 0,
+                    lo_source ? lo_source : "default-on");
+        }
         app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
                 smooth_source ? smooth_source : "default-on",
