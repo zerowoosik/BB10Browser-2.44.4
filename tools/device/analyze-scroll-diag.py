@@ -32,15 +32,22 @@ import sys
 
 
 def parse_timing(path):
-    nav_start = load_done = None
+    """Collect every [NAV_START, NAV_LOAD_FINISHED] window by generation.
+
+    A session may navigate several times; anchoring on the first start and
+    the last finish once misclassified two minutes of post-load browsing as
+    "loading" (2026-07-16). Loading = inside any per-generation window.
+    """
+    starts, ends = {}, {}
     for line in open(path, encoding="utf-8", errors="replace"):
-        m = re.search(r"t_ms=(\d+) .*event=NAV_START", line)
-        if m and nav_start is None:
-            nav_start = int(m.group(1))
-        m = re.search(r"t_ms=(\d+) .*event=NAV_LOAD_FINISHED", line)
+        m = re.search(r"t_ms=(\d+) .*event=NAV_START generation=(\d+)", line)
         if m:
-            load_done = int(m.group(1))
-    return nav_start, load_done
+            starts.setdefault(int(m.group(2)), int(m.group(1)))
+        m = re.search(r"t_ms=(\d+) .*event=NAV_LOAD_FINISHED generation=(\d+)", line)
+        if m:
+            ends[int(m.group(2))] = int(m.group(1))
+    windows = [(starts[g], ends[g]) for g in sorted(starts) if g in ends]
+    return windows
 
 
 def parse_slow(path):
@@ -91,17 +98,20 @@ def main():
     ap.add_argument("--touch")
     args = ap.parse_args()
 
-    nav_start, load_done = parse_timing(args.timing)
-    if load_done is None:
-        sys.exit("timing log has no NAV_LOAD_FINISHED - cannot stratify")
+    windows = parse_timing(args.timing)
+    if not windows:
+        sys.exit("timing log has no completed NAV windows - cannot stratify")
     rows = parse_slow(args.stderr)
     if not rows:
         sys.exit("stderr log has no compositor-direct-slow lines "
                  "(diagnostic-trace off, or no slow frames)")
 
-    loading = [r for r in rows if r[0] < load_done]
-    loaded = [r for r in rows if r[0] >= load_done]
-    print(f"anchors: NAV_START={nav_start} NAV_LOAD_FINISHED={load_done}")
+    def in_loading(t):
+        return any(a <= t <= b for a, b in windows)
+
+    loading = [r for r in rows if in_loading(r[0])]
+    loaded = [r for r in rows if not in_loading(r[0])]
+    print(f"nav windows: {[(b - a) for a, b in windows]} ms x{len(windows)}")
     print("== slow frames (>=20ms) stratified ==")
     report("loading(<load-finished)", loading)
     report("loaded(>=load-finished)", loaded)
