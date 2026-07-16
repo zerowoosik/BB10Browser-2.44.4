@@ -73,6 +73,11 @@ mkdir -p "$runtime/lib/build-provenance"
 for manifest in \
     P2_MEMORY_BUILD_MANIFEST.txt \
     P3_NETWORK_CACHE_BUILD_MANIFEST.txt \
+    P4_GC_SECTIONS_BUILD_MANIFEST.txt \
+    P4_TUNE_CPU_BUILD_MANIFEST.txt \
+    P234_INTEGRATED_BUILD_MANIFEST.txt \
+    RELEASE60_JIT_BUILD_MANIFEST.txt \
+    WASM_LLINT_BUILD_MANIFEST.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     install-sha256.txt; do
@@ -81,6 +86,18 @@ for manifest in \
             "$runtime/lib/build-provenance/$manifest"
     fi
 done
+
+# Brotli is a dependency-stack capability rather than a WebKit artifact.  If
+# the decoder is present, keep its build truth gate next to the engine gates;
+# refusing an untraceable decoder avoids producing a capability BAR whose
+# network stack cannot be reproduced later.
+if compgen -G "$deps/lib/libbrotlidec.so*" > /dev/null; then
+    brotli_manifest=/deps/BROTLI_BUILD_MANIFEST.txt
+    test -f "$brotli_manifest" \
+        || { echo "Brotli runtime is missing its build manifest" >&2; exit 36; }
+    cp "$brotli_manifest" \
+        "$runtime/lib/build-provenance/BROTLI_BUILD_MANIFEST.txt"
+fi
 
 # Strip only the runtime staging copy. The unstripped engine artifact remains
 # untouched in the read-only artifact volume for crash symbolization.
