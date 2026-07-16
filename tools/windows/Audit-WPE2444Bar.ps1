@@ -98,6 +98,16 @@ $hash = (Get-FileHash -Algorithm SHA256 $bar).Hash
 $engineHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'lib\libWPEWebKit-2.0.so.1')).Hash
 $settingsHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'data\settings.conf')).Hash
 $entryHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'BB10Browser44')).Hash
+$settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
+if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
+    throw 'Packaged settings must select the proven Telegram main-realm worker fallback'
+}
+if ($settingsText -notmatch '(?m)^telegram-legacy-idb-cleanup=auto\s*$') {
+    throw 'Packaged settings must retain automatic Telegram legacy IndexedDB quarantine'
+}
+if ($settingsText -notmatch '(?m)^webassembly=off\s*$') {
+    throw 'Packaged settings must keep the unsafe QNX ARM32 WebAssembly runtime disabled'
+}
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"
 "ENGINE_SHA256=$engineHash"

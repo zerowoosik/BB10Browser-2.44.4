@@ -21,6 +21,7 @@
 #include <glib-object.h>
 
 #include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1429,6 +1430,187 @@ static bool read_config_text(const char *shared_path,
 
     errno = shared_errno;
     return false;
+}
+
+static bool path_is_directory(const char *path)
+{
+    struct stat metadata;
+
+    return path && stat(path, &metadata) == 0 && S_ISDIR(metadata.st_mode);
+}
+
+static bool small_file_contains_ascii(const char *path, const char *needle)
+{
+    unsigned char buffer[1024];
+    size_t needle_length;
+    ssize_t bytes_read;
+    int fd;
+    size_t offset;
+
+    if (!path || !needle || !needle[0])
+        return false;
+    needle_length = strlen(needle);
+    if (needle_length > sizeof(buffer))
+        return false;
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    bytes_read = read(fd, buffer, sizeof(buffer));
+    close(fd);
+    if (bytes_read < 0 || (size_t)bytes_read < needle_length)
+        return false;
+    for (offset = 0; offset + needle_length <= (size_t)bytes_read; ++offset) {
+        if (memcmp(buffer + offset, needle, needle_length) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* Telegram K still probes its version-7 `tweb` database before mounting the
+ * authentication UI. On WPE 2.44/QNX an already-migrated legacy database can
+ * leave that open request pending forever; Telegram's own 10-second watchdog
+ * then reads a not-yet-initialized transaction binding and aborts startup.
+ *
+ * The current schema lives in tweb-common and tweb-account-N. Preserve those
+ * databases and quarantine only the legacy directory, atomically, before any
+ * WebKit process exists. Require both current account-1 and common databases
+ * in auto mode so an old-only profile is never discarded before migration.
+ * The quarantined directory remains in the app sandbox for manual rollback.
+ */
+static bool browser_quarantine_telegram_legacy_indexeddb(void)
+{
+    static const char *const legacy_hash =
+        "A9F83BAB68FDC2194B23C9BF49B1C797A09206692804B85FF7A5BA4E37FF830F";
+    static const char *const common_hash =
+        "2F74BB00C3C886B88DF60A54C4554BAA6E6492F9508E7456881FAE37E3A0A680";
+    static const char *const account1_hash =
+        "C924EDC537904525A14A8753A73555BE18AFF12E81CA8E8D58ADC14A25C317F8";
+    const char *home = getenv("HOME");
+    const char *configured_source = NULL;
+    const char *source = "default-auto";
+    char mode[24];
+    char storage_root[1024];
+    char client_path[1024];
+    char origin_dir[1024];
+    char origin_file[1024];
+    char indexeddb_dir[1024];
+    char legacy_path[1024];
+    char common_path[1024];
+    char account1_path[1024];
+    char quarantine_dir[1024];
+    char quarantine_path[1024];
+    DIR *clients = NULL;
+    struct dirent *client_entry;
+    bool force = false;
+    bool quarantined = false;
+
+    snprintf(mode, sizeof(mode), "auto");
+    if (!read_config_text(LOG_DIR "/telegram-legacy-idb-cleanup.txt",
+                "data/telegram-legacy-idb-cleanup.txt",
+                mode, sizeof(mode), &configured_source) || !mode[0]) {
+        snprintf(mode, sizeof(mode), "auto");
+    } else {
+        source = configured_source ? configured_source : "config";
+    }
+    if (strcasecmp(mode, "off") == 0 || !strcmp(mode, "0") ||
+            strcasecmp(mode, "disabled") == 0) {
+        app_log("GATE5_TELEGRAM_IDB_LEGACY action=disabled source=%s",
+                source);
+        return false;
+    }
+    if (strcasecmp(mode, "force") == 0)
+        force = true;
+    else if (strcasecmp(mode, "auto") != 0 &&
+            strcasecmp(mode, "on") != 0 && strcmp(mode, "1") != 0) {
+        app_log("GATE5_TELEGRAM_IDB_LEGACY invalid=%s fallback=auto source=%s",
+                mode, source);
+        snprintf(mode, sizeof(mode), "auto");
+    }
+    if (!home || !home[0] ||
+            !format_buffer(storage_root, sizeof(storage_root),
+                "%s/data/.local/share/wpe/storage", home)) {
+        app_log("GATE5_TELEGRAM_IDB_LEGACY action=skip reason=home-or-path source=%s",
+                source);
+        return false;
+    }
+    clients = opendir(storage_root);
+    if (!clients) {
+        app_log("GATE5_TELEGRAM_IDB_LEGACY action=skip reason=storage-missing path=%s errno=%d",
+                storage_root, errno);
+        return false;
+    }
+    while ((client_entry = readdir(clients)) != NULL) {
+        DIR *origins;
+        struct dirent *origin_entry;
+
+        if (!strcmp(client_entry->d_name, ".") ||
+                !strcmp(client_entry->d_name, ".."))
+            continue;
+        if (!format_buffer(client_path, sizeof(client_path), "%s/%s",
+                    storage_root, client_entry->d_name) ||
+                !path_is_directory(client_path))
+            continue;
+        origins = opendir(client_path);
+        if (!origins)
+            continue;
+        while ((origin_entry = readdir(origins)) != NULL) {
+            bool has_current_schema;
+
+            if (!strcmp(origin_entry->d_name, ".") ||
+                    !strcmp(origin_entry->d_name, ".."))
+                continue;
+            if (!format_buffer(origin_dir, sizeof(origin_dir), "%s/%s",
+                        client_path, origin_entry->d_name) ||
+                    !path_is_directory(origin_dir) ||
+                    !format_buffer(origin_file, sizeof(origin_file),
+                        "%s/origin", origin_dir) ||
+                    !small_file_contains_ascii(origin_file,
+                        "web.telegram.org") ||
+                    !format_buffer(indexeddb_dir, sizeof(indexeddb_dir),
+                        "%s/IndexedDB", origin_dir) ||
+                    !format_buffer(legacy_path, sizeof(legacy_path), "%s/%s",
+                        indexeddb_dir, legacy_hash) ||
+                    !path_is_directory(legacy_path))
+                continue;
+            if (!format_buffer(common_path, sizeof(common_path), "%s/%s",
+                        indexeddb_dir, common_hash) ||
+                    !format_buffer(account1_path, sizeof(account1_path), "%s/%s",
+                        indexeddb_dir, account1_hash))
+                continue;
+            has_current_schema = path_is_directory(common_path) &&
+                path_is_directory(account1_path);
+            if (!has_current_schema && !force) {
+                app_log("GATE5_TELEGRAM_IDB_LEGACY action=preserve reason=current-schema-incomplete origin=%s source=%s",
+                        origin_dir, source);
+                continue;
+            }
+            if (!format_buffer(quarantine_dir, sizeof(quarantine_dir),
+                        "%s/LegacyIndexedDBQuarantine", origin_dir) ||
+                    (mkdir(quarantine_dir, 0777) != 0 && errno != EEXIST) ||
+                    !format_buffer(quarantine_path, sizeof(quarantine_path),
+                        "%s/tweb-%s-%lld-%ld", quarantine_dir, legacy_hash,
+                        (long long)time(NULL), (long)getpid())) {
+                app_log("GATE5_TELEGRAM_IDB_LEGACY action=error stage=quarantine-path origin=%s errno=%d",
+                        origin_dir, errno);
+                continue;
+            }
+            if (rename(legacy_path, quarantine_path) == 0) {
+                sync();
+                quarantined = true;
+                app_log("GATE5_TELEGRAM_IDB_LEGACY action=quarantined current_schema=%d source=%s from=%s to=%s",
+                        has_current_schema ? 1 : 0, source,
+                        legacy_path, quarantine_path);
+            } else {
+                app_log("GATE5_TELEGRAM_IDB_LEGACY action=error stage=rename errno=%d from=%s to=%s",
+                        errno, legacy_path, quarantine_path);
+            }
+        }
+        closedir(origins);
+    }
+    closedir(clients);
+    if (!quarantined)
+        app_log("GATE5_TELEGRAM_IDB_LEGACY action=none source=%s", source);
+    return quarantined;
 }
 
 /* b80: frame pacing is cross-process control traffic, not durable user data.
@@ -4204,14 +4386,17 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
         return false;
 
     snprintf(mode, sizeof(mode), "main");
-    if (read_config_text(LOG_DIR "/telegram-worker-mode.txt",
-                "data/telegram-worker-mode.txt", mode, sizeof(mode), &source)) {
-        if (strcasecmp(mode, "off") == 0 || strcasecmp(mode, "auto") == 0 ||
-                strcasecmp(mode, "native") == 0 || !strcmp(mode, "0")) {
-            app_log("GATE5_TELEGRAM_WORKER mode=auto action=unchanged reason=%s source=%s url=%s",
-                    reason ? reason : "unknown", source ? source : "config", url);
-            return false;
-        }
+    if (!read_config_text(LOG_DIR "/telegram-worker-mode.txt",
+                "data/telegram-worker-mode.txt", mode, sizeof(mode), &source) ||
+            !mode[0]) {
+        snprintf(mode, sizeof(mode), "main");
+        source = "default-main";
+    }
+    if (strcasecmp(mode, "off") == 0 || strcasecmp(mode, "auto") == 0 ||
+            strcasecmp(mode, "native") == 0 || !strcmp(mode, "0")) {
+        app_log("GATE5_TELEGRAM_WORKER mode=auto action=unchanged reason=%s source=%s url=%s",
+                reason ? reason : "unknown", source ? source : "config", url);
+        return false;
     }
 
     parameter = strcasecmp(mode, "dedicated") == 0 ?
@@ -12556,6 +12741,10 @@ int main(int argc, char *argv[])
 
     reset_wpe_child_logs();
     install_crash_signal_handlers();
+    /* This must run after the single-instance lock and before WPE creates its
+     * NetworkProcess/WebProcess, otherwise the legacy database may already be
+     * open and can no longer be quarantined atomically. */
+    browser_quarantine_telegram_legacy_indexeddb();
     app_log("main start argc=%d", argc);
     flush_runtime_logs_if_due(true);
     if (initialize_native_shell(&g_state) != EXIT_SUCCESS) {
