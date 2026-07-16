@@ -95,6 +95,36 @@ function Write-Lines {
     [IO.File]::WriteAllLines($Path, [string[]]@($Lines), [Text.Encoding]::UTF8)
 }
 
+function Test-AppProcessPresent {
+    param([Parameter(Mandatory = $true)][string]$ProcessDName)
+    $snapshot = Invoke-Device 'pidin ar 2>/dev/null | grep BB10Browser44' -AllowFailure
+    $processPattern = [Regex]::Escape($ProcessDName)
+    return (@($snapshot | Where-Object {
+                $_ -match "^\s*\d+\s+$processPattern(?:\s|$)"
+            }).Count -gt 0)
+}
+
+function Wait-AppProcessLaunch {
+    param([Parameter(Mandatory = $true)][string]$ProcessDName,
+          [ValidateRange(1, 60)][int]$TimeoutSeconds = 15)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (Test-AppProcessPresent -ProcessDName $ProcessDName) {
+            $watch.Stop()
+            return [pscustomobject]@{
+                Detected = $true
+                ElapsedSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    return [pscustomobject]@{
+        Detected = $false
+        ElapsedSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 3)
+    }
+}
+
 $payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10browser44-site-test-$stamp`n"
 [IO.File]::WriteAllText($launchFile, $payload, [Text.Encoding]::ASCII)
 
@@ -110,6 +140,8 @@ $stderr = @()
 $timing = @()
 $children = @()
 $processes = @()
+$launchAttempts = 0
+$launchDetectionSeconds = 0.0
 
 try {
     Invoke-Device "mkdir -p $remoteDir; test -f $remoteSettings; cp -p $remoteSettings $remoteBackup; sync" | Out-Null
@@ -150,7 +182,21 @@ try {
     # relaunch in a closing/force-stop race on this device, while plain slay
     # followed by a short quiet period relaunches reliably.
     Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteDomDump; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    $launchAttempts = 1
+    $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
+    $launchDetectionSeconds += $launchCheck.ElapsedSeconds
+    if (-not $launchCheck.Detected) {
+        "SITE_TEST_LAUNCH_RETRY name=$Name attempt=2 dname=$DName"
+        Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+        $launchAttempts = 2
+        $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
+        $launchDetectionSeconds += $launchCheck.ElapsedSeconds
+    }
+    if (-not $launchCheck.Detected) {
+        throw "Site test app launch not detected after initial Navigator request and one resend dname=$DName elapsed_seconds=$launchDetectionSeconds"
+    }
     $testStarted = $true
+    "SITE_TEST_LAUNCH_OK name=$Name attempts=$launchAttempts detection_seconds=$launchDetectionSeconds dname=$DName"
     "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds url=$StartUrl"
     Start-Sleep -Seconds $WaitSeconds
 
@@ -314,6 +360,8 @@ $result = [ordered]@{
     html5_database = $Html5Database
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
+    launch_attempts = $launchAttempts
+    launch_detection_seconds = $launchDetectionSeconds
     waited_seconds = $WaitSeconds
     committed = $committed
     load_finished = $loadFinished
