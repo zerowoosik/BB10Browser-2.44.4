@@ -8,6 +8,12 @@ param(
     [string]$Mode = 'compat-js',
     [ValidateSet('safari', 'chromium', 'android', 'bb10', 'webkit-default')]
     [string]$Ua = 'safari',
+    [string]$CustomUa = '',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$Html5Database = 'auto',
+    [ValidateSet('on', 'off')]
+    [string]$DomProbe = 'on',
+    [switch]$DiagnosticTrace,
     [ValidateRange(20, 240)]
     [int]$WaitSeconds = 75,
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
@@ -97,6 +103,8 @@ $testStarted = $false
 $testError = $null
 $restoreError = ''
 $webAssemblyValue = if ($RequireWebAssembly) { 'on' } else { 'off' }
+$diagnosticTraceValue = if ($DiagnosticTrace) { 'on' } else { 'off' }
+$effectiveUa = if ([string]::IsNullOrWhiteSpace($CustomUa)) { $Ua } else { $CustomUa.Trim() }
 $debug = @()
 $stderr = @()
 $timing = @()
@@ -108,15 +116,15 @@ try {
     $backupCreated = $true
     Copy-FromDevice $remoteBackup $settingsBefore | Out-Null
 
-    Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values @{
+    $testSettings = @{
         'start-url' = $StartUrl
         'mode' = $Mode
-        'ua' = $Ua
+        'ua' = $effectiveUa
         'app-diagnostics' = 'on'
-        'dom-probe' = 'on'
+        'dom-probe' = $DomProbe
         'startup-timing' = 'on'
         'performance-probe' = 'off'
-        'diagnostic-trace' = 'off'
+        'diagnostic-trace' = $diagnosticTraceValue
         'network-trace' = 'off'
         'webkit-ipc-trace' = 'off'
         'content-filter' = 'off'
@@ -124,7 +132,15 @@ try {
         'webassembly' = $webAssemblyValue
         'auto-recover' = 'off'
         'keep-awake' = 'on'
-    } | Write-Output
+    }
+    # Preserve the operator's exact pre-test storage policy when auto is
+    # requested. Explicit on/off is useful for site compatibility A/B runs,
+    # and the outer settings backup still guarantees byte-identical restore.
+    if ($Html5Database -ne 'auto') {
+        $testSettings['html5-database'] = $Html5Database
+    }
+    Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values $testSettings |
+        Write-Output
     Copy-FromDevice $remoteSettings $settingsTest | Out-Null
 
     & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
@@ -283,7 +299,8 @@ if ($RequireWebAssembly) {
     $wasmReady = $latestDom -and $latestDom.capabilities -and
         "$($latestDom.capabilities.webAssembly.status)" -eq 'ok'
 }
-$success = $committed -and $loadFinished -and $domSubstantial -and
+$domEvidenceSatisfied = $DomProbe -eq 'off' -or $domSubstantial
+$success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
     $processAlive -and -not $fatal
 
@@ -292,7 +309,11 @@ $result = [ordered]@{
     url = $StartUrl
     expected_host = $ExpectedHost
     mode = $Mode
-    ua = $Ua
+    ua = $effectiveUa
+    ua_preset = $Ua
+    html5_database = $Html5Database
+    dom_probe = $DomProbe
+    diagnostic_trace = [bool]$DiagnosticTrace
     waited_seconds = $WaitSeconds
     committed = $committed
     load_finished = $loadFinished
