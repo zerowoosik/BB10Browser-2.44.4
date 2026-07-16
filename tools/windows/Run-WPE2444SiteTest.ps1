@@ -64,10 +64,20 @@ function Copy-FromDevice {
     param([Parameter(Mandatory = $true)][string]$Remote,
           [Parameter(Mandatory = $true)][string]$Local,
           [switch]$AllowFailure)
-    & $pscp -batch -scp -i $KeyPath "${target}:$Remote" $Local 2>&1 | Out-Null
-    $rc = $LASTEXITCODE
+    # PowerShell 5.1 turns a native program's stderr into ErrorRecord objects.
+    # With the script-wide Stop preference, an optional missing file would
+    # otherwise terminate here before AllowFailure can inspect the exit code.
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $copyOutput = @(& $pscp -batch -scp -i $KeyPath "${target}:$Remote" $Local 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
     if (-not $AllowFailure -and $rc -ne 0) {
-        throw "Could not copy device file: $Remote"
+        throw "Could not copy device file: $Remote output=$($copyOutput -join ' | ')"
     }
     return $rc -eq 0
 }
