@@ -96,6 +96,7 @@ $backupCreated = $false
 $testStarted = $false
 $testError = $null
 $restoreError = ''
+$webAssemblyValue = if ($RequireWebAssembly) { 'on' } else { 'off' }
 $debug = @()
 $stderr = @()
 $timing = @()
@@ -120,6 +121,7 @@ try {
         'webkit-ipc-trace' = 'off'
         'content-filter' = 'off'
         'webfont-block' = 'off'
+        'webassembly' = $webAssemblyValue
         'auto-recover' = 'off'
         'keep-awake' = 'on'
     } | Write-Output
@@ -156,7 +158,7 @@ finally {
         $restoreFailure = ''
         $relaunchFailure = ''
         try {
-            $restore = Invoke-Device "cp -p $remoteBackup $remoteSettings; chmod 644 $remoteSettings; sync"
+            $restore = Invoke-Device "rm -f $remoteRestoreTemp; cp -p $remoteBackup $remoteRestoreTemp; chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync"
             Write-Lines (Join-Path $work 'restore.log') $restore
             Copy-FromDevice $remoteSettings $settingsRestored | Out-Null
             $beforeHash = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash
@@ -194,7 +196,10 @@ finally {
             $relaunchFailure = $_.Exception.Message
         }
         Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch" -AllowFailure | Out-Null
-        if (-not $restoreFailure) {
+        # Preserve the on-device backup whenever either half of recovery
+        # fails. It is the only independent rollback source if a later launch
+        # or manual investigation is required.
+        if (-not $restoreFailure -and -not $relaunchFailure) {
             Invoke-Device "rm -f $remoteBackup" -AllowFailure | Out-Null
         }
         if ($restoreFailure -or $relaunchFailure) {
@@ -268,7 +273,9 @@ if ($ExpectedHost -ieq 'web.telegram.org') {
     } else { 0 }
     $pageChatsDisplay = if ($latestDom) { "$($latestDom.pageChatsDisplay)" } else { '' }
     $pageChatsVisible = $latestDom -and $latestDom.pageChatsVisible -eq $true
+    $authPagesVisible = $latestDom -and $latestDom.authPagesVisible -eq $true
     $telegramReady = $visibleAuth -gt 0 -or
+        $authPagesVisible -or
         $pageChatsVisible
 }
 $wasmReady = $true
@@ -298,6 +305,10 @@ $result = [ordered]@{
     webassembly_ready = $wasmReady
     visible_auth_candidates = if ($latestDom -and $null -ne $latestDom.visibleAuthCandidates) { [int]$latestDom.visibleAuthCandidates } else { -1 }
     visible_inputs = if ($latestDom -and $null -ne $latestDom.visibleInputs) { [int]$latestDom.visibleInputs } else { -1 }
+    visible_editables = if ($latestDom -and $null -ne $latestDom.visibleEditables) { [int]$latestDom.visibleEditables } else { -1 }
+    auth_flow_present = if ($latestDom) { [bool]$latestDom.authFlowPresent } else { $false }
+    auth_pages_present = if ($latestDom) { [bool]$latestDom.authPagesPresent } else { $false }
+    auth_pages_visible = if ($latestDom) { [bool]$latestDom.authPagesVisible } else { $false }
     page_chats_display = if ($latestDom) { "$($latestDom.pageChatsDisplay)" } else { '' }
     page_chats_visible = if ($latestDom) { [bool]$latestDom.pageChatsVisible } else { $false }
     capabilities = if ($latestDom) { $latestDom.capabilities } else { $null }

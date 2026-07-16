@@ -1,13 +1,19 @@
 param(
+    # Windows-side USB interface used only to host the temporary HTTP endpoint.
+    # This is not a device SSH/PSCP address.
     [string]$HostAddress = '169.254.0.2',
     [ValidateRange(1024, 65535)]
     [int]$Port = 17844,
+    # BB10 device SSH/PSCP endpoint. Device operations must always use .1.
     [string]$DeviceHost = '169.254.0.1'
 )
 
 $ErrorActionPreference = 'Stop'
 $siteRunner = Join-Path $PSScriptRoot 'Run-WPE2444SiteTest.ps1'
 if (-not (Test-Path $siteRunner)) { throw "Site runner not found: $siteRunner" }
+if ($DeviceHost -ne '169.254.0.1') {
+    throw 'BB10 USB device SSH/PSCP operations are restricted to 169.254.0.1'
+}
 
 # Brotli quality=5 encoding of:
 # <!doctype html><meta charset=utf-8><title>BB10 Brotli OK</title>
@@ -77,7 +83,6 @@ try {
         -StartUrl "http://${HostAddress}:$Port/" `
         -ExpectedHost $HostAddress `
         -RequiredDomText 'BB10_BROTLI_DECODE_OK' `
-        -RequireWebAssembly `
         -Mode compat-js -Ua safari -WaitSeconds 30 -DeviceHost $DeviceHost
     $siteExit = $LASTEXITCODE
     Wait-Job $server -Timeout 10 | Out-Null

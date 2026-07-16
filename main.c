@@ -2520,7 +2520,12 @@ static void configure_wpe_child_environment(void)
         bool jit_dfg = true;
         bool regexp_jit = false;
         bool concurrent_jit = true;
-        bool webassembly = true;
+        /* QNX ARM32 builds compile JSC without ENABLE_JIT. Exposing the
+         * WebAssembly LLInt in that configuration leaves its internal callee
+         * table empty and crashes WPEWebProcess on module instantiation.
+         * Keep the capability disabled by default; the file knob remains only
+         * for isolated engine experiments that deliberately rebuild JSC. */
+        bool webassembly = false;
 
         if (read_config_text(LOG_DIR "/jsc-jit.txt", "data/jsc-jit.txt",
                     jit_buf, sizeof(jit_buf), &jit_source)) {
@@ -2601,7 +2606,7 @@ static void configure_wpe_child_environment(void)
                 jit_source ? jit_source : "default-dfg",
                 regexp_source ? regexp_source : "default-off",
                 concurrent_source ? concurrent_source : "default-on",
-                webassembly_source ? webassembly_source : "default-on");
+                webassembly_source ? webassembly_source : "default-off");
         startup_timing_log("event=JSC_CONFIG baseline=%d dfg=%d regexp=%d concurrent=%d wasm=%d",
                 jit_on ? 1 : 0, (jit_on && jit_dfg) ? 1 : 0,
                 (jit_on && regexp_jit) ? 1 : 0,
@@ -3840,9 +3845,11 @@ static bool browser_html5_database_enabled_for_url(const char *url,
                 *scope_out = "telegram-only";
         }
     } else {
-        /* WPE 2.44 on this target exposes no IndexedDB. Telegram Web K falls
-         * back to openDatabase(), so enable legacy Web SQL only for its exact
-         * first-party host while retaining the no-WebSQL policy elsewhere. */
+        /* Despite the legacy GLib property name, WebKitGTK/WPE 2.44 maps
+         * enable-html5-database to WebPreferences::indexedDBAPIEnabled.
+         * Telegram Web K requires IndexedDB, so enable that API only for its
+         * exact first-party host unless the operator chooses an explicit
+         * global policy. */
         enabled = browser_url_is_telegram_web(url);
         if (scope_out)
             *scope_out = "telegram-only";
@@ -3980,15 +3987,39 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
             g_render_scale_pct, browser_webview_inset());
 }
 
+static void browser_apply_indexeddb_policy_for_url(const char *policy_url,
+        const char *reason)
+{
+    void *settings;
+    const char *database_source = NULL;
+    const char *database_scope = NULL;
+    bool enabled;
+
+    if (!g_webkit_view || !g_webkit_web_view_get_settings_fn)
+        return;
+    settings = g_webkit_web_view_get_settings_fn(g_webkit_view);
+    if (!settings)
+        return;
+
+    enabled = browser_html5_database_enabled_for_url(policy_url,
+            &database_source, &database_scope);
+    browser_set_bool_setting(settings,
+            g_webkit_settings_set_enable_html5_database_fn,
+            "enable-html5-database", enabled ? 1 : 0);
+    app_log("GATE5_INDEXEDDB enabled=%d legacy_setting=enable-html5-database scope=%s source=%s reason=%s url=%s",
+            enabled ? 1 : 0,
+            database_scope ? database_scope : "unknown",
+            database_source ? database_source : "unknown",
+            reason ? reason : "unknown",
+            policy_url && policy_url[0] ? policy_url : "(empty)");
+}
+
 static void browser_apply_mobile_user_agent(void)
 {
     void *settings = NULL;
     int javascript_enabled;
     int trim_heavy_features;
-    const char *database_source = NULL;
-    const char *database_scope = NULL;
     const char *policy_url;
-    bool html5_database_enabled;
     const char *user_agent = g_state.browser_ua[0] ? g_state.browser_ua : BROWSER_MOBILE_UA;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn) {
@@ -4021,22 +4052,13 @@ static void browser_apply_mobile_user_agent(void)
     trim_heavy_features = g_state.browser_mode != BROWSER_MODE_FULL_JS;
     policy_url = g_state.browser_url[0] ? g_state.browser_url :
         g_state.browser_committed_url;
-    html5_database_enabled = browser_html5_database_enabled_for_url(
-            policy_url, &database_source, &database_scope);
 
     browser_set_bool_setting(settings, g_webkit_settings_set_enable_javascript_fn,
             "enable-javascript", javascript_enabled);
     browser_set_bool_setting(settings,
             g_webkit_settings_set_javascript_can_open_windows_automatically_fn,
             "javascript-can-open-windows-automatically", 0);
-    browser_set_bool_setting(settings,
-            g_webkit_settings_set_enable_html5_database_fn,
-            "enable-html5-database", html5_database_enabled ? 1 : 0);
-    app_log("GATE5_HTML5_DATABASE enabled=%d scope=%s source=%s url=%s indexeddb_fallback=1",
-            html5_database_enabled ? 1 : 0,
-            database_scope ? database_scope : "unknown",
-            database_source ? database_source : "unknown",
-            policy_url && policy_url[0] ? policy_url : "(empty)");
+    browser_apply_indexeddb_policy_for_url(policy_url, "settings-apply");
     browser_set_bool_setting(settings, g_webkit_settings_set_enable_developer_extras_fn,
             "enable-developer-extras", 0);
     browser_set_bool_setting(settings,
@@ -4841,6 +4863,10 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     if (!state->url_editing) {
         snprintf(state->browser_url, sizeof(state->browser_url), "%s", uri);
     }
+    /* Redirects and history changes can bypass the shell's explicit URL-load
+     * path. Re-apply the host policy as soon as WebKit exposes the URI; the
+     * navigation-policy callback normally applies it even earlier. */
+    browser_apply_indexeddb_policy_for_url(uri, "uri-changed");
     g_native_overlay_dirty = true;
     app_log("GATE5_URI_CHANGED uri=%s editing=%d",
             state->browser_committed_url, state->url_editing ? 1 : 0);
@@ -5314,9 +5340,11 @@ static void browser_probe_dom(const char *reason)
         "var preview=normalized.slice(0,160);"
         "var htmlPreview=html.replace(/\\s+/g,' ').slice(0,900);"
         "function visible(n){try{var s=getComputedStyle(n),r=n.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;}catch(e){return false;}}"
-        "var authNodes=document.querySelectorAll('.auth-pages canvas,.auth-page canvas,[class*=qr-code],[class*=qr-container],[class*=phone-input],input[type=tel],input[name=phone_number]');"
+        "var authFlow=document.getElementById('auth-flow-root'),authPages=document.getElementById('auth-pages');"
+        "var authNodes=document.querySelectorAll('#auth-flow-root,#auth-pages,.auth-pages canvas,.auth-page canvas,[class*=qr-code],[class*=qr-container],[class*=phone-input],.input-field-input,[contenteditable=true],input[type=tel],input[name=phone_number],button');"
         "var visibleAuth=0;for(var ai=0;ai<authNodes.length;ai++)if(visible(authNodes[ai]))visibleAuth++;"
         "var visibleInputs=0,inputs=document.querySelectorAll('input');for(var ii=0;ii<inputs.length;ii++)if(visible(inputs[ii]))visibleInputs++;"
+        "var visibleEditable=0,editables=document.querySelectorAll('[contenteditable=true],.input-field-input');for(var ei=0;ei<editables.length;ei++)if(visible(editables[ei]))visibleEditable++;"
         "var pageChats=document.getElementById('page-chats'),pageChatsText=pageChats?(pageChats.innerText||pageChats.textContent||'').replace(/\\s+/g,' ').trim():'';"
         "return JSON.stringify({"
         "ready:document.readyState,"
@@ -5334,7 +5362,8 @@ static void browser_probe_dom(const char *reason)
         "performanceEntries:(window.performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:-1,"
         "pageChatsDisplay:pageChats?getComputedStyle(pageChats).display:'missing',"
         "pageChatsVisible:!!(pageChats&&visible(pageChats)&&(pageChats.children.length>0||pageChatsText.length>0)),pageChatsTextLength:pageChatsText.length,"
-        "authCandidates:authNodes.length,visibleAuthCandidates:visibleAuth,visibleInputs:visibleInputs,"
+        "authFlowPresent:!!authFlow,authPagesPresent:!!authPages,authPagesVisible:!!(authPages&&visible(authPages)),authPagesOpacity:authPages?getComputedStyle(authPages).opacity:'missing',"
+        "authCandidates:authNodes.length,visibleAuthCandidates:visibleAuth,visibleInputs:visibleInputs,visibleEditables:visibleEditable,"
         "errors:(window.__bb10Errors||[]).slice(-12),"
         "capabilities:window.__bb10CapabilityProbe||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat},"
@@ -7916,14 +7945,26 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
         int decision_type, void *user_data)
 {
     void *navigation_action = NULL;
+    void *request = NULL;
+    const char *uri = NULL;
 
     (void)user_data;
-    if (web_view != g_webkit_view || decision_type != 1 || !decision)
+    if (web_view != g_webkit_view || !decision ||
+            (decision_type != 0 && decision_type != 1))
         return 0;
     if (g_webkit_navigation_policy_decision_get_navigation_action_fn) {
         navigation_action =
             g_webkit_navigation_policy_decision_get_navigation_action_fn(decision);
     }
+    if (navigation_action && g_webkit_navigation_action_get_request_fn &&
+            g_webkit_uri_request_get_uri_fn) {
+        request = g_webkit_navigation_action_get_request_fn(navigation_action);
+        uri = request ? g_webkit_uri_request_get_uri_fn(request) : NULL;
+        if (uri && uri[0])
+            browser_apply_indexeddb_policy_for_url(uri, "decide-policy");
+    }
+    if (decision_type != 1)
+        return 0;
     /* Ignore the original new-window decision even if its URI cannot be
      * represented by the single-view shell. This prevents a second WebView. */
     if (g_webkit_policy_decision_ignore_fn)

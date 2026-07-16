@@ -300,12 +300,12 @@ int main(int argc, char **argv)
     set_env_default("JSC_useOMGJIT", "false");
     set_env_default("JSC_useRegExpJIT", "false");
     set_env_default("JSC_useConcurrentJIT", "false");
-    /* The app normally supplies the webassembly knob. Standalone child
-     * launches default to the capability-enabled engine profile as well. */
-    set_env_default("JSC_useWebAssembly", "true");
-    /* In JSC 2.44 on non-Cocoa ports, the canonical environment option does
-     * not mark itself overridden. Its alias does, preventing the later
-     * disableAllJITOptions() pass from hiding LLInt WebAssembly on QNX ARM32. */
+    /* QNX ARM32 compiles JSC without ENABLE_JIT. Its Wasm LLInt depends on
+     * JIT-gated callee setup and crashes when exposed, so a standalone child
+     * must fail closed just like the app. An isolated rebuilt engine may still
+     * opt in by supplying JSC_useWebAssembly=true explicitly. */
+    set_env_default("JSC_useWebAssembly", "false");
+    /* Keep the public alias consistent with the canonical knob. */
     set_env_default("JSC_enableWebAssembly",
             environment_is_true("JSC_useWebAssembly") ? "true" : "false");
     set_env_default("JSC_useWebAssemblyFastMemory", "false");

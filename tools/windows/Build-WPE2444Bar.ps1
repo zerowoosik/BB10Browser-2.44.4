@@ -44,6 +44,14 @@ $packageDescriptor = Join-Path $root ".descriptor-$safeOutput-$buildStamp.xml"
 $copyStage = Join-Path $env:TEMP "bb10browser44-$safeVolumeSlug-$buildStamp"
 $copyArchive = "$copyStage.tar"
 
+# The executable is built from `git archive HEAD`, while the bundled settings
+# are copied from the working tree later. Refuse a mixed-provenance package.
+$trackedChanges = @(& git -C $root status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect app worktree status' }
+if ($trackedChanges.Count -gt 0) {
+    throw "Tracked app worktree is dirty; commit all inputs before packaging: $($trackedChanges -join '; ')"
+}
+
 if (Test-Path $barPath) {
     throw "Output BAR already exists; use a fresh experiment name: $barPath"
 }
@@ -147,6 +155,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "build_id_override=$BuildId"
     "require_webassembly=$requireWebAssemblyValue"
     "require_brotli=$requireBrotliValue"
+    "runtime_webassembly_default=off"
 ) | Set-Content -Encoding ASCII (Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt')
 
 $manifest = Join-Path $staging 'lib\build-provenance\runtime-windows-sha256.txt'
