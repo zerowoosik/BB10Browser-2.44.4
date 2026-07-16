@@ -11,7 +11,7 @@ param(
     [string]$CustomUa = '',
     [ValidateSet('auto', 'on', 'off')]
     [string]$Html5Database = 'auto',
-    [ValidateSet('auto', 'on', 'baseline', 'off')]
+    [ValidateSet('auto', 'dfg', 'on', 'baseline', 'off')]
     [string]$JscJit = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscConcurrentJit = 'auto',
