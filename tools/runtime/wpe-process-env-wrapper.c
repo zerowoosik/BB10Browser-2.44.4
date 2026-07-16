@@ -303,6 +303,11 @@ int main(int argc, char **argv)
     /* The app normally supplies the webassembly knob. Standalone child
      * launches default to the capability-enabled engine profile as well. */
     set_env_default("JSC_useWebAssembly", "true");
+    /* In JSC 2.44 on non-Cocoa ports, the canonical environment option does
+     * not mark itself overridden. Its alias does, preventing the later
+     * disableAllJITOptions() pass from hiding LLInt WebAssembly on QNX ARM32. */
+    set_env_default("JSC_enableWebAssembly",
+            environment_is_true("JSC_useWebAssembly") ? "true" : "false");
     set_env_default("JSC_useWebAssemblyFastMemory", "false");
     set_env_default("JSC_useWasmFaultSignalHandler", "false");
     set_env_default("JSC_useWasmLLInt",
@@ -375,7 +380,7 @@ int main(int argc, char **argv)
     }
     if (diagnostic_trace_enabled())
         fprintf(stderr,
-        "wpe-wrapper: base=%s target=%s native=%s ld=%s preload=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
+        "wpe-wrapper: base=%s target=%s native=%s ld=%s preload=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s jsc_wasm=%s jsc_wasm_alias=%s jsc_wasm_llint=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
         base,
         target,
         native_dir,
@@ -389,6 +394,9 @@ int main(int argc, char **argv)
         getenv("JSC_useDFGJIT") ? getenv("JSC_useDFGJIT") : "",
         getenv("JSC_useRegExpJIT") ? getenv("JSC_useRegExpJIT") : "",
         getenv("JSC_useConcurrentJIT") ? getenv("JSC_useConcurrentJIT") : "",
+        getenv("JSC_useWebAssembly") ? getenv("JSC_useWebAssembly") : "",
+        getenv("JSC_enableWebAssembly") ? getenv("JSC_enableWebAssembly") : "",
+        getenv("JSC_useWasmLLInt") ? getenv("JSC_useWasmLLInt") : "",
         getenv("GIO_USE_TLS") ? getenv("GIO_USE_TLS") : "",
         getenv("GIO_EXTRA_MODULES") ? getenv("GIO_EXTRA_MODULES") : "",
         getenv("SSL_CERT_FILE") ? getenv("SSL_CERT_FILE") : "",

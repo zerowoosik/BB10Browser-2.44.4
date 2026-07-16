@@ -2561,6 +2561,12 @@ static void configure_wpe_child_environment(void)
         setenv("JSC_useRegExpJIT", (jit_on && regexp_jit) ? "true" : "false", 1);
         setenv("JSC_useConcurrentJIT", (jit_on && concurrent_jit) ? "true" : "false", 1);
         setenv("JSC_useWebAssembly", webassembly ? "true" : "false", 1);
+        /* JSC 2.44's non-Cocoa environment parser assigns canonical option
+         * values without setting the overridden bit. QNX ARM32 later runs
+         * disableAllJITOptions(), which hides WebAssembly unless that bit is
+         * set. The public alias goes through Options::setOption() and records
+         * the override while preserving the same on/off knob semantics. */
+        setenv("JSC_enableWebAssembly", webassembly ? "true" : "false", 1);
         /* QNX ARM32 uses bounds-checked Wasm LLInt only. It has neither the
          * 4GiB virtual-address fast-memory model nor a proven Wasm fault
          * signal handler, and the generic ARM header is patched not to build
