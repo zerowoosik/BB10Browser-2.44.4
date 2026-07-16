@@ -120,6 +120,9 @@ if ($settingsText -notmatch '(?m)^slack-ua=modern-safari\s*$') {
 if ($settingsText -notmatch '(?m)^recaptcha-math-compat=on\s*$') {
     throw 'Packaged settings must include the scoped reCAPTCHA Math.max compatibility guard'
 }
+if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=disabled\s*$') {
+    throw 'Packaged settings must select the scoped reCAPTCHA no-Worker fallback'
+}
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"
 "ENGINE_SHA256=$engineHash"

@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b73-slack-recaptcha-compat"
+#define APP_VERSION "b74-slack-recaptcha-worker-fallback"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -6649,6 +6649,17 @@ static void browser_install_document_start_policy(void)
         "if(n!==n)return NaN;if(n>r||(n===0&&r===0&&1/n===Infinity))r=n;}return r;}"
         "try{Object.defineProperty(Math,'max',{configurable:d?d.configurable:true,enumerable:d?d.enumerable:false,writable:d?d.writable:true,value:max});"
         "window.__bb10RecaptchaMathCompat={version:1,scope:h||'inherited-slack'};}catch(e){window.__bb10RecaptchaMathCompat={version:1,error:String(e&&e.message||e)};}})();";
+    /* The B73 page-realm Math.max replacement proved that reCAPTCHA crashes
+     * in a separate Worker realm, where WebKit user scripts are not injected.
+     * Hide the Worker capability only inside Google/reCAPTCHA documents so
+     * its own feature detection can choose the main-thread fallback. Slack's
+     * top-level Worker API and every unrelated site remain untouched. */
+    static const char *recaptcha_worker_fallback_script =
+        "(function(){'use strict';var h=String(location.hostname||'').toLowerCase(),p=String(location.pathname||'');"
+        "var ok=((/(^|\\.)google\\.(com|co\\.kr)$/.test(h)||/(^|\\.)recaptcha\\.net$/.test(h))&&p.indexOf('/recaptcha/')>=0);"
+        "if(!ok||window.__bb10RecaptchaWorkerFallback)return;var d=Object.getOwnPropertyDescriptor(window,'Worker');"
+        "try{Object.defineProperty(window,'Worker',{configurable:d?d.configurable:true,enumerable:d?d.enumerable:false,writable:d?d.writable:true,value:void 0});"
+        "window.__bb10RecaptchaWorkerFallback={version:1,mode:'disabled',scope:h};}catch(e){window.__bb10RecaptchaWorkerFallback={version:1,error:String(e&&e.message||e)};}})();";
     char language_script[2200];
     char policy_buf[24];
     char preconnect_buf[24];
@@ -6659,6 +6670,7 @@ static void browser_install_document_start_policy(void)
     char scroll_indicator_buf[24];
     char telegram_retry_buf[24];
     char recaptcha_math_buf[24];
+    char recaptcha_worker_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
     const char *hangul_source = NULL;
@@ -6668,11 +6680,13 @@ static void browser_install_document_start_policy(void)
     const char *scroll_indicator_source = NULL;
     const char *telegram_retry_source = NULL;
     const char *recaptcha_math_source = NULL;
+    const char *recaptcha_worker_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
     bool telegram_retry_enabled = true;
     bool recaptcha_math_enabled = true;
+    bool recaptcha_worker_disabled = false;
     bool webcore_scroll_indicator =
         g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
     bool legacy_scroll_indicator =
@@ -6735,6 +6749,14 @@ static void browser_install_document_start_policy(void)
         recaptcha_math_enabled = strcasecmp(recaptcha_math_buf, "off") != 0 &&
             strcmp(recaptcha_math_buf, "0") != 0 &&
             strcasecmp(recaptcha_math_buf, "disabled") != 0;
+    }
+    if (read_config_text(LOG_DIR "/recaptcha-worker-mode.txt",
+                "data/recaptcha-worker-mode.txt", recaptcha_worker_buf,
+                sizeof(recaptcha_worker_buf), &recaptcha_worker_source)) {
+        recaptcha_worker_disabled =
+            strcasecmp(recaptcha_worker_buf, "disabled") == 0 ||
+            strcasecmp(recaptcha_worker_buf, "disable") == 0 ||
+            strcasecmp(recaptcha_worker_buf, "no-worker") == 0;
     }
     app_log("GATE9_HANGUL_INPUT enabled=%d mode=A toggle=Shift+Space source=%s",
             g_hangul_input_feature_enabled ? 1 : 0,
@@ -6883,6 +6905,21 @@ static void browser_install_document_start_policy(void)
     } else {
         app_log("GATE5_RECAPTCHA_MATH_COMPAT enabled=0 source=%s",
                 recaptcha_math_source ? recaptcha_math_source : "config-off");
+    }
+    if (recaptcha_worker_disabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(
+                recaptcha_worker_fallback_script, 0, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_RECAPTCHA_WORKER mode=disabled installed=%d scope=recaptcha frames=all source=%s",
+                content ? 1 : 0,
+                recaptcha_worker_source ? recaptcha_worker_source : "config");
+    } else {
+        app_log("GATE5_RECAPTCHA_WORKER mode=native source=%s",
+                recaptcha_worker_source ? recaptcha_worker_source : "default-native");
     }
     app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
