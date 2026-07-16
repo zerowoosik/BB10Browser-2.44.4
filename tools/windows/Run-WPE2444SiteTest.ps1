@@ -11,6 +11,12 @@ param(
     [string]$CustomUa = '',
     [ValidateSet('auto', 'on', 'off')]
     [string]$Html5Database = 'auto',
+    [ValidateSet('auto', 'on', 'baseline', 'off')]
+    [string]$JscJit = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$JscConcurrentJit = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$JscRegexpJit = 'auto',
     [ValidateSet('on', 'off')]
     [string]$DomProbe = 'on',
     [switch]$DiagnosticTrace,
@@ -170,6 +176,18 @@ try {
     # and the outer settings backup still guarantees byte-identical restore.
     if ($Html5Database -ne 'auto') {
         $testSettings['html5-database'] = $Html5Database
+    }
+    # JSC A/B controls are test-only overrides. Leaving a parameter at auto
+    # preserves the operator's exact pre-test value, while the outer settings
+    # backup makes every explicit variant reversible after the run.
+    if ($JscJit -ne 'auto') {
+        $testSettings['jsc-jit'] = $JscJit
+    }
+    if ($JscConcurrentJit -ne 'auto') {
+        $testSettings['jsc-concurrent-jit'] = $JscConcurrentJit
+    }
+    if ($JscRegexpJit -ne 'auto') {
+        $testSettings['jsc-regexp-jit'] = $JscRegexpJit
     }
     Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values $testSettings |
         Write-Output
@@ -358,6 +376,9 @@ $result = [ordered]@{
     ua = $effectiveUa
     ua_preset = $Ua
     html5_database = $Html5Database
+    jsc_jit = $JscJit
+    jsc_concurrent_jit = $JscConcurrentJit
+    jsc_regexp_jit = $JscRegexpJit
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
     launch_attempts = $launchAttempts
