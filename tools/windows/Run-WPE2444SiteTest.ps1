@@ -56,8 +56,10 @@ $stderrLog = Join-Path $work 'stderr.log'
 $timingLog = Join-Path $work 'timing.log'
 $childLog = Join-Path $work 'child.stderr.log'
 $processLog = Join-Path $work 'processes.log'
+$processMapLog = Join-Path $work 'webprocess-map.log'
 $domDump = Join-Path $work 'dom-dump.html'
 $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
+$remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
 $resultJson = Join-Path $work 'result.json'
 
 foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
@@ -209,7 +211,11 @@ try {
     # Match the proven benchmark runner. QNX slay -f leaves the Navigator
     # relaunch in a closing/force-stop race on this device, while plain slay
     # followed by a short quiet period relaunches reliably.
-    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteDomDump; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    # Start the map watcher on-device immediately before Navigator launches the
+    # new app. A WebProcess can crash faster than a second PLINK round trip, so
+    # post-failure pidin cannot reliably recover its ASLR load base.
+    $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then echo "pid=$p"; pidin -p "$p" mem 2>/dev/null; exit 0; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
+    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
@@ -238,6 +244,7 @@ try {
     Write-Lines $timingLog $timing
     Write-Lines $childLog $children
     Write-Lines $processLog $processes
+    Copy-FromDevice $remoteProcessMap $processMapLog -AllowFailure | Out-Null
     Copy-FromDevice $remoteDomDump $domDump -AllowFailure | Out-Null
 }
 catch {
@@ -285,7 +292,7 @@ finally {
         catch {
             $relaunchFailure = $_.Exception.Message
         }
-        Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch" -AllowFailure | Out-Null
+        Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
         # Preserve the on-device backup whenever either half of recovery
         # fails. It is the only independent rollback source if a later launch
         # or manual investigation is required.
