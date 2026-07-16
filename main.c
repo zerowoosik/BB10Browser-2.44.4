@@ -4172,6 +4172,119 @@ static void browser_apply_site_mode_for_url(app_state_t *state, const char *url)
     browser_apply_mobile_user_agent();
 }
 
+/* Telegram K's SharedWorker and dedicated module-Worker paths both expose
+ * their constructors on WPE 2.44/QNX but fail before returning the initial
+ * authentication state. Telegram's own noWorker=1 mode runs that worker code
+ * in the page realm and is the only device-proven login path. Keep it scoped
+ * to web.telegram.org and leave an instant rollback knob:
+ *   main (default) -> K + noWorker=1
+ *   dedicated      -> K + noSharedWorker=1
+ *   auto/off       -> untouched upstream URL
+ */
+static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
+        const char *reason)
+{
+    char mode[24];
+    char rewritten[BROWSER_URL_LEN];
+    const char *source = NULL;
+    const char *scheme;
+    const char *host_start;
+    const char *host_end;
+    const char *path;
+    const char *suffix;
+    const char *parameter;
+    char *fragment;
+    size_t host_prefix_length;
+    size_t insert_at;
+    size_t old_length;
+    size_t parameter_length;
+    bool changed = false;
+
+    if (!url || !url[0] || !browser_url_is_telegram_web(url))
+        return false;
+
+    snprintf(mode, sizeof(mode), "main");
+    if (read_config_text(LOG_DIR "/telegram-worker-mode.txt",
+                "data/telegram-worker-mode.txt", mode, sizeof(mode), &source)) {
+        if (strcasecmp(mode, "off") == 0 || strcasecmp(mode, "auto") == 0 ||
+                strcasecmp(mode, "native") == 0 || !strcmp(mode, "0")) {
+            app_log("GATE5_TELEGRAM_WORKER mode=auto action=unchanged reason=%s source=%s url=%s",
+                    reason ? reason : "unknown", source ? source : "config", url);
+            return false;
+        }
+    }
+
+    parameter = strcasecmp(mode, "dedicated") == 0 ?
+        "noSharedWorker=1" : "noWorker=1";
+    if (strcasecmp(mode, "main") != 0 &&
+            strcasecmp(mode, "no-worker") != 0 &&
+            strcasecmp(mode, "compat") != 0 &&
+            strcasecmp(mode, "dedicated") != 0) {
+        app_log("GATE5_TELEGRAM_WORKER invalid=%s fallback=main source=%s",
+                mode, source ? source : "default");
+        parameter = "noWorker=1";
+    }
+
+    scheme = strstr(url, "://");
+    if (!scheme)
+        return false;
+    host_start = scheme + 3;
+    host_end = strpbrk(host_start, "/?#");
+    if (!host_end)
+        host_end = url + strlen(url);
+    path = host_end;
+
+    /* The A client rejects this engine on newer compatibility APIs. Route
+     * root/A/Z navigation to the device-proven K client while preserving a
+     * query or fragment supplied by the caller. */
+    if (*path == '\0' || *path == '?' || *path == '#' ||
+            (*path == '/' && (path[1] == '\0' || path[1] == '?' || path[1] == '#')) ||
+            (strncmp(path, "/a", 2) == 0 &&
+                (path[2] == '\0' || path[2] == '/' || path[2] == '?' || path[2] == '#')) ||
+            (strncmp(path, "/z", 2) == 0 &&
+                (path[2] == '\0' || path[2] == '/' || path[2] == '?' || path[2] == '#'))) {
+        suffix = strpbrk(path, "?#");
+        if (!suffix)
+            suffix = "";
+        host_prefix_length = (size_t)(host_end - url);
+        if (snprintf(rewritten, sizeof(rewritten), "%.*s/k/%s",
+                    (int)host_prefix_length, url, suffix) >= (int)sizeof(rewritten))
+            return false;
+        if (strlen(rewritten) >= url_size)
+            return false;
+        snprintf(url, url_size, "%s", rewritten);
+        changed = true;
+    } else if (!(strncmp(path, "/k", 2) == 0 &&
+                (path[2] == '\0' || path[2] == '/' || path[2] == '?' || path[2] == '#'))) {
+        return false;
+    }
+
+    if (strstr(url, parameter)) {
+        if (changed)
+            app_log("GATE5_TELEGRAM_WORKER mode=%s action=route-k reason=%s source=%s url=%s",
+                    mode, reason ? reason : "unknown",
+                    source ? source : "default-main", url);
+        return changed;
+    }
+
+    fragment = strchr(url, '#');
+    old_length = strlen(url);
+    insert_at = fragment ? (size_t)(fragment - url) : old_length;
+    parameter_length = strlen(parameter);
+    if (old_length + parameter_length + 2 >= url_size)
+        return changed;
+    memmove(url + insert_at + parameter_length + 1,
+            url + insert_at, old_length - insert_at + 1);
+    url[insert_at] = strchr(url, '?') && strchr(url, '?') < url + insert_at ? '&' : '?';
+    memcpy(url + insert_at + 1, parameter, parameter_length);
+    changed = true;
+    app_log("GATE5_TELEGRAM_WORKER mode=%s action=compat reason=%s source=%s url=%s",
+            parameter[2] == 'S' ? "dedicated" : "main",
+            reason ? reason : "unknown",
+            source ? source : "default-main", url);
+    return changed;
+}
+
 static void browser_normalize_url(const char *input, char *output, size_t output_size)
 {
     const char *start = input;
@@ -4185,6 +4298,7 @@ static void browser_normalize_url(const char *input, char *output, size_t output
 
     if (!input) {
         snprintf(output, output_size, "%s", BROWSER_DEFAULT_URL);
+        browser_apply_telegram_worker_compat(output, output_size, "normalize-default");
         return;
     }
 
@@ -4201,6 +4315,7 @@ static void browser_normalize_url(const char *input, char *output, size_t output
     length = (size_t)(end - start);
     if (length == 0) {
         snprintf(output, output_size, "%s", BROWSER_DEFAULT_URL);
+        browser_apply_telegram_worker_compat(output, output_size, "normalize-empty");
         return;
     }
 
@@ -4215,6 +4330,7 @@ static void browser_normalize_url(const char *input, char *output, size_t output
     } else {
         snprintf(output, output_size, "https://%.*s", (int)length, start);
     }
+    browser_apply_telegram_worker_compat(output, output_size, "normalize");
 }
 
 static void browser_start_url(char *output, size_t output_size)
@@ -7947,6 +8063,7 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
     void *navigation_action = NULL;
     void *request = NULL;
     const char *uri = NULL;
+    char compat_uri[BROWSER_URL_LEN];
 
     (void)user_data;
     if (web_view != g_webkit_view || !decision ||
@@ -7960,8 +8077,20 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
             g_webkit_uri_request_get_uri_fn) {
         request = g_webkit_navigation_action_get_request_fn(navigation_action);
         uri = request ? g_webkit_uri_request_get_uri_fn(request) : NULL;
-        if (uri && uri[0])
+        if (uri && uri[0]) {
+            snprintf(compat_uri, sizeof(compat_uri), "%s", uri);
+            if (browser_apply_telegram_worker_compat(compat_uri,
+                        sizeof(compat_uri), "decide-policy") &&
+                    strcmp(compat_uri, uri) != 0) {
+                if (g_webkit_policy_decision_ignore_fn)
+                    g_webkit_policy_decision_ignore_fn(decision);
+                app_log("GATE5_TELEGRAM_WORKER redirected=1 from=%s to=%s",
+                        uri, compat_uri);
+                browser_load_url(&g_state, compat_uri);
+                return 1;
+            }
             browser_apply_indexeddb_policy_for_url(uri, "decide-policy");
+        }
     }
     if (decision_type != 1)
         return 0;
