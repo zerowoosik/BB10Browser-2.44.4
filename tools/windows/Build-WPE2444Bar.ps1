@@ -10,7 +10,9 @@ param(
     [ValidateRange(0, 65535)]
     [int]$BuildId = 0,
     [ValidateSet('Debug', 'Release')]
-    [string]$BuildFlavor = 'Debug'
+    [string]$BuildFlavor = 'Debug',
+    [switch]$RequireWebAssembly,
+    [switch]$RequireBrotli
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,9 +79,13 @@ if ($existingRuntime) { throw "Fresh runtime volume is not empty: $RuntimeVolume
 if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) {
     throw "Unexpected existing container: $container"
 }
+$requireWebAssemblyValue = if ($RequireWebAssembly) { '1' } else { '0' }
+$requireBrotliValue = if ($RequireBrotli) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
+    --env "BB10_REQUIRE_WASM_LLINT=$requireWebAssemblyValue" `
+    --env "BB10_REQUIRE_BROTLI=$requireBrotliValue" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -139,10 +145,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "tls_manifest_sha256=$tlsManifestHash"
     "build_flavor=$BuildFlavor"
     "build_id_override=$BuildId"
+    "require_webassembly=$requireWebAssemblyValue"
+    "require_brotli=$requireBrotliValue"
 ) | Set-Content -Encoding ASCII (Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt')
 
-$manifest = Join-Path $staging 'runtime-windows-sha256.txt'
-Get-ChildItem $staging -Recurse -File | Sort-Object FullName | ForEach-Object {
+$manifest = Join-Path $staging 'lib\build-provenance\runtime-windows-sha256.txt'
+Get-ChildItem $staging -Recurse -File |
+    Where-Object FullName -NE $manifest |
+    Sort-Object FullName | ForEach-Object {
     $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
     $relative = $_.FullName.Substring($staging.Length + 1).Replace('\', '/')
     "$hash  $relative"
@@ -207,6 +217,8 @@ $provenance = [pscustomobject]@{
     tls_manifest_sha256 = $tlsManifestHash
     staging_dir = $staging
     build_flavor = $BuildFlavor
+    require_webassembly = [bool]$RequireWebAssembly
+    require_brotli = [bool]$RequireBrotli
     bar_file = (Split-Path $barPath -Leaf)
     bar_sha256 = $barHash.ToLowerInvariant()
     engine_sha256 = (Get-FileHash -Algorithm SHA256 $engineFile).Hash.ToLowerInvariant()

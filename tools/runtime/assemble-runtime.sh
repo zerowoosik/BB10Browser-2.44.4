@@ -12,6 +12,13 @@ cc="$toolchain/bin/arm-blackberry-qnx8eabi-gcc"
 readelf="$toolchain/bin/arm-blackberry-qnx8eabi-readelf"
 strip="$toolchain/bin/arm-blackberry-qnx8eabi-strip"
 build_flavor=${BB10_BUILD_FLAVOR:-Debug}
+require_wasm_llint=${BB10_REQUIRE_WASM_LLINT:-0}
+require_brotli=${BB10_REQUIRE_BROTLI:-0}
+
+case "$require_wasm_llint:$require_brotli" in
+    0:0|0:1|1:0|1:1) ;;
+    *) echo "Capability requirements must be 0 or 1" >&2; exit 36 ;;
+esac
 
 export QNX_HOST="$qnx_host"
 export QNX_TARGET="$qnx_target"
@@ -87,6 +94,12 @@ for manifest in \
     fi
 done
 
+if [[ "$require_wasm_llint" == 1 \
+    && ! -f "$runtime/lib/build-provenance/WASM_LLINT_BUILD_MANIFEST.txt" ]]; then
+    echo "Required WebAssembly LLInt build manifest is missing" >&2
+    exit 37
+fi
+
 # Brotli is a dependency-stack capability rather than a WebKit artifact.  If
 # the decoder is present, keep its build truth gate next to the engine gates;
 # refusing an untraceable decoder avoids producing a capability BAR whose
@@ -94,9 +107,12 @@ done
 if compgen -G "$deps/lib/libbrotlidec.so*" > /dev/null; then
     brotli_manifest=/deps/BROTLI_BUILD_MANIFEST.txt
     test -f "$brotli_manifest" \
-        || { echo "Brotli runtime is missing its build manifest" >&2; exit 36; }
+        || { echo "Brotli runtime is missing its build manifest" >&2; exit 38; }
     cp "$brotli_manifest" \
         "$runtime/lib/build-provenance/BROTLI_BUILD_MANIFEST.txt"
+elif [[ "$require_brotli" == 1 ]]; then
+    echo "Required Brotli decoder runtime is missing" >&2
+    exit 39
 fi
 
 # Strip only the runtime staging copy. The unstripped engine artifact remains
@@ -193,7 +209,12 @@ chmod 755 \
 "$readelf" -d "$runtime/BB10Browser44"
 "$readelf" -sW "$runtime/lib/libWPEBackend-bb10.so" | grep _wpe_loader_interface
 
+runtime_manifest="$runtime/lib/build-provenance/runtime-sha256.txt"
 (
     cd "$runtime"
-    find . -type f -print0 | sort -z | xargs -0 sha256sum > runtime-sha256.txt
-)
+    find . -type f \
+        ! -path './lib/build-provenance/runtime-sha256.txt' \
+        -print0 \
+        | sort -z \
+        | xargs -0 sha256sum
+) > "$runtime_manifest"
