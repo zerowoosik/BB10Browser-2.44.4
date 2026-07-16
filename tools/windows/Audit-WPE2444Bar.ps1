@@ -105,6 +105,9 @@ if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
 if ($settingsText -notmatch '(?m)^telegram-legacy-idb-cleanup=auto\s*$') {
     throw 'Packaged settings must retain automatic Telegram legacy IndexedDB quarantine'
 }
+if ($settingsText -notmatch '(?m)^telegram-cold-idb-retry=auto\s*$') {
+    throw 'Packaged settings must retain bounded Telegram cold IndexedDB recovery'
+}
 if ($settingsText -notmatch '(?m)^webassembly=off\s*$') {
     throw 'Packaged settings must keep the unsafe QNX ARM32 WebAssembly runtime disabled'
 }

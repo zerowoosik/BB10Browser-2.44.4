@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b50-progressive-first-paint"
+#define APP_VERSION "b72-telegram-postlogin-compat"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -97,6 +97,9 @@
 #define CONTENT_FILTER_IDENTIFIER "bb10browser-general-20260713-83dea671"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
+#define TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS 2000
+#define TELEGRAM_COLD_RETRY_MONITOR_MS 5000
+#define TELEGRAM_COLD_RETRY_MAX_SAMPLES 120
 /* BB10 exposes the real font repository below /base. The old /usr path made
  * the dedicated Hangul atlas fail and then rendered the DEL fallback glyph. */
 #define BB10_INDICATOR_FONT "/base/usr/fonts/font_repository/monotype/malgun.ttf"
@@ -604,6 +607,12 @@ typedef struct {
     long long browser_last_load_finish_ms;
     long long browser_perf_followup_due_ms;
     unsigned browser_post_load_probes;
+    long long browser_telegram_retry_due_ms;
+    unsigned browser_telegram_retry_generation;
+    unsigned browser_telegram_retry_fault_checks;
+    unsigned browser_telegram_retry_samples;
+    bool browser_telegram_retry_pending;
+    bool browser_telegram_retry_attempted;
     bool browser_repaint_nudge_pending;
     long long browser_poison_last_check_ms;
     bool browser_poison_declared;
@@ -4784,6 +4793,169 @@ static void browser_reload(app_state_t *state)
     }
 }
 
+/* Telegram Web K can finish its top-level navigation while an authenticated
+ * IndexedDB open is still stalled. Its own transaction watchdog then throws
+ * from a temporal-dead-zone closure and leaves #page-chats hidden. Keep
+ * recovery native-owned and bounded: two tiny readiness samples on the same
+ * navigation, followed by at most one reload per app process. No database is
+ * opened, renamed, or deleted here. */
+static bool browser_telegram_cold_retry_enabled(const char **source_path)
+{
+    char mode[24];
+    const char *source = NULL;
+    bool enabled = true;
+
+    if (read_config_text(LOG_DIR "/telegram-cold-idb-retry.txt",
+                "data/telegram-cold-idb-retry.txt",
+                mode, sizeof(mode), &source)) {
+        enabled = strcasecmp(mode, "off") != 0 && strcmp(mode, "0") != 0 &&
+            strcasecmp(mode, "disabled") != 0;
+    }
+    if (source_path)
+        *source_path = source ? source : "default-auto";
+    return enabled;
+}
+
+static void browser_telegram_retry_finished_cb(void *source_object,
+        void *result, void *user_data)
+{
+    app_state_t *state = &g_state;
+    GError *error = NULL;
+    void *javascript_result = NULL;
+    void *value = NULL;
+    char *text = NULL;
+    unsigned generation = (unsigned)(uintptr_t)user_data;
+    bool should_reload = false;
+
+    if (state->browser_telegram_retry_generation == generation)
+        state->browser_telegram_retry_pending = false;
+
+    if (!g_webkit_web_view_run_javascript_finish_fn ||
+            !g_webkit_javascript_result_get_js_value_fn ||
+            !g_jsc_value_to_string_fn) {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=adapter-unavailable generation=%u",
+                generation);
+        return;
+    }
+
+    javascript_result = g_webkit_web_view_run_javascript_finish_fn(
+            source_object, result, (void **)&error);
+    if (javascript_result) {
+        value = g_webkit_javascript_result_get_js_value_fn(javascript_result);
+        if (value)
+            text = g_jsc_value_to_string_fn(value);
+    }
+
+    if (generation != g_browser_navigation_generation ||
+            generation != state->browser_telegram_retry_generation ||
+            !browser_url_is_telegram_web(state->browser_committed_url)) {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=stale generation=%u current=%u",
+                generation, g_browser_navigation_generation);
+    } else if (!javascript_result || !text || !text[0]) {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=probe-failed generation=%u error_code=%d message=%s",
+                generation, error ? error->code : 0,
+                (error && error->message) ? error->message : "(null)");
+    } else if (strcmp(text, "fault") == 0 &&
+            !state->browser_telegram_retry_attempted) {
+        state->browser_telegram_retry_fault_checks++;
+        if (state->browser_telegram_retry_fault_checks < 2) {
+            state->browser_telegram_retry_due_ms =
+                now_ms() + TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS;
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=resample fault_checks=%u generation=%u",
+                    state->browser_telegram_retry_fault_checks, generation);
+        } else {
+            /* Set the guard before reloading so a synchronous load-start can
+             * never re-enter the recovery path. */
+            state->browser_telegram_retry_attempted = true;
+            should_reload = true;
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=reload fault_checks=%u generation=%u",
+                    state->browser_telegram_retry_fault_checks, generation);
+        }
+    } else if ((strcmp(text, "ready-auth") == 0 ||
+                strcmp(text, "wait") == 0 ||
+                strcmp(text, "unknown") == 0) &&
+            state->browser_telegram_retry_samples <
+                TELEGRAM_COLD_RETRY_MAX_SAMPLES) {
+        /* Login -> chats is a same-document SPA transition. Continue a very
+         * low-rate bounded watch so a fault after authentication is covered
+         * without requiring another top-level load-finished event. */
+        state->browser_telegram_retry_fault_checks = 0;
+        state->browser_telegram_retry_due_ms =
+            now_ms() + TELEGRAM_COLD_RETRY_MONITOR_MS;
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=monitor state=%s samples=%u generation=%u",
+                text, state->browser_telegram_retry_samples, generation);
+    } else {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=%s generation=%u",
+                text, generation);
+    }
+
+    if (text && g_g_free_fn)
+        g_g_free_fn(text);
+    if (javascript_result && g_webkit_javascript_result_unref_fn)
+        g_webkit_javascript_result_unref_fn(javascript_result);
+    if (error)
+        g_error_free(error);
+
+    if (should_reload)
+        browser_reload(state);
+}
+
+static void browser_probe_telegram_cold_retry(app_state_t *state)
+{
+    static const char *probe_script =
+        "(function(){try{"
+        "function visible(n){if(!n)return false;var s=getComputedStyle(n),r=n.getBoundingClientRect();"
+        "return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;}"
+        "var chats=document.getElementById('page-chats'),"
+        "authFlow=document.getElementById('auth-flow-root'),authPages=document.getElementById('auth-pages');"
+        "if(visible(chats)){window.__bb10TelegramColdIdbFault=0;return 'ready-chat';}"
+        "if(visible(authFlow)||visible(authPages)){window.__bb10TelegramColdIdbFault=0;return 'ready-auth';}"
+        "if(chats){var s=getComputedStyle(chats),r=chats.getBoundingClientRect();"
+        "if(s.display==='none'||s.visibility==='hidden'||r.width<=0||r.height<=0)"
+        "return window.__bb10TelegramColdIdbFault?'fault':'wait';}"
+        "return 'unknown';}catch(e){return 'unknown';}})()";
+
+    if (!state || !state->browser_ready ||
+            state->browser_telegram_retry_attempted ||
+            state->browser_telegram_retry_pending ||
+            state->browser_telegram_retry_due_ms <= 0 ||
+            now_ms() < state->browser_telegram_retry_due_ms)
+        return;
+
+    state->browser_telegram_retry_due_ms = 0;
+    if (state->browser_load_in_progress ||
+            state->browser_telegram_retry_generation !=
+                g_browser_navigation_generation ||
+            !browser_url_is_telegram_web(state->browser_committed_url)) {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=navigation-changed generation=%u current=%u",
+                state->browser_telegram_retry_generation,
+                g_browser_navigation_generation);
+        return;
+    }
+    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=javascript-unavailable generation=%u",
+                g_browser_navigation_generation);
+        return;
+    }
+    if (!g_webkit_web_view_run_javascript_finish_fn ||
+            !g_webkit_javascript_result_get_js_value_fn ||
+            !g_jsc_value_to_string_fn) {
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=adapter-unavailable generation=%u",
+                g_browser_navigation_generation);
+        return;
+    }
+
+    state->browser_telegram_retry_pending = true;
+    state->browser_telegram_retry_samples++;
+    app_log("GATE5_TELEGRAM_COLD_RETRY action=probe fault_checks=%u samples=%u generation=%u",
+            state->browser_telegram_retry_fault_checks,
+            state->browser_telegram_retry_samples,
+            state->browser_telegram_retry_generation);
+    g_webkit_web_view_run_javascript_fn(g_webkit_view,
+            probe_script, NULL, browser_telegram_retry_finished_cb,
+            (void *)(uintptr_t)state->browser_telegram_retry_generation);
+}
+
 static void browser_go_back(app_state_t *state)
 {
     browser_hide_top_tab(state, true, "back");
@@ -5680,7 +5852,7 @@ static void browser_probe_dom(const char *reason)
         "authCandidates:authNodes.length,visibleAuthCandidates:visibleAuth,visibleInputs:visibleInputs,visibleEditables:visibleEditable,"
         "errors:(window.__bb10Errors||[]).slice(-12),"
         "capabilities:window.__bb10CapabilityProbe||null,"
-        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat},"
+        "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
         "htmlLength:html.length,"
         "preview:preview,"
         "htmlPreview:htmlPreview"
@@ -6235,13 +6407,31 @@ static void browser_install_document_start_policy(void)
         "if(r.webAssembly.present){try{var b=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,7,1,3,114,117,110,0,0,10,6,1,4,0,65,42,11]);WebAssembly.instantiate(b).then(function(v){var i=v&&v.instance?v.instance:v,fn=i&&i.exports&&i.exports.run;r.webAssembly.status=typeof fn==='function'&&fn()===42?'ok':'bad-result';f();},function(x){r.webAssembly.status='error';r.webAssembly.error=e(x);f();});}catch(x){r.webAssembly.status='error';r.webAssembly.error=e(x);}}else r.webAssembly.status='missing';"
         "setTimeout(function(){var a=[r.localStorage,r.indexedDB,r.webCrypto,r.serviceWorker,r.worker,r.webAssembly];for(var i=0;i<a.length;i++)if(a[i].status==='pending')a[i].status='timeout';if(r.indexedDB.cleanupStatus==='pending')r.indexedDB.cleanupStatus='timeout';f();},5000);f();})();";
     /* This build deliberately omits video playback. Telegram Web K performs
-     * unconditional HTMLMediaElement.canPlayType() feature checks and aborts
-     * when the reduced WPE port exposes a media element without that callable
-     * surface. For Telegram only, normalize missing/throwing probes to the
-     * standards-compatible unsupported result (the empty string). */
+     * unconditional HTMLMediaElement.canPlayType() checks and directly names
+     * HTMLVideoElement even when this reduced port omits its global binding.
+     * Restore only a constructor whose prototype identifies real <video>
+     * elements (otherwise fail closed), and normalize missing/throwing codec
+     * probes to the standards-compatible unsupported result (empty string).
+     * The tiny error watch below marks the source-mapped Telegram IndexedDB
+     * watchdog fault; native code decides whether a bounded reload is safe. */
     static const char *telegram_media_compat_script =
         "(function(){'use strict';if(location.hostname!=='web.telegram.org'||window.__bb10TelegramMediaCompat)return;"
         "window.__bb10TelegramMediaCompat=1;var original=document.createElement;"
+        "if(!window.__bb10TelegramColdIdbWatch){window.__bb10TelegramColdIdbWatch=1;window.__bb10TelegramColdIdbFault=0;"
+        "var coldFault=function(message,source,error){try{var m=String(message||(error&&error.message)||''),"
+        "s=String(source||(error&&error.stack)||'');if(m.indexOf('Cannot access uninitialized variable')>=0&&"
+        "s.indexOf('https://web.telegram.org/k/index-')>=0)window.__bb10TelegramColdIdbFault=1;}catch(x){}};"
+        "addEventListener('error',function(e){coldFault(e.message,e.filename,e.error);},true);"
+        "addEventListener('unhandledrejection',function(e){coldFault('', '', e.reason);},true);}"
+        "if(typeof window.HTMLVideoElement!=='function'){try{var video=original.call(document,'video'),"
+        "audio=original.call(document,'audio'),plain=original.call(document,'div'),proto=Object.getPrototypeOf(video),Ctor=proto&&proto.constructor;"
+        "var valid=function(C){try{return typeof C==='function'&&video instanceof C&&!(audio instanceof C)&&!(plain instanceof C);}catch(x){return false;}};"
+        "if(proto&&!valid(Ctor)){Ctor=function HTMLVideoElement(){throw new TypeError('Illegal constructor');};Ctor.prototype=proto;}"
+        "if(proto&&valid(Ctor)){Object.defineProperty(window,'HTMLVideoElement',{configurable:true,writable:true,value:Ctor});"
+        "window.__bb10TelegramVideoCtorCompat=Ctor===proto.constructor?'native-prototype':'prototype-bridge';}else{"
+        "Ctor=function HTMLVideoElement(){throw new TypeError('Illegal constructor');};"
+        "Object.defineProperty(window,'HTMLVideoElement',{configurable:true,writable:true,value:Ctor});"
+        "window.__bb10TelegramVideoCtorCompat='unsupported-sentinel';}}catch(e){window.__bb10TelegramVideoCtorCompat='failed';}}"
         "document.createElement=function(name,options){var el=original.call(this,name,options),tag=String(name||'').toLowerCase();"
         "if(tag!=='video'&&tag!=='audio')return el;var probe=el.canPlayType;"
         "var safe=function(type){try{return typeof probe==='function'?(probe.call(this,type)||''):'';}catch(e){return '';}};"
@@ -6312,6 +6502,7 @@ static void browser_install_document_start_policy(void)
     char pinch_buf[24];
     char performance_buf[24];
     char scroll_indicator_buf[24];
+    char telegram_retry_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
     const char *hangul_source = NULL;
@@ -6319,9 +6510,11 @@ static void browser_install_document_start_policy(void)
     const char *pinch_source = NULL;
     const char *performance_source = NULL;
     const char *scroll_indicator_source = NULL;
+    const char *telegram_retry_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
+    bool telegram_retry_enabled = true;
     bool webcore_scroll_indicator =
         g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
     bool legacy_scroll_indicator =
@@ -6369,6 +6562,14 @@ static void browser_install_document_start_policy(void)
                 "data/performance-probe.txt", performance_buf,
                 sizeof(performance_buf), &performance_source)) {
         performance_probe_enabled = browser_text_is_true(performance_buf);
+    }
+    if (read_config_text(LOG_DIR "/telegram-cold-idb-retry.txt",
+                "data/telegram-cold-idb-retry.txt",
+                telegram_retry_buf, sizeof(telegram_retry_buf),
+                &telegram_retry_source)) {
+        telegram_retry_enabled = strcasecmp(telegram_retry_buf, "off") != 0 &&
+            strcmp(telegram_retry_buf, "0") != 0 &&
+            strcasecmp(telegram_retry_buf, "disabled") != 0;
     }
     app_log("GATE9_HANGUL_INPUT enabled=%d mode=A toggle=Shift+Space source=%s",
             g_hangul_input_feature_enabled ? 1 : 0,
@@ -6501,6 +6702,12 @@ static void browser_install_document_start_policy(void)
         app_log("GATE5_TELEGRAM_MEDIA_COMPAT installed=%d scope=web.telegram.org result=unsupported",
                 content ? 1 : 0);
     }
+    app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
+            telegram_retry_enabled ? 1 : 0,
+            telegram_retry_source ? telegram_retry_source : "default-auto",
+            TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS,
+            TELEGRAM_COLD_RETRY_MONITOR_MS,
+            TELEGRAM_COLD_RETRY_MAX_SAMPLES);
 
     input_bridge_script = read_text_file_allocated(INPUT_BRIDGE_SCRIPT_FILE,
             INPUT_BRIDGE_SCRIPT_MAX_BYTES, &input_bridge_length);
@@ -6728,6 +6935,12 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_title(&g_state);
         if (load_event == 0) {
             g_browser_navigation_generation++;
+            g_state.browser_telegram_retry_due_ms = 0;
+            g_state.browser_telegram_retry_generation =
+                g_browser_navigation_generation;
+            g_state.browser_telegram_retry_fault_checks = 0;
+            g_state.browser_telegram_retry_samples = 0;
+            g_state.browser_telegram_retry_pending = false;
             g_timing_navigation_started_ms = now_ms();
             startup_timing_log("event=NAV_START generation=%u uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
@@ -6851,6 +7064,25 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                         now_ms() - g_loading_cover_started_ms : -1);
             }
             browser_enter_fullscreen_after_load(&g_state);
+            if (!g_state.browser_telegram_retry_attempted &&
+                    browser_url_is_telegram_web(
+                        g_state.browser_committed_url)) {
+                const char *retry_source = NULL;
+                if (browser_telegram_cold_retry_enabled(&retry_source)) {
+                    g_state.browser_telegram_retry_generation =
+                        g_browser_navigation_generation;
+                    g_state.browser_telegram_retry_fault_checks = 0;
+                    g_state.browser_telegram_retry_samples = 0;
+                    g_state.browser_telegram_retry_due_ms =
+                        now_ms() + TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS;
+                    app_log("GATE5_TELEGRAM_COLD_RETRY action=armed generation=%u source=%s",
+                            g_browser_navigation_generation,
+                            retry_source ? retry_source : "default-auto");
+                } else {
+                    app_log("GATE5_TELEGRAM_COLD_RETRY action=disabled source=%s",
+                            retry_source ? retry_source : "config-off");
+                }
+            }
         }
     }
 }
@@ -12889,6 +13121,7 @@ int main(int argc, char *argv[])
         browser_probe_loading_paint(&g_state);
         browser_log_loading_heartbeat(&g_state);
         browser_probe_performance_followup(&g_state);
+        browser_probe_telegram_cold_retry(&g_state);
         /* b62: the DOM probe/dump machinery serialized the whole page
          * (300KB+ outerHTML) via JS repeatedly — a heavy periodic CPU/heap
          * spike that both slowed the page and is a prime suspect for the
