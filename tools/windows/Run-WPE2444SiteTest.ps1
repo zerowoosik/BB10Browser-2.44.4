@@ -214,7 +214,7 @@ try {
     # Start the map watcher on-device immediately before Navigator launches the
     # new app. A WebProcess can crash faster than a second PLINK round trip, so
     # post-failure pidin cannot reliably recover its ASLR load base.
-    $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then echo "pid=$p"; pidin -p "$p" mem 2>/dev/null; exit 0; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
+    $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then echo "pid=$p"; sleep 3; pidin -p "$p" mem 2>/dev/null; exit 0; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
     Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
