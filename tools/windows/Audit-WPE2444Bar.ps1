@@ -111,6 +111,15 @@ if ($settingsText -notmatch '(?m)^telegram-cold-idb-retry=auto\s*$') {
 if ($settingsText -notmatch '(?m)^webassembly=off\s*$') {
     throw 'Packaged settings must keep the unsafe QNX ARM32 WebAssembly runtime disabled'
 }
+if ($settingsText -notmatch '(?m)^html5-database=known-sites\s*$') {
+    throw 'Packaged settings must enable IndexedDB for the strict Telegram and Slack allowlist'
+}
+if ($settingsText -notmatch '(?m)^slack-ua=modern-safari\s*$') {
+    throw 'Packaged settings must select the scoped Slack compatibility UA'
+}
+if ($settingsText -notmatch '(?m)^recaptcha-math-compat=on\s*$') {
+    throw 'Packaged settings must include the scoped reCAPTCHA Math.max compatibility guard'
+}
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"
 "ENGINE_SHA256=$engineHash"

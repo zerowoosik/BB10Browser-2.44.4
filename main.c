@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b72-telegram-postlogin-compat"
+#define APP_VERSION "b73-slack-recaptcha-compat"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -154,6 +154,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_MOBILE_UA "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
 #define BROWSER_CHROMIUM_UA "Mozilla/5.0 (Linux; Android 10; K; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 #define BROWSER_LEGACY_BB10_UA "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.10+ (KHTML, like Gecko) Version/10.3.3.3216 Mobile Safari/537.10+"
+#define BROWSER_SLACK_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
@@ -4003,34 +4004,81 @@ static void browser_set_bool_setting(void *settings,
     app_log("GATE5_SETTING name=%s enabled=%d", name, enabled);
 }
 
-static bool browser_url_is_telegram_web(const char *url)
+static bool browser_url_host_matches_domain(const char *url,
+        const char *domain, bool allow_subdomains)
 {
-    static const char host[] = "web.telegram.org";
-    const char *scheme;
+    const char *scheme_end;
     const char *host_start;
+    const char *authority_end;
+    const char *cursor;
+    const char *last_at = NULL;
     const char *host_end;
     size_t host_length;
+    size_t domain_length;
 
-    if (!url)
+    if (!url || !domain || !domain[0])
         return false;
-    scheme = strstr(url, "://");
-    if (!scheme)
+    scheme_end = strstr(url, "://");
+    if (!scheme_end ||
+            !(((size_t)(scheme_end - url) == 4 &&
+               strncasecmp(url, "http", 4) == 0) ||
+              ((size_t)(scheme_end - url) == 5 &&
+               strncasecmp(url, "https", 5) == 0)))
         return false;
-    host_start = scheme + 3;
-    host_end = strpbrk(host_start, "/:?#");
-    host_length = host_end ? (size_t)(host_end - host_start) :
-        strlen(host_start);
-    return host_length == sizeof(host) - 1 &&
-        strncasecmp(host_start, host, sizeof(host) - 1) == 0;
+
+    host_start = scheme_end + 3;
+    authority_end = strpbrk(host_start, "/?#");
+    if (!authority_end)
+        authority_end = host_start + strlen(host_start);
+    for (cursor = host_start; cursor < authority_end; cursor++) {
+        if (*cursor == '@')
+            last_at = cursor;
+    }
+    if (last_at)
+        host_start = last_at + 1;
+    if (host_start >= authority_end || *host_start == '[')
+        return false;
+
+    host_end = host_start;
+    while (host_end < authority_end && *host_end != ':')
+        host_end++;
+    while (host_end > host_start && host_end[-1] == '.')
+        host_end--;
+    host_length = (size_t)(host_end - host_start);
+    domain_length = strlen(domain);
+    if (host_length == domain_length)
+        return strncasecmp(host_start, domain, domain_length) == 0;
+    return allow_subdomains && host_length > domain_length + 1 &&
+        host_start[host_length - domain_length - 1] == '.' &&
+        strncasecmp(host_start + host_length - domain_length,
+                domain, domain_length) == 0;
+}
+
+static bool browser_url_is_telegram_web(const char *url)
+{
+    return browser_url_host_matches_domain(url, "web.telegram.org", false);
+}
+
+static bool browser_url_is_slack_web(const char *url)
+{
+    return browser_url_host_matches_domain(url, "slack.com", true);
+}
+
+static bool browser_url_uses_known_site_storage(const char *url)
+{
+    return browser_url_is_telegram_web(url) || browser_url_is_slack_web(url);
 }
 
 static bool browser_html5_database_enabled_for_url(const char *url,
-        const char **source_out, const char **scope_out)
+        const char **source_out, const char **scope_out,
+        bool *explicit_off_out)
 {
     char policy[32];
     const char *source = NULL;
     bool enabled;
 
+    if (explicit_off_out)
+        *explicit_off_out = false;
     if (read_config_text(LOG_DIR "/html5-database.txt",
                 "data/html5-database.txt", policy, sizeof(policy), &source)) {
         if (strcasecmp(policy, "on") == 0 || !strcmp(policy, "1") ||
@@ -4041,22 +4089,28 @@ static bool browser_html5_database_enabled_for_url(const char *url,
         } else if (strcasecmp(policy, "off") == 0 || !strcmp(policy, "0") ||
                 strcasecmp(policy, "false") == 0) {
             enabled = false;
+            if (explicit_off_out)
+                *explicit_off_out = true;
             if (scope_out)
                 *scope_out = "off";
-        } else {
+        } else if (strcasecmp(policy, "telegram-only") == 0) {
             enabled = browser_url_is_telegram_web(url);
             if (scope_out)
                 *scope_out = "telegram-only";
+        } else {
+            enabled = browser_url_uses_known_site_storage(url);
+            if (scope_out)
+                *scope_out = "known-sites";
         }
     } else {
         /* Despite the legacy GLib property name, WebKitGTK/WPE 2.44 maps
          * enable-html5-database to WebPreferences::indexedDBAPIEnabled.
-         * Telegram Web K requires IndexedDB, so enable that API only for its
-         * exact first-party host unless the operator chooses an explicit
-         * global policy. */
-        enabled = browser_url_is_telegram_web(url);
+         * Telegram Web K and Slack require IndexedDB. Enable that API for the
+         * strict known-site allowlist unless the operator chooses an explicit
+         * global or Telegram-only policy. */
+        enabled = browser_url_uses_known_site_storage(url);
         if (scope_out)
-            *scope_out = "telegram-only";
+            *scope_out = "known-sites";
         source = "default";
     }
     if (source_out)
@@ -4192,12 +4246,13 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
 }
 
 static void browser_apply_indexeddb_policy_for_url(const char *policy_url,
-        const char *reason)
+        const char *reason, bool allow_default_disable)
 {
     void *settings;
     const char *database_source = NULL;
     const char *database_scope = NULL;
     bool enabled;
+    bool explicit_off = false;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn)
         return;
@@ -4206,7 +4261,15 @@ static void browser_apply_indexeddb_policy_for_url(const char *policy_url,
         return;
 
     enabled = browser_html5_database_enabled_for_url(policy_url,
-            &database_source, &database_scope);
+            &database_source, &database_scope, &explicit_off);
+    if (!enabled && !explicit_off && !allow_default_disable) {
+        app_log("GATE5_INDEXEDDB deferred=1 enabled=0 scope=%s source=%s reason=%s url=%s",
+                database_scope ? database_scope : "unknown",
+                database_source ? database_source : "unknown",
+                reason ? reason : "unknown",
+                policy_url && policy_url[0] ? policy_url : "(empty)");
+        return;
+    }
     browser_set_bool_setting(settings,
             g_webkit_settings_set_enable_html5_database_fn,
             "enable-html5-database", enabled ? 1 : 0);
@@ -4218,13 +4281,98 @@ static void browser_apply_indexeddb_policy_for_url(const char *policy_url,
             policy_url && policy_url[0] ? policy_url : "(empty)");
 }
 
+static bool browser_slack_user_agent_for_url(const char *url,
+        char *output, size_t output_size, const char **source_out)
+{
+    char policy[BROWSER_UA_LEN];
+    const char *source = NULL;
+
+    if (source_out)
+        *source_out = "not-slack";
+    if (!browser_url_is_slack_web(url) || !output || output_size == 0)
+        return false;
+
+    snprintf(policy, sizeof(policy), "modern-safari");
+    if (read_config_text(LOG_DIR "/slack-ua.txt", "data/slack-ua.txt",
+                policy, sizeof(policy), &source)) {
+        if (strcasecmp(policy, "off") == 0 ||
+                strcasecmp(policy, "base") == 0 ||
+                strcasecmp(policy, "inherit") == 0 || !strcmp(policy, "0")) {
+            if (source_out)
+                *source_out = source ? source : "config-off";
+            return false;
+        }
+    } else {
+        source = "default-modern-safari";
+    }
+
+    if (strcasecmp(policy, "modern-safari") == 0 ||
+            strcasecmp(policy, "auto") == 0 ||
+            strcasecmp(policy, "on") == 0 || !strcmp(policy, "1")) {
+        snprintf(output, output_size, "%s", BROWSER_SLACK_UA);
+    } else {
+        snprintf(output, output_size, "%s", policy);
+    }
+    if (source_out)
+        *source_out = source ? source : "config";
+    return output[0] != '\0';
+}
+
+static void browser_apply_user_agent_for_url(void *settings,
+        const char *policy_url, const char *reason)
+{
+    char slack_user_agent[BROWSER_UA_LEN];
+    const char *slack_source = NULL;
+    const char *base_user_agent = g_state.browser_ua[0] ?
+        g_state.browser_ua : BROWSER_MOBILE_UA;
+
+    if (!settings || !g_webkit_settings_set_user_agent_fn) {
+        app_log("GATE5_UA_UNAVAILABLE reason=%s url=%s",
+                reason ? reason : "unknown",
+                policy_url && policy_url[0] ? policy_url : "(empty)");
+        return;
+    }
+    slack_user_agent[0] = '\0';
+    if (browser_slack_user_agent_for_url(policy_url, slack_user_agent,
+                sizeof(slack_user_agent), &slack_source)) {
+        g_webkit_settings_set_user_agent_fn(settings, slack_user_agent);
+        app_log("GATE5_UA_OK scope=slack source=%s reason=%s url=%s user_agent=%s",
+                slack_source ? slack_source : "unknown",
+                reason ? reason : "unknown",
+                policy_url && policy_url[0] ? policy_url : "(empty)",
+                slack_user_agent);
+    } else if (g_browser_use_webkit_default_ua) {
+        g_webkit_settings_set_user_agent_fn(settings, NULL);
+        app_log("GATE5_UA_OK scope=base source=webkit-default reason=%s url=%s override=0",
+                reason ? reason : "unknown",
+                policy_url && policy_url[0] ? policy_url : "(empty)");
+    } else {
+        g_webkit_settings_set_user_agent_fn(settings, base_user_agent);
+        app_log("GATE5_UA_OK scope=base source=config reason=%s url=%s user_agent=%s",
+                reason ? reason : "unknown",
+                policy_url && policy_url[0] ? policy_url : "(empty)",
+                base_user_agent);
+    }
+}
+
+static void browser_apply_user_agent_policy_for_url(const char *policy_url,
+        const char *reason)
+{
+    void *settings;
+
+    if (!g_webkit_view || !g_webkit_web_view_get_settings_fn)
+        return;
+    settings = g_webkit_web_view_get_settings_fn(g_webkit_view);
+    if (settings)
+        browser_apply_user_agent_for_url(settings, policy_url, reason);
+}
+
 static void browser_apply_mobile_user_agent(void)
 {
     void *settings = NULL;
     int javascript_enabled;
     int trim_heavy_features;
     const char *policy_url;
-    const char *user_agent = g_state.browser_ua[0] ? g_state.browser_ua : BROWSER_MOBILE_UA;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn) {
         app_log("GATE5_SETTINGS_DEFERRED view=%p get_settings=%p set_user_agent=%p set_js=%p",
@@ -4241,17 +4389,6 @@ static void browser_apply_mobile_user_agent(void)
         return;
     }
 
-    if (g_browser_use_webkit_default_ua) {
-        app_log("GATE5_UA_OK mode=%s user_agent=webkit-default override=0",
-                browser_mode_name(g_state.browser_mode));
-    } else if (g_webkit_settings_set_user_agent_fn) {
-        g_webkit_settings_set_user_agent_fn(settings, user_agent);
-        app_log("GATE5_UA_OK mode=%s user_agent=%s",
-                browser_mode_name(g_state.browser_mode), user_agent);
-    } else {
-        app_log("GATE5_UA_UNAVAILABLE");
-    }
-
     javascript_enabled = g_state.browser_mode != BROWSER_MODE_SAFE_JS_OFF;
     trim_heavy_features = g_state.browser_mode != BROWSER_MODE_FULL_JS;
     policy_url = g_state.browser_url[0] ? g_state.browser_url :
@@ -4262,7 +4399,8 @@ static void browser_apply_mobile_user_agent(void)
     browser_set_bool_setting(settings,
             g_webkit_settings_set_javascript_can_open_windows_automatically_fn,
             "javascript-can-open-windows-automatically", 0);
-    browser_apply_indexeddb_policy_for_url(policy_url, "settings-apply");
+    browser_apply_user_agent_for_url(settings, policy_url, "settings-apply");
+    browser_apply_indexeddb_policy_for_url(policy_url, "settings-apply", true);
     browser_set_bool_setting(settings, g_webkit_settings_set_enable_developer_extras_fn,
             "enable-developer-extras", 0);
     browser_set_bool_setting(settings,
@@ -4303,11 +4441,10 @@ static void browser_apply_mobile_user_agent(void)
         }
     }
 
-    app_log("GATE5_SETTINGS_APPLIED mode=%s javascript=%d heavy_features=%s ua=%s",
+    app_log("GATE5_SETTINGS_APPLIED mode=%s javascript=%d heavy_features=%s ua=per-site-policy",
             browser_mode_name(g_state.browser_mode),
             javascript_enabled,
-            trim_heavy_features ? "trimmed" : "full",
-            g_browser_use_webkit_default_ua ? "webkit-default" : user_agent);
+            trim_heavy_features ? "trimmed" : "full");
 }
 
 static bool browser_url_prefers_safe_mode(const char *url)
@@ -5352,7 +5489,8 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     /* Redirects and history changes can bypass the shell's explicit URL-load
      * path. Re-apply the host policy as soon as WebKit exposes the URI; the
      * navigation-policy callback normally applies it even earlier. */
-    browser_apply_indexeddb_policy_for_url(uri, "uri-changed");
+    browser_apply_indexeddb_policy_for_url(uri, "uri-changed", true);
+    browser_apply_user_agent_policy_for_url(uri, "uri-changed");
     g_native_overlay_dirty = true;
     app_log("GATE5_URI_CHANGED uri=%s editing=%d",
             state->browser_committed_url, state->url_editing ? 1 : 0);
@@ -6494,6 +6632,23 @@ static void browser_install_document_start_policy(void)
         "e.preventDefault();e.stopImmediatePropagation();"
         "location.assign('https://www.google.com/search?gbv=1&hl=ko&q='+encodeURIComponent(String(q.value).trim()));"
         "},true);})();";
+    /* Google reCAPTCHA reaches JSC::mathProtoFuncMax with a null CallFrame on
+     * this QNX ARM32 engine in LLInt, Baseline and DFG modes alike. Keep the
+     * workaround narrow: Slack documents, their inherited about:srcdoc
+     * frames, and Google/reCAPTCHA documents only. The replacement follows
+     * ECMAScript Number coercion, NaN, empty-argument and signed-zero rules.
+     * recaptcha-math-compat=off is an immediate rollback knob. */
+    static const char *recaptcha_math_compat_script =
+        "(function(){'use strict';if(window.__bb10RecaptchaMathCompat)return;"
+        "var h=String(location.hostname||'').toLowerCase(),p=String(location.pathname||'');"
+        "function slack(x){return x==='slack.com'||/(^|\\.)slack\\.com$/.test(x);}"
+        "var ok=slack(h)||((/(^|\\.)google\\.(com|co\\.kr)$/.test(h)||/(^|\\.)recaptcha\\.net$/.test(h))&&p.indexOf('/recaptcha/')>=0);"
+        "if(!ok&&(!h||location.protocol==='about:')){try{ok=slack(String(window.top.location.hostname||'').toLowerCase());}catch(e){}}"
+        "if(!ok)return;var d=Object.getOwnPropertyDescriptor(Math,'max');"
+        "function max(a,b){var r=-Infinity,n,i;for(i=0;i<arguments.length;i++){n=Number(arguments[i]);"
+        "if(n!==n)return NaN;if(n>r||(n===0&&r===0&&1/n===Infinity))r=n;}return r;}"
+        "try{Object.defineProperty(Math,'max',{configurable:d?d.configurable:true,enumerable:d?d.enumerable:false,writable:d?d.writable:true,value:max});"
+        "window.__bb10RecaptchaMathCompat={version:1,scope:h||'inherited-slack'};}catch(e){window.__bb10RecaptchaMathCompat={version:1,error:String(e&&e.message||e)};}})();";
     char language_script[2200];
     char policy_buf[24];
     char preconnect_buf[24];
@@ -6503,6 +6658,7 @@ static void browser_install_document_start_policy(void)
     char performance_buf[24];
     char scroll_indicator_buf[24];
     char telegram_retry_buf[24];
+    char recaptcha_math_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
     const char *hangul_source = NULL;
@@ -6511,10 +6667,12 @@ static void browser_install_document_start_policy(void)
     const char *performance_source = NULL;
     const char *scroll_indicator_source = NULL;
     const char *telegram_retry_source = NULL;
+    const char *recaptcha_math_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
     bool telegram_retry_enabled = true;
+    bool recaptcha_math_enabled = true;
     bool webcore_scroll_indicator =
         g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
     bool legacy_scroll_indicator =
@@ -6570,6 +6728,13 @@ static void browser_install_document_start_policy(void)
         telegram_retry_enabled = strcasecmp(telegram_retry_buf, "off") != 0 &&
             strcmp(telegram_retry_buf, "0") != 0 &&
             strcasecmp(telegram_retry_buf, "disabled") != 0;
+    }
+    if (read_config_text(LOG_DIR "/recaptcha-math-compat.txt",
+                "data/recaptcha-math-compat.txt", recaptcha_math_buf,
+                sizeof(recaptcha_math_buf), &recaptcha_math_source)) {
+        recaptcha_math_enabled = strcasecmp(recaptcha_math_buf, "off") != 0 &&
+            strcmp(recaptcha_math_buf, "0") != 0 &&
+            strcasecmp(recaptcha_math_buf, "disabled") != 0;
     }
     app_log("GATE9_HANGUL_INPUT enabled=%d mode=A toggle=Shift+Space source=%s",
             g_hangul_input_feature_enabled ? 1 : 0,
@@ -6701,6 +6866,23 @@ static void browser_install_document_start_policy(void)
         }
         app_log("GATE5_TELEGRAM_MEDIA_COMPAT installed=%d scope=web.telegram.org result=unsupported",
                 content ? 1 : 0);
+    }
+    if (recaptcha_math_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        /* ALL_FRAMES=0 is required for the cross-origin Google CAPTCHA frame
+         * and Slack's inherited about:srcdoc bootstrap frame. */
+        content = g_webkit_user_script_new_fn(recaptcha_math_compat_script,
+                0, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_RECAPTCHA_MATH_COMPAT enabled=1 installed=%d scope=slack,recaptcha frames=all source=%s",
+                content ? 1 : 0,
+                recaptcha_math_source ? recaptcha_math_source : "default-on");
+    } else {
+        app_log("GATE5_RECAPTCHA_MATH_COMPAT enabled=0 source=%s",
+                recaptcha_math_source ? recaptcha_math_source : "config-off");
     }
     app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
@@ -8519,7 +8701,14 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
                 browser_load_url(&g_state, compat_uri);
                 return 1;
             }
-            browser_apply_indexeddb_policy_for_url(uri, "decide-policy");
+            browser_apply_indexeddb_policy_for_url(uri, "decide-policy", false);
+            /* A policy callback may represent a subframe. Promote Slack's UA
+             * before its top-level request, but never restore the base UA for
+             * Google/about:srcdoc CAPTCHA children here. Top-level
+             * notify::uri performs the authoritative restore. */
+            if (browser_url_is_slack_web(uri))
+                browser_apply_user_agent_policy_for_url(uri,
+                        "decide-policy-slack");
         }
     }
     if (decision_type != 1)
