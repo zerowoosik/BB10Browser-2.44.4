@@ -1502,6 +1502,7 @@ static bool browser_quarantine_telegram_legacy_indexeddb(void)
     DIR *clients = NULL;
     struct dirent *client_entry;
     bool force = false;
+    bool used_app_root_home_layout = false;
     bool quarantined = false;
 
     snprintf(mode, sizeof(mode), "auto");
@@ -1528,17 +1529,29 @@ static bool browser_quarantine_telegram_legacy_indexeddb(void)
     }
     if (!home || !home[0] ||
             !format_buffer(storage_root, sizeof(storage_root),
-                "%s/data/.local/share/wpe/storage", home)) {
+                "%s/.local/share/wpe/storage", home)) {
         app_log("GATE5_TELEGRAM_IDB_LEGACY action=skip reason=home-or-path source=%s",
                 source);
         return false;
     }
     clients = opendir(storage_root);
+    /* BB10 Navigator sets HOME to the package data directory. Keep a fallback
+     * for launchers that instead expose the package appdata root, but never
+     * assume that an extra /data component is always required. */
+    if (!clients && format_buffer(storage_root, sizeof(storage_root),
+                "%s/data/.local/share/wpe/storage", home)) {
+        clients = opendir(storage_root);
+        used_app_root_home_layout = clients != NULL;
+    }
     if (!clients) {
         app_log("GATE5_TELEGRAM_IDB_LEGACY action=skip reason=storage-missing path=%s errno=%d",
                 storage_root, errno);
         return false;
     }
+    app_log("GATE5_TELEGRAM_IDB_LEGACY action=scan path=%s home_layout=%s source=%s",
+            storage_root,
+            used_app_root_home_layout ? "appdata-root" : "data-root",
+            source);
     while ((client_entry = readdir(clients)) != NULL) {
         DIR *origins;
         struct dirent *origin_entry;
