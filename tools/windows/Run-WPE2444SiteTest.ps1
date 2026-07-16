@@ -17,6 +17,10 @@ param(
     [string]$JscConcurrentJit = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscRegexpJit = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$RecaptchaMathCompat = 'auto',
+    [ValidateSet('auto', 'native', 'disabled')]
+    [string]$RecaptchaWorkerMode = 'auto',
     [ValidateSet('on', 'off')]
     [string]$DomProbe = 'on',
     [switch]$DiagnosticTrace,
@@ -188,6 +192,12 @@ try {
     }
     if ($JscRegexpJit -ne 'auto') {
         $testSettings['jsc-regexp-jit'] = $JscRegexpJit
+    }
+    if ($RecaptchaMathCompat -ne 'auto') {
+        $testSettings['recaptcha-math-compat'] = $RecaptchaMathCompat
+    }
+    if ($RecaptchaWorkerMode -ne 'auto') {
+        $testSettings['recaptcha-worker-mode'] = $RecaptchaWorkerMode
     }
     Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values $testSettings |
         Write-Output
@@ -379,6 +389,8 @@ $result = [ordered]@{
     jsc_jit = $JscJit
     jsc_concurrent_jit = $JscConcurrentJit
     jsc_regexp_jit = $JscRegexpJit
+    recaptcha_math_compat = $RecaptchaMathCompat
+    recaptcha_worker_mode = $RecaptchaWorkerMode
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
     launch_attempts = $launchAttempts
