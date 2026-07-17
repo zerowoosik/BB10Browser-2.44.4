@@ -107,6 +107,19 @@
                 requestAnimationFrame(function () {
                     requestAnimationFrame(function () { finishReady(reason); });
                 });
+                /* QNX Screen can suspend rAF while the WPE child window is
+                 * hidden behind the native white loading surface.  Waiting
+                 * exclusively for two rAF callbacks therefore deadlocks the
+                 * visibility gate: the child needs to be visible for rAF,
+                 * while visibility waits for rAF.  A normal document timer
+                 * still runs in that state.  Give the page two frame periods
+                 * first, then publish readiness from the timer if rAF did not
+                 * run.  The document-start white root is already installed,
+                 * so exposing the child at this point cannot reveal the old
+                 * uninitialised black canvas. */
+                setTimeout(function () {
+                    finishReady(reason + '-hidden-timer');
+                }, 100);
             } else {
                 setTimeout(function () { finishReady(reason); }, 66);
             }
