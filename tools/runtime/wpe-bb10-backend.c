@@ -76,6 +76,7 @@ typedef struct {
     int defer_visibility;
     int window_visible;
     int visibility_state_fd;
+    int64_t visibility_state_next_open_ms;
     char visibility_state_file[128];
     int initial_surface_ready;
     unsigned int initial_load_generation;
@@ -248,12 +249,20 @@ static int bb10_read_load_state(BB10RendererTargetEGL* target,
         int* load_ready, int* surface_ready, unsigned int* generation)
 {
     BB10ScrollState state;
+    struct timespec timestamp;
+    int64_t now_ms;
 
     if (!target || !load_ready || !surface_ready || !generation)
         return 0;
-    if (target->visibility_state_fd == -2) {
+    if (clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0)
+        return 0;
+    now_ms = (int64_t)timestamp.tv_sec * 1000 + timestamp.tv_nsec / 1000000;
+    if (target->visibility_state_fd < 0 &&
+            now_ms >= target->visibility_state_next_open_ms) {
         target->visibility_state_fd = target->visibility_state_file[0] ?
             open(target->visibility_state_file, O_RDONLY) : -1;
+        if (target->visibility_state_fd < 0)
+            target->visibility_state_next_open_ms = now_ms + 1000;
     }
     if (target->visibility_state_fd < 0)
         return 0;
@@ -327,7 +336,9 @@ static int bb10_direct_scroll_active(void)
     static int enabled = -1;
     static int state_fd = -2;
     static int cached_active;
+    static long long cached_motion_ms;
     static int64_t last_check_ms;
+    static int64_t next_open_ms;
     struct timespec timestamp;
     int64_t now_ms;
     BB10ScrollState state;
@@ -345,9 +356,11 @@ static int bb10_direct_scroll_active(void)
         return cached_active;
     last_check_ms = now_ms;
 
-    if (state_fd == -2) {
+    if (state_fd < 0 && now_ms >= next_open_ms) {
         const char* path = getenv("BB10_WPE_SCROLL_STATE_FILE");
         state_fd = path && path[0] ? open(path, O_RDONLY) : -1;
+        if (state_fd < 0)
+            next_open_ms = now_ms + 1000;
     }
     if (state_fd < 0) {
         cached_active = 0;
@@ -355,11 +368,17 @@ static int bb10_direct_scroll_active(void)
     }
 
     if (!bb10_read_scroll_state_fd(state_fd, &state)) {
-        cached_active = 0;
-        return 0;
+        /* A pwrite/ftruncate publication can be caught between the paired
+         * reads. Keep the last raw timestamp for that transient frame, but
+         * always recompute freshness so a broken writer cannot pin direct
+         * mode indefinitely. */
+        cached_active = cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
+            now_ms - cached_motion_ms <= 100;
+        return cached_active;
     }
-    cached_active = state.motion_ms > 0 && now_ms >= state.motion_ms &&
-        now_ms - state.motion_ms <= 100;
+    cached_motion_ms = state.motion_ms;
+    cached_active = cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
+        now_ms - cached_motion_ms <= 100;
     return cached_active;
 }
 
@@ -593,6 +612,7 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     egl_target->swap_interval_attempts = 0;
     egl_target->pacing_fd = -1;
     egl_target->visibility_state_fd = -2;
+    egl_target->visibility_state_next_open_ms = 0;
     egl_target->defer_visibility =
         bb10_env_int("BB10_WPE_DEFER_WINDOW_VISIBILITY", 0) ? 1 : 0;
     {
