@@ -159,6 +159,36 @@ function Invoke-Device {
     return @($output | ForEach-Object { "$_" })
 }
 
+function Get-DisplayBrightness {
+    $lines = @(Invoke-Device 'cat /pps/services/backlight/display0/state')
+    $brightnessText = $null
+    foreach ($line in $lines) {
+        if ($line -match '^CurrentBrightness:n:([0-9]+(?:\.[0-9]+)?)$') {
+            $brightnessText = $Matches[1]
+            break
+        }
+    }
+    if ($null -eq $brightnessText) {
+        throw 'Display brightness state is missing CurrentBrightness'
+    }
+    $brightness = 0.0
+    if (-not [double]::TryParse($brightnessText,
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$brightness)) {
+        throw "Display brightness is malformed: $brightnessText"
+    }
+    return $brightness
+}
+
+function Assert-DisplayAwake {
+    $brightness = Get-DisplayBrightness
+    if ($brightness -le 0.0) {
+        throw 'Device display is off (CurrentBrightness=0); wake and unlock it before running A/B'
+    }
+    return $brightness
+}
+
 function Copy-FromDevice {
     param(
         [Parameter(Mandatory = $true)][string]$Remote,
@@ -1068,6 +1098,7 @@ function Invoke-StartupMeasurement {
         try {
             Stop-DNameProcesses
             Assert-NoSiblingBrowser
+            [void](Assert-DisplayAwake)
             Remove-RemoteFileVerified -Path $remoteTiming
             Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
             $appPid = Wait-AppPid
@@ -1245,6 +1276,7 @@ try {
     # From this point onward every exit path owns dname-scoped shutdown. A
     # wrong/stale install is still rejected before settings or test data are
     # changed, but the selected app is left stopped as promised.
+    $preflightDisplayBrightness = Assert-DisplayAwake
     Acquire-DeviceLock
     $lockHeld = $true
     $deviceSessionStarted = $true
@@ -1372,6 +1404,7 @@ try {
             $pageTiming = $startupMeasurement.PageTiming
         }
         else {
+            [void](Assert-DisplayAwake)
             Invoke-Device "rm -f '$remoteTiming'" | Out-Null
             Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
             $appPid = Wait-AppPid
@@ -1510,6 +1543,7 @@ try {
         startup_only = [bool]$StartupOnly
         startup_navigation_retries = $StartupNavigationRetries
         comparison_valid = $comparisonValid
+        preflight_display_brightness = $preflightDisplayBrightness
         differing_settings_keys = $differentKeys
         dname = $DName
         device = $DeviceHost
