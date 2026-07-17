@@ -348,6 +348,26 @@ function Wait-RemoteFile {
     throw "Remote file was not created within $TimeoutSeconds seconds: $Path"
 }
 
+function Remove-RemoteFileVerified {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $output = Invoke-Device "if rm -f '$Path' && test ! -e '$Path'; then echo FILE_ABSENT; else echo FILE_REMOVE_FAILED; exit 75; fi"
+    if ($output -notcontains 'FILE_ABSENT') {
+        throw "Remote file removal was not verified: $Path output=$($output -join ' | ')"
+    }
+}
+
+function Assert-AppPidAlive {
+    param([Parameter(Mandatory = $true)][int]$AppProcessId)
+
+    $matches = @(Get-DNameProcesses | Where-Object {
+        [int]$_.Pid -eq $AppProcessId -and $_.Image -eq $DName
+    })
+    if ($matches.Count -ne 1) {
+        throw "App entry process is no longer alive after startup measurement: dname=$DName pid=$AppProcessId"
+    }
+}
+
 function Set-ConfigValue {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -1048,7 +1068,7 @@ function Invoke-StartupMeasurement {
         try {
             Stop-DNameProcesses
             Assert-NoSiblingBrowser
-            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+            Remove-RemoteFileVerified -Path $remoteTiming
             Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
             $appPid = Wait-AppPid
             Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
@@ -1056,6 +1076,7 @@ function Invoke-StartupMeasurement {
             $load = Wait-NavigationLoad -Generation $commit.Generation `
                 -TimeoutSeconds $LoadTimeoutSeconds
             $pageTiming = Wait-PageTiming -Generation $commit.Generation
+            Assert-AppPidAlive -AppProcessId $appPid
             return [pscustomobject]@{
                 Attempt = $attempt
                 AppPid = $appPid
@@ -1070,7 +1091,10 @@ function Invoke-StartupMeasurement {
             catch {
                 throw "Startup retry cleanup failed run=$RunNumber variant=$Variant attempt=$attempt measurement=$failure cleanup=$($_.Exception.Message)"
             }
-            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+            try { Remove-RemoteFileVerified -Path $remoteTiming }
+            catch {
+                throw "Startup retry timing cleanup failed run=$RunNumber variant=$Variant attempt=$attempt measurement=$failure cleanup=$($_.Exception.Message)"
+            }
             if ($attempt -ge $maximumAttempts) {
                 throw "Startup measurement failed run=$RunNumber variant=$Variant after $maximumAttempts attempt(s): $failure"
             }
@@ -1472,6 +1496,9 @@ try {
         }
     }
 
+    $comparisonValid = @($runRows | Where-Object {
+        [int]$_.startup_attempt -ne 1
+    }).Count -eq 0
     $summary = [ordered]@{
         created_utc = [DateTime]::UtcNow.ToString('o')
         experiment = $Experiment
@@ -1482,6 +1509,7 @@ try {
         order = $Order
         startup_only = [bool]$StartupOnly
         startup_navigation_retries = $StartupNavigationRetries
+        comparison_valid = $comparisonValid
         differing_settings_keys = $differentKeys
         dname = $DName
         device = $DeviceHost
@@ -1504,6 +1532,9 @@ try {
         Set-Content -Encoding ASCII (Join-Path $work 'summary.json')
     $runRows | Export-Csv -NoTypeInformation -Encoding ASCII `
         (Join-Path $work 'summary.csv')
+    if ($StartupOnly -and -not $comparisonValid) {
+        throw 'Startup A/B block is invalid for comparison because at least one run required a retry'
+    }
 }
 catch {
     $primaryError = $_
