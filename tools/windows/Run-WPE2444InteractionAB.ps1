@@ -89,6 +89,7 @@ $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
 $remoteSharedDir = '/accounts/1000/shared/misc/BB10Browser44'
 $remoteSharedSettings = "$remoteSharedDir/settings.conf"
+$remoteDebugLog = "$remoteSharedDir/debug.log"
 $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
 $installedNative = "/apps/$DName/native"
 $installedEntry = "$installedNative/BB10Browser44"
@@ -372,12 +373,25 @@ function Wait-AppPid {
 function Wait-RemoteFile {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [ValidateRange(1, 120)][int]$TimeoutSeconds = 30
+        [ValidateRange(1, 120)][int]$TimeoutSeconds = 30,
+        [ValidateRange(0, 2147483647)][int]$AppProcessId = 0
     )
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $probe = Invoke-Device "test -f '$Path' && echo FILE_READY" -AllowFailure
+        $probeCommand = if ($AppProcessId -gt 0) {
+            "if [ ! -d '/proc/$AppProcessId' ]; then echo APP_GONE:$AppProcessId; " +
+                "elif test -f '$Path'; then echo FILE_READY; fi"
+        }
+        else {
+            "test -f '$Path' && echo FILE_READY"
+        }
+        $probe = Invoke-Device $probeCommand -AllowFailure
+        if ($AppProcessId -gt 0 -and
+                $probe -contains "APP_GONE:$AppProcessId") {
+            $watch.Stop()
+            throw "App entry process exited before remote file was created: pid=$AppProcessId path=$Path"
+        }
         if ($probe -contains 'FILE_READY') {
             $watch.Stop()
             return
@@ -406,6 +420,60 @@ function Assert-AppPidAlive {
     if ($matches.Count -ne 1) {
         throw "App entry process is no longer alive after startup measurement: dname=$DName pid=$AppProcessId"
     }
+}
+
+function Get-PidAwareTimingLines {
+    param([Parameter(Mandatory = $true)][int]$AppProcessId)
+
+    $marker = "APP_GONE:$AppProcessId"
+    $command = "if [ ! -d '/proc/$AppProcessId' ]; then echo '$marker'; " +
+        "else cat '$remoteTiming'; fi"
+    $lines = @(Invoke-Device $command -AllowFailure)
+    if ($lines -contains $marker) {
+        throw "App entry process exited during startup measurement: pid=$AppProcessId"
+    }
+    return $lines
+}
+
+function Save-AppMapInfo {
+    param(
+        [Parameter(Mandatory = $true)][int]$AppProcessId,
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $lines = @(Invoke-Device "pidin -p $AppProcessId mapinfo 2>/dev/null" -AllowFailure)
+    if ($lines.Count -eq 0) {
+        $lines = @("MAPINFO_UNAVAILABLE pid=$AppProcessId")
+    }
+    [IO.File]::WriteAllLines($Path, [string[]]$lines, $utf8NoBom)
+}
+
+function Save-StartupFailureDiagnostics {
+    param(
+        [Parameter(Mandatory = $true)][int]$AppProcessId,
+        [Parameter(Mandatory = $true)][string]$RunDirectory,
+        [Parameter(Mandatory = $true)][int]$Attempt
+    )
+
+    if ($AppProcessId -le 0) { return }
+    $prefix = Join-Path $RunDirectory `
+        ("attempt-{0:D2}-pid-{1}" -f $Attempt, $AppProcessId)
+    $slogPath = "/dev/shmem/slogger2/$DName.$AppProcessId"
+    $slogLines = @(Invoke-Device `
+        "slog2info -S -l '$slogPath' 2>/dev/null" -AllowFailure)
+    if ($slogLines.Count -eq 0) {
+        $slogLines = @("SLOG_UNAVAILABLE path=$slogPath")
+    }
+    [IO.File]::WriteAllLines("$prefix-slog.txt", [string[]]$slogLines,
+        $utf8NoBom)
+
+    $debugLines = @(Invoke-Device "tail -200 '$remoteDebugLog' 2>/dev/null" `
+        -AllowFailure)
+    if ($debugLines.Count -eq 0) {
+        $debugLines = @("DEBUG_TAIL_UNAVAILABLE path=$remoteDebugLog")
+    }
+    [IO.File]::WriteAllLines("$prefix-debug-tail.txt",
+        [string[]]$debugLines, $utf8NoBom)
 }
 
 function Set-ConfigValue {
@@ -969,11 +1037,14 @@ function Find-NavigationCommit {
 }
 
 function Wait-NavigationCommit {
-    param([Parameter(Mandatory = $true)][int]$TimeoutSeconds)
+    param(
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+        [Parameter(Mandatory = $true)][int]$AppProcessId
+    )
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $lines = @(Invoke-Device "cat '$remoteTiming'" -AllowFailure)
+        $lines = @(Get-PidAwareTimingLines -AppProcessId $AppProcessId)
         $record = Find-NavigationCommit -Lines $lines
         if ($null -ne $record) {
             $watch.Stop()
@@ -1017,12 +1088,13 @@ function Find-NavigationLoad {
 function Wait-NavigationLoad {
     param(
         [Parameter(Mandatory = $true)][int]$Generation,
-        [Parameter(Mandatory = $true)][int]$TimeoutSeconds
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+        [Parameter(Mandatory = $true)][int]$AppProcessId
     )
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $lines = @(Invoke-Device "cat '$remoteTiming'" -AllowFailure)
+        $lines = @(Get-PidAwareTimingLines -AppProcessId $AppProcessId)
         $record = Find-NavigationLoad -Lines $lines -Generation $Generation
         if ($null -ne $record) {
             $watch.Stop()
@@ -1076,12 +1148,13 @@ function Find-PageTiming {
 function Wait-PageTiming {
     param(
         [Parameter(Mandatory = $true)][int]$Generation,
-        [ValidateRange(5, 60)][int]$TimeoutSeconds = 20
+        [ValidateRange(5, 60)][int]$TimeoutSeconds = 20,
+        [Parameter(Mandatory = $true)][int]$AppProcessId
     )
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $lines = @(Invoke-Device "cat '$remoteTiming'" -AllowFailure)
+        $lines = @(Get-PidAwareTimingLines -AppProcessId $AppProcessId)
         $record = Find-PageTiming -Lines $lines -Generation $Generation
         if ($null -ne $record) {
             $watch.Stop()
@@ -1102,11 +1175,13 @@ function Wait-PageTiming {
 function Invoke-StartupMeasurement {
     param(
         [Parameter(Mandatory = $true)][int]$RunNumber,
-        [Parameter(Mandatory = $true)][ValidateSet('A', 'B')][string]$Variant
+        [Parameter(Mandatory = $true)][ValidateSet('A', 'B')][string]$Variant,
+        [Parameter(Mandatory = $true)][string]$RunDirectory
     )
 
     $maximumAttempts = 1 + $StartupNavigationRetries
     for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
+        $appPid = 0
         try {
             Stop-DNameProcesses
             Assert-NoSiblingBrowser
@@ -1114,11 +1189,17 @@ function Invoke-StartupMeasurement {
             Remove-RemoteFileVerified -Path $remoteTiming
             Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
             $appPid = Wait-AppPid
-            Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
-            $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
+            $mapInfoPath = Join-Path $RunDirectory `
+                ("attempt-{0:D2}-pid-{1}-mapinfo.txt" -f $attempt, $appPid)
+            Save-AppMapInfo -AppProcessId $appPid -Path $mapInfoPath
+            Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45 `
+                -AppProcessId $appPid
+            $commit = Wait-NavigationCommit `
+                -TimeoutSeconds $CommitTimeoutSeconds -AppProcessId $appPid
             $load = Wait-NavigationLoad -Generation $commit.Generation `
-                -TimeoutSeconds $LoadTimeoutSeconds
-            $pageTiming = Wait-PageTiming -Generation $commit.Generation
+                -TimeoutSeconds $LoadTimeoutSeconds -AppProcessId $appPid
+            $pageTiming = Wait-PageTiming -Generation $commit.Generation `
+                -AppProcessId $appPid
             Assert-AppPidAlive -AppProcessId $appPid
             return [pscustomobject]@{
                 Attempt = $attempt
@@ -1130,6 +1211,13 @@ function Invoke-StartupMeasurement {
         }
         catch {
             $failure = $_.Exception.Message
+            try {
+                Save-StartupFailureDiagnostics -AppProcessId $appPid `
+                    -RunDirectory $RunDirectory -Attempt $attempt
+            }
+            catch {
+                Write-Warning "Startup failure diagnostics could not be saved run=$RunNumber variant=$Variant attempt=$attempt error=$($_.Exception.Message)"
+            }
             try { Stop-DNameProcesses }
             catch {
                 throw "Startup retry cleanup failed run=$RunNumber variant=$Variant attempt=$attempt measurement=$failure cleanup=$($_.Exception.Message)"
@@ -1411,7 +1499,8 @@ try {
         $startupAttempt = 1
         if ($StartupOnly) {
             $startupMeasurement = Invoke-StartupMeasurement `
-                -RunNumber $runNumber -Variant $variant
+                -RunNumber $runNumber -Variant $variant `
+                -RunDirectory $runDir
             $startupAttempt = $startupMeasurement.Attempt
             $appPid = $startupMeasurement.AppPid
             $commit = $startupMeasurement.Commit
@@ -1437,11 +1526,14 @@ try {
         if (-not $StartupOnly) {
             $metricPath = "/dev/shmem/bb10browser-interaction-$appPid.log"
             [void]$remoteMetricPaths.Add($metricPath)
-            Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45
+            Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45 `
+                -AppProcessId $appPid
         }
         if (-not $StartupOnly) {
-            Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
-            $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
+            Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45 `
+                -AppProcessId $appPid
+            $commit = Wait-NavigationCommit `
+                -TimeoutSeconds $CommitTimeoutSeconds -AppProcessId $appPid
         }
 
         if (-not $StartupOnly) {
@@ -1451,7 +1543,7 @@ try {
         }
         if (-not $StartupOnly) {
             $load = Wait-NavigationLoad -Generation $commit.Generation `
-                -TimeoutSeconds $LoadTimeoutSeconds
+                -TimeoutSeconds $LoadTimeoutSeconds -AppProcessId $appPid
         }
         if (-not $StartupOnly) {
             Start-Sleep -Seconds 2
@@ -1466,7 +1558,8 @@ try {
                 -RunNumber $runNumber -Variant $variant | Out-Null
         }
         if (-not $StartupOnly) {
-            $pageTiming = Wait-PageTiming -Generation $commit.Generation
+            $pageTiming = Wait-PageTiming -Generation $commit.Generation `
+                -AppProcessId $appPid
         }
 
         # Stop only this package and all children rooted under its /apps path.
