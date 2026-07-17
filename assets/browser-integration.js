@@ -560,10 +560,33 @@
     function isSlackHost(value) {
         return value === 'slack.com' || /(^|\.)slack\.com$/.test(value);
     }
-    function isRecaptchaFrame() {
-        return ((/(^|\.)google\.(com|co\.kr)$/.test(hostName) ||
+    function captchaProviderKind() {
+        var lowerPath = pathName.toLowerCase();
+        if (((/(^|\.)google\.[a-z.]+$/.test(hostName) ||
                 /(^|\.)recaptcha\.net$/.test(hostName)) &&
-                pathName.indexOf('/recaptcha/') >= 0);
+                lowerPath.indexOf('/recaptcha/') >= 0))
+            return 'recaptcha';
+        if (/(^|\.)(hcaptcha\.com|hcaptcha\.net)$/.test(hostName))
+            return 'hcaptcha';
+        if (hostName === 'challenges.cloudflare.com' ||
+                (/(^|\.)cloudflare\.com$/.test(hostName) &&
+                 /(?:turnstile|challenge)/.test(lowerPath)))
+            return 'turnstile';
+        if (/(^|\.)(arkoselabs\.com|funcaptcha\.com)$/.test(hostName))
+            return 'arkose';
+        if (/(?:captcha|challenge)/.test(lowerPath)) {
+            try {
+                if (isSlackHost(new URL(documentRef.referrer).hostname.toLowerCase()))
+                    return 'generic';
+            } catch (ignore) {}
+        }
+        return '';
+    }
+    function captchaResponseSelector() {
+        return 'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"],' +
+            'textarea[name="h-captcha-response"],input[name="h-captcha-response"],' +
+            'textarea[name="cf-turnstile-response"],input[name="cf-turnstile-response"],' +
+            'textarea[name="fc-token"],input[name="fc-token"]';
     }
 
     /* Slack is a pointer-heavy application. manipulation removes the legacy
@@ -591,11 +614,12 @@
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 3,
+            version: 4,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
             captchaMessages: 0,
+            frameOrigins: [],
             frameEvents: [],
             responsePresent: false,
             responseLength: 0,
@@ -651,6 +675,7 @@
                 secureContext: !!window.isSecureContext,
                 worker: typeof Worker === 'function',
                 webAssembly: typeof WebAssembly === 'object',
+                indexedDB: typeof indexedDB === 'object',
                 crypto: !!window.crypto,
                 subtleCrypto: !!(window.crypto && window.crypto.subtle)
             };
@@ -666,9 +691,7 @@
                 }
                 probe.captchaFrames = frameCount;
                 var responses = documentRef.querySelectorAll(
-                    'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"],' +
-                    'textarea[name="h-captcha-response"],input[name="h-captcha-response"]'
-                );
+                    captchaResponseSelector());
                 var maxLength = 0;
                 for (var index = 0; index < responses.length; index++) {
                     var length = String(responses[index].value || '').length;
@@ -703,14 +726,26 @@
             } catch (ignore) {}
         }
         window.addEventListener('message', function (event) {
+            var data = event.data;
             var origin = String(event.origin || '');
-            if (!/(?:google\.(?:com|co\.kr)|recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com)$/i.test(
-                    origin.replace(/^https?:\/\//i, '').split(':')[0]))
+            var originHost = origin.replace(/^https?:\/\//i, '').split(':')[0];
+            if (data && data.__bb10FrameInventory === 1) {
+                boundedPush(probe.frameOrigins, {
+                    provider: String(data.provider || '').slice(0, 24),
+                    host: String(data.host || originHost || 'opaque').slice(0, 80),
+                    path: String(data.path || '/').split('?')[0].slice(0, 120)
+                }, 16);
+                if (data.provider)
+                    probe.lastStage = 'provider-frame-seen';
+                return;
+            }
+            if (!/(?:google\.[a-z.]+|recaptcha\.net|hcaptcha\.(?:com|net)|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com)$/i.test(
+                    originHost) && origin !== 'null')
                 return;
             probe.captchaMessages++;
-            var data = event.data;
             if (data && data.__bb10CaptchaFrame === 1) {
                 boundedPush(probe.frameEvents, {
+                    provider: String(data.provider || '').slice(0, 24),
                     kind: String(data.kind || 'unknown').slice(0, 40),
                     responsePresent: !!data.responsePresent,
                     responseLength: Math.max(0, Number(data.responseLength) || 0),
@@ -756,6 +791,7 @@
                 lastStage: probe.lastStage,
                 alertFlags: probe.alertFlags.slice(0, 8),
                 errors: probe.errors.slice(-6),
+                frameOrigins: probe.frameOrigins.slice(-10),
                 frameEvents: probe.frameEvents.slice(-6),
                 resources: probe.resources.slice(-6),
                 compatibility: probe.compatibility
@@ -764,8 +800,35 @@
         sample();
     }
 
-    function installRecaptchaFrameProbe() {
-        if (!isRecaptchaFrame() || window.__bb10CaptchaFrameProbe)
+    function installFrameInventory() {
+        if (window.top === window || window.__bb10FrameInventory)
+            return;
+        var provider = captchaProviderKind();
+        var referrerHost = '';
+        try {
+            referrerHost = new URL(documentRef.referrer).hostname.toLowerCase();
+        } catch (ignore) {}
+        if (!provider && !isSlackHost(referrerHost))
+            return;
+        window.__bb10FrameInventory = 1;
+        function publishInventory() {
+            try {
+                window.top.postMessage({
+                    __bb10FrameInventory: 1,
+                    provider: provider,
+                    host: hostName.slice(0, 80),
+                    path: pathName.split('?')[0].slice(0, 120)
+                }, '*');
+            } catch (ignore) {}
+        }
+        publishInventory();
+        setTimeout(publishInventory, 500);
+        setTimeout(publishInventory, 2000);
+    }
+
+    function installCaptchaFrameProbe() {
+        var provider = captchaProviderKind();
+        if (!provider || window.__bb10CaptchaFrameProbe)
             return;
         window.__bb10CaptchaFrameProbe = 1;
         var started = Date.now();
@@ -773,14 +836,20 @@
         function report(kind, detail) {
             var length = 0;
             try {
-                var response = documentRef.querySelector(
-                    'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"]'
-                );
-                length = response ? String(response.value || '').length : 0;
+                var responses = documentRef.querySelectorAll(
+                    captchaResponseSelector());
+                for (var responseIndex = 0;
+                        responseIndex < responses.length; responseIndex++) {
+                    var candidateLength = String(
+                        responses[responseIndex].value || '').length;
+                    if (candidateLength > length)
+                        length = candidateLength;
+                }
             } catch (ignore) {}
             try {
-                parent.postMessage({
+                window.top.postMessage({
                     __bb10CaptchaFrame: 1,
+                    provider: provider,
                     kind: kind,
                     responsePresent: length > 0,
                     responseLength: length,
@@ -796,29 +865,40 @@
                     (documentRef.querySelector('.rc-audiochallenge') ? 'audio' : '') +
                     (documentRef.querySelector('.recaptcha-checkbox-checked') ? 'checked' : '') +
                     (documentRef.querySelector('.rc-doscaptcha-body') ? 'blocked' : '') +
-                    (documentRef.querySelector('.rc-anchor-error-msg') ? 'anchor-error' : '');
+                    (documentRef.querySelector('.rc-anchor-error-msg') ? 'anchor-error' : '') +
+                    (documentRef.querySelector('[aria-checked="true"]') ? 'aria-checked' : '');
+                var response = documentRef.querySelector(
+                    captchaResponseSelector());
+                if (response && String(response.value || '').length)
+                    signature += 'response';
             } catch (ignore) {}
             if (signature && signature !== lastSignature) {
                 lastSignature = signature;
                 report(signature);
             }
         }
-        documentRef.addEventListener('click', function () { report('frame-click'); }, true);
+        documentRef.addEventListener('click', function () {
+            report('frame-click');
+            setTimeout(function () { report('frame-post-click-250ms'); }, 250);
+            setTimeout(function () { report('frame-post-click-1s'); }, 1000);
+            setTimeout(function () { report('frame-post-click-3s'); }, 3000);
+        }, true);
         window.addEventListener('error', function (event) {
             report('frame-script-error', event && event.error && event.error.name ||
-                event && event.message || 'error');
+                'error');
         }, false);
         window.addEventListener('unhandledrejection', function (event) {
             var reason = event && event.reason;
             report('frame-rejection', reason && reason.name || typeof reason);
         }, false);
         report('frame-ready');
-        var frameTimer = setInterval(sampleFrame, 1000);
-        setTimeout(function () { clearInterval(frameTimer); }, 120000);
+        var frameTimer = setInterval(sampleFrame, 2000);
+        setTimeout(function () { clearInterval(frameTimer); }, 600000);
     }
 
     installSlackTopProbe();
-    installRecaptchaFrameProbe();
+    installFrameInventory();
+    installCaptchaFrameProbe();
 
     /* The port intentionally has video playback disabled. YouTube's mobile
      * application nevertheless names the media constructors while building

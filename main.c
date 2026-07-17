@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b98-site-stability"
+#define APP_VERSION "b100-slack-probe-v4"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -96,6 +96,12 @@
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 65536
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
+#define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
+#define SLACK_CAPTCHA_PROBE_MAX_SAMPLES 120
+#define SLACK_CAPTCHA_PROBE_FAST_INTERVAL_MS 2000
+#define SLACK_CAPTCHA_PROBE_INTERVAL_MS 5000
+#define SLACK_CAPTCHA_PROBE_REARM_DELAY_MS 250
+#define SLACK_CAPTCHA_PROBE_REARM_THROTTLE_MS 1000
 #define CONTENT_FILTER_RULES_FILE "assets/content-blocker.json"
 #define CONTENT_FILTER_IDENTIFIER "bb10browser-general-20260713-83dea671"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
@@ -662,6 +668,7 @@ typedef struct {
     unsigned browser_slack_probe_generation;
     unsigned browser_slack_probe_samples;
     bool browser_slack_probe_pending;
+    long long browser_slack_probe_last_rearm_ms;
     bool browser_repaint_nudge_pending;
     long long browser_poison_last_check_ms;
     bool browser_poison_declared;
@@ -5395,6 +5402,7 @@ static void browser_reset_slack_captcha_probe(app_state_t *state,
     state->browser_slack_probe_generation = 0;
     state->browser_slack_probe_samples = 0;
     state->browser_slack_probe_pending = false;
+    state->browser_slack_probe_last_rearm_ms = 0;
 }
 
 static void browser_arm_slack_captcha_probe(app_state_t *state)
@@ -5411,10 +5419,60 @@ static void browser_arm_slack_captcha_probe(app_state_t *state)
         return;
     }
     state->browser_slack_probe_generation = g_browser_navigation_generation;
-    state->browser_slack_probe_due_ms = now_ms() + 2000;
-    slack_captcha_probe_log("event=START app=%s generation=%u source=%s privacy=no-token-no-body-no-email",
+    state->browser_slack_probe_due_ms = now_ms() +
+        SLACK_CAPTCHA_PROBE_FAST_INTERVAL_MS;
+    slack_captcha_probe_log("event=START app=%s generation=%u source=%s max_samples=%d privacy=no-token-no-body-no-email",
             APP_VERSION, state->browser_slack_probe_generation,
-            g_slack_captcha_probe_source);
+            g_slack_captcha_probe_source, SLACK_CAPTCHA_PROBE_MAX_SAMPLES);
+}
+
+static void browser_rearm_slack_captcha_probe_on_input(app_state_t *state,
+        const char *reason)
+{
+    long long now;
+    unsigned previous_samples;
+    bool restart_window;
+
+    if (!state || !g_slack_captcha_probe_enabled ||
+            !g_slack_captcha_probe_log ||
+            state->browser_slack_probe_generation !=
+                g_browser_navigation_generation ||
+            !browser_url_is_slack_web(state->browser_committed_url))
+        return;
+
+    now = now_ms();
+    if (state->browser_slack_probe_last_rearm_ms > 0 &&
+            now - state->browser_slack_probe_last_rearm_ms <
+                SLACK_CAPTCHA_PROBE_REARM_THROTTLE_MS)
+        return;
+
+    previous_samples = state->browser_slack_probe_samples;
+    state->browser_slack_probe_last_rearm_ms = now;
+    restart_window = state->browser_slack_probe_due_ms <= 0 &&
+        !state->browser_slack_probe_pending;
+    if (restart_window) {
+        fclose(g_slack_captcha_probe_log);
+        g_slack_captcha_probe_log = fopen(SLACK_CAPTCHA_PROBE_LOG_FILE, "w");
+        if (!g_slack_captcha_probe_log) {
+            state->browser_slack_probe_due_ms = 0;
+            return;
+        }
+        state->browser_slack_probe_samples = 0;
+        slack_captcha_probe_log("event=START app=%s generation=%u source=%s reason=input-rearm previous_samples=%u max_samples=%d privacy=no-token-no-body-no-email",
+                APP_VERSION, state->browser_slack_probe_generation,
+                g_slack_captcha_probe_source, previous_samples,
+                SLACK_CAPTCHA_PROBE_MAX_SAMPLES);
+    }
+    if (!state->browser_slack_probe_pending &&
+            (state->browser_slack_probe_due_ms <= 0 ||
+             state->browser_slack_probe_due_ms >
+                now + SLACK_CAPTCHA_PROBE_REARM_DELAY_MS))
+        state->browser_slack_probe_due_ms = now +
+            SLACK_CAPTCHA_PROBE_REARM_DELAY_MS;
+    slack_captcha_probe_log("event=REARM reason=%s previous_samples=%u pending=%d restart=%d",
+            reason ? reason : "input", previous_samples,
+            state->browser_slack_probe_pending ? 1 : 0,
+            restart_window ? 1 : 0);
 }
 
 static void browser_slack_captcha_probe_finished_cb(void *source_object,
@@ -5452,9 +5510,13 @@ static void browser_slack_captcha_probe_finished_cb(void *source_object,
                     error ? error->code : 0,
                     (error && error->message) ? error->message : "empty");
         }
-        if (state->browser_slack_probe_samples < 30) {
+        if (state->browser_slack_probe_samples <
+                SLACK_CAPTCHA_PROBE_MAX_SAMPLES) {
             state->browser_slack_probe_due_ms = now_ms() +
-                (state->browser_slack_probe_samples < 10 ? 2000 : 5000);
+                (state->browser_slack_probe_samples <
+                    SLACK_CAPTCHA_PROBE_FAST_SAMPLES ?
+                    SLACK_CAPTCHA_PROBE_FAST_INTERVAL_MS :
+                    SLACK_CAPTCHA_PROBE_INTERVAL_MS);
         } else {
             slack_captcha_probe_log("event=COMPLETE reason=sample-limit samples=%u",
                     state->browser_slack_probe_samples);
@@ -7539,9 +7601,12 @@ static void browser_install_document_start_policy(void)
                 recaptcha_worker_source ? recaptcha_worker_source :
                 "config-native");
     }
-    app_log("GATE5_SLACK_CAPTCHA_PROBE enabled=%d source=%s transport=ram-only interval_ms=2000-5000",
+    app_log("GATE5_SLACK_CAPTCHA_PROBE enabled=%d source=%s transport=ram-only interval_ms=%d-%d max_samples=%d input_rearm=1",
             g_slack_captcha_probe_enabled ? 1 : 0,
-            g_slack_captcha_probe_source);
+            g_slack_captcha_probe_source,
+            SLACK_CAPTCHA_PROBE_FAST_INTERVAL_MS,
+            SLACK_CAPTCHA_PROBE_INTERVAL_MS,
+            SLACK_CAPTCHA_PROBE_MAX_SAMPLES);
     app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
             telegram_retry_source ? telegram_retry_source : "default-auto",
@@ -13509,6 +13574,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_pressure = pressure;
         break;
     case SCREEN_EVENT_MTOUCH_TOUCH:
+        browser_rearm_slack_captcha_probe_on_input(state, "touch");
         state->touches++;
         state->last_x = position[0];
         state->last_y = position[1];
@@ -13579,12 +13645,15 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 &mouse_wheel);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_BUTTONS,
                 &mouse_buttons);
+        if (mouse_buttons)
+            browser_rearm_slack_captcha_probe_on_input(state, "pointer");
         if (displacement_rc == 0 || mouse_wheel) {
             browser_handle_trackpad_scroll(state, displacement, mouse_wheel,
                     position, position_rc, false, handler_entry_ms);
         }
         break;
     case SCREEN_EVENT_KEYBOARD:
+        browser_rearm_slack_captcha_probe_on_input(state, "keyboard");
         state->keys++;
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_FLAGS, &key_flags);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_SYM, &key_sym);
