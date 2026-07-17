@@ -85,8 +85,10 @@ for manifest in \
     P234_INTEGRATED_BUILD_MANIFEST.txt \
     RELEASE60_JIT_BUILD_MANIFEST.txt \
     WASM_LLINT_BUILD_MANIFEST.txt \
+    QNX_WORKER_STACK_BUILD_MANIFEST.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
+    qnx-worker-stack-sha256.txt \
     install-sha256.txt; do
     if [[ -f "/artifacts/bootstrap/$manifest" ]]; then
         cp "/artifacts/bootstrap/$manifest" \
