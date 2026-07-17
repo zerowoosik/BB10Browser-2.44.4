@@ -117,8 +117,8 @@ if ($settingsText -notmatch '(?m)^webassembly=off\s*$') {
 if ($settingsText -notmatch '(?m)^html5-database=known-sites\s*$') {
     throw 'Packaged settings must enable IndexedDB for the strict Telegram and Slack allowlist'
 }
-if ($settingsText -notmatch '(?m)^slack-ua=engine-safari\s*$') {
-    throw 'Packaged settings must select the engine-matched Slack Safari UA'
+if ($settingsText -notmatch '(?m)^slack-ua=supported-safari\s*$') {
+    throw 'Packaged settings must select the Slack-supported Safari UA'
 }
 if ($settingsText -notmatch '(?m)^recaptcha-math-compat=off\s*$') {
     throw 'Packaged settings must use the root-fixed engine instead of the retired Math.max workaround'

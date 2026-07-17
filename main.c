@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b94-white-paint-gate-rAF-fallback"
+#define APP_VERSION "b96-slack-supported-safari"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -175,7 +175,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_MOBILE_UA "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
 #define BROWSER_CHROMIUM_UA "Mozilla/5.0 (Linux; Android 10; K; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 #define BROWSER_LEGACY_BB10_UA "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.10+ (KHTML, like Gecko) Version/10.3.3.3216 Mobile Safari/537.10+"
-#define BROWSER_SLACK_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+#define BROWSER_SLACK_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
@@ -4479,7 +4479,7 @@ static bool browser_slack_user_agent_for_url(const char *url,
     if (!browser_url_is_slack_web(url) || !output || output_size == 0)
         return false;
 
-    snprintf(policy, sizeof(policy), "engine-safari");
+    snprintf(policy, sizeof(policy), "supported-safari");
     if (read_config_text(LOG_DIR "/slack-ua.txt", "data/slack-ua.txt",
                 policy, sizeof(policy), &source)) {
         if (strcasecmp(policy, "off") == 0 ||
@@ -4490,12 +4490,14 @@ static bool browser_slack_user_agent_for_url(const char *url,
             return false;
         }
     } else {
-        source = "default-engine-safari";
+        source = "default-supported-safari";
     }
 
-    if (strcasecmp(policy, "engine-safari") == 0 ||
-            /* Keep the old knob spelling as a compatibility alias, but map
-             * it to the engine-matched Safari 17.4 identity as well. */
+    if (strcasecmp(policy, "supported-safari") == 0 ||
+            /* Keep the historical knob spellings as compatibility aliases.
+             * Slack blocks Safari 18 and below as of May 2026, so all named
+             * Slack profiles must advertise a currently accepted version. */
+            strcasecmp(policy, "engine-safari") == 0 ||
             strcasecmp(policy, "modern-safari") == 0 ||
             strcasecmp(policy, "auto") == 0 ||
             strcasecmp(policy, "on") == 0 || !strcmp(policy, "1")) {

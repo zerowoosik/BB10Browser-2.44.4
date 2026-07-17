@@ -160,7 +160,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "telegram_legacy_idb_cleanup_default=auto"
     "telegram_cold_idb_retry_default=auto"
     "indexeddb_policy_default=known-sites"
-    "slack_ua_default=engine-safari"
+    "slack_ua_default=supported-safari"
     "recaptcha_math_compat_default=off"
     "recaptcha_worker_mode_default=native"
     "progressive_white_loading_default=on"
@@ -243,7 +243,7 @@ $provenance = [pscustomobject]@{
     telegram_legacy_idb_cleanup_default = 'auto'
     telegram_cold_idb_retry_default = 'auto'
     indexeddb_policy_default = 'known-sites'
-    slack_ua_default = 'engine-safari'
+    slack_ua_default = 'supported-safari'
     recaptcha_math_compat_default = 'off'
     recaptcha_worker_mode_default = 'native'
     progressive_white_loading_default = 'on'
