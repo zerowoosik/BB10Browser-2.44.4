@@ -47,6 +47,12 @@ param(
     [ValidateRange(0, 3)]
     [int]$StartupNavigationRetries = 1,
 
+    # QNX Screen/EGL can release a stopped process before the Adreno driver
+    # has reclaimed all context resources. Keep this outside the stop helper
+    # so restore/final cleanup does not pay the delay repeatedly.
+    [ValidateRange(0, 60)]
+    [int]$InterRunCooldownSeconds = 15,
+
     [ValidateRange(1, 20)]
     [int]$GesturesPerPhase = 5,
 
@@ -1136,7 +1142,7 @@ function Invoke-StartupMeasurement {
                 throw "Startup measurement failed run=$RunNumber variant=$Variant after $maximumAttempts attempt(s): $failure"
             }
             Write-Warning "Retrying startup run=$RunNumber variant=$Variant after attempt=$attempt failure: $failure"
-            Start-Sleep -Seconds 2
+            Start-Sleep -Seconds ([Math]::Max(2, $InterRunCooldownSeconds))
         }
     }
 }
@@ -1537,6 +1543,15 @@ try {
         else {
             Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
         }
+        if ($index -lt ($sequence.Count - 1) -and
+                $InterRunCooldownSeconds -gt 0) {
+            Write-Host "EGL_TEARDOWN_COOLDOWN seconds=$InterRunCooldownSeconds after_run=$runNumber"
+            Start-Sleep -Seconds $InterRunCooldownSeconds
+            $remaining = @(Get-DNameProcesses)
+            if ($remaining.Count -gt 0) {
+                throw "DName process reappeared during EGL teardown cooldown: $($remaining.Line -join ' | ')"
+            }
+        }
     }
 
     $comparisonValid = @($runRows | Where-Object {
@@ -1556,6 +1571,7 @@ try {
         startup_only = [bool]$StartupOnly
         allow_missing_fcp = [bool]$AllowMissingFcp
         startup_navigation_retries = $StartupNavigationRetries
+        inter_run_cooldown_seconds = $InterRunCooldownSeconds
         comparison_valid = $comparisonValid
         fcp_comparison_valid = $fcpComparisonValid
         preflight_display_brightness = $preflightDisplayBrightness
