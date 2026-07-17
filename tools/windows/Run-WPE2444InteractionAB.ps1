@@ -1049,6 +1049,7 @@ function Get-TimingSummary {
         throw "Timing file lacks one coherent completed generation=$Generation"
     }
     $prefaultMs = -1
+    $processNavStartMs = -1L
     foreach ($line in $Lines) {
         if ($line -match '\bevent=PREFAULT_DONE\b') {
             $fields = Get-TimingFields -Line $line
@@ -1058,6 +1059,40 @@ function Get-TimingSummary {
                 $prefaultMs = $parsed
             }
         }
+        if ($line -match '\bevent=NAV_START\b') {
+            $fields = Get-TimingFields -Line $line
+            $parsedGeneration = 0
+            $parsedProcessMs = -1L
+            if ($fields.ContainsKey('generation') -and
+                    $fields.ContainsKey('process_ms') -and
+                    $fields.ContainsKey('uri') -and
+                    [int]::TryParse($fields.generation,
+                        [ref]$parsedGeneration) -and
+                    [long]::TryParse($fields.process_ms,
+                        [ref]$parsedProcessMs) -and
+                    $parsedGeneration -eq $Generation -and
+                    $parsedProcessMs -ge 0 -and
+                    (Get-AbsoluteUriHost $fields.uri) -ieq $ExpectedHost) {
+                $processNavStartMs = $parsedProcessMs
+            }
+        }
+    }
+    $commitFields = Get-TimingFields -Line $commit.Line
+    $loadFields = Get-TimingFields -Line $load.Line
+    $processNavCommitMs = -1L
+    $processLoadFinishedMs = -1L
+    if (-not $commitFields.ContainsKey('process_ms') -or
+            -not [long]::TryParse($commitFields.process_ms,
+                [ref]$processNavCommitMs) -or $processNavCommitMs -lt 0) {
+        throw "NAV_COMMIT lacks process_ms for generation=$Generation"
+    }
+    if (-not $loadFields.ContainsKey('process_ms') -or
+            -not [long]::TryParse($loadFields.process_ms,
+                [ref]$processLoadFinishedMs) -or $processLoadFinishedMs -lt 0) {
+        throw "NAV_LOAD_FINISHED lacks process_ms for generation=$Generation"
+    }
+    if ($processNavStartMs -lt 0) {
+        throw "NAV_START lacks process_ms for generation=$Generation"
     }
     return [pscustomobject]@{
         generation = $Generation
@@ -1067,6 +1102,11 @@ function Get-TimingSummary {
         nav_load_finished_ms = $load.NavMs
         fcp_ms = $page.FcpMs
         load_event_ms = $page.LoadEventMs
+        process_nav_start_ms = $processNavStartMs
+        process_nav_commit_ms = $processNavCommitMs
+        process_fcp_ms = $processNavStartMs + $page.FcpMs
+        process_load_event_ms = $processNavStartMs + $page.LoadEventMs
+        process_load_finished_ms = $processLoadFinishedMs
     }
 }
 
@@ -1347,6 +1387,11 @@ try {
             nav_load_finished_ms = $timing.nav_load_finished_ms
             fcp_ms = $timing.fcp_ms
             load_event_ms = $timing.load_event_ms
+            process_nav_start_ms = $timing.process_nav_start_ms
+            process_nav_commit_ms = $timing.process_nav_commit_ms
+            process_fcp_ms = $timing.process_fcp_ms
+            process_load_event_ms = $timing.process_load_event_ms
+            process_load_finished_ms = $timing.process_load_finished_ms
             commit_evidence = "$($commit.Line)"
             load_evidence = "$($load.Line)"
             page_timing_evidence = "$($pageTiming.Line)"
