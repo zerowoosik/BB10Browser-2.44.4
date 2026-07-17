@@ -170,6 +170,10 @@ cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
     /project/tools/runtime/wpe-bb10-backend.c \
     -o "$runtime/lib/libWPEBackend-bb10.so" \
     "${link_paths[@]}" -lwpe-1.0 -lscreen -lEGL -lsocket
+grep -aFq 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V4' \
+    "$runtime/lib/libWPEBackend-bb10.so"
+grep -aFq 'BB10_BACKEND_SCROLL_STATE_V8' \
+    "$runtime/lib/libWPEBackend-bb10.so"
 
 "$cc" -std=gnu11 "${app_build_flags[@]}" "${common_flags[@]}" \
     -DUSING_GL20 \

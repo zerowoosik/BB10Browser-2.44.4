@@ -37,7 +37,8 @@
 #undef __WPE_H_INSIDE__
 
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
-#define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V3"
+#define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
+#define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 
 typedef struct {
@@ -149,17 +150,104 @@ static int64_t bb10_timespec_diff_ms(const struct timespec* start, const struct 
     return sec * 1000 + nsec / 1000000;
 }
 
+typedef struct {
+    long long motion_ms;
+    long long settle_until_ms;
+    int load_ready;
+    unsigned int generation;
+    int surface_ready;
+    unsigned int interaction_sequence;
+    long long input_ms;
+    long long move_ms;
+    long long dispatch_ms;
+    int interaction_kind;
+    int fields;
+    int is_v8;
+} BB10ScrollState;
+
+static int bb10_scroll_state_tail_is_space(const char* tail)
+{
+    if (!tail)
+        return 0;
+    while (*tail) {
+        if (*tail != ' ' && *tail != '\t' && *tail != '\r' && *tail != '\n')
+            return 0;
+        ++tail;
+    }
+    return 1;
+}
+
+static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
+{
+    unsigned int publication_begin = 0;
+    unsigned int publication_end = 0;
+    int consumed = 0;
+    int fields;
+
+    if (!buffer || !state)
+        return 0;
+    memset(state, 0, sizeof(*state));
+
+    if (!strncmp(buffer, "V8 ", 3)) {
+        fields = sscanf(buffer,
+                "V8 %u %lld %lld %d %u %d %u %lld %lld %lld %d %u %n",
+                &publication_begin, &state->motion_ms,
+                &state->settle_until_ms, &state->load_ready,
+                &state->generation, &state->surface_ready,
+                &state->interaction_sequence, &state->input_ms,
+                &state->move_ms, &state->dispatch_ms,
+                &state->interaction_kind, &publication_end, &consumed);
+        if (fields != 12 || consumed <= 0 || !publication_begin ||
+                publication_begin != publication_end ||
+                !bb10_scroll_state_tail_is_space(buffer + consumed) ||
+                state->motion_ms < 0 || state->settle_until_ms < 0 ||
+                state->input_ms < 0 || state->move_ms < 0 ||
+                state->dispatch_ms < 0 ||
+                (state->load_ready != 0 && state->load_ready != 1) ||
+                (state->surface_ready != 0 && state->surface_ready != 1))
+            return 0;
+        state->fields = fields;
+        state->is_v8 = 1;
+        return 1;
+    }
+
+    /* Rollback compatibility for the V5-V7 numeric publisher. V8 records
+     * never enter this path, so accepting the historical partial field count
+     * cannot mix a new publication prefix with an old suffix. */
+    fields = sscanf(buffer, "%lld %lld %d %u %d", &state->motion_ms,
+            &state->settle_until_ms, &state->load_ready,
+            &state->generation, &state->surface_ready);
+    if (fields < 1 || state->motion_ms < 0 ||
+            (fields >= 2 && state->settle_until_ms < 0) ||
+            (fields >= 3 && state->load_ready != 0 && state->load_ready != 1) ||
+            (fields >= 5 && state->surface_ready != 0 && state->surface_ready != 1))
+        return 0;
+    state->fields = fields;
+    return 1;
+}
+
+static int bb10_read_scroll_state_fd(int fd, BB10ScrollState* state)
+{
+    char buffer[256] = { 0 };
+    char verify[256] = { 0 };
+    ssize_t count;
+    ssize_t verify_count;
+
+    if (fd < 0 || !state)
+        return 0;
+    count = pread(fd, buffer, sizeof(buffer) - 1, 0);
+    verify_count = pread(fd, verify, sizeof(verify) - 1, 0);
+    if (count <= 0 || count != verify_count ||
+            memcmp(buffer, verify, (size_t)count) != 0)
+        return 0;
+    buffer[count] = '\0';
+    return bb10_parse_scroll_state(buffer, state);
+}
+
 static int bb10_read_load_state(BB10RendererTargetEGL* target,
         int* load_ready, int* surface_ready, unsigned int* generation)
 {
-    char buffer[64] = { 0 };
-    long long motion_ms = 0;
-    long long settle_until_ms = 0;
-    int ready = 0;
-    int renderable = 0;
-    unsigned int current_generation = 0;
-    int fields;
-    ssize_t count;
+    BB10ScrollState state;
 
     if (!target || !load_ready || !surface_ready || !generation)
         return 0;
@@ -169,20 +257,16 @@ static int bb10_read_load_state(BB10RendererTargetEGL* target,
     }
     if (target->visibility_state_fd < 0)
         return 0;
-    count = pread(target->visibility_state_fd, buffer, sizeof(buffer) - 1, 0);
-    if (count <= 0)
+    if (!bb10_read_scroll_state_fd(target->visibility_state_fd, &state))
         return 0;
-    fields = sscanf(buffer, "%lld %lld %d %u %d", &motion_ms,
-            &settle_until_ms, &ready, &current_generation, &renderable);
-    if (fields < 3)
+    if (!state.is_v8 && state.fields < 3)
         return 0;
-    (void)motion_ms;
-    (void)settle_until_ms;
-    *load_ready = ready ? 1 : 0;
-    *generation = fields >= 4 ? current_generation : 0;
+    *load_ready = state.load_ready ? 1 : 0;
+    *generation = state.is_v8 || state.fields >= 4 ? state.generation : 0;
     /* Four-field publishers predate the progressive-surface gate. Preserve
      * their load-finished behavior when paired with this newer backend. */
-    *surface_ready = fields >= 5 ? (renderable ? 1 : 0) : *load_ready;
+    *surface_ready = state.is_v8 || state.fields >= 5 ?
+        (state.surface_ready ? 1 : 0) : *load_ready;
     return 1;
 }
 
@@ -246,9 +330,7 @@ static int bb10_direct_scroll_active(void)
     static int64_t last_check_ms;
     struct timespec timestamp;
     int64_t now_ms;
-    char buffer[64] = { 0 };
-    long long motion_ms = 0;
-    ssize_t count;
+    BB10ScrollState state;
 
     if (enabled < 0) {
         const char* value = getenv("BB10_WPE_SMOOTH_FIRST");
@@ -272,13 +354,12 @@ static int bb10_direct_scroll_active(void)
         return 0;
     }
 
-    count = pread(state_fd, buffer, sizeof(buffer) - 1, 0);
-    if (count <= 0 || sscanf(buffer, "%lld", &motion_ms) != 1) {
+    if (!bb10_read_scroll_state_fd(state_fd, &state)) {
         cached_active = 0;
         return 0;
     }
-    cached_active = motion_ms > 0 && now_ms >= motion_ms &&
-        now_ms - motion_ms <= 100;
+    cached_active = state.motion_ms > 0 && now_ms >= state.motion_ms &&
+        now_ms - state.motion_ms <= 100;
     return cached_active;
 }
 
@@ -531,8 +612,10 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     if (egl_target->min_frame_interval_ms > 600)
         egl_target->min_frame_interval_ms = 600;
 
-    bb10_trace("renderer target created marker=%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s",
-            BB10_BACKEND_RAM_PACING_MARKER, host_fd, (void*)target,
+    bb10_trace("renderer target created markers=%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s",
+            BB10_BACKEND_RAM_PACING_MARKER,
+            BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
+            BB10_BACKEND_SCROLL_STATE_V8_MARKER, host_fd, (void*)target,
             egl_target->min_frame_interval_ms, egl_target->pacing_file);
     return egl_target;
 }
