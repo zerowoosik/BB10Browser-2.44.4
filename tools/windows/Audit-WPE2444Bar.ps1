@@ -120,11 +120,11 @@ if ($settingsText -notmatch '(?m)^html5-database=known-sites\s*$') {
 if ($settingsText -notmatch '(?m)^slack-ua=modern-safari\s*$') {
     throw 'Packaged settings must select the scoped Slack compatibility UA'
 }
-if ($settingsText -notmatch '(?m)^recaptcha-math-compat=on\s*$') {
-    throw 'Packaged settings must include the scoped reCAPTCHA Math.max compatibility guard'
+if ($settingsText -notmatch '(?m)^recaptcha-math-compat=off\s*$') {
+    throw 'Packaged settings must use the root-fixed engine instead of the retired Math.max workaround'
 }
-if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=disabled\s*$') {
-    throw 'Packaged settings must select the scoped reCAPTCHA no-Worker fallback'
+if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=native\s*$') {
+    throw 'Packaged settings must keep native reCAPTCHA Worker support enabled on the root-fixed engine'
 }
 if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
     throw 'Packaged settings must expose committed documents on a white progressive surface'

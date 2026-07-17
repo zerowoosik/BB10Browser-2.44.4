@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b88-app-only-ui-compat"
+#define APP_VERSION "b90-white-chrome-slack-native"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5328,7 +5328,7 @@ static void browser_arm_slack_captcha_probe(app_state_t *state)
         return;
     }
     state->browser_slack_probe_generation = g_browser_navigation_generation;
-    state->browser_slack_probe_due_ms = now_ms() + 1000;
+    state->browser_slack_probe_due_ms = now_ms() + 2000;
     slack_captcha_probe_log("event=START app=%s generation=%u source=%s privacy=no-token-no-body-no-email",
             APP_VERSION, state->browser_slack_probe_generation,
             g_slack_captcha_probe_source);
@@ -5369,9 +5369,9 @@ static void browser_slack_captcha_probe_finished_cb(void *source_object,
                     error ? error->code : 0,
                     (error && error->message) ? error->message : "empty");
         }
-        if (state->browser_slack_probe_samples < 60) {
+        if (state->browser_slack_probe_samples < 30) {
             state->browser_slack_probe_due_ms = now_ms() +
-                (state->browser_slack_probe_samples < 20 ? 1000 : 3000);
+                (state->browser_slack_probe_samples < 10 ? 2000 : 5000);
         } else {
             slack_captcha_probe_log("event=COMPLETE reason=sample-limit samples=%u",
                     state->browser_slack_probe_samples);
@@ -7208,8 +7208,8 @@ static void browser_install_document_start_policy(void)
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
     bool telegram_retry_enabled = true;
-    bool recaptcha_math_enabled = true;
-    bool recaptcha_worker_disabled = true;
+    bool recaptcha_math_enabled = false;
+    bool recaptcha_worker_disabled = false;
     bool webcore_scroll_indicator =
         g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
     bool legacy_scroll_indicator =
@@ -7458,7 +7458,7 @@ static void browser_install_document_start_policy(void)
                 recaptcha_worker_source ? recaptcha_worker_source :
                 "config-native");
     }
-    app_log("GATE5_SLACK_CAPTCHA_PROBE enabled=%d source=%s transport=ram-only interval_ms=1000-3000",
+    app_log("GATE5_SLACK_CAPTCHA_PROBE enabled=%d source=%s transport=ram-only interval_ms=2000-5000",
             g_slack_captcha_probe_enabled ? 1 : 0,
             g_slack_captcha_probe_source);
     app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
@@ -7774,15 +7774,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
              * without enabling offscreen prepaint during page loading. */
             g_loading_surface_ready = true;
             browser_publish_scroll_metadata();
-            if (g_progressive_white_loading_enabled &&
-                    g_loading_cover_visible && !g_loading_cover_failed) {
-                g_loading_cover_visible = false;
-                g_loading_cover_retired = true;
-                g_native_overlay_dirty = true;
-                app_log("GATE0_LOADING_COVER_HIDE reason=committed-progressive-white cover_ms=%lld",
-                        g_loading_cover_started_ms > 0 ?
-                        now_ms() - g_loading_cover_started_ms : -1);
-            }
+            /* COMMITTED is only a new renderer target, not proof of a painted
+             * pixel. Keep the native white cover until the bounded FCP probe,
+             * load-finished fallback, or 20-second safety timeout retires it. */
             startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
                     g_timing_navigation_started_ms > 0 ?

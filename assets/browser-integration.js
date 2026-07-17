@@ -14,9 +14,9 @@
         return false;
     }
 
-    /* The native cover retires at main-frame commit so the user can see the
-     * document build progressively. Keep every new frame white until its own
-     * DOM is ready, then remove the temporary rule and respect site colors. */
+    /* A committed WPE frame can still be the compositor's uninitialised black
+     * surface. Keep the document itself white until load has painted twice;
+     * the native cover independently retires at first-contentful-paint. */
     (function installProgressiveWhiteBootstrap() {
         if (documentRef.getElementById('__bb10_progressive_white'))
             return;
@@ -34,7 +34,7 @@
             if (style.parentNode)
                 style.parentNode.removeChild(style);
         }
-        function retireAfterPaint() {
+        function retireAfterLoadPaint() {
             if (window.requestAnimationFrame) {
                 requestAnimationFrame(function () {
                     requestAnimationFrame(remove);
@@ -43,11 +43,11 @@
                 setTimeout(remove, 66);
             }
         }
-        if (documentRef.readyState === 'loading')
-            documentRef.addEventListener('DOMContentLoaded', retireAfterPaint, false);
+        if (documentRef.readyState === 'complete')
+            retireAfterLoadPaint();
         else
-            retireAfterPaint();
-        setTimeout(remove, 4000);
+            window.addEventListener('load', retireAfterLoadPaint, false);
+        setTimeout(remove, 20000);
     }());
 
     /* This is deliberately inside the WPE document, not the failed native
@@ -75,6 +75,7 @@
                 'all:initial!important;position:fixed!important;left:0!important;' +
                 'top:0!important;width:100vw!important;height:24px!important;' +
                 'z-index:2147483647!important;display:block!important;' +
+                'overflow:visible!important;background:transparent!important;' +
                 'pointer-events:auto!important;contain:layout style!important;';
 
             var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
@@ -82,15 +83,22 @@
                 '<style>' +
                 ':host{all:initial}' +
                 '*{box-sizing:border-box;font-family:-apple-system,"Malgun Gothic",Arial,sans-serif}' +
-                '#bar{width:100%;color:#eef6ff;background:rgba(14,23,34,.94);' +
-                'border-bottom:1px solid rgba(52,183,255,.75);box-shadow:0 1px 3px rgba(0,0,0,.35)}' +
-                '#summary{height:24px;line-height:23px;padding:0 9px;white-space:nowrap;' +
+                '#bar{position:relative;width:100%;height:0;color:#eef6ff;background:transparent}' +
+                '#trigger{position:absolute;left:0;top:0;width:100%;height:24px;' +
+                'display:block;background:transparent;touch-action:pan-x pan-y}' +
+                '#summary{height:24px;line-height:23px;padding:0 9px;display:none;white-space:nowrap;' +
                 'overflow:hidden;text-overflow:ellipsis;font-size:12px;cursor:pointer;user-select:none}' +
                 '#summary:before{content:"BB10  ";color:#35c4ff;font-weight:bold}' +
                 '#panel{height:48px;display:none;align-items:center;gap:3px;padding:5px 4px}' +
-                '#bar.open #summary{display:none}#bar.open #panel{display:flex}' +
+                '#bar.summary,#bar.expanded{background:rgba(14,23,34,.96);' +
+                'border-bottom:1px solid rgba(52,183,255,.75);box-shadow:0 1px 3px rgba(0,0,0,.35)}' +
+                '#bar.summary{height:24px}#bar.summary #trigger{display:none}' +
+                '#bar.summary #summary{display:block}' +
+                '#bar.expanded{height:48px}#bar.expanded #trigger,#bar.expanded #summary{display:none}' +
+                '#bar.expanded #panel{display:flex}' +
                 'button{height:36px;min-width:34px;padding:0 7px;border:1px solid #46566a;' +
-                'border-radius:5px;color:#fff;background:#243246;font-size:15px;line-height:34px}' +
+                'border-radius:5px;color:#fff;background:#243246;font-size:15px;line-height:34px;' +
+                'touch-action:manipulation}' +
                 'button:active{background:#126fa4}' +
                 'form{display:flex;flex:1;min-width:0;gap:3px;margin:0}' +
                 'input{height:36px;min-width:0;flex:1;border:1px solid #6c8199;border-radius:5px;' +
@@ -98,7 +106,8 @@
                 'input:focus{border-color:#20aee9;box-shadow:0 0 0 1px #20aee9}' +
                 '#go{background:#087caf;border-color:#20aee9;font-weight:bold}' +
                 '</style>' +
-                '<div id="bar">' +
+                '<div id="bar" class="hidden">' +
+                '<div id="trigger" aria-label="주소줄 표시"></div>' +
                 '<div id="summary" title="주소창 열기"></div>' +
                 '<div id="panel">' +
                 '<button id="back" type="button" aria-label="뒤로">&#x2039;</button>' +
@@ -109,12 +118,23 @@
                 'aria-label="웹 주소"><button id="go" type="submit">Go</button></form>' +
                 '</div></div>';
 
+            var spacer = documentRef.createElement('div');
+            spacer.id = '__bb10_browser_chrome_spacer';
+            spacer.setAttribute('aria-hidden', 'true');
+            spacer.style.cssText =
+                'all:initial!important;display:none!important;width:100%!important;' +
+                'height:0!important;min-height:0!important;flex:none!important;' +
+                'pointer-events:none!important;visibility:hidden!important;';
+            documentRef.body.insertBefore(spacer, documentRef.body.firstChild);
             documentRef.documentElement.appendChild(host);
             var bar = root.querySelector('#bar');
+            var trigger = root.querySelector('#trigger');
             var summary = root.querySelector('#summary');
             var input = root.querySelector('#url');
             var form = root.querySelector('#form');
-            var collapseTimer = 0;
+            var hideTimer = 0;
+            var chromeState = 'hidden';
+            var stateChangedMs = 0;
 
             function currentAddress() {
                 return String(location.href || '');
@@ -130,24 +150,50 @@
                 if (focused !== input)
                     input.value = value;
             }
-            function collapse() {
-                bar.classList.remove('open');
-                host.style.height = '24px';
-                if (collapseTimer) {
-                    clearTimeout(collapseTimer);
-                    collapseTimer = 0;
+            function clearHideTimer() {
+                if (hideTimer) {
+                    clearTimeout(hideTimer);
+                    hideTimer = 0;
                 }
+            }
+            function setState(next) {
+                if (next !== 'summary' && next !== 'expanded')
+                    next = 'hidden';
+                clearHideTimer();
+                chromeState = next;
+                stateChangedMs = Date.now();
+                bar.className = next;
+                if (next === 'expanded') {
+                    host.style.height = '48px';
+                    spacer.style.setProperty('display', 'block', 'important');
+                    spacer.style.setProperty('height', '48px', 'important');
+                    spacer.style.setProperty('min-height', '48px', 'important');
+                    hideTimer = setTimeout(function () { setState('hidden'); }, 12000);
+                } else if (next === 'summary') {
+                    host.style.height = '24px';
+                    spacer.style.setProperty('display', 'block', 'important');
+                    spacer.style.setProperty('height', '24px', 'important');
+                    spacer.style.setProperty('min-height', '24px', 'important');
+                    hideTimer = setTimeout(function () { setState('hidden'); }, 5000);
+                } else {
+                    host.style.height = '24px';
+                    spacer.style.setProperty('display', 'none', 'important');
+                    spacer.style.setProperty('height', '0', 'important');
+                    spacer.style.setProperty('min-height', '0', 'important');
+                    try { input.blur(); } catch (ignore) {}
+                }
+                window.__bb10AddressBarState = next;
+            }
+            function showSummary() {
+                update();
+                setState('summary');
             }
             function expand() {
                 update();
-                bar.classList.add('open');
-                host.style.height = '48px';
+                setState('expanded');
                 setTimeout(function () {
                     try { input.focus(); input.select(); } catch (ignore) {}
                 }, 0);
-                if (collapseTimer)
-                    clearTimeout(collapseTimer);
-                collapseTimer = setTimeout(collapse, 12000);
             }
             function normalize(value) {
                 var text = String(value || '').replace(/^\s+|\s+$/g, '');
@@ -155,6 +201,8 @@
                     return '';
                 if (/^https?:\/\//i.test(text))
                     return text;
+                if (/^\/\//.test(text))
+                    return 'https:' + text;
                 if (/^[a-z][a-z0-9+.-]*:/i.test(text))
                     return '';
                 if (/\s/.test(text) || text.indexOf('.') < 0)
@@ -166,39 +214,76 @@
                 var target = normalize(input.value);
                 if (!target)
                     return;
-                collapse();
+                setState('hidden');
                 location.assign(target);
             }
-            function stop(event) {
-                event.stopPropagation();
+            function bindFastTap(node, handler) {
+                var startX = 0;
+                var startY = 0;
+                var moved = false;
+                var lastTouchMs = 0;
+                node.addEventListener('touchstart', function (event) {
+                    var touch = event.touches && event.touches[0];
+                    if (!touch)
+                        return;
+                    startX = touch.clientX;
+                    startY = touch.clientY;
+                    moved = false;
+                    event.stopPropagation();
+                }, true);
+                node.addEventListener('touchmove', function (event) {
+                    var touch = event.touches && event.touches[0];
+                    if (touch && (Math.abs(touch.clientX - startX) > 8 ||
+                            Math.abs(touch.clientY - startY) > 8))
+                        moved = true;
+                    event.stopPropagation();
+                }, true);
+                node.addEventListener('touchend', function (event) {
+                    event.stopPropagation();
+                    if (moved)
+                        return;
+                    event.preventDefault();
+                    lastTouchMs = Date.now();
+                    handler(event);
+                }, true);
+                node.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (Date.now() - lastTouchMs < 650)
+                        return;
+                    handler(event);
+                }, false);
             }
 
-            summary.addEventListener('click', expand, false);
-            root.querySelector('#back').addEventListener('click', function (event) {
-                stop(event); collapse(); history.back();
-            }, false);
-            root.querySelector('#forward').addEventListener('click', function (event) {
-                stop(event); collapse(); history.forward();
-            }, false);
-            root.querySelector('#reload').addEventListener('click', function (event) {
-                stop(event); collapse(); location.reload();
-            }, false);
+            bindFastTap(trigger, showSummary);
+            bindFastTap(summary, expand);
+            bindFastTap(root.querySelector('#back'), function () {
+                setState('hidden'); history.back();
+            });
+            bindFastTap(root.querySelector('#forward'), function () {
+                setState('hidden'); history.forward();
+            });
+            bindFastTap(root.querySelector('#reload'), function () {
+                setState('hidden'); location.reload();
+            });
+            bindFastTap(root.querySelector('#go'), navigate);
             form.addEventListener('submit', function (event) {
-                event.preventDefault(); stop(event); navigate();
+                event.preventDefault(); event.stopPropagation(); navigate();
             }, false);
             input.addEventListener('keydown', function (event) {
                 if (event.key === 'Escape') {
-                    event.preventDefault(); collapse();
+                    event.preventDefault(); setState('hidden');
                 }
             }, false);
             window.addEventListener('pageshow', update, false);
             window.addEventListener('popstate', update, false);
             window.addEventListener('hashchange', update, false);
             window.addEventListener('scroll', function () {
-                if (bar.classList.contains('open'))
-                    collapse();
+                if (chromeState !== 'hidden' && Date.now() - stateChangedMs > 250)
+                    setState('hidden');
             }, false);
             update();
+            setState('hidden');
             return true;
         }
 
@@ -219,6 +304,23 @@
                 pathName.indexOf('/recaptcha/') >= 0);
     }
 
+    /* Slack is a pointer-heavy application. manipulation removes the legacy
+     * synthetic-click wait without changing pan or pinch behaviour. */
+    function installSlackInteractionPolicy() {
+        if (window.top !== window || !isSlackHost(hostName) ||
+                documentRef.getElementById('__bb10_slack_touch'))
+            return;
+        var style = documentRef.createElement('style');
+        style.id = '__bb10_slack_touch';
+        style.textContent =
+            'a,button,input,select,textarea,[role="button"],[role="link"]{' +
+            'touch-action:manipulation!important;}';
+        if (!appendEarly(style))
+            setTimeout(function () { appendEarly(style); }, 0);
+    }
+
+    installSlackInteractionPolicy();
+
     /* CAPTCHA instrumentation is observation-only. It never reads response
      * contents, form values, request bodies, email addresses or tokens; only
      * presence/count/timing and sanitized origin+path resource names leave JS. */
@@ -227,7 +329,7 @@
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 1,
+            version: 2,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
@@ -235,6 +337,8 @@
             frameEvents: [],
             responsePresent: false,
             responseLength: 0,
+            alertFlags: [],
+            errors: [],
             resources: [],
             lastStage: 'installed'
         };
@@ -255,16 +359,44 @@
             }
         }
         function relevantResource(name) {
-            return /(?:captcha|recaptcha|challenge|signin|auth|check|verify)/i.test(name);
+            return /(?:captcha|recaptcha|hcaptcha|turnstile|arkose|funcaptcha|challenge|signin|auth|check|verify)/i.test(name);
+        }
+        function classifyAlerts() {
+            var flags = {};
+            try {
+                var nodes = documentRef.querySelectorAll(
+                    '[role="alert"],[aria-live="assertive"],.c-alert,.p-get_started__error'
+                );
+                for (var i = 0; i < nodes.length && i < 24; i++) {
+                    var text = String(nodes[i].textContent || '').toLowerCase();
+                    if (/captcha|robot|verification|challenge/.test(text))
+                        flags.captcha = 1;
+                    if (/browser.*(?:unsupported|not supported)|upgrade.*browser/.test(text))
+                        flags.unsupportedBrowser = 1;
+                    if (/network|connection|offline|timed out/.test(text))
+                        flags.network = 1;
+                    if (/error|failed|wrong|problem|unable/.test(text))
+                        flags.genericError = 1;
+                }
+            } catch (ignore) {}
+            probe.alertFlags = Object.keys(flags).slice(0, 8);
         }
         function sample() {
             probe.samples++;
             try {
-                probe.captchaFrames = documentRef.querySelectorAll(
-                    'iframe[src*="recaptcha"],iframe[src*="captcha"]'
-                ).length;
+                var frames = documentRef.querySelectorAll('iframe');
+                var frameCount = 0;
+                for (var frameIndex = 0; frameIndex < frames.length; frameIndex++) {
+                    var signature = String(frames[frameIndex].src || '') + ' ' +
+                        String(frames[frameIndex].name || '') + ' ' +
+                        String(frames[frameIndex].title || '');
+                    if (/(?:captcha|recaptcha|hcaptcha|turnstile|arkose|funcaptcha|challenge)/i.test(signature))
+                        frameCount++;
+                }
+                probe.captchaFrames = frameCount;
                 var responses = documentRef.querySelectorAll(
-                    'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"]'
+                    'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"],' +
+                    'textarea[name="h-captcha-response"],input[name="h-captcha-response"]'
                 );
                 var maxLength = 0;
                 for (var index = 0; index < responses.length; index++) {
@@ -277,6 +409,7 @@
                 if (probe.responsePresent)
                     probe.lastStage = 'response-present';
             } catch (ignore) {}
+            classifyAlerts();
             try {
                 var entries = performance.getEntriesByType('resource');
                 for (var resourceIndex = 0; resourceIndex < entries.length; resourceIndex++) {
@@ -300,7 +433,7 @@
         }
         window.addEventListener('message', function (event) {
             var origin = String(event.origin || '');
-            if (!/(?:google\.(?:com|co\.kr)|recaptcha\.net)$/i.test(
+            if (!/(?:google\.(?:com|co\.kr)|recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com)$/i.test(
                     origin.replace(/^https?:\/\//i, '').split(':')[0]))
                 return;
             probe.captchaMessages++;
@@ -322,6 +455,22 @@
                 }
             }
         }, false);
+        window.addEventListener('error', function (event) {
+            boundedPush(probe.errors, {
+                kind: 'script-error',
+                source: safeResourceName(event && event.filename || '').slice(0, 180),
+                line: Math.max(0, Number(event && event.lineno) || 0)
+            }, 8);
+            probe.lastStage = 'script-error';
+        }, false);
+        window.addEventListener('unhandledrejection', function (event) {
+            var reason = event && event.reason;
+            boundedPush(probe.errors, {
+                kind: 'unhandled-rejection',
+                name: String(reason && reason.name || typeof reason).slice(0, 40)
+            }, 8);
+            probe.lastStage = 'unhandled-rejection';
+        }, false);
         window.__bb10SlackCaptchaProbeSnapshot = function () {
             sample();
             return JSON.stringify({
@@ -333,13 +482,13 @@
                 responsePresent: probe.responsePresent,
                 responseLength: probe.responseLength,
                 lastStage: probe.lastStage,
+                alertFlags: probe.alertFlags.slice(0, 8),
+                errors: probe.errors.slice(-6),
                 frameEvents: probe.frameEvents.slice(-6),
                 resources: probe.resources.slice(-6)
             });
         };
         sample();
-        var timer = setInterval(sample, 1000);
-        setTimeout(function () { clearInterval(timer); }, 120000);
     }
 
     function installRecaptchaFrameProbe() {
