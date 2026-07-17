@@ -1,0 +1,1557 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$BarRel,
+
+    [Parameter(Mandatory = $true)]
+    [string]$ProvenanceRel,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedBarSha256,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedInstalledEntrySha256,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedInstalledEngineSha256,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedInstalledSettingsSha256,
+
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('prefault-libs', 'connection-limits', 'ram-cache',
+        'dns-prefetch', 'preconnect')]
+    [string]$Experiment,
+
+    [Parameter(Mandatory = $true)]
+    [string]$AValue,
+
+    [Parameter(Mandatory = $true)]
+    [string]$BValue,
+
+    [ValidateSet('ABBA', 'BAAB')]
+    [string]$Order = 'ABBA',
+
+    [ValidateRange(1, 20)]
+    [int]$GesturesPerPhase = 5,
+
+    [ValidateRange(20, 240)]
+    [int]$CommitTimeoutSeconds = 90,
+
+    [ValidateRange(20, 300)]
+    [int]$LoadTimeoutSeconds = 150,
+
+    [ValidatePattern('^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')]
+    [string]$ExpectedHost = 'm.naver.com',
+
+    [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$')]
+    [string]$ResultSet = 'interaction-ab',
+
+    [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$')]
+    [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
+
+    [ValidateSet('169.254.0.1')]
+    [string]$DeviceHost = '169.254.0.1',
+
+    [ValidateSet('root')]
+    [string]$DeviceUser = 'root',
+
+    [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+)
+
+$ErrorActionPreference = 'Stop'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$plink = Join-Path $PuttyDir 'PLINK.EXE'
+$pscp = Join-Path $PuttyDir 'PSCP.EXE'
+$target = "$DeviceUser@$DeviceHost"
+$remoteSharedDir = '/accounts/1000/shared/misc/BB10Browser44'
+$remoteSharedSettings = "$remoteSharedDir/settings.conf"
+$remoteTiming = '/dev/shmem/bb10browser44-timing.log'
+$installedNative = "/apps/$DName/native"
+$installedEntry = "$installedNative/BB10Browser44"
+$installedEngine = "$installedNative/lib/libWPEWebKit-2.0.so.1"
+$installedSettings = "$installedNative/data/settings.conf"
+$token = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+$remoteLock = '/var/tmp/bb10browser44-interaction-ab.lock'
+$remoteBackup = "/var/tmp/bb10browser44-interaction-ab-$token-backup"
+$remoteRestoreStage = "$remoteSharedDir/.interaction-ab-$token-stage"
+$remoteRestoreJournal = "$remoteSharedDir/.interaction-ab-$token-journal"
+$remoteLaunch = "/var/tmp/bb10browser44-interaction-ab-$token.pps"
+$resultRoot = Join-Path $root "device-results\$ResultSet"
+$work = Join-Path $resultRoot "$token-$Experiment-$Order"
+$snapshotLocal = Join-Path $work 'settings-snapshot'
+$launchLocal = Join-Path $work 'launch.pps'
+$installedSettingsLocal = Join-Path $work 'installed-settings.conf'
+$baseSettingsLocal = Join-Path $work 'effective-base.conf'
+$variantFiles = @{
+    A = (Join-Path $work 'variant-A.settings.conf')
+    B = (Join-Path $work 'variant-B.settings.conf')
+}
+
+foreach ($required in @($plink, $pscp, $KeyPath)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Required Windows/device tool is missing: $required"
+    }
+}
+
+function Resolve-ProjectRelativeFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$RelativePath,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+
+    if ([IO.Path]::IsPathRooted($RelativePath)) {
+        throw "$Label must be an exact project-relative path: $RelativePath"
+    }
+    $candidate = [IO.Path]::GetFullPath((Join-Path $root $RelativePath))
+    $prefix = $root.TrimEnd('\') + '\'
+    if (-not $candidate.StartsWith($prefix,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw "$Label escapes the project root: $RelativePath"
+    }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        throw "$Label is missing: $candidate"
+    }
+    return $candidate
+}
+
+function Normalize-Sha256 {
+    param([Parameter(Mandatory = $true)][string]$Value)
+    if ($Value -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw "Invalid SHA-256 value: $Value"
+    }
+    return $Value.ToLowerInvariant()
+}
+
+function Invoke-Device {
+    param(
+        [Parameter(Mandatory = $true)][string]$Command,
+        [switch]$AllowFailure
+    )
+
+    # Native stderr is an ErrorRecord in Windows PowerShell 5.1. Temporarily
+    # relax the preference so the explicit PLINK exit-code gate owns errors.
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $plink -batch -ssh $target -i $KeyPath $Command 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if (-not $AllowFailure -and $rc -ne 0) {
+        throw "Device command failed rc=$rc command=$Command output=$($output -join ' | ')"
+    }
+    return @($output | ForEach-Object { "$_" })
+}
+
+function Copy-FromDevice {
+    param(
+        [Parameter(Mandatory = $true)][string]$Remote,
+        [Parameter(Mandatory = $true)][string]$Local
+    )
+
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $pscp -batch -scp -i $KeyPath "${target}:$Remote" $Local 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($rc -ne 0) {
+        throw "PSCP download failed rc=$rc remote=$Remote output=$($output -join ' | ')"
+    }
+}
+
+function Copy-ToDevice {
+    param(
+        [Parameter(Mandatory = $true)][string]$Local,
+        [Parameter(Mandatory = $true)][string]$Remote
+    )
+
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $pscp -batch -scp -i $KeyPath $Local "${target}:$Remote" 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($rc -ne 0) {
+        throw "PSCP upload failed rc=$rc local=$Local output=$($output -join ' | ')"
+    }
+}
+
+function Get-DeviceSha256 {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $output = Invoke-Device "sha256sum '$Path'"
+    foreach ($line in $output) {
+        if ($line -match '^([0-9A-Fa-f]{64})\s+') {
+            return $Matches[1].ToLowerInvariant()
+        }
+    }
+    throw "Device sha256sum returned no parseable hash for $Path`: $($output -join ' | ')"
+}
+
+function Get-RemoteTopLevelTxtNames {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    $command = 'for f in "{0}"/*.txt; do [ -f "$f" ] || continue; basename "$f"; done' -f $Directory
+    $names = @(Invoke-Device $command | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    foreach ($name in $names) {
+        if ($name -notmatch '^[A-Za-z0-9_.-]+\.txt$') {
+            throw "Unsafe/unexpected top-level knob filename returned by device: $name"
+        }
+    }
+    $sorted = @($names | Sort-Object -CaseSensitive -Unique)
+    $caseFolded = @{}
+    foreach ($name in $sorted) {
+        $folded = $name.ToLowerInvariant()
+        if ($caseFolded.ContainsKey($folded) -and
+                $caseFolded[$folded] -cne $name) {
+            throw "Case-colliding QNX knob names cannot be snapshotted on Windows: $($caseFolded[$folded]),$name"
+        }
+        $caseFolded[$folded] = $name
+    }
+    return $sorted
+}
+
+function Get-PidinRows {
+    $rows = @()
+    foreach ($line in (Invoke-Device 'pidin ar 2>/dev/null')) {
+        if ($line -match '^\s*(\d+)\s+(\S+)') {
+            $rows += [pscustomobject]@{
+                Pid = [int]$Matches[1]
+                Image = $Matches[2]
+                Line = $line
+            }
+        }
+    }
+    return $rows
+}
+
+function Get-DNameProcesses {
+    $prefix = "/apps/$DName/native/"
+    return @(Get-PidinRows | Where-Object {
+        $_.Image -eq $DName -or $_.Image.StartsWith($prefix,
+            [StringComparison]::Ordinal)
+    })
+}
+
+function Assert-NoSiblingBrowser {
+    $targetPrefix = "/apps/$DName/native/"
+    $siblings = @(Get-PidinRows | Where-Object {
+        ($_.Image -match '^com\.example\.BB10Browser44') -or
+        ($_.Image -match '^/apps/com\.example\.BB10Browser44')
+    } | Where-Object {
+        $_.Image -ne $DName -and
+        -not $_.Image.StartsWith($targetPrefix, [StringComparison]::Ordinal)
+    })
+    if ($siblings.Count -gt 0) {
+        throw "Another BB10Browser44 package is running. The harness will not kill it: $($siblings.Line -join ' | ')"
+    }
+}
+
+function Stop-DNameProcesses {
+    $processes = @(Get-DNameProcesses)
+    foreach ($process in $processes) {
+        Invoke-Device "kill -TERM $($process.Pid) >/dev/null 2>&1" -AllowFailure | Out-Null
+    }
+    if ($processes.Count -gt 0) { Start-Sleep -Seconds 2 }
+    $processes = @(Get-DNameProcesses)
+    foreach ($process in $processes) {
+        Invoke-Device "kill -9 $($process.Pid) >/dev/null 2>&1" -AllowFailure | Out-Null
+    }
+    if ($processes.Count -gt 0) { Start-Sleep -Seconds 1 }
+    $remaining = @(Get-DNameProcesses)
+    if ($remaining.Count -gt 0) {
+        throw "DName-scoped process cleanup failed: $($remaining.Line -join ' | ')"
+    }
+}
+
+function Acquire-DeviceLock {
+    $command = "if mkdir '$remoteLock' 2>/dev/null; then printf '%s\n' '$token' > '$remoteLock/owner'; sync; echo LOCK_ACQUIRED; else echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi"
+    $output = Invoke-Device $command
+    if ($output -notcontains 'LOCK_ACQUIRED') {
+        throw "Device lock did not confirm acquisition: $($output -join ' | ')"
+    }
+}
+
+function Release-DeviceLock {
+    $command = "owner=`$(cat '$remoteLock/owner' 2>/dev/null); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -rf '$remoteLock'; sync; echo LOCK_RELEASED"
+    $output = Invoke-Device $command
+    if ($output -notcontains 'LOCK_RELEASED') {
+        throw "Device lock did not confirm release: $($output -join ' | ')"
+    }
+}
+
+function Wait-AppPid {
+    param([ValidateRange(1, 60)][int]$TimeoutSeconds = 20)
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $apps = @(Get-DNameProcesses | Where-Object { $_.Image -eq $DName })
+        if ($apps.Count -eq 1) {
+            $watch.Stop()
+            return $apps[0].Pid
+        }
+        if ($apps.Count -gt 1) {
+            throw "More than one app entry process exists for dname=$DName"
+        }
+        Start-Sleep -Milliseconds 400
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    throw "App entry process did not launch within $TimeoutSeconds seconds: $DName"
+}
+
+function Wait-RemoteFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [ValidateRange(1, 120)][int]$TimeoutSeconds = 30
+    )
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $probe = Invoke-Device "test -f '$Path' && echo FILE_READY" -AllowFailure
+        if ($probe -contains 'FILE_READY') {
+            $watch.Stop()
+            return
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    throw "Remote file was not created within $TimeoutSeconds seconds: $Path"
+}
+
+function Set-ConfigValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Value
+    )
+
+    if ($Name -notmatch '^[A-Za-z0-9_.-]+$') {
+        throw "Invalid setting key: $Name"
+    }
+    if ([string]::IsNullOrWhiteSpace($Value) -or $Value -match '[\r\n]') {
+        throw "Invalid setting value for $Name"
+    }
+    $lines = @([IO.File]::ReadAllLines($Path))
+    $pattern = '^\s*' + [Regex]::Escape($Name) + '\s*='
+    $found = $false
+    for ($index = 0; $index -lt $lines.Count; $index++) {
+        if ($lines[$index] -match $pattern) {
+            $lines[$index] = "$Name=$Value"
+            $found = $true
+        }
+    }
+    if (-not $found) { $lines += "$Name=$Value" }
+    [IO.File]::WriteAllLines($Path, [string[]]$lines, $utf8NoBom)
+}
+
+function Remove-ConfigValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    $pattern = '^\s*' + [Regex]::Escape($Name) + '\s*='
+    $lines = @([IO.File]::ReadAllLines($Path) | Where-Object { $_ -notmatch $pattern })
+    [IO.File]::WriteAllLines($Path, [string[]]$lines, $utf8NoBom)
+}
+
+function Set-OrRemoveConfigValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Value
+    )
+
+    if ($Value -ieq 'default') {
+        Remove-ConfigValue -Path $Path -Name $Name
+    }
+    else {
+        Set-ConfigValue -Path $Path -Name $Name -Value $Value
+    }
+}
+
+function Set-CommonMeasurementProfile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    # Only the sparse interaction and startup timing streams remain enabled.
+    # They are RAM-backed. Heavy DOM, waterfall, per-frame, IPC, network, JSC,
+    # GL, memory-pressure and startup-smoke diagnostics are forced off equally
+    # in A and B, so they cannot become a hidden second experimental variable.
+    $values = [ordered]@{
+        'interaction-scheduling' = 'on'
+        'interaction-metrics' = 'on'
+        'startup-timing' = 'on'
+        'child-log-dir' = '/dev/shmem'
+        'keep-awake' = 'on'
+        'app-diagnostics' = 'off'
+        'performance-probe' = 'off'
+        'dom-probe' = 'off'
+        'diagnostic-trace' = 'off'
+        'network-trace' = 'off'
+        'webkit-ipc-trace' = 'off'
+        'memory-pressure-trace' = 'off'
+        'jsc-compile-report' = 'off'
+        'startup-smoke' = 'off'
+        'nettle-benchmark' = 'off'
+        'gl-repro' = 'off'
+    }
+    foreach ($entry in $values.GetEnumerator()) {
+        Set-ConfigValue -Path $Path -Name $entry.Key -Value $entry.Value
+    }
+}
+
+function Set-ExperimentValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Value
+    )
+
+    $trimmed = $Value.Trim().ToLowerInvariant()
+    switch ($Experiment) {
+        'prefault-libs' {
+            if ($trimmed -notin @('on', 'off', 'default')) {
+                throw "prefault-libs value must be on, off, or default: $Value"
+            }
+            Set-OrRemoveConfigValue -Path $Path -Name 'prefault-libs' -Value $trimmed
+        }
+        'connection-limits' {
+            if ($trimmed -eq 'default') {
+                Remove-ConfigValue -Path $Path -Name 'max-connections-per-host'
+                Remove-ConfigValue -Path $Path -Name 'max-connections-total'
+                return
+            }
+            if ($trimmed -notmatch '^(\d+)\s*[,/:]\s*(\d+)$') {
+                throw "connection-limits value must be default or HOST,TOTAL: $Value"
+            }
+            $perHost = [int]$Matches[1]
+            $total = [int]$Matches[2]
+            if ($perHost -lt 1 -or $perHost -gt 32 -or
+                    $total -lt 8 -or $total -gt 128 -or $total -lt $perHost) {
+                throw "Invalid connection limits host=$perHost total=$total"
+            }
+            Set-ConfigValue -Path $Path -Name 'max-connections-per-host' -Value "$perHost"
+            Set-ConfigValue -Path $Path -Name 'max-connections-total' -Value "$total"
+        }
+        'ram-cache' {
+            if ($trimmed -eq 'default') {
+                Remove-ConfigValue -Path $Path -Name 'memory-resource-cache-mb'
+                return
+            }
+            $parsed = 0
+            if (-not [int]::TryParse($trimmed, [ref]$parsed) -or
+                    $parsed -lt 0 -or $parsed -gt 128) {
+                throw "ram-cache value must be default or an integer from 0 through 128: $Value"
+            }
+            Set-ConfigValue -Path $Path -Name 'memory-resource-cache-mb' -Value "$parsed"
+        }
+        'dns-prefetch' {
+            if ($trimmed -notin @('on', 'off', 'naver', 'default')) {
+                throw "dns-prefetch value must be on, off, naver, or default: $Value"
+            }
+            Set-OrRemoveConfigValue -Path $Path -Name 'dns-prefetch' -Value $trimmed
+        }
+        'preconnect' {
+            if ($trimmed -notin @('on', 'off', 'naver', 'default')) {
+                throw "preconnect value must be on, off, naver, or default: $Value"
+            }
+            Set-OrRemoveConfigValue -Path $Path -Name 'preconnect' -Value $trimmed
+        }
+    }
+}
+
+function Get-CanonicalExperimentValue {
+    param([Parameter(Mandatory = $true)][string]$Value)
+
+    $trimmed = $Value.Trim().ToLowerInvariant()
+    switch ($Experiment) {
+        'prefault-libs' {
+            if ($trimmed -notin @('on', 'off', 'default')) {
+                throw "prefault-libs value must be on, off, or default: $Value"
+            }
+            # The app's absent-key default is enabled.
+            return $(if ($trimmed -eq 'off') { 'off' } else { 'on' })
+        }
+        'connection-limits' {
+            if ($trimmed -eq 'default') { return 'default' }
+            if ($trimmed -notmatch '^(\d+)\s*[,/:]\s*(\d+)$') {
+                throw "connection-limits value must be default or HOST,TOTAL: $Value"
+            }
+            $perHost = [int]$Matches[1]
+            $total = [int]$Matches[2]
+            if ($perHost -lt 1 -or $perHost -gt 32 -or
+                    $total -lt 8 -or $total -gt 128 -or $total -lt $perHost) {
+                throw "Invalid connection limits host=$perHost total=$total"
+            }
+            return "$perHost,$total"
+        }
+        'ram-cache' {
+            if ($trimmed -eq 'default') { return 'default' }
+            $parsed = 0
+            if (-not [int]::TryParse($trimmed, [ref]$parsed) -or
+                    $parsed -lt 0 -or $parsed -gt 128) {
+                throw "ram-cache value must be default or an integer from 0 through 128: $Value"
+            }
+            return "$parsed"
+        }
+        'dns-prefetch' {
+            if ($trimmed -notin @('on', 'off', 'naver', 'default')) {
+                throw "dns-prefetch value must be on, off, naver, or default: $Value"
+            }
+            return $(if ($trimmed -in @('on', 'naver')) { 'naver' } else { 'off' })
+        }
+        'preconnect' {
+            if ($trimmed -notin @('on', 'off', 'naver', 'default')) {
+                throw "preconnect value must be on, off, naver, or default: $Value"
+            }
+            return $(if ($trimmed -in @('on', 'naver')) { 'naver' } else { 'off' })
+        }
+    }
+    throw "Unknown experiment: $Experiment"
+}
+
+function Get-ConfigMap {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $map = @{}
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#') -or
+                $trimmed.StartsWith(';')) { continue }
+        if ($trimmed -notmatch '^([A-Za-z0-9_.-]+)=(.*)$') {
+            throw "Invalid consolidated settings line in $Path`: $line"
+        }
+        $map[$Matches[1]] = $Matches[2].Trim()
+    }
+    return $map
+}
+
+function Assert-OneVariableDifference {
+    param(
+        [Parameter(Mandatory = $true)][string]$APath,
+        [Parameter(Mandatory = $true)][string]$BPath
+    )
+
+    $allowed = switch ($Experiment) {
+        'prefault-libs' { @('prefault-libs') }
+        'connection-limits' { @('max-connections-per-host', 'max-connections-total') }
+        'ram-cache' { @('memory-resource-cache-mb') }
+        'dns-prefetch' { @('dns-prefetch') }
+        'preconnect' { @('preconnect') }
+    }
+    $a = Get-ConfigMap $APath
+    $b = Get-ConfigMap $BPath
+    $keys = @((@($a.Keys) + @($b.Keys)) | Sort-Object -Unique)
+    $different = @()
+    foreach ($key in $keys) {
+        $aPresent = $a.ContainsKey($key)
+        $bPresent = $b.ContainsKey($key)
+        if ($aPresent -ne $bPresent -or
+                ($aPresent -and $a[$key] -cne $b[$key])) {
+            $different += $key
+        }
+    }
+    $unexpected = @($different | Where-Object { $_ -notin $allowed })
+    if ($unexpected.Count -gt 0) {
+        throw "A/B profiles differ outside experiment=$Experiment`: $($unexpected -join ',')"
+    }
+    if ($different.Count -eq 0) {
+        throw 'AValue and BValue produce identical effective settings'
+    }
+    return $different
+}
+
+function Apply-VariantSettings {
+    param([Parameter(Mandatory = $true)][ValidateSet('A', 'B')][string]$Variant)
+
+    $local = $variantFiles[$Variant]
+    $remoteNew = "$remoteSharedSettings.new-$token"
+    Copy-ToDevice -Local $local -Remote $remoteNew
+    Invoke-Device "set -e; chmod 644 '$remoteNew'; mv '$remoteNew' '$remoteSharedSettings'; sync" | Out-Null
+    $localHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $local).Hash.ToLowerInvariant()
+    $deviceHash = Get-DeviceSha256 $remoteSharedSettings
+    if ($localHash -ne $deviceHash) {
+        throw "Applied variant settings hash mismatch variant=$Variant local=$localHash device=$deviceHash"
+    }
+    return $localHash
+}
+
+function Append-MetricMarker {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricPath,
+        [Parameter(Mandatory = $true)][ValidateSet('begin', 'end')][string]$Edge,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('loading-vertical', 'loaded-vertical', 'trackpad', 'horizontal')]
+        [string]$Phase,
+        [Parameter(Mandatory = $true)][int]$RunNumber,
+        [Parameter(Mandatory = $true)][ValidateSet('A', 'B')][string]$Variant
+    )
+
+    $line = "HARNESS_PHASE edge=$Edge name=$Phase run=$RunNumber variant=$Variant"
+    Invoke-Device "printf '%s\n' '$line' >> '$MetricPath'" | Out-Null
+}
+
+function Get-MetricFields {
+    param([Parameter(Mandatory = $true)][string]$Line)
+
+    $fields = @{}
+    foreach ($match in [Regex]::Matches($Line,
+            '([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)')) {
+        $fields[$match.Groups[1].Value] = $match.Groups[2].Value
+    }
+    return $fields
+}
+
+function Get-PhaseGestureResult {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Lines,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('loading-vertical', 'loaded-vertical', 'trackpad', 'horizontal')]
+        [string]$Phase,
+        [switch]$RequireClosed
+    )
+
+    $requirements = @{
+        'loading-vertical' = @{ Kind = 1; Loading = 1; Present = 1 }
+        'loaded-vertical' = @{ Kind = 1; Loading = 0; Present = 1 }
+        'trackpad' = @{ Kind = 2; Loading = 0; Present = 1 }
+        'horizontal' = @{ Kind = 1; Loading = 0; Present = 0 }
+    }
+    $records = @{}
+    $inside = $false
+    $beginCount = 0
+    $endCount = 0
+    foreach ($line in $Lines) {
+        if ($line -match '^HARNESS_PHASE edge=begin name=([a-z-]+) ') {
+            if ($Matches[1] -eq $Phase) {
+                if ($inside -or $beginCount -gt 0) {
+                    throw "Duplicate/nested phase begin: $Phase"
+                }
+                $inside = $true
+                $beginCount++
+            }
+            continue
+        }
+        if ($line -match '^HARNESS_PHASE edge=end name=([a-z-]+) ') {
+            if ($Matches[1] -eq $Phase) {
+                if (-not $inside) { throw "Phase end without begin: $Phase" }
+                $inside = $false
+                $endCount++
+            }
+            continue
+        }
+        if (-not $inside -or
+                $line -notmatch '\b(APP_INPUT|APP_DISPATCH|APP_SUMMARY)\b') {
+            continue
+        }
+        $recordName = $Matches[1]
+        $fields = Get-MetricFields -Line $line
+        $sequence = 0
+        if (-not $fields.ContainsKey('seq') -or
+                -not [int]::TryParse($fields.seq, [ref]$sequence) -or
+                $sequence -le 0) {
+            throw "Malformed $recordName sequence inside phase=$Phase"
+        }
+        if (-not $records.ContainsKey($sequence)) { $records[$sequence] = @{} }
+        if ($records[$sequence].ContainsKey($recordName)) {
+            throw "Duplicate $recordName seq=$sequence inside phase=$Phase"
+        }
+        $records[$sequence][$recordName] = $fields
+    }
+    if ($beginCount -ne 1) { throw "Missing phase begin marker: $Phase" }
+    if ($RequireClosed -and ($inside -or $endCount -ne 1)) {
+        throw "Phase did not close exactly once: $Phase"
+    }
+    if (-not $RequireClosed -and $endCount -gt 0) {
+        throw "Phase closed before live completion check: $Phase"
+    }
+
+    $requirement = $requirements[$Phase]
+    $qualified = @()
+    foreach ($sequence in @($records.Keys | Sort-Object)) {
+        $set = $records[$sequence]
+        if (-not $set.ContainsKey('APP_INPUT') -or
+                -not $set.ContainsKey('APP_DISPATCH') -or
+                -not $set.ContainsKey('APP_SUMMARY')) { continue }
+        $input = $set.APP_INPUT
+        $dispatch = $set.APP_DISPATCH
+        $summary = $set.APP_SUMMARY
+        $requiredFields = @(
+            @($input, @('kind', 'loading', 'input_ms')),
+            @($dispatch, @('kind', 'present_expected', 'dispatch_ms')),
+            @($summary, @('kind', 'present_expected', 'move_ms', 'axis_ms',
+                    'dispatch_ms', 'dispatch_return_ms', 'end_ms', 'reason'))
+        )
+        $missing = $false
+        foreach ($entry in $requiredFields) {
+            foreach ($field in $entry[1]) {
+                if (-not $entry[0].ContainsKey($field)) { $missing = $true }
+            }
+        }
+        if ($missing) { continue }
+        $inputKind = [int]$input.kind
+        $inputLoading = [int]$input.loading
+        $dispatchKind = [int]$dispatch.kind
+        $summaryKind = [int]$summary.kind
+        $dispatchPresent = [int]$dispatch.present_expected
+        $summaryPresent = [int]$summary.present_expected
+        $inputMs = [long]$input.input_ms
+        $moveMs = [long]$summary.move_ms
+        $axisMs = [long]$summary.axis_ms
+        $dispatchMs = [long]$summary.dispatch_ms
+        $dispatchReturnMs = [long]$summary.dispatch_return_ms
+        $endMs = [long]$summary.end_ms
+        if ($inputKind -eq $requirement.Kind -and
+                $dispatchKind -eq $requirement.Kind -and
+                $summaryKind -eq $requirement.Kind -and
+                $inputLoading -eq $requirement.Loading -and
+                $dispatchPresent -eq $requirement.Present -and
+                $summaryPresent -eq $requirement.Present -and
+                $moveMs -ge $inputMs -and $moveMs -gt 0 -and
+                $axisMs -ge $inputMs -and $axisMs -gt 0 -and
+                $dispatchMs -ge $inputMs -and $dispatchMs -gt 0 -and
+                $dispatchReturnMs -ge $dispatchMs -and
+                $endMs -ge $dispatchReturnMs -and
+                $summary.reason -eq 'settled') {
+            $qualified += [int]$sequence
+        }
+    }
+    return [pscustomobject]@{
+        Count = $qualified.Count
+        Sequences = $qualified
+        Closed = (-not $inside -and $endCount -eq 1)
+    }
+}
+
+function Wait-PhaseGestureCompletion {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricPath,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('loading-vertical', 'loaded-vertical', 'trackpad', 'horizontal')]
+        [string]$Phase,
+        [Parameter(Mandatory = $true)][int]$RequiredCount,
+        [ValidateRange(1, 30)][int]$TimeoutSeconds = 8
+    )
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $lines = @(Invoke-Device "cat '$MetricPath'")
+        $result = Get-PhaseGestureResult -Lines $lines -Phase $Phase
+        if ($result.Count -ge $RequiredCount) {
+            $watch.Stop()
+            return $result
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    return $result
+}
+
+function Invoke-GesturePhase {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricPath,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('loading-vertical', 'loaded-vertical', 'trackpad', 'horizontal')]
+        [string]$Phase,
+        [Parameter(Mandatory = $true)][string]$Instruction,
+        [Parameter(Mandatory = $true)][int]$RunNumber,
+        [Parameter(Mandatory = $true)][ValidateSet('A', 'B')][string]$Variant
+    )
+
+    Append-MetricMarker -MetricPath $MetricPath -Edge begin -Phase $Phase `
+        -RunNumber $RunNumber -Variant $Variant
+    $completed = 0
+    do {
+        $remaining = $GesturesPerPhase - $completed
+        Read-Host "[$RunNumber/4 $Variant $Phase] $Instruction; perform $remaining separate gesture(s), pause for settle, then press Enter" | Out-Null
+        $result = Wait-PhaseGestureCompletion -MetricPath $MetricPath `
+            -Phase $Phase -RequiredCount $GesturesPerPhase
+        $completed = $result.Count
+        if ($completed -lt $GesturesPerPhase) {
+            Write-Warning "phase=$Phase has $completed/$GesturesPerPhase completed INPUT-DISPATCH-SUMMARY sequence(s); repeat the remaining gestures"
+        }
+    } while ($completed -lt $GesturesPerPhase)
+    Append-MetricMarker -MetricPath $MetricPath -Edge end -Phase $Phase `
+        -RunNumber $RunNumber -Variant $Variant
+    return $completed
+}
+
+function Wait-StableRemoteSize {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [ValidateRange(2, 10)][int]$StableSamples = 3,
+        [ValidateRange(2, 30)][int]$TimeoutSeconds = 12
+    )
+
+    $last = -1L
+    $same = 0
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $output = Invoke-Device "wc -c < '$Path'" -AllowFailure
+        $size = -1L
+        foreach ($line in $output) {
+            $candidate = 0L
+            if ([long]::TryParse($line.Trim(), [ref]$candidate)) {
+                $size = $candidate
+                break
+            }
+        }
+        if ($size -ge 0 -and $size -eq $last) { $same++ }
+        else { $same = 1; $last = $size }
+        if ($size -ge 0 -and $same -ge $StableSamples) {
+            $watch.Stop()
+            return $size
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    throw "Remote file size did not stabilize after app stop: $Path"
+}
+
+function Get-PhaseCounts {
+    param([Parameter(Mandatory = $true)][string]$MetricFile)
+
+    $lines = [IO.File]::ReadAllLines($MetricFile)
+    $counts = [ordered]@{}
+    foreach ($phase in @('loading-vertical', 'loaded-vertical',
+            'trackpad', 'horizontal')) {
+        $result = Get-PhaseGestureResult -Lines $lines -Phase $phase -RequireClosed
+        $counts[$phase] = $result.Count
+        if ($result.Count -lt $GesturesPerPhase) {
+            throw "Only $($result.Count)/$GesturesPerPhase completed physical gestures for phase=$phase in $MetricFile"
+        }
+    }
+    return [pscustomobject]$counts
+}
+
+function Get-AbsoluteUriHost {
+    param([Parameter(Mandatory = $true)][string]$Text)
+
+    try { $uri = [Uri]$Text }
+    catch { return '' }
+    if (-not $uri.IsAbsoluteUri) { return '' }
+    return $uri.DnsSafeHost.ToLowerInvariant()
+}
+
+function Get-TimingFields {
+    param([Parameter(Mandatory = $true)][string]$Line)
+
+    return Get-MetricFields -Line $Line
+}
+
+function Find-NavigationCommit {
+    param([Parameter(Mandatory = $true)][string[]]$Lines)
+
+    for ($index = $Lines.Count - 1; $index -ge 0; $index--) {
+        $line = $Lines[$index]
+        if ($line -notmatch '\bevent=NAV_COMMIT\b') { continue }
+        $fields = Get-TimingFields -Line $line
+        if (-not $fields.ContainsKey('generation') -or
+                -not $fields.ContainsKey('nav_ms') -or
+                -not $fields.ContainsKey('uri')) { continue }
+        $generation = 0
+        $navMs = -1L
+        if (-not [int]::TryParse($fields.generation, [ref]$generation) -or
+                -not [long]::TryParse($fields.nav_ms, [ref]$navMs) -or
+                $generation -le 0 -or $navMs -lt 0 -or
+                (Get-AbsoluteUriHost $fields.uri) -ine $ExpectedHost) { continue }
+        $startFound = $false
+        foreach ($candidate in $Lines) {
+            if ($candidate -match '\bevent=NAV_START\b' -and
+                    $candidate -match "\bgeneration=$generation\b") {
+                $startFields = Get-TimingFields -Line $candidate
+                if ($startFields.ContainsKey('uri') -and
+                        (Get-AbsoluteUriHost $startFields.uri) -ieq $ExpectedHost) {
+                    $startFound = $true
+                    break
+                }
+            }
+        }
+        if (-not $startFound) { continue }
+        return [pscustomobject]@{
+            Generation = $generation
+            Uri = $fields.uri
+            NavMs = $navMs
+            Line = $line
+        }
+    }
+    return $null
+}
+
+function Wait-NavigationCommit {
+    param([Parameter(Mandatory = $true)][int]$TimeoutSeconds)
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $lines = @(Invoke-Device "cat '$remoteTiming'" -AllowFailure)
+        $record = Find-NavigationCommit -Lines $lines
+        if ($null -ne $record) {
+            $watch.Stop()
+            return $record
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    throw "No NAV_START/NAV_COMMIT pair for expected host=$ExpectedHost within $TimeoutSeconds seconds"
+}
+
+function Find-NavigationLoad {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Lines,
+        [Parameter(Mandatory = $true)][int]$Generation
+    )
+
+    foreach ($line in $Lines) {
+        if ($line -notmatch '\bevent=NAV_LOAD_FINISHED\b') { continue }
+        $fields = Get-TimingFields -Line $line
+        $parsedGeneration = 0
+        $navMs = -1L
+        if ($fields.ContainsKey('generation') -and
+                $fields.ContainsKey('nav_ms') -and
+                $fields.ContainsKey('uri') -and
+                [int]::TryParse($fields.generation, [ref]$parsedGeneration) -and
+                [long]::TryParse($fields.nav_ms, [ref]$navMs) -and
+                $parsedGeneration -eq $Generation -and $navMs -ge 0 -and
+                (Get-AbsoluteUriHost $fields.uri) -ieq $ExpectedHost) {
+            return [pscustomobject]@{
+                Generation = $parsedGeneration
+                Uri = $fields.uri
+                NavMs = $navMs
+                Line = $line
+            }
+        }
+    }
+    return $null
+}
+
+function Wait-NavigationLoad {
+    param(
+        [Parameter(Mandatory = $true)][int]$Generation,
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds
+    )
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $lines = @(Invoke-Device "cat '$remoteTiming'" -AllowFailure)
+        $record = Find-NavigationLoad -Lines $lines -Generation $Generation
+        if ($null -ne $record) {
+            $watch.Stop()
+            return $record
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    throw "No NAV_LOAD_FINISHED for generation=$Generation host=$ExpectedHost within $TimeoutSeconds seconds"
+}
+
+function Find-PageTiming {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Lines,
+        [Parameter(Mandatory = $true)][int]$Generation
+    )
+
+    foreach ($line in $Lines) {
+        if ($line -notmatch '\bevent=PAGE_TIMING\b') { continue }
+        $fields = Get-TimingFields -Line $line
+        $parsedGeneration = 0
+        $currentGeneration = 0
+        if (-not $fields.ContainsKey('generation') -or
+                -not $fields.ContainsKey('current_generation') -or
+                -not [int]::TryParse($fields.generation,
+                    [ref]$parsedGeneration) -or
+                -not [int]::TryParse($fields.current_generation,
+                    [ref]$currentGeneration) -or
+                $parsedGeneration -ne $Generation -or
+                $currentGeneration -ne $Generation -or
+                $line -notmatch '\bdata=(\{.*\})\s*$') { continue }
+        try { $page = $Matches[1] | ConvertFrom-Json }
+        catch { throw "Malformed PAGE_TIMING JSON generation=$Generation line=$line" }
+        $fcpMs = [int]$page.firstContentfulPaintMs
+        $loadEventMs = [int]$page.loadEventMs
+        if ($fcpMs -lt 0 -or $loadEventMs -lt 0) {
+            throw "Incomplete PAGE_TIMING generation=$Generation fcp=$fcpMs load_event=$loadEventMs"
+        }
+        return [pscustomobject]@{
+            Generation = $Generation
+            FcpMs = $fcpMs
+            LoadEventMs = $loadEventMs
+            Line = $line
+        }
+    }
+    return $null
+}
+
+function Wait-PageTiming {
+    param(
+        [Parameter(Mandatory = $true)][int]$Generation,
+        [ValidateRange(5, 60)][int]$TimeoutSeconds = 20
+    )
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $lines = @(Invoke-Device "cat '$remoteTiming'" -AllowFailure)
+        $record = Find-PageTiming -Lines $lines -Generation $Generation
+        if ($null -ne $record) {
+            $watch.Stop()
+            return $record
+        }
+        if (@($lines | Where-Object {
+                    $_ -match '\bevent=PAGE_TIMING_FAILED\b' -and
+                    $_ -match "\bgeneration=$Generation\b"
+                }).Count -gt 0) {
+            throw "PAGE_TIMING_FAILED for generation=$Generation"
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    throw "No valid PAGE_TIMING for generation=$Generation within $TimeoutSeconds seconds"
+}
+
+function Get-TimingSummary {
+    param(
+        [Parameter(Mandatory = $true)][string]$TimingFile,
+        [Parameter(Mandatory = $true)][int]$Generation
+    )
+
+    $lines = [IO.File]::ReadAllLines($TimingFile)
+    $commit = Find-NavigationCommit -Lines $lines
+    $load = Find-NavigationLoad -Lines $lines -Generation $Generation
+    $page = Find-PageTiming -Lines $lines -Generation $Generation
+    if ($null -eq $commit -or $commit.Generation -ne $Generation -or
+            $null -eq $load -or $null -eq $page) {
+        throw "Timing file lacks one coherent completed generation=$Generation"
+    }
+    $prefaultMs = -1
+    foreach ($line in $Lines) {
+        if ($line -match '\bevent=PREFAULT_DONE\b') {
+            $fields = Get-TimingFields -Line $line
+            $parsed = -1
+            if ($fields.ContainsKey('ms') -and
+                    [int]::TryParse($fields.ms, [ref]$parsed)) {
+                $prefaultMs = $parsed
+            }
+        }
+    }
+    return [pscustomobject]@{
+        generation = $Generation
+        uri = $commit.Uri
+        prefault_ms = $prefaultMs
+        nav_commit_ms = $commit.NavMs
+        nav_load_finished_ms = $load.NavMs
+        fcp_ms = $page.FcpMs
+        load_event_ms = $page.LoadEventMs
+    }
+}
+
+$bar = Resolve-ProjectRelativeFile -RelativePath $BarRel -Label 'BarRel'
+$provenancePath = Resolve-ProjectRelativeFile -RelativePath $ProvenanceRel -Label 'ProvenanceRel'
+$canonicalAValue = Get-CanonicalExperimentValue -Value $AValue
+$canonicalBValue = Get-CanonicalExperimentValue -Value $BValue
+if ($canonicalAValue -ceq $canonicalBValue) {
+    throw "AValue and BValue are behaviorally identical for experiment=$Experiment canonical=$canonicalAValue"
+}
+$expected = [ordered]@{
+    bar = Normalize-Sha256 $ExpectedBarSha256
+    entry = Normalize-Sha256 $ExpectedInstalledEntrySha256
+    engine = Normalize-Sha256 $ExpectedInstalledEngineSha256
+    settings = Normalize-Sha256 $ExpectedInstalledSettingsSha256
+}
+$actualBarHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bar).Hash.ToLowerInvariant()
+if ($actualBarHash -ne $expected.bar) {
+    throw "Explicit BAR SHA mismatch actual=$actualBarHash expected=$($expected.bar)"
+}
+$actualProvenanceHash = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $provenancePath).Hash.ToLowerInvariant()
+$provenance = Get-Content -Raw -LiteralPath $provenancePath | ConvertFrom-Json
+foreach ($property in @('bar_file', 'bar_sha256', 'entry_sha256',
+        'engine_sha256', 'settings_sha256', 'app_commit', 'artifact_volume')) {
+    if (-not ($provenance.PSObject.Properties.Name -contains $property) -or
+            [string]::IsNullOrWhiteSpace("$($provenance.$property)")) {
+        throw "Provenance is missing mandatory property: $property"
+    }
+}
+if ("$($provenance.bar_file)" -cne (Split-Path $bar -Leaf)) {
+    throw "Provenance bar_file mismatch actual=$(Split-Path $bar -Leaf) recorded=$($provenance.bar_file)"
+}
+$provenanceHashes = [ordered]@{
+    bar = Normalize-Sha256 "$($provenance.bar_sha256)"
+    entry = Normalize-Sha256 "$($provenance.entry_sha256)"
+    engine = Normalize-Sha256 "$($provenance.engine_sha256)"
+    settings = Normalize-Sha256 "$($provenance.settings_sha256)"
+}
+foreach ($name in $expected.Keys) {
+    if ($expected[$name] -ne $provenanceHashes[$name]) {
+        throw "Explicit/provenance SHA mismatch component=$name explicit=$($expected[$name]) provenance=$($provenanceHashes[$name])"
+    }
+}
+
+New-Item -ItemType Directory -Force $snapshotLocal | Out-Null
+Copy-Item -LiteralPath $provenancePath `
+    -Destination (Join-Path $work 'bar.provenance.json')
+$payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10browser44-interaction-ab-$token`n"
+[IO.File]::WriteAllText($launchLocal, $payload, [Text.Encoding]::ASCII)
+
+$snapshotCreated = $false
+$deviceSessionStarted = $false
+$lockHeld = $false
+$restoreVerified = $false
+$finalStopVerified = $false
+$primaryError = $null
+$restoreError = $null
+$settingsWasPresent = $false
+$snapshotKnobNames = @()
+$snapshotHashes = @{}
+$remoteMetricPaths = New-Object 'System.Collections.Generic.List[string]'
+$runRows = @()
+
+try {
+    # From this point onward every exit path owns dname-scoped shutdown. A
+    # wrong/stale install is still rejected before settings or test data are
+    # changed, but the selected app is left stopped as promised.
+    Acquire-DeviceLock
+    $lockHeld = $true
+    $deviceSessionStarted = $true
+    Stop-DNameProcesses
+    Assert-NoSiblingBrowser
+
+    $deviceHashes = [ordered]@{
+        entry = Get-DeviceSha256 $installedEntry
+        engine = Get-DeviceSha256 $installedEngine
+        settings = Get-DeviceSha256 $installedSettings
+    }
+    foreach ($name in $deviceHashes.Keys) {
+        if ($deviceHashes[$name] -ne $expected[$name]) {
+            throw "Installed/provenance SHA mismatch component=$name installed=$($deviceHashes[$name]) expected=$($expected[$name])"
+        }
+    }
+
+    # Transactional snapshot scope is deliberately narrow: settings.conf and
+    # every top-level shared *.txt knob. Cookies, localStorage, IndexedDB,
+    # HTTP cache and all appdata paths are never deleted or copied.
+    Invoke-Device "mkdir -p '$remoteSharedDir'" | Out-Null
+    $sourcePresenceOutput = Invoke-Device "if [ -f '$remoteSharedSettings' ]; then echo 1; else echo 0; fi"
+    $sourcePresence = ($sourcePresenceOutput -join '').Trim()
+    if ($sourcePresence -notin @('0', '1')) {
+        throw "Invalid live settings presence marker: $sourcePresence"
+    }
+    $settingsWasPresent = $sourcePresence -eq '1'
+    $snapshotKnobNames = @(Get-RemoteTopLevelTxtNames $remoteSharedDir)
+    if ($settingsWasPresent) {
+        $snapshotHashes['settings.conf'] = Get-DeviceSha256 $remoteSharedSettings
+    }
+    foreach ($name in $snapshotKnobNames) {
+        $snapshotHashes[$name] = Get-DeviceSha256 "$remoteSharedDir/$name"
+    }
+    $snapshotCommand = 'set -e; umask 077; rm -rf "{0}"; mkdir -p "{0}"; if [ -f "{1}" ]; then cp -p "{1}" "{0}/settings.conf"; echo 1 > "{0}/settings.present"; else echo 0 > "{0}/settings.present"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; cp -p "$f" "{0}/"; done; sync' -f $remoteBackup, $remoteSharedSettings, $remoteSharedDir
+    Invoke-Device $snapshotCommand | Out-Null
+    $snapshotCreated = $true
+    $presence = (Invoke-Device "cat '$remoteBackup/settings.present'") -join ''
+    $backupPresence = $presence.Trim()
+    if ($backupPresence -notin @('0', '1') -or
+            ($backupPresence -eq '1') -ne $settingsWasPresent) {
+        throw "Snapshot settings presence mismatch live=$sourcePresence backup=$backupPresence"
+    }
+    $backupKnobNames = @(Get-RemoteTopLevelTxtNames $remoteBackup)
+    if (($backupKnobNames -join "`n") -cne
+            ($snapshotKnobNames -join "`n")) {
+        throw 'Snapshot top-level *.txt set differs from live source'
+    }
+    if ($settingsWasPresent) {
+        $backupHash = Get-DeviceSha256 "$remoteBackup/settings.conf"
+        if ($backupHash -ne $snapshotHashes['settings.conf']) {
+            throw "Snapshot settings.conf hash mismatch live=$($snapshotHashes['settings.conf']) backup=$backupHash"
+        }
+    }
+    foreach ($name in $snapshotKnobNames) {
+        $backupHash = Get-DeviceSha256 "$remoteBackup/$name"
+        if ($backupHash -ne $snapshotHashes[$name]) {
+            throw "Snapshot knob hash mismatch name=$name live=$($snapshotHashes[$name]) backup=$backupHash"
+        }
+    }
+    if ($settingsWasPresent) {
+        $local = Join-Path $snapshotLocal 'settings.conf'
+        Copy-FromDevice "$remoteBackup/settings.conf" $local
+        $localHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $local).Hash.ToLowerInvariant()
+        if ($localHash -ne $snapshotHashes['settings.conf']) {
+            throw "Local settings snapshot hash mismatch local=$localHash device=$($snapshotHashes['settings.conf'])"
+        }
+    }
+    foreach ($name in $snapshotKnobNames) {
+        $local = Join-Path $snapshotLocal $name
+        Copy-FromDevice "$remoteBackup/$name" $local
+        $localHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $local).Hash.ToLowerInvariant()
+        if ($localHash -ne $snapshotHashes[$name]) {
+            throw "Local knob snapshot hash mismatch name=$name local=$localHash device=$($snapshotHashes[$name])"
+        }
+    }
+
+    Copy-FromDevice $installedSettings $installedSettingsLocal
+    $downloadedInstalledHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installedSettingsLocal).Hash.ToLowerInvariant()
+    if ($downloadedInstalledHash -ne $expected.settings) {
+        throw "Downloaded installed settings hash mismatch actual=$downloadedInstalledHash expected=$($expected.settings)"
+    }
+    if ($settingsWasPresent) {
+        Copy-Item -LiteralPath (Join-Path $snapshotLocal 'settings.conf') -Destination $baseSettingsLocal
+    }
+    else {
+        Copy-Item -LiteralPath $installedSettingsLocal -Destination $baseSettingsLocal
+        # Legacy knobs are effective only when shared settings.conf is absent.
+        foreach ($name in $snapshotKnobNames) {
+            $key = $name.Substring(0, $name.Length - 4)
+            $value = [IO.File]::ReadAllText((Join-Path $snapshotLocal $name)).Trim()
+            Set-ConfigValue -Path $baseSettingsLocal -Name $key -Value $value
+        }
+    }
+
+    foreach ($variant in @('A', 'B')) {
+        Copy-Item -LiteralPath $baseSettingsLocal -Destination $variantFiles[$variant]
+        Set-CommonMeasurementProfile -Path $variantFiles[$variant]
+        $value = if ($variant -eq 'A') { $AValue } else { $BValue }
+        Set-ExperimentValue -Path $variantFiles[$variant] -Value $value
+    }
+    $differentKeys = @(Assert-OneVariableDifference `
+        -APath $variantFiles.A -BPath $variantFiles.B)
+
+    Copy-ToDevice -Local $launchLocal -Remote $remoteLaunch
+    $sequence = @($Order.ToCharArray() | ForEach-Object { "$_" })
+    for ($index = 0; $index -lt $sequence.Count; $index++) {
+        $runNumber = $index + 1
+        $variant = $sequence[$index]
+        $variantValue = if ($variant -eq 'A') { $AValue } else { $BValue }
+        $runDir = Join-Path $work ("run-{0:D2}-{1}" -f $runNumber, $variant)
+        New-Item -ItemType Directory -Force $runDir | Out-Null
+
+        Stop-DNameProcesses
+        Assert-NoSiblingBrowser
+        $settingsHash = Apply-VariantSettings -Variant $variant
+        Invoke-Device "rm -f '$remoteTiming'" | Out-Null
+        Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
+        $pid = Wait-AppPid
+        $metricPath = "/dev/shmem/bb10browser-interaction-$pid.log"
+        [void]$remoteMetricPaths.Add($metricPath)
+        Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45
+        Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
+        $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
+
+        Invoke-GesturePhase -MetricPath $metricPath -Phase loading-vertical `
+            -Instruction 'While the page is loading, make one vertical finger drag at a time' `
+            -RunNumber $runNumber -Variant $variant | Out-Null
+        $load = Wait-NavigationLoad -Generation $commit.Generation `
+            -TimeoutSeconds $LoadTimeoutSeconds
+        Start-Sleep -Seconds 2
+        Invoke-GesturePhase -MetricPath $metricPath -Phase loaded-vertical `
+            -Instruction 'On the loaded page, make one vertical finger drag at a time' `
+            -RunNumber $runNumber -Variant $variant | Out-Null
+        Invoke-GesturePhase -MetricPath $metricPath -Phase trackpad `
+            -Instruction 'Use one distinct up/down trackpad scroll burst at a time' `
+            -RunNumber $runNumber -Variant $variant | Out-Null
+        Invoke-GesturePhase -MetricPath $metricPath -Phase horizontal `
+            -Instruction 'Make one clearly horizontal finger slide at a time' `
+            -RunNumber $runNumber -Variant $variant | Out-Null
+        $pageTiming = Wait-PageTiming -Generation $commit.Generation
+
+        # Stop only this package and all children rooted under its /apps path.
+        # Copy only after no writer remains and three size samples agree.
+        Stop-DNameProcesses
+        $metricBytes = Wait-StableRemoteSize -Path $metricPath
+        $metricRemoteHash = Get-DeviceSha256 $metricPath
+        $metricLocal = Join-Path $runDir 'interaction.log'
+        Copy-FromDevice $metricPath $metricLocal
+        $metricLocalHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $metricLocal).Hash.ToLowerInvariant()
+        $metricLocalBytes = (Get-Item -LiteralPath $metricLocal).Length
+        if ($metricLocalBytes -ne $metricBytes -or $metricLocalHash -ne $metricRemoteHash) {
+            throw "Stable metric copy mismatch run=$runNumber remote_bytes=$metricBytes local_bytes=$metricLocalBytes remote_sha=$metricRemoteHash local_sha=$metricLocalHash"
+        }
+        $phaseCounts = Get-PhaseCounts -MetricFile $metricLocal
+
+        $timingBytes = Wait-StableRemoteSize -Path $remoteTiming -StableSamples 2
+        $timingRemoteHash = Get-DeviceSha256 $remoteTiming
+        $timingLocal = Join-Path $runDir 'startup-timing.log'
+        Copy-FromDevice $remoteTiming $timingLocal
+        $timingLocalHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $timingLocal).Hash.ToLowerInvariant()
+        if ((Get-Item -LiteralPath $timingLocal).Length -ne $timingBytes -or
+                $timingLocalHash -ne $timingRemoteHash) {
+            throw "Stable timing copy mismatch run=$runNumber"
+        }
+        $timing = Get-TimingSummary -TimingFile $timingLocal `
+            -Generation $commit.Generation
+
+        $row = [ordered]@{
+            run = $runNumber
+            sequence = $Order
+            variant = $variant
+            experiment = $Experiment
+            value = $variantValue
+            canonical_value = if ($variant -eq 'A') {
+                $canonicalAValue
+            } else { $canonicalBValue }
+            pid = $pid
+            navigation_generation = $timing.generation
+            navigation_uri = $timing.uri
+            settings_sha256 = $settingsHash
+            interaction_file = $metricLocal
+            interaction_bytes = $metricLocalBytes
+            interaction_sha256 = $metricLocalHash
+            loading_vertical_inputs = $phaseCounts.'loading-vertical'
+            loaded_vertical_inputs = $phaseCounts.'loaded-vertical'
+            trackpad_inputs = $phaseCounts.trackpad
+            horizontal_inputs = $phaseCounts.horizontal
+            prefault_ms = $timing.prefault_ms
+            nav_commit_ms = $timing.nav_commit_ms
+            nav_load_finished_ms = $timing.nav_load_finished_ms
+            fcp_ms = $timing.fcp_ms
+            load_event_ms = $timing.load_event_ms
+            commit_evidence = "$($commit.Line)"
+            load_evidence = "$($load.Line)"
+            page_timing_evidence = "$($pageTiming.Line)"
+        }
+        $runRows += [pscustomobject]$row
+        [pscustomobject]$row | ConvertTo-Json -Depth 5 |
+            Set-Content -Encoding ASCII (Join-Path $runDir 'run.json')
+        Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
+    }
+
+    $summary = [ordered]@{
+        created_utc = [DateTime]::UtcNow.ToString('o')
+        experiment = $Experiment
+        a_value = $AValue
+        b_value = $BValue
+        a_canonical_value = $canonicalAValue
+        b_canonical_value = $canonicalBValue
+        order = $Order
+        differing_settings_keys = $differentKeys
+        dname = $DName
+        device = $DeviceHost
+        expected_host = $ExpectedHost
+        bar_rel = $BarRel
+        provenance_rel = $ProvenanceRel
+        provenance_sha256 = $actualProvenanceHash
+        bar_sha256 = $expected.bar
+        installed_entry_sha256 = $expected.entry
+        installed_engine_sha256 = $expected.engine
+        installed_settings_sha256 = $expected.settings
+        app_commit = "$($provenance.app_commit)"
+        artifact_volume = "$($provenance.artifact_volume)"
+        settings_was_present = $settingsWasPresent
+        snapshot_top_level_txt = $snapshotKnobNames
+        snapshot_sha256 = $snapshotHashes
+        runs = $runRows
+    }
+    [pscustomobject]$summary | ConvertTo-Json -Depth 8 |
+        Set-Content -Encoding ASCII (Join-Path $work 'summary.json')
+    $runRows | Export-Csv -NoTypeInformation -Encoding ASCII `
+        (Join-Path $work 'summary.csv')
+}
+catch {
+    $primaryError = $_
+}
+finally {
+    $stoppedForRestore = $false
+    if ($deviceSessionStarted) {
+        try {
+            Stop-DNameProcesses
+            $stoppedForRestore = $true
+        }
+        catch { $restoreError = [Exception]::new($_.Exception.Message) }
+    }
+
+    if ($snapshotCreated) {
+        if (-not $stoppedForRestore) {
+            $message = 'Exact settings restore withheld because dname shutdown was not proven'
+            if ($restoreError) {
+                $restoreError = [Exception]::new("$($restoreError.Message); $message")
+            }
+            else { $restoreError = [Exception]::new($message) }
+        }
+        else {
+            $journalCreated = $false
+            $restoreCommitStarted = $false
+            try {
+                # Revalidate the immutable backup before touching live files.
+                $backupPresenceText = ((Invoke-Device `
+                    "cat '$remoteBackup/settings.present'") -join '').Trim()
+                if ($backupPresenceText -notin @('0', '1') -or
+                        ($backupPresenceText -eq '1') -ne $settingsWasPresent) {
+                    throw 'Device rollback snapshot presence marker changed'
+                }
+                $backupNames = @(Get-RemoteTopLevelTxtNames $remoteBackup)
+                if (($backupNames -join "`n") -cne
+                        ($snapshotKnobNames -join "`n")) {
+                    throw 'Device rollback snapshot knob set changed'
+                }
+                if ($settingsWasPresent) {
+                    $backupHash = Get-DeviceSha256 "$remoteBackup/settings.conf"
+                    if ($backupHash -ne $snapshotHashes['settings.conf']) {
+                        throw "Device rollback settings hash changed expected=$($snapshotHashes['settings.conf']) actual=$backupHash"
+                    }
+                }
+                foreach ($name in $snapshotKnobNames) {
+                    $backupHash = Get-DeviceSha256 "$remoteBackup/$name"
+                    if ($backupHash -ne $snapshotHashes[$name]) {
+                        throw "Device rollback knob hash changed name=$name expected=$($snapshotHashes[$name]) actual=$backupHash"
+                    }
+                }
+
+                # Stage the exact backup on the destination filesystem. cp -p
+                # plus same-filesystem mv preserves the original metadata.
+                $stageCopies = @()
+                if ($settingsWasPresent) {
+                    $stageCopies += "cp -p '$remoteBackup/settings.conf' '$remoteRestoreStage/settings.conf'"
+                }
+                foreach ($name in $snapshotKnobNames) {
+                    $stageCopies += "cp -p '$remoteBackup/$name' '$remoteRestoreStage/$name'"
+                }
+                $stageCopyText = if ($stageCopies.Count -gt 0) {
+                    $stageCopies -join '; '
+                } else { ':' }
+                Invoke-Device "set -e; rm -rf '$remoteRestoreStage'; mkdir '$remoteRestoreStage'; $stageCopyText; sync" | Out-Null
+                if ($settingsWasPresent) {
+                    $stageHash = Get-DeviceSha256 "$remoteRestoreStage/settings.conf"
+                    if ($stageHash -ne $snapshotHashes['settings.conf']) {
+                        throw "Restore stage settings hash mismatch expected=$($snapshotHashes['settings.conf']) actual=$stageHash"
+                    }
+                }
+                foreach ($name in $snapshotKnobNames) {
+                    $stageHash = Get-DeviceSha256 "$remoteRestoreStage/$name"
+                    if ($stageHash -ne $snapshotHashes[$name]) {
+                        throw "Restore stage knob hash mismatch name=$name expected=$($snapshotHashes[$name]) actual=$stageHash"
+                    }
+                }
+
+                # Journal the currently applied variant. If any commit or
+                # post-commit verification step fails, roll this state back.
+                $journalCommand = 'set -e; rm -rf "{0}"; mkdir "{0}"; if [ -f "{1}" ]; then cp -p "{1}" "{0}/settings.conf"; echo 1 > "{0}/settings.present"; else echo 0 > "{0}/settings.present"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; cp -p "$f" "{0}/"; done; sync' -f $remoteRestoreJournal, $remoteSharedSettings, $remoteSharedDir
+                Invoke-Device $journalCommand | Out-Null
+                $journalCreated = $true
+
+                $stageMoves = @()
+                if ($settingsWasPresent) {
+                    $stageMoves += "mv '$remoteRestoreStage/settings.conf' '$remoteSharedSettings'"
+                }
+                foreach ($name in $snapshotKnobNames) {
+                    $stageMoves += "mv '$remoteRestoreStage/$name' '$remoteSharedDir/$name'"
+                }
+                $stageMoveText = if ($stageMoves.Count -gt 0) {
+                    $stageMoves -join '; '
+                } else { ':' }
+                $restoreCommitStarted = $true
+                $commitCommand = 'set -e; rm -f "{0}"; for f in "{1}"/*.txt; do [ -f "$f" ] || continue; rm -f "$f"; done; {2}; sync' -f $remoteSharedSettings, $remoteSharedDir, $stageMoveText
+                Invoke-Device $commitCommand | Out-Null
+
+                $actualNames = @(Get-RemoteTopLevelTxtNames $remoteSharedDir)
+                if (($actualNames -join "`n") -cne
+                        ($snapshotKnobNames -join "`n")) {
+                    throw "Restored top-level *.txt set mismatch expected=$($snapshotKnobNames -join ',') actual=$($actualNames -join ',')"
+                }
+                $settingsPresentText = ((Invoke-Device `
+                    "if [ -f '$remoteSharedSettings' ]; then echo 1; else echo 0; fi") -join '').Trim()
+                if ($settingsPresentText -notin @('0', '1') -or
+                        ($settingsPresentText -eq '1') -ne $settingsWasPresent) {
+                    throw "Restored settings.conf presence mismatch expected=$settingsWasPresent actual=$settingsPresentText"
+                }
+                if ($settingsWasPresent) {
+                    $actualHash = Get-DeviceSha256 $remoteSharedSettings
+                    if ($actualHash -ne $snapshotHashes['settings.conf']) {
+                        throw "Restored settings.conf content mismatch expected=$($snapshotHashes['settings.conf']) actual=$actualHash"
+                    }
+                }
+                foreach ($name in $snapshotKnobNames) {
+                    $actualHash = Get-DeviceSha256 "$remoteSharedDir/$name"
+                    if ($actualHash -ne $snapshotHashes[$name]) {
+                        throw "Restored knob content mismatch name=$name expected=$($snapshotHashes[$name]) actual=$actualHash"
+                    }
+                }
+                $restoreVerified = $true
+            }
+            catch {
+                $restoreFailure = $_.Exception.Message
+                if ($journalCreated -and $restoreCommitStarted) {
+                    try {
+                        $rollbackCommand = 'set -e; rm -f "{0}"; for f in "{1}"/*.txt; do [ -f "$f" ] || continue; rm -f "$f"; done; if [ "$(cat "{2}/settings.present")" = 1 ]; then cp -p "{2}/settings.conf" "{0}"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; cp -p "$f" "{1}/"; done; sync' -f $remoteSharedSettings, $remoteSharedDir, $remoteRestoreJournal
+                        Invoke-Device $rollbackCommand | Out-Null
+                    }
+                    catch {
+                        $restoreFailure = "$restoreFailure; rollback-journal failed: $($_.Exception.Message)"
+                    }
+                }
+                if ($restoreError) {
+                    $restoreError = [Exception]::new(
+                        "$($restoreError.Message); $restoreFailure")
+                }
+                else { $restoreError = [Exception]::new($restoreFailure) }
+            }
+        }
+    }
+
+    # Always leave this dname stopped. Never use broad slay/process-name
+    # cleanup because Release and Debug may coexist on the device.
+    if ($deviceSessionStarted) {
+        try {
+            Stop-DNameProcesses
+            $finalStopVerified = $true
+        }
+        catch {
+            if ($restoreError) {
+                $restoreError = [Exception]::new(
+                    "$($restoreError.Message); final stop: $($_.Exception.Message)")
+            } else { $restoreError = [Exception]::new($_.Exception.Message) }
+        }
+    }
+    if ($deviceSessionStarted -and $finalStopVerified) {
+        foreach ($metricPath in $remoteMetricPaths) {
+            Invoke-Device "rm -f '$metricPath'" -AllowFailure | Out-Null
+        }
+        Invoke-Device "rm -f '$remoteTiming' '$remoteLaunch' '$remoteSharedSettings.new-$token'" -AllowFailure | Out-Null
+    }
+
+    $safeState = $finalStopVerified -and
+        (-not $snapshotCreated -or $restoreVerified) -and
+        (-not $restoreError)
+    if ($safeState) {
+        Invoke-Device "rm -rf '$remoteRestoreStage' '$remoteRestoreJournal'" -AllowFailure | Out-Null
+        if ($lockHeld) {
+            try {
+                Release-DeviceLock
+                $lockHeld = $false
+            }
+            catch { $restoreError = [Exception]::new($_.Exception.Message) }
+        }
+        if (-not $primaryError -and -not $restoreError -and
+                $snapshotCreated -and $restoreVerified) {
+            Invoke-Device "rm -rf '$remoteBackup'" -AllowFailure | Out-Null
+        }
+    }
+}
+
+if ($restoreError) {
+    $primaryMessage = if ($primaryError) { $primaryError.Exception.Message } else { 'none' }
+    throw "Interaction A/B restore/stop failed (device backup preserved at $remoteBackup): primary=$primaryMessage restore=$($restoreError.Message)"
+}
+if ($primaryError) { throw $primaryError }
+if (-not $restoreVerified) {
+    throw 'Interaction A/B completed without a verified exact settings restore'
+}
+
+"INTERACTION_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
+$variantOrdinals = @{ A = 0; B = 0 }
+$analyzerInputs = @()
+foreach ($row in $runRows) {
+    $variantOrdinals[$row.variant] = [int]$variantOrdinals[$row.variant] + 1
+    $label = "$($row.variant)$($variantOrdinals[$row.variant])"
+    $analyzerInputs += "$label=$($row.interaction_file)"
+}
+"ANALYZE_WITH=python tools/device/analyze-interaction-metrics.py $($analyzerInputs -join ' ')"
