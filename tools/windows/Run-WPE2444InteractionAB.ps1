@@ -40,6 +40,10 @@ param(
     # and is intended for settings that can be screened fully remotely.
     [switch]$StartupOnly,
 
+    # Preserve loadEvent/process timing when WPE exposes no FCP paint entry.
+    # Such rows are explicitly marked and never count as valid FCP evidence.
+    [switch]$AllowMissingFcp,
+
     [ValidateRange(0, 3)]
     [int]$StartupNavigationRetries = 1,
 
@@ -1048,12 +1052,14 @@ function Find-PageTiming {
         catch { throw "Malformed PAGE_TIMING JSON generation=$Generation line=$line" }
         $fcpMs = [int]$page.firstContentfulPaintMs
         $loadEventMs = [int]$page.loadEventMs
-        if ($fcpMs -lt 0 -or $loadEventMs -lt 0) {
+        if ($loadEventMs -lt 0 -or
+                ($fcpMs -lt 0 -and -not $AllowMissingFcp)) {
             throw "Incomplete PAGE_TIMING generation=$Generation fcp=$fcpMs load_event=$loadEventMs"
         }
         return [pscustomobject]@{
             Generation = $Generation
             FcpMs = $fcpMs
+            FcpComplete = $fcpMs -ge 0
             LoadEventMs = $loadEventMs
             Line = $line
         }
@@ -1202,10 +1208,13 @@ function Get-TimingSummary {
         nav_commit_ms = $commit.NavMs
         nav_load_finished_ms = $load.NavMs
         fcp_ms = $page.FcpMs
+        fcp_complete = $page.FcpComplete
         load_event_ms = $page.LoadEventMs
         process_nav_start_ms = $processNavStartMs
         process_nav_commit_ms = $processNavCommitMs
-        process_fcp_ms = $processNavStartMs + $page.FcpMs
+        process_fcp_ms = if ($page.FcpComplete) {
+            $processNavStartMs + $page.FcpMs
+        } else { -1L }
         process_load_event_ms = $processNavStartMs + $page.LoadEventMs
         process_load_finished_ms = $processLoadFinishedMs
     }
@@ -1508,6 +1517,7 @@ try {
             nav_commit_ms = $timing.nav_commit_ms
             nav_load_finished_ms = $timing.nav_load_finished_ms
             fcp_ms = $timing.fcp_ms
+            fcp_complete = $timing.fcp_complete
             load_event_ms = $timing.load_event_ms
             process_nav_start_ms = $timing.process_nav_start_ms
             process_nav_commit_ms = $timing.process_nav_commit_ms
@@ -1532,6 +1542,9 @@ try {
     $comparisonValid = @($runRows | Where-Object {
         [int]$_.startup_attempt -ne 1
     }).Count -eq 0
+    $fcpComparisonValid = @($runRows | Where-Object {
+        -not [bool]$_.fcp_complete
+    }).Count -eq 0
     $summary = [ordered]@{
         created_utc = [DateTime]::UtcNow.ToString('o')
         experiment = $Experiment
@@ -1541,8 +1554,10 @@ try {
         b_canonical_value = $canonicalBValue
         order = $Order
         startup_only = [bool]$StartupOnly
+        allow_missing_fcp = [bool]$AllowMissingFcp
         startup_navigation_retries = $StartupNavigationRetries
         comparison_valid = $comparisonValid
+        fcp_comparison_valid = $fcpComparisonValid
         preflight_display_brightness = $preflightDisplayBrightness
         differing_settings_keys = $differentKeys
         dname = $DName
