@@ -40,6 +40,9 @@ param(
     # and is intended for settings that can be screened fully remotely.
     [switch]$StartupOnly,
 
+    [ValidateRange(0, 3)]
+    [int]$StartupNavigationRetries = 1,
+
     [ValidateRange(1, 20)]
     [int]$GesturesPerPhase = 5,
 
@@ -1034,6 +1037,49 @@ function Wait-PageTiming {
     throw "No valid PAGE_TIMING for generation=$Generation within $TimeoutSeconds seconds"
 }
 
+function Invoke-StartupMeasurement {
+    param(
+        [Parameter(Mandatory = $true)][int]$RunNumber,
+        [Parameter(Mandatory = $true)][ValidateSet('A', 'B')][string]$Variant
+    )
+
+    $maximumAttempts = 1 + $StartupNavigationRetries
+    for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
+        try {
+            Stop-DNameProcesses
+            Assert-NoSiblingBrowser
+            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+            Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
+            $appPid = Wait-AppPid
+            Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
+            $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
+            $load = Wait-NavigationLoad -Generation $commit.Generation `
+                -TimeoutSeconds $LoadTimeoutSeconds
+            $pageTiming = Wait-PageTiming -Generation $commit.Generation
+            return [pscustomobject]@{
+                Attempt = $attempt
+                AppPid = $appPid
+                Commit = $commit
+                Load = $load
+                PageTiming = $pageTiming
+            }
+        }
+        catch {
+            $failure = $_.Exception.Message
+            try { Stop-DNameProcesses }
+            catch {
+                throw "Startup retry cleanup failed run=$RunNumber variant=$Variant attempt=$attempt measurement=$failure cleanup=$($_.Exception.Message)"
+            }
+            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+            if ($attempt -ge $maximumAttempts) {
+                throw "Startup measurement failed run=$RunNumber variant=$Variant after $maximumAttempts attempt(s): $failure"
+            }
+            Write-Warning "Retrying startup run=$RunNumber variant=$Variant after attempt=$attempt failure: $failure"
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+
 function Get-TimingSummary {
     param(
         [Parameter(Mandatory = $true)][string]$TimingFile,
@@ -1291,9 +1337,21 @@ try {
         Stop-DNameProcesses
         Assert-NoSiblingBrowser
         $settingsHash = Apply-VariantSettings -Variant $variant
-        Invoke-Device "rm -f '$remoteTiming'" | Out-Null
-        Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
-        $appPid = Wait-AppPid
+        $startupAttempt = 1
+        if ($StartupOnly) {
+            $startupMeasurement = Invoke-StartupMeasurement `
+                -RunNumber $runNumber -Variant $variant
+            $startupAttempt = $startupMeasurement.Attempt
+            $appPid = $startupMeasurement.AppPid
+            $commit = $startupMeasurement.Commit
+            $load = $startupMeasurement.Load
+            $pageTiming = $startupMeasurement.PageTiming
+        }
+        else {
+            Invoke-Device "rm -f '$remoteTiming'" | Out-Null
+            Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
+            $appPid = Wait-AppPid
+        }
         $metricPath = ''
         $metricLocal = ''
         $metricLocalBytes = 0L
@@ -1309,16 +1367,20 @@ try {
             [void]$remoteMetricPaths.Add($metricPath)
             Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45
         }
-        Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
-        $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
+        if (-not $StartupOnly) {
+            Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
+            $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
+        }
 
         if (-not $StartupOnly) {
             Invoke-GesturePhase -MetricPath $metricPath -Phase loading-vertical `
                 -Instruction 'While the page is loading, make one vertical finger drag at a time' `
                 -RunNumber $runNumber -Variant $variant | Out-Null
         }
-        $load = Wait-NavigationLoad -Generation $commit.Generation `
-            -TimeoutSeconds $LoadTimeoutSeconds
+        if (-not $StartupOnly) {
+            $load = Wait-NavigationLoad -Generation $commit.Generation `
+                -TimeoutSeconds $LoadTimeoutSeconds
+        }
         if (-not $StartupOnly) {
             Start-Sleep -Seconds 2
             Invoke-GesturePhase -MetricPath $metricPath -Phase loaded-vertical `
@@ -1331,7 +1393,9 @@ try {
                 -Instruction 'Make one clearly horizontal finger slide at a time' `
                 -RunNumber $runNumber -Variant $variant | Out-Null
         }
-        $pageTiming = Wait-PageTiming -Generation $commit.Generation
+        if (-not $StartupOnly) {
+            $pageTiming = Wait-PageTiming -Generation $commit.Generation
+        }
 
         # Stop only this package and all children rooted under its /apps path.
         # Copy only after no writer remains and three size samples agree.
@@ -1367,6 +1431,7 @@ try {
             variant = $variant
             experiment = $Experiment
             startup_only = [bool]$StartupOnly
+            startup_attempt = $startupAttempt
             value = $variantValue
             canonical_value = if ($variant -eq 'A') {
                 $canonicalAValue
@@ -1416,6 +1481,7 @@ try {
         b_canonical_value = $canonicalBValue
         order = $Order
         startup_only = [bool]$StartupOnly
+        startup_navigation_retries = $StartupNavigationRetries
         differing_settings_keys = $differentKeys
         dname = $DName
         device = $DeviceHost
