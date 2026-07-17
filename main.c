@@ -892,8 +892,8 @@ static GFreeFn g_g_free_fn;
 static long long g_console_last_log_ms;
 static unsigned int g_console_suppressed;
 static bool g_browser_dom_probe_pending;
-static bool g_slack_captcha_probe_enabled = true;
-static const char *g_slack_captcha_probe_source = "default-on";
+static bool g_slack_captcha_probe_enabled;
+static const char *g_slack_captcha_probe_source = "default-off";
 static char *g_packaged_settings_contents;
 static bool g_packaged_settings_loaded;
 static bool g_browser_use_webkit_default_ua;
@@ -7429,14 +7429,14 @@ static void browser_install_document_start_policy(void)
             strcasecmp(recaptcha_worker_buf, "disable") == 0 ||
             strcasecmp(recaptcha_worker_buf, "no-worker") == 0;
     }
-    g_slack_captcha_probe_enabled = true;
+    g_slack_captcha_probe_enabled = false;
     if (read_config_text(LOG_DIR "/slack-captcha-probe.txt",
                 "data/slack-captcha-probe.txt", slack_probe_buf,
                 sizeof(slack_probe_buf), &slack_probe_source)) {
         g_slack_captcha_probe_enabled = browser_text_is_true(slack_probe_buf);
     }
     g_slack_captcha_probe_source = slack_probe_source ? slack_probe_source :
-        "default-on";
+        "default-off";
     app_log("GATE9_HANGUL_INPUT enabled=%d mode=A toggle=Shift+Space source=%s",
             g_hangul_input_feature_enabled ? 1 : 0,
             hangul_source ? hangul_source : "default-on");

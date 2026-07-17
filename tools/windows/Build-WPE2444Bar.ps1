@@ -164,7 +164,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "recaptcha_math_compat_default=off"
     "recaptcha_worker_mode_default=native"
     "progressive_white_loading_default=on"
-    "slack_captcha_probe_default=on"
+    "slack_captcha_probe_default=off"
     "trackpad_scroll_scale_default=135"
     "trackpad_dispatch_ms_default=8"
 ) | Set-Content -Encoding ASCII (Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt')
@@ -247,7 +247,7 @@ $provenance = [pscustomobject]@{
     recaptcha_math_compat_default = 'off'
     recaptcha_worker_mode_default = 'native'
     progressive_white_loading_default = 'on'
-    slack_captcha_probe_default = 'on'
+    slack_captcha_probe_default = 'off'
     trackpad_scroll_scale_default = 135
     trackpad_dispatch_ms_default = 8
     bar_file = (Split-Path $barPath -Leaf)

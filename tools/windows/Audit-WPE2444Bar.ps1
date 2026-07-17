@@ -129,8 +129,8 @@ if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=native\s*$') {
 if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
     throw 'Packaged settings must expose committed documents on a white progressive surface'
 }
-if ($settingsText -notmatch '(?m)^slack-captcha-probe=on\s*$') {
-    throw 'Packaged settings must enable the bounded RAM-only Slack CAPTCHA probe'
+if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
+    throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
 }
 if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
     throw 'Packaged settings must use the tuned Q20 trackpad response scale'
