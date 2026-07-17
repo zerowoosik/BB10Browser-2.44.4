@@ -441,7 +441,7 @@ function Save-AppMapInfo {
         [Parameter(Mandatory = $true)][string]$Path
     )
 
-    $lines = @(Invoke-Device "pidin -p $AppProcessId mapinfo 2>/dev/null" -AllowFailure)
+    $lines = @(Invoke-Device "pidin -p $AppProcessId map 2>/dev/null" -AllowFailure)
     if ($lines.Count -eq 0) {
         $lines = @("MAPINFO_UNAVAILABLE pid=$AppProcessId")
     }
@@ -455,25 +455,41 @@ function Save-StartupFailureDiagnostics {
         [Parameter(Mandatory = $true)][int]$Attempt
     )
 
-    if ($AppProcessId -le 0) { return }
+    $pidLabel = if ($AppProcessId -gt 0) { "$AppProcessId" } else { 'unobserved' }
     $prefix = Join-Path $RunDirectory `
-        ("attempt-{0:D2}-pid-{1}" -f $Attempt, $AppProcessId)
-    $slogPath = "/dev/shmem/slogger2/$DName.$AppProcessId"
-    $slogLines = @(Invoke-Device `
-        "slog2info -S -l '$slogPath' 2>/dev/null" -AllowFailure)
-    if ($slogLines.Count -eq 0) {
-        $slogLines = @("SLOG_UNAVAILABLE path=$slogPath")
+        ("attempt-{0:D2}-pid-{1}" -f $Attempt, $pidLabel)
+    try {
+        $slogLines = @()
+        if ($AppProcessId -gt 0) {
+            $slogPath = "/dev/shmem/slogger2/$DName.$AppProcessId"
+            $slogLines = @(Invoke-Device `
+                "slog2info -S -l '$slogPath' 2>/dev/null" -AllowFailure)
+            if ($slogLines.Count -eq 0) {
+                $slogLines = @("SLOG_UNAVAILABLE path=$slogPath")
+            }
+        }
+        else {
+            $slogLines = @('SLOG_UNAVAILABLE pid=unobserved')
+        }
+        [IO.File]::WriteAllLines("${prefix}-slog.txt",
+            [string[]]$slogLines, $utf8NoBom)
     }
-    [IO.File]::WriteAllLines("$prefix-slog.txt", [string[]]$slogLines,
-        $utf8NoBom)
+    catch {
+        Write-Warning "Could not save startup slog diagnostics pid=$pidLabel error=$($_.Exception.Message)"
+    }
 
-    $debugLines = @(Invoke-Device "tail -200 '$remoteDebugLog' 2>/dev/null" `
-        -AllowFailure)
-    if ($debugLines.Count -eq 0) {
-        $debugLines = @("DEBUG_TAIL_UNAVAILABLE path=$remoteDebugLog")
+    try {
+        $debugLines = @(Invoke-Device `
+            "tail -n 200 '$remoteDebugLog' 2>/dev/null" -AllowFailure)
+        if ($debugLines.Count -eq 0) {
+            $debugLines = @("DEBUG_TAIL_UNAVAILABLE path=$remoteDebugLog")
+        }
+        [IO.File]::WriteAllLines("${prefix}-debug-tail.txt",
+            [string[]]$debugLines, $utf8NoBom)
     }
-    [IO.File]::WriteAllLines("$prefix-debug-tail.txt",
-        [string[]]$debugLines, $utf8NoBom)
+    catch {
+        Write-Warning "Could not save startup debug diagnostics pid=$pidLabel error=$($_.Exception.Message)"
+    }
 }
 
 function Set-ConfigValue {
@@ -1191,7 +1207,12 @@ function Invoke-StartupMeasurement {
             $appPid = Wait-AppPid
             $mapInfoPath = Join-Path $RunDirectory `
                 ("attempt-{0:D2}-pid-{1}-mapinfo.txt" -f $attempt, $appPid)
-            Save-AppMapInfo -AppProcessId $appPid -Path $mapInfoPath
+            try {
+                Save-AppMapInfo -AppProcessId $appPid -Path $mapInfoPath
+            }
+            catch {
+                Write-Warning "Could not save startup map info run=$RunNumber variant=$Variant attempt=$attempt pid=$appPid error=$($_.Exception.Message)"
+            }
             Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45 `
                 -AppProcessId $appPid
             $commit = Wait-NavigationCommit `
@@ -1374,6 +1395,8 @@ $snapshotKnobNames = @()
 $snapshotHashes = @{}
 $remoteMetricPaths = New-Object 'System.Collections.Generic.List[string]'
 $runRows = @()
+$activeRunDirectory = ''
+$activeAppPid = 0
 
 try {
     # From this point onward every exit path owns dname-scoped shutdown. A
@@ -1492,6 +1515,8 @@ try {
         $variantValue = if ($variant -eq 'A') { $AValue } else { $BValue }
         $runDir = Join-Path $work ("run-{0:D2}-{1}" -f $runNumber, $variant)
         New-Item -ItemType Directory -Force $runDir | Out-Null
+        $activeRunDirectory = $runDir
+        $activeAppPid = 0
 
         Stop-DNameProcesses
         Assert-NoSiblingBrowser
@@ -1512,6 +1537,15 @@ try {
             Invoke-Device "rm -f '$remoteTiming'" | Out-Null
             Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
             $appPid = Wait-AppPid
+            $activeAppPid = $appPid
+            $mapInfoPath = Join-Path $runDir `
+                ("attempt-01-pid-{0}-mapinfo.txt" -f $appPid)
+            try {
+                Save-AppMapInfo -AppProcessId $appPid -Path $mapInfoPath
+            }
+            catch {
+                Write-Warning "Could not save interaction map info run=$runNumber variant=$variant pid=$appPid error=$($_.Exception.Message)"
+            }
         }
         $metricPath = ''
         $metricLocal = ''
@@ -1636,6 +1670,8 @@ try {
         else {
             Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
         }
+        $activeRunDirectory = ''
+        $activeAppPid = 0
         if ($index -lt ($sequence.Count - 1) -and
                 $InterRunCooldownSeconds -gt 0) {
             Write-Host "EGL_TEARDOWN_COOLDOWN seconds=$InterRunCooldownSeconds after_run=$runNumber"
@@ -1696,6 +1732,16 @@ try {
 }
 catch {
     $primaryError = $_
+    if (-not $StartupOnly -and
+            -not [string]::IsNullOrWhiteSpace($activeRunDirectory)) {
+        try {
+            Save-StartupFailureDiagnostics -AppProcessId $activeAppPid `
+                -RunDirectory $activeRunDirectory -Attempt 1
+        }
+        catch {
+            Write-Warning "Interaction failure diagnostics could not be saved run_dir=$activeRunDirectory pid=$activeAppPid error=$($_.Exception.Message)"
+        }
+    }
 }
 finally {
     $stoppedForRestore = $false
