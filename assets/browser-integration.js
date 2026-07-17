@@ -51,15 +51,19 @@
     }());
 
     /* This is deliberately inside the WPE document, not the failed native
-     * Screen top-edge overlay. A closed shadow root isolates page CSS while a
-     * compact 24px strip keeps the browsing viewport effectively full-screen. */
+     * Screen top-edge overlay. A shadow root isolates page CSS while remaining
+     * open so the existing all-frame input bridge can follow focus into the
+     * address input on ports where the native IME context is unavailable. */
     function installAddressBar() {
         if (window.top !== window || window.__bb10AddressBar)
             return;
         window.__bb10AddressBar = 1;
 
         function start() {
-            if (!documentRef.documentElement ||
+            /* Do not insert a normal element before the HTML parser has made
+             * a body; doing so can alter its insertion mode on old WebKit.
+             * DOMContentLoaded below is the deterministic fallback. */
+            if (!documentRef.documentElement || !documentRef.body ||
                     documentRef.getElementById('__bb10_browser_chrome'))
                 return false;
 
@@ -73,7 +77,7 @@
                 'z-index:2147483647!important;display:block!important;' +
                 'pointer-events:auto!important;contain:layout style!important;';
 
-            var root = host.attachShadow ? host.attachShadow({ mode: 'closed' }) : host;
+            var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
             root.innerHTML =
                 '<style>' +
                 ':host{all:initial}' +
@@ -118,7 +122,7 @@
             function update() {
                 var value = currentAddress();
                 summary.textContent = value;
-                /* document.activeElement is the shadow host while a closed
+                /* document.activeElement is the shadow host while a
                  * shadow child owns focus. Prefer the root-local value so a
                  * pageshow/hash event cannot overwrite an address being
                  * edited on engines that expose ShadowRoot.activeElement. */

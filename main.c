@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b86-app-only-ui-compat"
+#define APP_VERSION "b88-app-only-ui-compat"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -745,6 +745,11 @@ static bool g_loading_cover_fcp_enabled = true;
  * commit. A document-start white bootstrap prevents the child surface from
  * flashing black while normal page content paints progressively. */
 static bool g_progressive_white_loading_enabled = true;
+/* The former native top-edge overlay could draw above the WPE child but could
+ * not reliably receive/forward a complete tap. Browser chrome now belongs to
+ * the document-start integration layer, so every top-edge touch must reach
+ * WPE and the legacy marker/tab must stay dormant. */
+static bool g_web_address_bar_enabled = true;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
@@ -4358,6 +4363,8 @@ static bool browser_set_native_overlay_alpha(int alpha, const char *reason)
 
 static void browser_show_top_tab(app_state_t *state)
 {
+    if (g_web_address_bar_enabled)
+        return;
     if (!state || !state->browser_ready || !g_webview_fullscreen_active)
         return;
     state->browser_top_tab_visible = true;
@@ -4388,10 +4395,11 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
     if (g_webview_fullscreen_active) {
-        /* Keep the source-over overlay enabled so the transparent frame can
-         * carry the 1px top-edge marker while the page remains visible. */
+        /* Keep the source-over overlay enabled so it can remain transparent
+         * above the web surface. The legacy marker is drawn only when the
+         * native address fallback owns browser chrome. */
         browser_set_native_overlay_alpha(255,
-                reason ? reason : "top-edge-marker");
+                reason ? reason : "transparent-web-address-overlay");
         g_native_overlay_dirty = true;
     }
     app_log("GATE9_TOP_TAB visible=0 cancel_edit=%d reason=%s",
@@ -4408,17 +4416,17 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
 
     /* The WebKit child was created at the final full-screen size. Keep the
      * source-over native overlay transparent instead of resizing either EGL
-     * surface; only the 1px top-edge marker remains visible while hidden. */
+     * surface. Browser chrome is injected into the WPE document. */
     g_webview_fullscreen_active = true;
     state->browser_top_tab_visible = false;
     state->url_editing = false;
     state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
-    browser_set_native_overlay_alpha(255, "load-finished-top-edge-marker");
+    browser_set_native_overlay_alpha(255, "load-finished-web-address-bar");
     g_native_overlay_dirty = true;
-    app_log("GATE9_TOP_EDGE_MARKER visible=1 raw_y=%d hit=0..%d",
-            BROWSER_TOP_EDGE_TRIGGER_HEIGHT,
-            BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
+    app_log("GATE9_ADDRESS_BAR owner=%s native_top_edge=%d",
+            g_web_address_bar_enabled ? "document" : "native",
+            g_web_address_bar_enabled ? 0 : BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
     app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
             state->browser_view_width, state->browser_view_height,
             g_render_scale_pct, browser_webview_inset());
@@ -10940,7 +10948,8 @@ static void draw_browser_top_tab(const app_state_t *state)
     int height;
     int tab_y;
 
-    if (!state || !state->browser_ready || !g_webview_fullscreen_active ||
+    if (g_web_address_bar_enabled || !state || !state->browser_ready ||
+            !g_webview_fullscreen_active ||
             !state->browser_top_tab_visible) {
         return;
     }
@@ -10985,7 +10994,8 @@ static void draw_browser_top_edge_marker(const app_state_t *state)
 {
     int marker_y;
 
-    if (!state || !state->browser_ready || !g_webview_fullscreen_active ||
+    if (g_web_address_bar_enabled || !state || !state->browser_ready ||
+            !g_webview_fullscreen_active ||
             state->browser_top_tab_visible) {
         return;
     }
@@ -13309,6 +13319,10 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
     }
 
     if (g_webview_fullscreen_active) {
+        /* The document-owned address bar occupies the top strip. Do not let
+         * the retired native 0..30px gesture gate consume its first touch. */
+        if (g_web_address_bar_enabled)
+            return false;
         if (state->browser_top_tab_visible) {
             top_height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
                 BROWSER_TOP_TAB_HEIGHT;
