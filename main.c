@@ -144,6 +144,16 @@ static int g_touch_dispatch_ms = 16;
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
 static int g_scroll_smooth_settle_ms = 350;
 static bool g_touch_early_scroll_priority = false;
+/* Interaction scheduling keeps the native event loop responsive while the
+ * WebProcess is hydrating a page. The production default is enabled, with a
+ * rollback key, while the measurement stream remains opt-in and RAM-only. */
+static bool g_interaction_scheduling_enabled = true;
+static bool g_interaction_metrics_enabled = false;
+#define INTERACTION_METRICS_PATH_LEN 128
+static char g_interaction_metrics_file[INTERACTION_METRICS_PATH_LEN];
+static int g_interaction_metrics_fd = -1;
+static long long g_last_glib_pump_duration_ms;
+static unsigned g_last_glib_pump_events;
 static bool g_idle_prepaint_ready = false;
 static unsigned int g_browser_navigation_generation;
 #define CWD_LOG_DIR "logs"
@@ -564,6 +574,23 @@ typedef struct {
     double browser_scroll_kinetic_y;
     double browser_scroll_fraction_x;
     double browser_scroll_fraction_y;
+    unsigned int browser_interaction_sequence;
+    int browser_interaction_kind;
+    bool browser_interaction_metrics_active;
+    long long browser_interaction_input_down_ms;
+    long long browser_interaction_first_move_ms;
+    long long browser_interaction_axis_lock_ms;
+    long long browser_interaction_first_dispatch_ms;
+    long long browser_interaction_report_due_ms;
+    long long browser_scroll_settle_until_ms;
+    long long browser_main_loop_last_ms;
+    long long browser_interaction_max_loop_gap_ms;
+    long long browser_interaction_max_glib_ms;
+    long long browser_interaction_max_loop_work_ms;
+    unsigned int browser_interaction_max_glib_events;
+    unsigned int browser_interaction_gap_over_33ms;
+    unsigned int browser_interaction_gap_over_50ms;
+    unsigned int browser_interaction_gap_over_100ms;
     bool browser_touch_slot_down[2];
     int browser_touch_slot_id[2];
     int browser_touch_slot_x[2];
@@ -877,6 +904,8 @@ static long long now_ms(void);
 static void app_log(const char *format, ...);
 static void startup_timing_log(const char *format, ...);
 static void pump_glib_main_context(const char *reason, unsigned passes);
+static bool browser_interaction_priority_active(const app_state_t *state,
+        long long now);
 static void browser_setup_native_input_context(void);
 
 static void copy_shared_debug_tail_to_path(const char *path)
@@ -3331,6 +3360,7 @@ static void configure_wpe_child_environment(void)
         char smooth_buf[16];
         char kinetic_buf[16];
         char touch_buf[32];
+        char interaction_buf[16];
         char scroll_indicator_buf[24];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
@@ -3342,8 +3372,10 @@ static void configure_wpe_child_environment(void)
         const char *scroll_indicator_source = NULL;
         const char *dispatch_source = NULL;
         const char *settle_source = NULL;
-        const char initial_state[] = "0 0 0 0 0\n";
-        const char scrollbar_initial_state[] = "0 0 0 0\n";
+        const char *interaction_scheduling_source = NULL;
+        const char *interaction_metrics_source = NULL;
+        const char initial_state[] = "0 0 0 0 0 0 0 0 0 0\n";
+        const char scrollbar_initial_state[] = "0 0 0 0 0 0 0 0 0 0\n";
 
         g_smooth_first_enabled = true;
         /* Precise WPE wheel events already feed WebCore's kinetic controller
@@ -3364,12 +3396,23 @@ static void configure_wpe_child_environment(void)
                     sizeof(touch_buf), &touch_priority_source)) {
             g_touch_early_scroll_priority = browser_text_is_true(touch_buf);
         }
+        if (read_config_text(LOG_DIR "/interaction-scheduling.txt",
+                    "data/interaction-scheduling.txt", interaction_buf,
+                    sizeof(interaction_buf), &interaction_scheduling_source)) {
+            g_interaction_scheduling_enabled =
+                browser_text_is_true(interaction_buf);
+        }
+        if (read_config_text(LOG_DIR "/interaction-metrics.txt",
+                    "data/interaction-metrics.txt", interaction_buf,
+                    sizeof(interaction_buf), &interaction_metrics_source)) {
+            g_interaction_metrics_enabled = browser_text_is_true(interaction_buf);
+        }
         if (read_config_text(LOG_DIR "/touch-tap-slop-px.txt",
                     "data/touch-tap-slop-px.txt", touch_buf,
                     sizeof(touch_buf), &tap_slop_source)) {
             char *end = NULL;
             long parsed = strtol(touch_buf, &end, 10);
-            if (end != touch_buf && !*end && parsed >= 2 && parsed <= 24)
+            if (end != touch_buf && !*end && parsed >= 0 && parsed <= 24)
                 g_touch_tap_slop_px = (int)parsed;
         }
         if (read_config_text(LOG_DIR "/touch-axis-decision-px.txt",
@@ -3452,6 +3495,33 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
                 g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
+        snprintf(g_interaction_metrics_file,
+                sizeof(g_interaction_metrics_file),
+                "/dev/shmem/bb10browser-interaction-%ld.log", (long)getpid());
+        if (g_interaction_metrics_enabled) {
+            g_interaction_metrics_fd = open(g_interaction_metrics_file,
+                    O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0600);
+            if (g_interaction_metrics_fd >= 0)
+                fcntl(g_interaction_metrics_fd, F_SETFD, FD_CLOEXEC);
+            else {
+                app_log("GATE9_INTERACTION_METRICS_INIT_FAIL path=%s errno=%d %s",
+                        g_interaction_metrics_file, errno, strerror(errno));
+                g_interaction_metrics_enabled = false;
+            }
+        }
+        setenv("BB10_WPE_INTERACTION_METRICS",
+                g_interaction_metrics_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_INTERACTION_METRICS_FILE",
+                g_interaction_metrics_file, 1);
+        app_log("GATE9_INTERACTION_POLICY scheduling=%d scheduling_source=%s metrics=%d metrics_source=%s metrics_file=%s",
+                g_interaction_scheduling_enabled ? 1 : 0,
+                interaction_scheduling_source ? interaction_scheduling_source :
+                    "default-on",
+                g_interaction_metrics_enabled ? 1 : 0,
+                interaction_metrics_source ? interaction_metrics_source :
+                    "default-off",
+                g_interaction_metrics_enabled ? g_interaction_metrics_file :
+                    "disabled");
         if (g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_COMPOSITOR) {
             int scrollbar_fd;
 
@@ -5406,11 +5476,172 @@ static void ensure_glib_iteration_symbol(void)
     }
 }
 
+static void browser_write_interaction_metric(const char *format, ...)
+{
+    char buffer[384];
+    va_list args;
+    int length;
+
+    if (!g_interaction_metrics_enabled || g_interaction_metrics_fd < 0)
+        return;
+    va_start(args, format);
+    length = vsnprintf(buffer, sizeof(buffer) - 2, format, args);
+    va_end(args);
+    if (length <= 0)
+        return;
+    if (length > (int)sizeof(buffer) - 2)
+        length = (int)sizeof(buffer) - 2;
+    buffer[length++] = '\n';
+    (void)write(g_interaction_metrics_fd, buffer, (size_t)length);
+}
+
+static bool browser_interaction_priority_active(const app_state_t *state,
+        long long now)
+{
+    if (!state)
+        return false;
+    return state->browser_touch_active ||
+        state->browser_trackpad_scroll_active ||
+        state->browser_scroll_kinetic_active ||
+        (state->browser_scroll_settle_until_ms > now);
+}
+
+static void browser_finish_interaction_metrics(app_state_t *state,
+        const char *reason, long long now)
+{
+    if (!state || !state->browser_interaction_metrics_active)
+        return;
+    browser_write_interaction_metric(
+        "APP_SUMMARY seq=%u kind=%d input_ms=%lld move_ms=%lld axis_ms=%lld dispatch_ms=%lld end_ms=%lld input_to_move_ms=%lld input_to_axis_ms=%lld input_to_dispatch_ms=%lld max_loop_gap_ms=%lld max_glib_ms=%lld max_glib_events=%u max_loop_work_ms=%lld gap33=%u gap50=%u gap100=%u loading=%d reason=%s",
+        state->browser_interaction_sequence,
+        state->browser_interaction_kind,
+        state->browser_interaction_input_down_ms,
+        state->browser_interaction_first_move_ms,
+        state->browser_interaction_axis_lock_ms,
+        state->browser_interaction_first_dispatch_ms,
+        now,
+        state->browser_interaction_first_move_ms > 0 ?
+            state->browser_interaction_first_move_ms -
+                state->browser_interaction_input_down_ms : -1,
+        state->browser_interaction_axis_lock_ms > 0 ?
+            state->browser_interaction_axis_lock_ms -
+                state->browser_interaction_input_down_ms : -1,
+        state->browser_interaction_first_dispatch_ms > 0 ?
+            state->browser_interaction_first_dispatch_ms -
+                state->browser_interaction_input_down_ms : -1,
+        state->browser_interaction_max_loop_gap_ms,
+        state->browser_interaction_max_glib_ms,
+        state->browser_interaction_max_glib_events,
+        state->browser_interaction_max_loop_work_ms,
+        state->browser_interaction_gap_over_33ms,
+        state->browser_interaction_gap_over_50ms,
+        state->browser_interaction_gap_over_100ms,
+        state->browser_load_in_progress ? 1 : 0,
+        reason ? reason : "done");
+    state->browser_interaction_metrics_active = false;
+    state->browser_interaction_report_due_ms = 0;
+}
+
+static void browser_begin_interaction_metrics(app_state_t *state, int kind,
+        long long input_ms)
+{
+    if (!state)
+        return;
+    if (state->browser_interaction_metrics_active)
+        browser_finish_interaction_metrics(state, "superseded", input_ms);
+    state->browser_interaction_sequence++;
+    if (!state->browser_interaction_sequence)
+        state->browser_interaction_sequence = 1;
+    state->browser_interaction_kind = kind;
+    state->browser_interaction_metrics_active = true;
+    state->browser_interaction_input_down_ms = input_ms;
+    state->browser_interaction_first_move_ms = 0;
+    state->browser_interaction_axis_lock_ms = 0;
+    state->browser_interaction_first_dispatch_ms = 0;
+    state->browser_interaction_report_due_ms = 0;
+    state->browser_interaction_max_loop_gap_ms = 0;
+    state->browser_interaction_max_glib_ms = 0;
+    state->browser_interaction_max_loop_work_ms = 0;
+    state->browser_interaction_max_glib_events = 0;
+    state->browser_interaction_gap_over_33ms = 0;
+    state->browser_interaction_gap_over_50ms = 0;
+    state->browser_interaction_gap_over_100ms = 0;
+    browser_write_interaction_metric(
+        "APP_INPUT seq=%u kind=%d input_ms=%lld loading=%d",
+        state->browser_interaction_sequence, kind, input_ms,
+        state->browser_load_in_progress ? 1 : 0);
+}
+
+static void browser_mark_interaction_move(app_state_t *state, long long now)
+{
+    if (state && state->browser_interaction_metrics_active &&
+            !state->browser_interaction_first_move_ms)
+        state->browser_interaction_first_move_ms = now;
+}
+
+static void browser_mark_interaction_axis(app_state_t *state, long long now)
+{
+    if (state && state->browser_interaction_metrics_active &&
+            !state->browser_interaction_axis_lock_ms)
+        state->browser_interaction_axis_lock_ms = now;
+}
+
+static void browser_mark_interaction_dispatch(app_state_t *state, long long now)
+{
+    if (!state || !state->browser_interaction_metrics_active ||
+            state->browser_interaction_first_dispatch_ms)
+        return;
+    state->browser_interaction_first_dispatch_ms = now;
+    browser_write_interaction_metric(
+        "APP_DISPATCH seq=%u kind=%d dispatch_ms=%lld input_to_dispatch_ms=%lld loading=%d",
+        state->browser_interaction_sequence,
+        state->browser_interaction_kind,
+        now,
+        now - state->browser_interaction_input_down_ms,
+        state->browser_load_in_progress ? 1 : 0);
+}
+
+static void browser_observe_interaction_loop(app_state_t *state,
+        long long loop_gap_ms, long long glib_ms, unsigned glib_events,
+        long long loop_work_ms)
+{
+    if (!state || !state->browser_interaction_metrics_active)
+        return;
+    if (loop_gap_ms > state->browser_interaction_max_loop_gap_ms)
+        state->browser_interaction_max_loop_gap_ms = loop_gap_ms;
+    if (glib_ms > state->browser_interaction_max_glib_ms)
+        state->browser_interaction_max_glib_ms = glib_ms;
+    if (glib_events > state->browser_interaction_max_glib_events)
+        state->browser_interaction_max_glib_events = glib_events;
+    if (loop_work_ms > state->browser_interaction_max_loop_work_ms)
+        state->browser_interaction_max_loop_work_ms = loop_work_ms;
+    if (loop_gap_ms > 33)
+        state->browser_interaction_gap_over_33ms++;
+    if (loop_gap_ms > 50)
+        state->browser_interaction_gap_over_50ms++;
+    if (loop_gap_ms > 100)
+        state->browser_interaction_gap_over_100ms++;
+}
+
+static void browser_finish_interaction_metrics_if_due(app_state_t *state,
+        long long now)
+{
+    if (state && state->browser_interaction_metrics_active &&
+            state->browser_interaction_report_due_ms > 0 &&
+            now >= state->browser_interaction_report_due_ms)
+        browser_finish_interaction_metrics(state, "settled", now);
+}
+
 static void pump_glib_main_context(const char *reason, unsigned passes)
 {
     static long long last_activity_log_ms;
     static unsigned summary_calls;
     static unsigned long long summary_events;
+    long long pump_started_ms = now_ms();
+    bool interaction_limited = g_interaction_scheduling_enabled &&
+        reason && !strcmp(reason, "main-loop") &&
+        browser_interaction_priority_active(&g_state, pump_started_ms);
+    unsigned event_budget = interaction_limited ? 8 : passes * 64;
     unsigned i;
     unsigned pumped = 0;
 
@@ -5420,16 +5651,23 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
 
     for (i = 0; i < passes; i++) {
         unsigned guard = 0;
-        while (g_main_context_iteration_fn(NULL, 0)) {
+        while (pumped < event_budget && g_main_context_iteration_fn(NULL, 0)) {
             pumped++;
             guard++;
-            if (guard >= 64) {
+            if (guard >= 64 || (interaction_limited &&
+                    now_ms() - pump_started_ms >= 2)) {
                 break;
             }
         }
+        if (pumped >= event_budget || (interaction_limited &&
+                now_ms() - pump_started_ms >= 2))
+            break;
     }
 
-    if (pumped > 0) {
+    g_last_glib_pump_duration_ms = now_ms() - pump_started_ms;
+    g_last_glib_pump_events = pumped;
+
+    if (pumped > 0 && !interaction_limited) {
         long long now = now_ms();
         summary_calls++;
         summary_events += pumped;
@@ -11963,15 +12201,22 @@ static void browser_dispatch_scroll_settle_tick(app_state_t *state)
 static void browser_publish_scroll_state(long long motion_ms,
         long long settle_until_ms)
 {
-    char buffer[64];
+    char buffer[192];
     int length;
 
+    g_state.browser_scroll_settle_until_ms = settle_until_ms;
     if (g_wpe_scroll_state_fd < 0)
         return;
-    length = snprintf(buffer, sizeof(buffer), "%lld %lld %d %u %d\n",
+    length = snprintf(buffer, sizeof(buffer),
+            "%lld %lld %d %u %d %u %lld %lld %lld %d\n",
             motion_ms, settle_until_ms, g_idle_prepaint_ready ? 1 : 0,
             g_browser_navigation_generation,
-            g_loading_surface_ready ? 1 : 0);
+            g_loading_surface_ready ? 1 : 0,
+            g_state.browser_interaction_sequence,
+            g_state.browser_interaction_input_down_ms,
+            g_state.browser_interaction_first_move_ms,
+            g_state.browser_interaction_first_dispatch_ms,
+            g_state.browser_interaction_kind);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (lseek(g_wpe_scroll_state_fd, 0, SEEK_SET) < 0 ||
@@ -12000,6 +12245,9 @@ static void browser_publish_scroll_settle(void)
     long long now = now_ms();
     browser_publish_scroll_state(0,
             now + g_scroll_smooth_settle_ms);
+    if (g_state.browser_interaction_metrics_active)
+        g_state.browser_interaction_report_due_ms =
+            now + g_scroll_smooth_settle_ms + 50;
 }
 
 static void browser_stop_kinetic_scroll(app_state_t *state, bool publish_idle)
@@ -12034,6 +12282,7 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
     state->browser_scroll_pending_x = 0;
     state->browser_scroll_pending_y = 0;
     state->browser_scroll_last_dispatch_ms = now;
+    browser_mark_interaction_dispatch(state, now);
     /* Publish before dispatch: the axis event can wake the compositor
      * immediately, so its very first scene commit must already see the
      * direct-motion zero-upload budget. */
@@ -12212,6 +12461,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_start_screen_x = screen_x;
         state->browser_touch_start_screen_y = screen_y;
         state->browser_touch_start_ms = now_ms();
+        browser_begin_interaction_metrics(state, 1,
+                state->browser_touch_start_ms);
         state->browser_touch_last_x = web_x;
         state->browser_touch_last_y = web_y;
         state->browser_scroll_pending_x = 0;
@@ -12248,7 +12499,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         absolute_y = abs(total_y);
 
         if (!state->browser_touch_moved) {
-            if (total_x * total_x + total_y * total_y <
+            if ((!total_x && !total_y) ||
+                    total_x * total_x + total_y * total_y <
                     g_touch_tap_slop_px * g_touch_tap_slop_px) {
                 state->browser_touch_last_x = web_x;
                 state->browser_touch_last_y = web_y;
@@ -12256,6 +12508,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 return true; /* still a potential tap; ignore jitter */
             }
             state->browser_touch_moved = true;
+            browser_mark_interaction_move(state, now_ms());
             browser_touch_highlight_clear(0);
             if (state->browser_top_tab_visible)
                 browser_hide_top_tab(state, true, "content-scroll");
@@ -12313,6 +12566,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             }
 
             axis_just_decided = true;
+            browser_mark_interaction_axis(state, now_ms());
             delta_x = web_x - state->browser_touch_start_x;
             delta_y = web_y - state->browser_touch_start_y;
             app_log("GATE9_TOUCH_AXIS_LOCK axis=%s decision=%s total=%d,%d threshold=%d vertical_ratio=5:4 horizontal_ratio=3:2 samples=%d min_px=%d horizontal_min_px=%d",
@@ -12349,6 +12603,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
              * used to queue every intermediate point. Retain only the newest
              * point and submit at most one TouchEvent per 16ms. */
             motion_ms = now_ms();
+            browser_mark_interaction_dispatch(state, motion_ms);
             state->browser_horizontal_pending_x = web_x;
             state->browser_horizontal_pending_y = web_y;
             state->browser_horizontal_pending_time = event_time;
@@ -12430,6 +12685,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     state->browser_horizontal_touch_id, web_x, web_y, event_time);
             browser_touch_highlight_clear(0);
             browser_publish_scroll_motion(0);
+            if (state->browser_interaction_metrics_active)
+                state->browser_interaction_report_due_ms = now_ms() + 50;
             state->browser_touch_active = false;
             state->browser_touch_moved = false;
             state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
@@ -12480,6 +12737,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             }
         } else {
             browser_publish_scroll_motion(0);
+            if (state->browser_interaction_metrics_active)
+                state->browser_interaction_report_due_ms = now_ms() + 50;
         }
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
@@ -12542,6 +12801,9 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     motion_ms = now_ms();
     if (!state->browser_trackpad_scroll_active) {
         browser_stop_kinetic_scroll(state, true);
+        browser_begin_interaction_metrics(state, 2, motion_ms);
+        browser_mark_interaction_move(state, motion_ms);
+        browser_mark_interaction_axis(state, motion_ms);
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
         state->browser_scroll_last_dispatch_ms = 0;
@@ -12944,6 +13206,11 @@ static int initialize_native_shell(app_state_t *state)
 static void shutdown_native_shell(void)
 {
     app_log("shutdown start");
+    browser_finish_interaction_metrics(&g_state, "shutdown", now_ms());
+    if (g_interaction_metrics_fd >= 0) {
+        close(g_interaction_metrics_fd);
+        g_interaction_metrics_fd = -1;
+    }
     if (g_trackpad_joystick_session) {
         int rc = screen_destroy_session(g_trackpad_joystick_session);
         app_log("GATE9_TRACKPAD_SESSION_DESTROY rc=%d errno=%d", rc,
@@ -13285,7 +13552,12 @@ int main(int argc, char *argv[])
     while (!g_state.exit_requested) {
         bps_event_t *event = NULL;
         int events_processed = 0;
+        long long loop_started_ms = now_ms();
+        long long loop_gap_ms = g_state.browser_main_loop_last_ms > 0 ?
+            loop_started_ms - g_state.browser_main_loop_last_ms : 0;
+        bool interaction_priority;
 
+        g_state.browser_main_loop_last_ms = loop_started_ms;
         g_native_loop_count++;
 
         for (;;) {
@@ -13341,27 +13613,28 @@ int main(int argc, char *argv[])
         browser_finish_trackpad_scroll_if_idle(&g_state);
         browser_step_kinetic_scroll(&g_state);
         pump_glib_main_context("main-loop", 2);
-        browser_run_navigator_restore(&g_state);
-        browser_refresh_title(&g_state);
-        browser_refresh_load_progress(&g_state);
-        browser_probe_loading_paint(&g_state);
-        browser_log_loading_heartbeat(&g_state);
-        browser_probe_performance_followup(&g_state);
-        browser_probe_telegram_cold_retry(&g_state);
-        /* b62: the DOM probe/dump machinery serialized the whole page
-         * (300KB+ outerHTML) via JS repeatedly — a heavy periodic CPU/heap
-         * spike that both slowed the page and is a prime suspect for the
-         * healthy-page kernel panic. It was debug instrumentation; gate it
-         * entirely behind dom-probe.txt so a normal session never runs it. */
-        if (g_browser_dom_debug_enabled) {
-            browser_probe_dom_progress(&g_state);
-            browser_probe_dom_post_load(&g_state);
+        interaction_priority = g_interaction_scheduling_enabled &&
+            browser_interaction_priority_active(&g_state, now_ms());
+        if (!interaction_priority) {
+            browser_run_navigator_restore(&g_state);
+            browser_refresh_title(&g_state);
+            browser_refresh_load_progress(&g_state);
+            browser_probe_loading_paint(&g_state);
+            browser_log_loading_heartbeat(&g_state);
+            browser_probe_performance_followup(&g_state);
+            browser_probe_telegram_cold_retry(&g_state);
+            /* The DOM probe serializes the whole page and is never allowed to
+             * enter the direct/settling interaction window. */
+            if (g_browser_dom_debug_enabled) {
+                browser_probe_dom_progress(&g_state);
+                browser_probe_dom_post_load(&g_state);
+            }
+            g_state.browser_repaint_nudge_pending = false;
+            browser_check_load_timeout(&g_state);
+            browser_check_poisoned_session(&g_state);
+            browser_check_storm(&g_state);
+            browser_update_idle_pacing(&g_state);
         }
-        g_state.browser_repaint_nudge_pending = false;
-        browser_check_load_timeout(&g_state);
-        browser_check_poisoned_session(&g_state);
-        browser_check_storm(&g_state);
-        browser_update_idle_pacing(&g_state);
         if (g_state.browser_vkb_resume_ms > 0 && now_ms() >= g_state.browser_vkb_resume_ms) {
             g_state.browser_vkb_resume_ms = 0;
             browser_governor_resume_page(&g_state, "drain-stopped");
@@ -13372,8 +13645,14 @@ int main(int argc, char *argv[])
             g_native_surface_check_pending = false;
         }
         present_native_overlay(&g_state, false);
-        log_native_overlay_stats_if_due();
-        flush_runtime_logs_if_due(false);
+        if (!interaction_priority) {
+            log_native_overlay_stats_if_due();
+            flush_runtime_logs_if_due(false);
+        }
+        browser_observe_interaction_loop(&g_state, loop_gap_ms,
+                g_last_glib_pump_duration_ms, g_last_glib_pump_events,
+                now_ms() - loop_started_ms);
+        browser_finish_interaction_metrics_if_due(&g_state, now_ms());
     }
 
     /* b59: quiesce before exit — stop the compositor (activity-state) and
