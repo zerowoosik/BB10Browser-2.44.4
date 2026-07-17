@@ -35,6 +35,11 @@ param(
     [ValidateSet('ABBA', 'BAAB')]
     [string]$Order = 'ABBA',
 
+    # Run the same transactional ABBA/BAAB experiment without waiting for
+    # physical gestures. This mode measures prefault/navigation/page timing
+    # and is intended for settings that can be screened fully remotely.
+    [switch]$StartupOnly,
+
     [ValidateRange(1, 20)]
     [int]$GesturesPerPhase = 5,
 
@@ -392,9 +397,10 @@ function Set-CommonMeasurementProfile {
     # They are RAM-backed. Heavy DOM, waterfall, per-frame, IPC, network, JSC,
     # GL, memory-pressure and startup-smoke diagnostics are forced off equally
     # in A and B, so they cannot become a hidden second experimental variable.
+    $interactionMetricsValue = if ($StartupOnly) { 'off' } else { 'on' }
     $values = [ordered]@{
         'interaction-scheduling' = 'on'
-        'interaction-metrics' = 'on'
+        'interaction-metrics' = $interactionMetricsValue
         'startup-timing' = 'on'
         'child-log-dir' = '/dev/shmem'
         'keep-awake' = 'on'
@@ -1241,42 +1247,60 @@ try {
         Invoke-Device "rm -f '$remoteTiming'" | Out-Null
         Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
         $pid = Wait-AppPid
-        $metricPath = "/dev/shmem/bb10browser-interaction-$pid.log"
-        [void]$remoteMetricPaths.Add($metricPath)
-        Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45
+        $metricPath = ''
+        $metricLocal = ''
+        $metricLocalBytes = 0L
+        $metricLocalHash = ''
+        $phaseCounts = [pscustomobject][ordered]@{
+            'loading-vertical' = 0
+            'loaded-vertical' = 0
+            trackpad = 0
+            horizontal = 0
+        }
+        if (-not $StartupOnly) {
+            $metricPath = "/dev/shmem/bb10browser-interaction-$pid.log"
+            [void]$remoteMetricPaths.Add($metricPath)
+            Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45
+        }
         Wait-RemoteFile -Path $remoteTiming -TimeoutSeconds 45
         $commit = Wait-NavigationCommit -TimeoutSeconds $CommitTimeoutSeconds
 
-        Invoke-GesturePhase -MetricPath $metricPath -Phase loading-vertical `
-            -Instruction 'While the page is loading, make one vertical finger drag at a time' `
-            -RunNumber $runNumber -Variant $variant | Out-Null
+        if (-not $StartupOnly) {
+            Invoke-GesturePhase -MetricPath $metricPath -Phase loading-vertical `
+                -Instruction 'While the page is loading, make one vertical finger drag at a time' `
+                -RunNumber $runNumber -Variant $variant | Out-Null
+        }
         $load = Wait-NavigationLoad -Generation $commit.Generation `
             -TimeoutSeconds $LoadTimeoutSeconds
-        Start-Sleep -Seconds 2
-        Invoke-GesturePhase -MetricPath $metricPath -Phase loaded-vertical `
-            -Instruction 'On the loaded page, make one vertical finger drag at a time' `
-            -RunNumber $runNumber -Variant $variant | Out-Null
-        Invoke-GesturePhase -MetricPath $metricPath -Phase trackpad `
-            -Instruction 'Use one distinct up/down trackpad scroll burst at a time' `
-            -RunNumber $runNumber -Variant $variant | Out-Null
-        Invoke-GesturePhase -MetricPath $metricPath -Phase horizontal `
-            -Instruction 'Make one clearly horizontal finger slide at a time' `
-            -RunNumber $runNumber -Variant $variant | Out-Null
+        if (-not $StartupOnly) {
+            Start-Sleep -Seconds 2
+            Invoke-GesturePhase -MetricPath $metricPath -Phase loaded-vertical `
+                -Instruction 'On the loaded page, make one vertical finger drag at a time' `
+                -RunNumber $runNumber -Variant $variant | Out-Null
+            Invoke-GesturePhase -MetricPath $metricPath -Phase trackpad `
+                -Instruction 'Use one distinct up/down trackpad scroll burst at a time' `
+                -RunNumber $runNumber -Variant $variant | Out-Null
+            Invoke-GesturePhase -MetricPath $metricPath -Phase horizontal `
+                -Instruction 'Make one clearly horizontal finger slide at a time' `
+                -RunNumber $runNumber -Variant $variant | Out-Null
+        }
         $pageTiming = Wait-PageTiming -Generation $commit.Generation
 
         # Stop only this package and all children rooted under its /apps path.
         # Copy only after no writer remains and three size samples agree.
         Stop-DNameProcesses
-        $metricBytes = Wait-StableRemoteSize -Path $metricPath
-        $metricRemoteHash = Get-DeviceSha256 $metricPath
-        $metricLocal = Join-Path $runDir 'interaction.log'
-        Copy-FromDevice $metricPath $metricLocal
-        $metricLocalHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $metricLocal).Hash.ToLowerInvariant()
-        $metricLocalBytes = (Get-Item -LiteralPath $metricLocal).Length
-        if ($metricLocalBytes -ne $metricBytes -or $metricLocalHash -ne $metricRemoteHash) {
-            throw "Stable metric copy mismatch run=$runNumber remote_bytes=$metricBytes local_bytes=$metricLocalBytes remote_sha=$metricRemoteHash local_sha=$metricLocalHash"
+        if (-not $StartupOnly) {
+            $metricBytes = Wait-StableRemoteSize -Path $metricPath
+            $metricRemoteHash = Get-DeviceSha256 $metricPath
+            $metricLocal = Join-Path $runDir 'interaction.log'
+            Copy-FromDevice $metricPath $metricLocal
+            $metricLocalHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $metricLocal).Hash.ToLowerInvariant()
+            $metricLocalBytes = (Get-Item -LiteralPath $metricLocal).Length
+            if ($metricLocalBytes -ne $metricBytes -or $metricLocalHash -ne $metricRemoteHash) {
+                throw "Stable metric copy mismatch run=$runNumber remote_bytes=$metricBytes local_bytes=$metricLocalBytes remote_sha=$metricRemoteHash local_sha=$metricLocalHash"
+            }
+            $phaseCounts = Get-PhaseCounts -MetricFile $metricLocal
         }
-        $phaseCounts = Get-PhaseCounts -MetricFile $metricLocal
 
         $timingBytes = Wait-StableRemoteSize -Path $remoteTiming -StableSamples 2
         $timingRemoteHash = Get-DeviceSha256 $remoteTiming
@@ -1295,6 +1319,7 @@ try {
             sequence = $Order
             variant = $variant
             experiment = $Experiment
+            startup_only = [bool]$StartupOnly
             value = $variantValue
             canonical_value = if ($variant -eq 'A') {
                 $canonicalAValue
@@ -1322,7 +1347,12 @@ try {
         $runRows += [pscustomobject]$row
         [pscustomobject]$row | ConvertTo-Json -Depth 5 |
             Set-Content -Encoding ASCII (Join-Path $runDir 'run.json')
-        Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
+        if ($StartupOnly) {
+            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+        }
+        else {
+            Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
+        }
     }
 
     $summary = [ordered]@{
@@ -1333,6 +1363,7 @@ try {
         a_canonical_value = $canonicalAValue
         b_canonical_value = $canonicalBValue
         order = $Order
+        startup_only = [bool]$StartupOnly
         differing_settings_keys = $differentKeys
         dname = $DName
         device = $DeviceHost
@@ -1546,12 +1577,17 @@ if (-not $restoreVerified) {
     throw 'Interaction A/B completed without a verified exact settings restore'
 }
 
-"INTERACTION_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
-$variantOrdinals = @{ A = 0; B = 0 }
-$analyzerInputs = @()
-foreach ($row in $runRows) {
-    $variantOrdinals[$row.variant] = [int]$variantOrdinals[$row.variant] + 1
-    $label = "$($row.variant)$($variantOrdinals[$row.variant])"
-    $analyzerInputs += "$label=$($row.interaction_file)"
+if ($StartupOnly) {
+    "STARTUP_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
 }
-"ANALYZE_WITH=python tools/device/analyze-interaction-metrics.py $($analyzerInputs -join ' ')"
+else {
+    "INTERACTION_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
+    $variantOrdinals = @{ A = 0; B = 0 }
+    $analyzerInputs = @()
+    foreach ($row in $runRows) {
+        $variantOrdinals[$row.variant] = [int]$variantOrdinals[$row.variant] + 1
+        $label = "$($row.variant)$($variantOrdinals[$row.variant])"
+        $analyzerInputs += "$label=$($row.interaction_file)"
+    }
+    "ANALYZE_WITH=python tools/device/analyze-interaction-metrics.py $($analyzerInputs -join ' ')"
+}
