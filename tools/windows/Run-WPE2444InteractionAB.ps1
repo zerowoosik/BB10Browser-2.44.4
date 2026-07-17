@@ -51,7 +51,7 @@ param(
     # has reclaimed all context resources. Keep this outside the stop helper
     # so restore/final cleanup does not pay the delay repeatedly.
     [ValidateRange(0, 60)]
-    [int]$InterRunCooldownSeconds = 15,
+    [int]$InterRunCooldownSeconds = 30,
 
     [ValidateRange(1, 20)]
     [int]$GesturesPerPhase = 5,
