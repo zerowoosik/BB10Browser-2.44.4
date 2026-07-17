@@ -1253,7 +1253,7 @@ try {
         $settingsHash = Apply-VariantSettings -Variant $variant
         Invoke-Device "rm -f '$remoteTiming'" | Out-Null
         Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
-        $pid = Wait-AppPid
+        $appPid = Wait-AppPid
         $metricPath = ''
         $metricLocal = ''
         $metricLocalBytes = 0L
@@ -1265,7 +1265,7 @@ try {
             horizontal = 0
         }
         if (-not $StartupOnly) {
-            $metricPath = "/dev/shmem/bb10browser-interaction-$pid.log"
+            $metricPath = "/dev/shmem/bb10browser-interaction-$appPid.log"
             [void]$remoteMetricPaths.Add($metricPath)
             Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45
         }
@@ -1331,7 +1331,7 @@ try {
             canonical_value = if ($variant -eq 'A') {
                 $canonicalAValue
             } else { $canonicalBValue }
-            pid = $pid
+            pid = $appPid
             navigation_generation = $timing.generation
             navigation_uri = $timing.uri
             settings_sha256 = $settingsHash
