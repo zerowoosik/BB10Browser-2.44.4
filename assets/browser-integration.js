@@ -614,7 +614,7 @@
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 4,
+            version: 5,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
@@ -656,13 +656,13 @@
                 );
                 for (var i = 0; i < nodes.length && i < 24; i++) {
                     var text = String(nodes[i].textContent || '').toLowerCase();
-                    if (/captcha|robot|verification|challenge/.test(text))
+                    if (/captcha|robot|verification|challenge|캡차|로봇|인증/.test(text))
                         flags.captcha = 1;
-                    if (/browser.*(?:unsupported|not supported)|upgrade.*browser/.test(text))
+                    if (/browser.*(?:unsupported|not supported)|upgrade.*browser|브라우저.*(?:지원|업그레이드)/.test(text))
                         flags.unsupportedBrowser = 1;
-                    if (/network|connection|offline|timed out/.test(text))
+                    if (/network|connection|offline|timed out|네트워크|연결/.test(text))
                         flags.network = 1;
-                    if (/error|failed|wrong|problem|unable/.test(text))
+                    if (/error|failed|wrong|problem|unable|오류|실패|문제/.test(text))
                         flags.genericError = 1;
                 }
             } catch (ignore) {}
@@ -749,9 +749,9 @@
                     kind: String(data.kind || 'unknown').slice(0, 40),
                     responsePresent: !!data.responsePresent,
                     responseLength: Math.max(0, Number(data.responseLength) || 0),
-                    detail: String(data.detail || '').slice(0, 80),
+                    detail: String(data.detail || '').slice(0, 240),
                     atMs: Math.max(0, Number(data.atMs) || 0)
-                }, 12);
+                }, 32);
                 if (data.responsePresent) {
                     probe.responsePresent = true;
                     probe.responseLength = Math.max(probe.responseLength,
@@ -792,7 +792,7 @@
                 alertFlags: probe.alertFlags.slice(0, 8),
                 errors: probe.errors.slice(-6),
                 frameOrigins: probe.frameOrigins.slice(-10),
-                frameEvents: probe.frameEvents.slice(-6),
+                frameEvents: probe.frameEvents.slice(-20),
                 resources: probe.resources.slice(-6),
                 compatibility: probe.compatibility
             });
@@ -833,6 +833,61 @@
         window.__bb10CaptchaFrameProbe = 1;
         var started = Date.now();
         var lastSignature = '';
+        var seenFrameResources = {};
+        function safePath(value) {
+            try {
+                var parsed = new URL(String(value || ''), location.href);
+                return parsed.origin + parsed.pathname;
+            } catch (ignore) {
+                return String(value || '').split('?')[0].slice(0, 180);
+            }
+        }
+        function safeDetail(value) {
+            try {
+                return String(value || '')
+                    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig,
+                        '[email]')
+                    .replace(/([?&])[^#\s]+/g, '?[redacted]')
+                    .replace(/\b[A-Za-z0-9_-]{48,}\b/g, '[id]')
+                    .slice(0, 240);
+            } catch (ignore) {
+                return '[unprintable]';
+            }
+        }
+        function isVisible(node) {
+            if (!node)
+                return false;
+            try {
+                var style = getComputedStyle(node);
+                var rect = node.getBoundingClientRect();
+                return style.display !== 'none' && style.visibility !== 'hidden' &&
+                    Number(style.opacity || 1) !== 0 && rect.width > 0 &&
+                    rect.height > 0;
+            } catch (ignore) {
+                return false;
+            }
+        }
+        function compatibilityDetail() {
+            var result = {
+                worker: typeof Worker === 'function',
+                wasm: typeof WebAssembly === 'object',
+                bigint: false,
+                log2: typeof Math.log2 === 'function' && Math.log2(8) === 3,
+                textEncoder: typeof TextEncoder === 'function',
+                textDecoder: typeof TextDecoder === 'function',
+                urlSearchParams: typeof URLSearchParams === 'function',
+                abortController: typeof AbortController === 'function',
+                fetch: typeof fetch === 'function',
+                xhr: typeof XMLHttpRequest === 'function',
+                crypto: !!window.crypto,
+                subtle: !!(window.crypto && window.crypto.subtle)
+            };
+            try {
+                result.bigint = typeof BigInt === 'function' &&
+                    String(BigInt(256)) === '256';
+            } catch (ignore) {}
+            return JSON.stringify(result);
+        }
         function report(kind, detail) {
             var length = 0;
             try {
@@ -853,7 +908,7 @@
                     kind: kind,
                     responsePresent: length > 0,
                     responseLength: length,
-                    detail: String(detail || '').slice(0, 80),
+                    detail: String(detail || '').slice(0, 240),
                     atMs: Date.now() - started
                 }, '*');
             } catch (ignore) {}
@@ -861,11 +916,13 @@
         function sampleFrame() {
             var signature = '';
             try {
+                var anchorError = documentRef.querySelector('.rc-anchor-error-msg');
                 signature = (documentRef.querySelector('.rc-imageselect') ? 'image' : '') +
                     (documentRef.querySelector('.rc-audiochallenge') ? 'audio' : '') +
                     (documentRef.querySelector('.recaptcha-checkbox-checked') ? 'checked' : '') +
                     (documentRef.querySelector('.rc-doscaptcha-body') ? 'blocked' : '') +
-                    (documentRef.querySelector('.rc-anchor-error-msg') ? 'anchor-error' : '') +
+                    (isVisible(anchorError) && String(anchorError.textContent || '').trim() ?
+                        'anchor-error-visible' : '') +
                     (documentRef.querySelector('[aria-checked="true"]') ? 'aria-checked' : '');
                 var response = documentRef.querySelector(
                     captchaResponseSelector());
@@ -876,6 +933,21 @@
                 lastSignature = signature;
                 report(signature);
             }
+            try {
+                var entries = performance.getEntriesByType('resource');
+                for (var entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+                    var entry = entries[entryIndex];
+                    var path = safePath(entry.name);
+                    if (!/(?:recaptcha|captcha|challenge|reload|userverify|fallback|payload)/i.test(path))
+                        continue;
+                    var key = path + '|' + String(entry.startTime || 0);
+                    if (seenFrameResources[key])
+                        continue;
+                    seenFrameResources[key] = 1;
+                    report('frame-resource', path.slice(0, 180) +
+                        '|d=' + Math.round(entry.duration || 0));
+                }
+            } catch (ignore) {}
         }
         documentRef.addEventListener('click', function () {
             report('frame-click');
@@ -884,14 +956,51 @@
             setTimeout(function () { report('frame-post-click-3s'); }, 3000);
         }, true);
         window.addEventListener('error', function (event) {
-            report('frame-script-error', event && event.error && event.error.name ||
-                'error');
+            var error = event && event.error;
+            report('frame-script-error', safeDetail(
+                String(error && error.name || 'Error') + '|' +
+                String(error && error.message || event && event.message || '') + '|' +
+                safePath(event && event.filename || '') + ':' +
+                String(event && event.lineno || 0) + ':' +
+                String(event && event.colno || 0)));
         }, false);
         window.addEventListener('unhandledrejection', function (event) {
             var reason = event && event.reason;
-            report('frame-rejection', reason && reason.name || typeof reason);
+            report('frame-rejection', safeDetail(
+                String(reason && reason.name || typeof reason) + '|' +
+                String(reason && reason.message || reason || '') + '|' +
+                String(reason && reason.stack || '')));
+        }, false);
+        window.addEventListener('securitypolicyviolation', function (event) {
+            report('frame-csp', safeDetail(
+                String(event && event.violatedDirective || '') + '|' +
+                safePath(event && event.blockedURI || '')));
+        }, false);
+        window.addEventListener('messageerror', function () {
+            report('frame-message-error');
         }, false);
         report('frame-ready');
+        report('frame-compat', compatibilityDetail());
+        try {
+            if (window.crypto && window.crypto.subtle &&
+                    typeof window.crypto.subtle.digest === 'function') {
+                window.crypto.subtle.digest('SHA-256', new Uint8Array([1, 2, 3]))
+                    .then(function (value) {
+                        report(value && value.byteLength === 32 ?
+                            'frame-crypto-ok' : 'frame-crypto-bad-length');
+                    }, function (error) {
+                        report('frame-crypto-error', safeDetail(
+                            String(error && error.name || '') + '|' +
+                            String(error && error.message || error || '')));
+                    });
+            } else {
+                report('frame-crypto-missing');
+            }
+        } catch (error) {
+            report('frame-crypto-error', safeDetail(
+                String(error && error.name || '') + '|' +
+                String(error && error.message || error || '')));
+        }
         var frameTimer = setInterval(sampleFrame, 2000);
         setTimeout(function () { clearInterval(frameTimer); }, 600000);
     }
