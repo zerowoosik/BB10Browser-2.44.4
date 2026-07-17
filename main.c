@@ -12494,9 +12494,10 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         return true;
 
     if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
-        browser_stop_kinetic_scroll(state, true);
+        browser_stop_kinetic_scroll(state, false);
         if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y)) {
             state->browser_touch_active = false;
+            browser_publish_scroll_motion(0);
             app_log("GATE6_TOUCH_DISPATCH_SKIP reason=outside-web screen=%d,%d view=%dx%d toolbar=%d",
                     screen_x, screen_y,
                     state->browser_view_width,
@@ -12504,6 +12505,14 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     browser_webview_inset());
             return false;
         }
+        state->browser_touch_start_ms = handler_entry_ms > 0 ?
+            handler_entry_ms : now_ms();
+        browser_begin_interaction_metrics(state, 1,
+                state->browser_touch_start_ms);
+        state->browser_touch_active = true;
+        /* Publish direct priority before IME flush, governor wake and pacing
+         * I/O. A first MOVE must never wait behind work triggered by DOWN. */
+        browser_publish_scroll_motion(state->browser_touch_start_ms);
         if (hangul_enabled() && hangul_has_preedit()) {
             /* Commit to the old focused editor before the tap moves focus. */
             browser_flush_hangul("touch-focus-change");
@@ -12530,7 +12539,6 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                         pacing_written ? "ram" : "ram-failed-static");
             }
         }
-        state->browser_touch_active = true;
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_touch_axis_samples = 0;
@@ -12547,10 +12555,6 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_start_y = web_y;
         state->browser_touch_start_screen_x = screen_x;
         state->browser_touch_start_screen_y = screen_y;
-        state->browser_touch_start_ms = handler_entry_ms > 0 ?
-            handler_entry_ms : now_ms();
-        browser_begin_interaction_metrics(state, 1,
-                state->browser_touch_start_ms);
         state->browser_touch_last_x = web_x;
         state->browser_touch_last_y = web_y;
         state->browser_scroll_pending_x = 0;
