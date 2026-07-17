@@ -15,39 +15,131 @@
     }
 
     /* A committed WPE frame can still be the compositor's uninitialised black
-     * surface. Keep the document itself white until load has painted twice;
-     * the native cover independently retires at first-contentful-paint. */
+     * surface.  Paint Timing is absent on some QNX pages, so publish a second
+     * readiness signal after page-owned visual content survives two rAFs.
+     * Keep the root canvas white for the document lifetime; only the temporary
+     * body override is relaxed.  Transparent/unpainted tiles therefore remain
+     * white even when a page never dispatches load. */
     (function installProgressiveWhiteBootstrap() {
         if (documentRef.getElementById('__bb10_progressive_white'))
             return;
         var style = documentRef.createElement('style');
         style.id = '__bb10_progressive_white';
-        style.textContent = 'html,body{background-color:#fff!important;}';
+        style.textContent =
+            'html{background-color:#fff!important;}' +
+            'body{background-color:#fff!important;}';
         if (!appendEarly(style)) {
             setTimeout(function () { appendEarly(style); }, 0);
         }
-        var removed = false;
-        function remove() {
-            if (removed)
-                return;
-            removed = true;
-            if (style.parentNode)
-                style.parentNode.removeChild(style);
+        var state = {
+            version: 2,
+            ready: false,
+            reason: 'waiting',
+            readyAtMs: 0
+        };
+        var observer = null;
+        var checkQueued = false;
+        var started = Date.now();
+        window.__bb10ProgressiveWhite = state;
+
+        function pageOwnedVisualContent() {
+            var body = documentRef.body;
+            if (!body)
+                return false;
+            for (var childIndex = 0; childIndex < body.childNodes.length; childIndex++) {
+                var child = body.childNodes[childIndex];
+                if (child && child.nodeType === 3 &&
+                        String(child.nodeValue || '').replace(/\s+/g, ' ').trim())
+                    return true;
+            }
+            var nodes = body.querySelectorAll('*');
+            for (var i = 0; i < nodes.length && i < 128; i++) {
+                var node = nodes[i];
+                var id = String(node.id || '');
+                var tag = String(node.tagName || '').toLowerCase();
+                if (id.indexOf('__bb10_') === 0 ||
+                        /^(script|style|link|meta|noscript|template)$/.test(tag))
+                    continue;
+                var rect;
+                var computed;
+                try {
+                    rect = node.getBoundingClientRect();
+                    computed = getComputedStyle(node);
+                } catch (ignore) {
+                    continue;
+                }
+                if (!rect || rect.width < 2 || rect.height < 2 ||
+                        computed.display === 'none' ||
+                        computed.visibility === 'hidden' ||
+                        Number(computed.opacity || 1) <= 0)
+                    continue;
+                if (/^(img|svg|canvas|input|button|select|textarea|iframe)$/.test(tag) ||
+                        String(node.innerText || '').replace(/\s+/g, ' ').trim() ||
+                        (computed.backgroundImage && computed.backgroundImage !== 'none') ||
+                        (computed.backgroundColor &&
+                         computed.backgroundColor !== 'transparent' &&
+                         computed.backgroundColor !== 'rgba(0, 0, 0, 0)'))
+                    return true;
+            }
+            return false;
         }
-        function retireAfterLoadPaint() {
-            if (window.requestAnimationFrame) {
-                requestAnimationFrame(function () {
-                    requestAnimationFrame(remove);
-                });
-            } else {
-                setTimeout(remove, 66);
+
+        function finishReady(reason) {
+            if (state.ready)
+                return;
+            state.ready = true;
+            state.reason = reason;
+            state.readyAtMs = Date.now() - started;
+            /* The persistent root white is the fallback behind transparent
+             * page backgrounds and unpainted compositor tiles. */
+            style.textContent = 'html{background-color:#fff!important;}';
+            if (observer) {
+                try { observer.disconnect(); } catch (ignore) {}
+                observer = null;
             }
         }
-        if (documentRef.readyState === 'complete')
-            retireAfterLoadPaint();
+
+        function markReady(reason) {
+            if (state.ready || state.reason === 'paint-pending')
+                return;
+            state.reason = 'paint-pending';
+            if (window.requestAnimationFrame) {
+                requestAnimationFrame(function () {
+                    requestAnimationFrame(function () { finishReady(reason); });
+                });
+            } else {
+                setTimeout(function () { finishReady(reason); }, 66);
+            }
+        }
+
+        function queueVisualCheck() {
+            if (state.ready || checkQueued)
+                return;
+            checkQueued = true;
+            setTimeout(function () {
+                checkQueued = false;
+                if (pageOwnedVisualContent())
+                    markReady('visual-content');
+            }, 24);
+        }
+
+        if (window.MutationObserver && documentRef.documentElement) {
+            observer = new MutationObserver(queueVisualCheck);
+            observer.observe(documentRef.documentElement,
+                { childList: true, subtree: true, attributes: true });
+        }
+        if (documentRef.readyState !== 'loading')
+            markReady('dom-ready');
         else
-            window.addEventListener('load', retireAfterLoadPaint, false);
-        setTimeout(remove, 20000);
+            documentRef.addEventListener('DOMContentLoaded', function () {
+                markReady('dom-ready');
+            }, false);
+        window.addEventListener('load', function () { markReady('load'); }, false);
+        queueVisualCheck();
+        /* Never remove the root-white fallback.  This bound only releases the
+         * temporary body override if a broken page creates no detectable
+         * content and never reaches DOMContentLoaded. */
+        setTimeout(function () { markReady('20s-white-fallback'); }, 20000);
     }());
 
     /* This is deliberately inside the WPE document, not the failed native
@@ -329,7 +421,7 @@
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 2,
+            version: 3,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
@@ -340,6 +432,7 @@
             alertFlags: [],
             errors: [],
             resources: [],
+            compatibility: {},
             lastStage: 'installed'
         };
         var seenResources = {};
@@ -383,6 +476,14 @@
         }
         function sample() {
             probe.samples++;
+            probe.compatibility = {
+                cookieEnabled: !!navigator.cookieEnabled,
+                secureContext: !!window.isSecureContext,
+                worker: typeof Worker === 'function',
+                webAssembly: typeof WebAssembly === 'object',
+                crypto: !!window.crypto,
+                subtleCrypto: !!(window.crypto && window.crypto.subtle)
+            };
             try {
                 var frames = documentRef.querySelectorAll('iframe');
                 var frameCount = 0;
@@ -443,6 +544,7 @@
                     kind: String(data.kind || 'unknown').slice(0, 40),
                     responsePresent: !!data.responsePresent,
                     responseLength: Math.max(0, Number(data.responseLength) || 0),
+                    detail: String(data.detail || '').slice(0, 80),
                     atMs: Math.max(0, Number(data.atMs) || 0)
                 }, 12);
                 if (data.responsePresent) {
@@ -485,7 +587,8 @@
                 alertFlags: probe.alertFlags.slice(0, 8),
                 errors: probe.errors.slice(-6),
                 frameEvents: probe.frameEvents.slice(-6),
-                resources: probe.resources.slice(-6)
+                resources: probe.resources.slice(-6),
+                compatibility: probe.compatibility
             });
         };
         sample();
@@ -497,7 +600,7 @@
         window.__bb10CaptchaFrameProbe = 1;
         var started = Date.now();
         var lastSignature = '';
-        function report(kind) {
+        function report(kind, detail) {
             var length = 0;
             try {
                 var response = documentRef.querySelector(
@@ -511,6 +614,7 @@
                     kind: kind,
                     responsePresent: length > 0,
                     responseLength: length,
+                    detail: String(detail || '').slice(0, 80),
                     atMs: Date.now() - started
                 }, '*');
             } catch (ignore) {}
@@ -520,7 +624,9 @@
             try {
                 signature = (documentRef.querySelector('.rc-imageselect') ? 'image' : '') +
                     (documentRef.querySelector('.rc-audiochallenge') ? 'audio' : '') +
-                    (documentRef.querySelector('.recaptcha-checkbox-checked') ? 'checked' : '');
+                    (documentRef.querySelector('.recaptcha-checkbox-checked') ? 'checked' : '') +
+                    (documentRef.querySelector('.rc-doscaptcha-body') ? 'blocked' : '') +
+                    (documentRef.querySelector('.rc-anchor-error-msg') ? 'anchor-error' : '');
             } catch (ignore) {}
             if (signature && signature !== lastSignature) {
                 lastSignature = signature;
@@ -528,6 +634,14 @@
             }
         }
         documentRef.addEventListener('click', function () { report('frame-click'); }, true);
+        window.addEventListener('error', function (event) {
+            report('frame-script-error', event && event.error && event.error.name ||
+                event && event.message || 'error');
+        }, false);
+        window.addEventListener('unhandledrejection', function (event) {
+            var reason = event && event.reason;
+            report('frame-rejection', reason && reason.name || typeof reason);
+        }, false);
         report('frame-ready');
         var frameTimer = setInterval(sampleFrame, 1000);
         setTimeout(function () { clearInterval(frameTimer); }, 120000);

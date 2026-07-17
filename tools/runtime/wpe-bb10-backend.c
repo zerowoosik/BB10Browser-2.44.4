@@ -291,12 +291,39 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     int64_t hidden_ms;
 
     if (!target || !now || !target->defer_visibility ||
-            target->window_visible || !target->screen_window)
+            !target->screen_window)
         return;
     have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
             &generation);
-    if (have_state && !surface_ready)
+    if (have_state && !surface_ready) {
+        /* A renderer target can survive a top-level navigation.  WebKit may
+         * clear that already-visible child window to its uninitialised black
+         * buffer before the new document has painted.  The native parent
+         * cannot cover a Screen child, so hide the child again while the app
+         * publishes surface_ready=0.  The white parent remains visible until
+         * the document-start paint gate publishes a real ready frame. */
+        if (target->window_visible) {
+            int visible = 0;
+            if (screen_set_window_property_iv(target->screen_window,
+                        SCREEN_PROPERTY_VISIBLE, &visible) == 0) {
+                if (target->screen_context)
+                    screen_flush_context(target->screen_context, 0);
+                target->window_visible = 0;
+                target->visibility_started = *now;
+                target->initial_load_generation = generation;
+                bb10_log("deferred-visible hidden window=%p reason=navigation-surface-not-ready generation=%u frames=%llu",
+                        (void*)target->screen_window, generation,
+                        (unsigned long long)target->frame_count);
+            } else {
+                bb10_log("deferred-visible hide failed window=%p errno=%d %s",
+                        (void*)target->screen_window, errno, strerror(errno));
+            }
+        }
         target->saw_surface_not_ready = 1;
+        return;
+    }
+    if (target->window_visible)
+        return;
     if (have_state && surface_ready &&
             (target->saw_surface_not_ready ||
              generation > target->initial_load_generation)) {
@@ -304,9 +331,12 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         reason = "committed-renderable-frame";
     }
     hidden_ms = bb10_timespec_diff_ms(&target->visibility_started, now);
-    if (!show && hidden_ms >= 20000) {
+    /* Fall back only when the state channel is unavailable.  A valid
+     * surface_ready=0 is an explicit instruction to retain the white parent,
+     * not a timer that should expose a black child after twenty seconds. */
+    if (!show && !have_state && hidden_ms >= 20000) {
         show = 1;
-        reason = "20s-fallback";
+        reason = "20s-no-state-fallback";
     }
     if (show) {
         int visible = 1;

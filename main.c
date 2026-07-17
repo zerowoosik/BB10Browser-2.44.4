@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b90-white-chrome-slack-native"
+#define APP_VERSION "b92-white-paint-gate-slack17"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -175,7 +175,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_MOBILE_UA "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
 #define BROWSER_CHROMIUM_UA "Mozilla/5.0 (Linux; Android 10; K; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 #define BROWSER_LEGACY_BB10_UA "Mozilla/5.0 (BB10; Touch) AppleWebKit/537.10+ (KHTML, like Gecko) Version/10.3.3.3216 Mobile Safari/537.10+"
-#define BROWSER_SLACK_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+#define BROWSER_SLACK_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
@@ -4479,7 +4479,7 @@ static bool browser_slack_user_agent_for_url(const char *url,
     if (!browser_url_is_slack_web(url) || !output || output_size == 0)
         return false;
 
-    snprintf(policy, sizeof(policy), "modern-safari");
+    snprintf(policy, sizeof(policy), "engine-safari");
     if (read_config_text(LOG_DIR "/slack-ua.txt", "data/slack-ua.txt",
                 policy, sizeof(policy), &source)) {
         if (strcasecmp(policy, "off") == 0 ||
@@ -4490,10 +4490,13 @@ static bool browser_slack_user_agent_for_url(const char *url,
             return false;
         }
     } else {
-        source = "default-modern-safari";
+        source = "default-engine-safari";
     }
 
-    if (strcasecmp(policy, "modern-safari") == 0 ||
+    if (strcasecmp(policy, "engine-safari") == 0 ||
+            /* Keep the old knob spelling as a compatibility alias, but map
+             * it to the engine-matched Safari 17.4 identity as well. */
+            strcasecmp(policy, "modern-safari") == 0 ||
             strcasecmp(policy, "auto") == 0 ||
             strcasecmp(policy, "on") == 0 || !strcmp(policy, "1")) {
         snprintf(output, output_size, "%s", BROWSER_SLACK_UA);
@@ -6361,7 +6364,8 @@ static void browser_loading_paint_finished_cb(void *source_object, void *result,
         g_loading_cover_visible = false;
         g_loading_cover_retired = true;
         g_native_overlay_dirty = true;
-        app_log("GATE0_LOADING_COVER_HIDE reason=fcp fcp_ms=%ld cover_ms=%lld",
+        app_log("GATE0_LOADING_COVER_HIDE reason=%s paint_signal=%ld cover_ms=%lld",
+                fcp_ms == 1 ? "document-visual-ready" : "fcp",
                 fcp_ms,
                 g_loading_cover_started_ms > 0 ?
                 now_ms() - g_loading_cover_started_ms : -1);
@@ -6382,7 +6386,12 @@ static void browser_probe_loading_paint(app_state_t *state)
     static const char *paint_js =
         "(function(){try{var p=performance.getEntriesByType('paint');"
         "for(var i=0;i<p.length;i++){if(p[i].name==='first-contentful-paint')"
-        "return String(Math.round(p[i].startTime));}return '0';}catch(e){return '0';}})()";
+        "return String(Math.max(1,Math.round(p[i].startTime)));}"
+        /* This WPE/QNX port often exposes no Paint Timing entries.  The
+         * document-start bootstrap marks itself ready only after it has seen
+         * page-owned visual content and two animation frames have passed. */
+        "var w=window.__bb10ProgressiveWhite;"
+        "return w&&w.ready?'1':'0';}catch(e){return '0';}})()";
     long long now;
 
     if (!state || !g_loading_cover_visible || !state->browser_ready ||
@@ -6391,19 +6400,11 @@ static void browser_probe_loading_paint(app_state_t *state)
         return;
     }
     now = now_ms();
-    if (!g_loading_cover_failed && g_loading_cover_started_ms > 0 &&
-            now - g_loading_cover_started_ms >= 20000) {
-        g_loading_surface_ready = true;
-        browser_publish_scroll_metadata();
-        g_loading_cover_visible = false;
-        g_loading_cover_retired = true;
-        g_native_overlay_dirty = true;
-        app_log("GATE0_LOADING_COVER_HIDE reason=timeout cover_ms=%lld",
-                now - g_loading_cover_started_ms);
-        return;
-    }
     /* This bounded first-paint check is independent of diagnostics. It stops
-     * permanently as soon as the startup/recovery cover is retired. */
+     * permanently as soon as the startup/recovery cover is retired.  Do not
+     * expose an explicit surface_ready=0 merely because twenty seconds have
+     * elapsed: the document bootstrap has its own white-root fallback and
+     * load-finished remains the native terminal fallback. */
     if (!g_loading_cover_fcp_enabled) {
         return;
     }
@@ -7769,14 +7770,14 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
         } else if (load_event == 2) {
             g_state.browser_load_committed = true;
-            /* This field is separate from idle-prepaint readiness. It lets a
-             * new renderer target replace the retained surface after commit
-             * without enabling offscreen prepaint during page loading. */
-            g_loading_surface_ready = true;
+            /* COMMITTED can be an uninitialised black Screen buffer.  Keep
+             * surface_ready false until the document-start visual-content
+             * gate (or load-finished) has survived two animation frames. */
+            g_loading_surface_ready = false;
             browser_publish_scroll_metadata();
             /* COMMITTED is only a new renderer target, not proof of a painted
-             * pixel. Keep the native white cover until the bounded FCP probe,
-             * load-finished fallback, or 20-second safety timeout retires it. */
+             * pixel. Keep the native white cover until the document visual
+             * gate, FCP probe, or load-finished fallback retires it. */
             startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
                     g_timing_navigation_started_ms > 0 ?
@@ -8501,7 +8502,9 @@ static void browser_force_repaint(const char *reason)
  * Two delayed passes avoid racing the WINDOW_ACTIVE/COVER_EXIT event burst. */
 static void browser_restore_web_windows(app_state_t *state, const char *reason)
 {
-    int visible = 1;
+    /* Navigator lifecycle events must not override the progressive paint
+     * gate and re-expose a black WPE child during navigation. */
+    int visible = g_loading_surface_ready ? 1 : 0;
     int zorder = 50;
     int restored = 0;
     int i;
