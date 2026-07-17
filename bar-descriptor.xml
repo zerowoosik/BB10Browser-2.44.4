@@ -11,6 +11,7 @@
     <asset path="assets/content-blocker-fallback.json">assets/content-blocker-fallback.json</asset>
     <asset path="assets/content-blocker-adguard-manifest.json">assets/content-blocker-adguard-manifest.json</asset>
     <asset path="assets/input-bridge.js">assets/input-bridge.js</asset>
+    <asset path="assets/browser-integration.js">assets/browser-integration.js</asset>
     <asset path="assets/webfont-blocker.json">assets/webfont-blocker.json</asset>
     <asset path="licenses/AdGuardFilters-GPL-3.0.txt">licenses/AdGuardFilters-GPL-3.0.txt</asset>
     <asset path="licenses/List-KR-GPL-3.0.txt">licenses/List-KR-GPL-3.0.txt</asset>

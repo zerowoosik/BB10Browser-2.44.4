@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b74-slack-recaptcha-worker-fallback"
+#define APP_VERSION "b86-app-only-ui-compat"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -93,6 +93,9 @@
 #define STARTUP_TIMING_LOG_FILE "/dev/shmem/bb10browser44-timing.log"
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
+#define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
+#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 65536
+#define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define CONTENT_FILTER_RULES_FILE "assets/content-blocker.json"
 #define CONTENT_FILTER_IDENTIFIER "bb10browser-general-20260713-83dea671"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
@@ -143,6 +146,10 @@ static int g_touch_axis_min_px = 6;
  * X jitter from turning a long vertical drag into a native TouchEvent swipe. */
 static int g_touch_horizontal_axis_min_px = 16;
 static int g_touch_dispatch_ms = 16;
+/* The optical trackpad produces smaller, burstier displacement samples than
+ * touch. Keep its coalescing interval independent so it does not inherit a
+ * full display-frame of avoidable latency. */
+static int g_trackpad_dispatch_ms = 8;
 /* Layer-only V6 holds the newest scene/tile work until this quiet interval.
  * 350ms is long enough to cover the final async-wheel callbacks without the
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
@@ -647,6 +654,10 @@ typedef struct {
     unsigned browser_telegram_retry_samples;
     bool browser_telegram_retry_pending;
     bool browser_telegram_retry_attempted;
+    long long browser_slack_probe_due_ms;
+    unsigned browser_slack_probe_generation;
+    unsigned browser_slack_probe_samples;
+    bool browser_slack_probe_pending;
     bool browser_repaint_nudge_pending;
     long long browser_poison_last_check_ms;
     bool browser_poison_declared;
@@ -702,6 +713,7 @@ static const char *g_app_diagnostics_source = "default-off";
 static bool g_startup_timing_enabled;
 static const char *g_startup_timing_source = "default-off";
 static FILE *g_startup_timing_log;
+static FILE *g_slack_captcha_probe_log;
 static long long g_process_started_ms;
 static long long g_timing_navigation_started_ms;
 /* A visible KEEP_AWAKE Screen window prevents the device display from
@@ -729,6 +741,10 @@ static bool g_loading_cover_retired;
 static bool g_loading_cover_failed;
 static bool g_loading_surface_ready;
 static bool g_loading_cover_fcp_enabled = true;
+/* White-cover each main-frame transition, then expose the new document at
+ * commit. A document-start white bootstrap prevents the child surface from
+ * flashing black while normal page content paints progressively. */
+static bool g_progressive_white_loading_enabled = true;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
@@ -860,6 +876,10 @@ static GFreeFn g_g_free_fn;
 static long long g_console_last_log_ms;
 static unsigned int g_console_suppressed;
 static bool g_browser_dom_probe_pending;
+static bool g_slack_captcha_probe_enabled = true;
+static const char *g_slack_captcha_probe_source = "default-on";
+static char *g_packaged_settings_contents;
+static bool g_packaged_settings_loaded;
 static bool g_browser_use_webkit_default_ua;
 static char g_browser_dom_probe_reason[64];
 static WPERendererHostCreateClientFn g_wpe_renderer_host_create_client_fn;
@@ -908,6 +928,7 @@ static wpe_html_smoke_state_t g_wpe_html_smoke = {
 
 static long long now_ms(void);
 static void app_log(const char *format, ...);
+static void slack_captcha_probe_log(const char *format, ...);
 static void startup_timing_log(const char *format, ...);
 static void pump_glib_main_context(const char *reason, unsigned passes);
 static bool browser_interaction_priority_active(const app_state_t *state,
@@ -1356,19 +1377,18 @@ static bool config_key_from_path(const char *path, char *key, size_t key_size)
     return true;
 }
 
-static bool consolidated_settings_lookup(const char *key,
+static bool settings_contents_lookup(const char *contents, const char *key,
         char *output, size_t output_size)
 {
     const char *cursor;
     size_t key_length;
     bool found = false;
 
-    if (!key || !output || output_size == 0 ||
-            !g_consolidated_settings.contents)
+    if (!contents || !key || !output || output_size == 0)
         return false;
 
     key_length = strlen(key);
-    cursor = g_consolidated_settings.contents;
+    cursor = contents;
     output[0] = '\0';
     while (*cursor) {
         const char *line_end = strchr(cursor, '\n');
@@ -1432,6 +1452,30 @@ next_line:
     return found;
 }
 
+static bool consolidated_settings_lookup(const char *key,
+        char *output, size_t output_size)
+{
+    return settings_contents_lookup(g_consolidated_settings.contents, key,
+            output, output_size);
+}
+
+/* The shared consolidated file is an override layer, not a replacement for
+ * every packaged default. Load the immutable BAR copy once and use it only
+ * when neither the shared consolidated key nor its legacy per-key file is
+ * present. This preserves existing user overrides while making newly added
+ * app-only knobs effective after an upgrade. */
+static bool packaged_settings_lookup(const char *key,
+        char *output, size_t output_size)
+{
+    if (!g_packaged_settings_loaded) {
+        g_packaged_settings_loaded = true;
+        g_packaged_settings_contents = read_text_file_allocated(
+                SANDBOX_SETTINGS_FILE, SETTINGS_MAX_BYTES, NULL);
+    }
+    return settings_contents_lookup(g_packaged_settings_contents, key,
+            output, output_size);
+}
+
 static bool read_config_text(const char *shared_path,
         const char *sandbox_path,
         char *output,
@@ -1444,6 +1488,7 @@ static bool read_config_text(const char *shared_path,
     if (source_path) {
         *source_path = NULL;
     }
+    key[0] = '\0';
 
     refresh_consolidated_settings();
     if (g_consolidated_settings.present) {
@@ -1453,6 +1498,26 @@ static bool read_config_text(const char *shared_path,
             if (source_path)
                 *source_path = g_consolidated_settings.path;
             return true;
+        }
+
+        /* If the selected consolidated layer is the shared file, preserve the
+         * documented per-key precedence before falling back to the BAR. */
+        if (strcmp(g_consolidated_settings.path, SHARED_SETTINGS_FILE) == 0) {
+            if (read_text_file_trimmed(shared_path, output, output_size)) {
+                if (source_path)
+                    *source_path = shared_path;
+                return true;
+            }
+            if (key[0] && packaged_settings_lookup(key, output, output_size)) {
+                if (source_path)
+                    *source_path = SANDBOX_SETTINGS_FILE;
+                return true;
+            }
+            if (read_text_file_trimmed(sandbox_path, output, output_size)) {
+                if (source_path)
+                    *source_path = sandbox_path;
+                return true;
+            }
         }
         errno = ENOENT;
         return false;
@@ -2675,6 +2740,23 @@ static void configure_wpe_child_environment(void)
     }
 
     {
+        char progressive_buf[16];
+        const char *progressive_source = NULL;
+
+        g_progressive_white_loading_enabled = true;
+        if (read_config_text(LOG_DIR "/progressive-white-loading.txt",
+                    "data/progressive-white-loading.txt",
+                    progressive_buf, sizeof(progressive_buf),
+                    &progressive_source)) {
+            g_progressive_white_loading_enabled =
+                browser_text_is_true(progressive_buf);
+        }
+        app_log("GATE0_PROGRESSIVE_WHITE enabled=%d source=%s mode=cover-to-commit",
+                g_progressive_white_loading_enabled ? 1 : 0,
+                progressive_source ? progressive_source : "default-on");
+    }
+
+    {
         char poll_buf[16];
         const char *poll_source = NULL;
 
@@ -3824,6 +3906,14 @@ static void close_app_logs(void)
     app_log("log closing");
     flush_runtime_logs_if_due(true);
 
+    if (g_slack_captcha_probe_log) {
+        slack_captcha_probe_log("event=STOP reason=app-close samples=%u generation=%u",
+                g_state.browser_slack_probe_samples,
+                g_state.browser_slack_probe_generation);
+        fclose(g_slack_captcha_probe_log);
+        g_slack_captcha_probe_log = NULL;
+    }
+
     if (g_startup_timing_log) {
         fclose(g_startup_timing_log);
         g_startup_timing_log = NULL;
@@ -3847,6 +3937,10 @@ static void close_app_logs(void)
         fclose(g_debug_log);
         g_debug_log = NULL;
     }
+
+    free(g_packaged_settings_contents);
+    g_packaged_settings_contents = NULL;
+    g_packaged_settings_loaded = false;
 }
 
 static const char *gate_name(port_gate_t gate)
@@ -5176,6 +5270,148 @@ static void browser_probe_telegram_cold_retry(app_state_t *state)
     g_webkit_web_view_run_javascript_fn(g_webkit_view,
             probe_script, NULL, browser_telegram_retry_finished_cb,
             (void *)(uintptr_t)state->browser_telegram_retry_generation);
+}
+
+static void slack_captcha_probe_log(const char *format, ...)
+{
+    va_list args;
+
+    if (!g_slack_captcha_probe_log || !format)
+        return;
+    fprintf(g_slack_captcha_probe_log, "t_ms=%lld ", now_ms());
+    va_start(args, format);
+    vfprintf(g_slack_captcha_probe_log, format, args);
+    va_end(args);
+    fputc('\n', g_slack_captcha_probe_log);
+    /* RAM-backed and low-rate; flush so remote collection can observe a
+     * CAPTCHA attempt without turning the production diagnostics back on. */
+    fflush(g_slack_captcha_probe_log);
+}
+
+static void browser_reset_slack_captcha_probe(app_state_t *state,
+        const char *reason)
+{
+    if (!state)
+        return;
+    if (g_slack_captcha_probe_log) {
+        slack_captcha_probe_log("event=STOP reason=%s samples=%u generation=%u",
+                reason ? reason : "reset", state->browser_slack_probe_samples,
+                state->browser_slack_probe_generation);
+        fclose(g_slack_captcha_probe_log);
+        g_slack_captcha_probe_log = NULL;
+    }
+    state->browser_slack_probe_due_ms = 0;
+    state->browser_slack_probe_generation = 0;
+    state->browser_slack_probe_samples = 0;
+    state->browser_slack_probe_pending = false;
+}
+
+static void browser_arm_slack_captcha_probe(app_state_t *state)
+{
+    browser_reset_slack_captcha_probe(state, "navigation-commit");
+    if (!state || !g_slack_captcha_probe_enabled ||
+            !browser_url_is_slack_web(state->browser_committed_url))
+        return;
+
+    g_slack_captcha_probe_log = fopen(SLACK_CAPTCHA_PROBE_LOG_FILE, "w");
+    if (!g_slack_captcha_probe_log) {
+        app_log("GATE5_SLACK_CAPTCHA_PROBE action=disabled reason=ram-log-open errno=%d",
+                errno);
+        return;
+    }
+    state->browser_slack_probe_generation = g_browser_navigation_generation;
+    state->browser_slack_probe_due_ms = now_ms() + 1000;
+    slack_captcha_probe_log("event=START app=%s generation=%u source=%s privacy=no-token-no-body-no-email",
+            APP_VERSION, state->browser_slack_probe_generation,
+            g_slack_captcha_probe_source);
+}
+
+static void browser_slack_captcha_probe_finished_cb(void *source_object,
+        void *result, void *user_data)
+{
+    app_state_t *state = &g_state;
+    GError *error = NULL;
+    void *javascript_result = NULL;
+    void *value = NULL;
+    char *text = NULL;
+    unsigned generation = (unsigned)(uintptr_t)user_data;
+    bool current = generation == g_browser_navigation_generation &&
+        generation == state->browser_slack_probe_generation &&
+        browser_url_is_slack_web(state->browser_committed_url);
+
+    if (generation == state->browser_slack_probe_generation)
+        state->browser_slack_probe_pending = false;
+    if (g_webkit_web_view_run_javascript_finish_fn)
+        javascript_result = g_webkit_web_view_run_javascript_finish_fn(
+                source_object, result, (void **)&error);
+    if (javascript_result && g_webkit_javascript_result_get_js_value_fn &&
+            g_jsc_value_to_string_fn) {
+        value = g_webkit_javascript_result_get_js_value_fn(javascript_result);
+        if (value)
+            text = g_jsc_value_to_string_fn(value);
+    }
+
+    if (current) {
+        if (text && text[0]) {
+            slack_captcha_probe_log("event=SAMPLE sample=%u data=%s",
+                    state->browser_slack_probe_samples, text);
+        } else {
+            slack_captcha_probe_log("event=SAMPLE_FAIL sample=%u error_code=%d message=%s",
+                    state->browser_slack_probe_samples,
+                    error ? error->code : 0,
+                    (error && error->message) ? error->message : "empty");
+        }
+        if (state->browser_slack_probe_samples < 60) {
+            state->browser_slack_probe_due_ms = now_ms() +
+                (state->browser_slack_probe_samples < 20 ? 1000 : 3000);
+        } else {
+            slack_captcha_probe_log("event=COMPLETE reason=sample-limit samples=%u",
+                    state->browser_slack_probe_samples);
+            state->browser_slack_probe_due_ms = 0;
+        }
+    }
+
+    if (text && g_g_free_fn)
+        g_g_free_fn(text);
+    if (javascript_result && g_webkit_javascript_result_unref_fn)
+        g_webkit_javascript_result_unref_fn(javascript_result);
+    if (error)
+        g_error_free(error);
+}
+
+static void browser_probe_slack_captcha(app_state_t *state)
+{
+    static const char *probe_script =
+        "(function(){try{return typeof window.__bb10SlackCaptchaProbeSnapshot==='function'?"
+        "window.__bb10SlackCaptchaProbeSnapshot():'unavailable';}"
+        "catch(e){return 'ERR:'+String(e&&e.message||e);}})()";
+
+    if (!state || !g_slack_captcha_probe_enabled ||
+            state->browser_slack_probe_pending ||
+            state->browser_slack_probe_due_ms <= 0 ||
+            now_ms() < state->browser_slack_probe_due_ms)
+        return;
+    state->browser_slack_probe_due_ms = 0;
+    if (state->browser_slack_probe_generation !=
+                g_browser_navigation_generation ||
+            !browser_url_is_slack_web(state->browser_committed_url)) {
+        browser_reset_slack_captcha_probe(state, "navigation-changed");
+        return;
+    }
+    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn ||
+            !g_webkit_web_view_run_javascript_finish_fn ||
+            !g_webkit_javascript_result_get_js_value_fn ||
+            !g_jsc_value_to_string_fn) {
+        slack_captcha_probe_log("event=STOP reason=javascript-adapter-unavailable");
+        state->browser_slack_probe_due_ms = 0;
+        return;
+    }
+
+    state->browser_slack_probe_pending = true;
+    state->browser_slack_probe_samples++;
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, probe_script, NULL,
+            browser_slack_captcha_probe_finished_cb,
+            (void *)(uintptr_t)state->browser_slack_probe_generation);
 }
 
 static void browser_go_back(app_state_t *state)
@@ -6948,6 +7184,7 @@ static void browser_install_document_start_policy(void)
     char telegram_retry_buf[24];
     char recaptcha_math_buf[24];
     char recaptcha_worker_buf[24];
+    char slack_probe_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
     const char *hangul_source = NULL;
@@ -6958,12 +7195,13 @@ static void browser_install_document_start_policy(void)
     const char *telegram_retry_source = NULL;
     const char *recaptcha_math_source = NULL;
     const char *recaptcha_worker_source = NULL;
+    const char *slack_probe_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
     bool telegram_retry_enabled = true;
     bool recaptcha_math_enabled = true;
-    bool recaptcha_worker_disabled = false;
+    bool recaptcha_worker_disabled = true;
     bool webcore_scroll_indicator =
         g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
     bool legacy_scroll_indicator =
@@ -6972,6 +7210,11 @@ static void browser_install_document_start_policy(void)
     size_t input_bridge_length = 0;
     char input_bridge_path[768];
     const char *input_bridge_path_used = INPUT_BRIDGE_SCRIPT_FILE;
+    char *integration_script = NULL;
+    size_t integration_script_length = 0;
+    char integration_script_path[768];
+    const char *integration_script_path_used =
+        BROWSER_INTEGRATION_SCRIPT_FILE;
     void *manager;
     void *content = NULL;
 
@@ -7035,6 +7278,14 @@ static void browser_install_document_start_policy(void)
             strcasecmp(recaptcha_worker_buf, "disable") == 0 ||
             strcasecmp(recaptcha_worker_buf, "no-worker") == 0;
     }
+    g_slack_captcha_probe_enabled = true;
+    if (read_config_text(LOG_DIR "/slack-captcha-probe.txt",
+                "data/slack-captcha-probe.txt", slack_probe_buf,
+                sizeof(slack_probe_buf), &slack_probe_source)) {
+        g_slack_captcha_probe_enabled = browser_text_is_true(slack_probe_buf);
+    }
+    g_slack_captcha_probe_source = slack_probe_source ? slack_probe_source :
+        "default-on";
     app_log("GATE9_HANGUL_INPUT enabled=%d mode=A toggle=Shift+Space source=%s",
             g_hangul_input_feature_enabled ? 1 : 0,
             hangul_source ? hangul_source : "default-on");
@@ -7196,8 +7447,12 @@ static void browser_install_document_start_policy(void)
                 recaptcha_worker_source ? recaptcha_worker_source : "config");
     } else {
         app_log("GATE5_RECAPTCHA_WORKER mode=native source=%s",
-                recaptcha_worker_source ? recaptcha_worker_source : "default-native");
+                recaptcha_worker_source ? recaptcha_worker_source :
+                "config-native");
     }
+    app_log("GATE5_SLACK_CAPTCHA_PROBE enabled=%d source=%s transport=ram-only interval_ms=1000-3000",
+            g_slack_captcha_probe_enabled ? 1 : 0,
+            g_slack_captcha_probe_source);
     app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
             telegram_retry_source ? telegram_retry_source : "default-auto",
@@ -7235,6 +7490,43 @@ static void browser_install_document_start_policy(void)
                 errno, input_bridge_path_used);
     }
     free(input_bridge_script);
+
+    integration_script = read_text_file_allocated(
+            BROWSER_INTEGRATION_SCRIPT_FILE,
+            BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
+            &integration_script_length);
+    if (!integration_script) {
+        const char *package_name = package_name_from_home(getenv("HOME"));
+        if (package_name && package_name[0]) {
+            snprintf(integration_script_path, sizeof(integration_script_path),
+                    "/apps/%s/native/%s", package_name,
+                    BROWSER_INTEGRATION_SCRIPT_FILE);
+            integration_script = read_text_file_allocated(
+                    integration_script_path,
+                    BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
+                    &integration_script_length);
+            integration_script_path_used = integration_script_path;
+        }
+    }
+    if (integration_script && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        /* ALL_FRAMES is needed for the temporary white frame background and
+         * the cross-origin reCAPTCHA observation frame. Address chrome and
+         * YouTube list compatibility self-limit to the top document. */
+        content = g_webkit_user_script_new_fn(integration_script,
+                0, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=all bytes=%u path=%s features=progressive-white,dom-address,slack-probe,youtube-list",
+                content ? 1 : 0, (unsigned int)integration_script_length,
+                integration_script_path_used);
+    } else {
+        app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d path=%s",
+                errno, integration_script_path_used);
+    }
+    free(integration_script);
 
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
         content = NULL;
@@ -7431,6 +7723,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_title(&g_state);
         if (load_event == 0) {
             g_browser_navigation_generation++;
+            browser_reset_slack_captcha_probe(&g_state, "navigation-start");
             g_state.browser_telegram_retry_due_ms = 0;
             g_state.browser_telegram_retry_generation =
                 g_browser_navigation_generation;
@@ -7447,7 +7740,8 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_loading_surface_ready = false;
             browser_publish_scroll_metadata();
             g_state.browser_engine_parked = false;
-            browser_prepare_navigation_cover("load-start", false);
+            browser_prepare_navigation_cover("load-start",
+                    g_progressive_white_loading_enabled);
             g_state.browser_load_in_progress = true;
             g_state.browser_load_progress_pct = 5;
             g_state.browser_last_progress_refresh_ms = 0;
@@ -7472,6 +7766,15 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
              * without enabling offscreen prepaint during page loading. */
             g_loading_surface_ready = true;
             browser_publish_scroll_metadata();
+            if (g_progressive_white_loading_enabled &&
+                    g_loading_cover_visible && !g_loading_cover_failed) {
+                g_loading_cover_visible = false;
+                g_loading_cover_retired = true;
+                g_native_overlay_dirty = true;
+                app_log("GATE0_LOADING_COVER_HIDE reason=committed-progressive-white cover_ms=%lld",
+                        g_loading_cover_started_ms > 0 ?
+                        now_ms() - g_loading_cover_started_ms : -1);
+            }
             startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
                     g_timing_navigation_started_ms > 0 ?
@@ -7492,6 +7795,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                         browser_mode_name(g_state.browser_mode));
             }
             browser_apply_fast_page_policy("committed");
+            browser_arm_slack_captcha_probe(&g_state);
             if (g_app_diagnostics_enabled) {
                 browser_probe_dom("committed");
                 app_log("GATE8_COMMIT_AFTER_PROBE url=%s title=%s freemem_mb=%lld",
@@ -10705,14 +11009,23 @@ static void render_status(const app_state_t *state)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        draw_line("BB10Browser", 38, state->screen_height - 118,
-                0.08f, 0.12f, 0.17f);
-        draw_line(state->browser_engine_parked ? "Web engine stopped - press R or tap reload" :
-                (state->browser_ready ? "Loading page..." : "Starting browser..."),
-                38, state->screen_height - 170, 0.24f, 0.31f, 0.39f);
-        draw_line(state->browser_status[0] ? state->browser_status : "Please wait",
-                38, state->screen_height - 215, 0.38f, 0.45f, 0.53f);
-        draw_hangul_input_indicator(state);
+        /* Normal navigation deliberately remains a clean white canvas. The
+         * status text is retained only for startup, recovery and real load
+         * failures where hiding it would leave the user without an action. */
+        if (!state->browser_ready || g_loading_cover_failed ||
+                state->browser_engine_parked) {
+            draw_line("BB10Browser", 38, state->screen_height - 118,
+                    0.08f, 0.12f, 0.17f);
+            draw_line(state->browser_engine_parked ?
+                    "Web engine stopped - press R or tap reload" :
+                    (state->browser_ready ? "Loading page..." :
+                     "Starting browser..."),
+                    38, state->screen_height - 170, 0.24f, 0.31f, 0.39f);
+            draw_line(state->browser_status[0] ? state->browser_status :
+                    "Please wait", 38, state->screen_height - 215,
+                    0.38f, 0.45f, 0.53f);
+            draw_hangul_input_indicator(state);
+        }
         bbutil_swap();
         return;
     }
@@ -11724,7 +12037,7 @@ static int browser_trackpad_scroll_scale_percent(void)
     if (initialized)
         return g_trackpad_scroll_scale_pct;
     initialized = true;
-    g_trackpad_scroll_scale_pct = 100;
+    g_trackpad_scroll_scale_pct = 135;
     if (read_config_text(LOG_DIR "/trackpad-scroll-scale.txt",
                 "data/trackpad-scroll-scale.txt", buffer, sizeof(buffer),
                 &source_path)) {
@@ -11735,8 +12048,32 @@ static int browser_trackpad_scroll_scale_percent(void)
     }
     app_log("GATE9_TRACKPAD_SCROLL_SCALE percent=%d source=%s",
             g_trackpad_scroll_scale_pct,
-            source_path ? source_path : "default-100");
+            source_path ? source_path : "default-135");
     return g_trackpad_scroll_scale_pct;
+}
+
+static int browser_trackpad_dispatch_interval_ms(void)
+{
+    static bool initialized;
+    char buffer[24];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return g_trackpad_dispatch_ms;
+    initialized = true;
+    g_trackpad_dispatch_ms = 8;
+    if (read_config_text(LOG_DIR "/trackpad-dispatch-ms.txt",
+                "data/trackpad-dispatch-ms.txt", buffer, sizeof(buffer),
+                &source_path)) {
+        char *end = NULL;
+        long parsed = strtol(buffer, &end, 10);
+        if (end != buffer && *end == '\0' && parsed >= 4 && parsed <= 16)
+            g_trackpad_dispatch_ms = (int)parsed;
+    }
+    app_log("GATE9_TRACKPAD_DISPATCH interval_ms=%d source=%s",
+            g_trackpad_dispatch_ms,
+            source_path ? source_path : "default-8");
+    return g_trackpad_dispatch_ms;
 }
 
 static int browser_trackpad_joystick_direction(void)
@@ -12353,13 +12690,17 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
     long long now;
     int delta_x;
     int delta_y;
+    int dispatch_interval_ms;
 
     if (!state || (!state->browser_scroll_pending_x &&
                 !state->browser_scroll_pending_y))
         return;
     now = now_ms();
+    dispatch_interval_ms = state->browser_trackpad_scroll_active ?
+        browser_trackpad_dispatch_interval_ms() : g_touch_dispatch_ms;
     if (!force && state->browser_scroll_last_dispatch_ms > 0 &&
-            now - state->browser_scroll_last_dispatch_ms < g_touch_dispatch_ms)
+            now - state->browser_scroll_last_dispatch_ms <
+                dispatch_interval_ms)
         return;
 
     delta_x = state->browser_scroll_pending_x;
@@ -13736,6 +14077,7 @@ int main(int argc, char *argv[])
             browser_log_loading_heartbeat(&g_state);
             browser_probe_performance_followup(&g_state);
             browser_probe_telegram_cold_retry(&g_state);
+            browser_probe_slack_captcha(&g_state);
             /* The DOM probe serializes the whole page and is never allowed to
              * enter the direct/settling interaction window. */
             if (g_browser_dom_debug_enabled) {

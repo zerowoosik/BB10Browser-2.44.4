@@ -1,0 +1,494 @@
+(function () {
+    'use strict';
+
+    var documentRef = document;
+    var hostName = String(location.hostname || '').toLowerCase();
+    var pathName = String(location.pathname || '');
+
+    function appendEarly(node) {
+        var parent = documentRef.documentElement || documentRef.head || documentRef.body;
+        if (parent) {
+            parent.appendChild(node);
+            return true;
+        }
+        return false;
+    }
+
+    /* The native cover retires at main-frame commit so the user can see the
+     * document build progressively. Keep every new frame white until its own
+     * DOM is ready, then remove the temporary rule and respect site colors. */
+    (function installProgressiveWhiteBootstrap() {
+        if (documentRef.getElementById('__bb10_progressive_white'))
+            return;
+        var style = documentRef.createElement('style');
+        style.id = '__bb10_progressive_white';
+        style.textContent = 'html,body{background-color:#fff!important;}';
+        if (!appendEarly(style)) {
+            setTimeout(function () { appendEarly(style); }, 0);
+        }
+        var removed = false;
+        function remove() {
+            if (removed)
+                return;
+            removed = true;
+            if (style.parentNode)
+                style.parentNode.removeChild(style);
+        }
+        function retireAfterPaint() {
+            if (window.requestAnimationFrame) {
+                requestAnimationFrame(function () {
+                    requestAnimationFrame(remove);
+                });
+            } else {
+                setTimeout(remove, 66);
+            }
+        }
+        if (documentRef.readyState === 'loading')
+            documentRef.addEventListener('DOMContentLoaded', retireAfterPaint, false);
+        else
+            retireAfterPaint();
+        setTimeout(remove, 4000);
+    }());
+
+    /* This is deliberately inside the WPE document, not the failed native
+     * Screen top-edge overlay. A closed shadow root isolates page CSS while a
+     * compact 24px strip keeps the browsing viewport effectively full-screen. */
+    function installAddressBar() {
+        if (window.top !== window || window.__bb10AddressBar)
+            return;
+        window.__bb10AddressBar = 1;
+
+        function start() {
+            if (!documentRef.documentElement ||
+                    documentRef.getElementById('__bb10_browser_chrome'))
+                return false;
+
+            var host = documentRef.createElement('div');
+            host.id = '__bb10_browser_chrome';
+            host.setAttribute('role', 'navigation');
+            host.setAttribute('aria-label', 'Browser address bar');
+            host.style.cssText =
+                'all:initial!important;position:fixed!important;left:0!important;' +
+                'top:0!important;width:100vw!important;height:24px!important;' +
+                'z-index:2147483647!important;display:block!important;' +
+                'pointer-events:auto!important;contain:layout style!important;';
+
+            var root = host.attachShadow ? host.attachShadow({ mode: 'closed' }) : host;
+            root.innerHTML =
+                '<style>' +
+                ':host{all:initial}' +
+                '*{box-sizing:border-box;font-family:-apple-system,"Malgun Gothic",Arial,sans-serif}' +
+                '#bar{width:100%;color:#eef6ff;background:rgba(14,23,34,.94);' +
+                'border-bottom:1px solid rgba(52,183,255,.75);box-shadow:0 1px 3px rgba(0,0,0,.35)}' +
+                '#summary{height:24px;line-height:23px;padding:0 9px;white-space:nowrap;' +
+                'overflow:hidden;text-overflow:ellipsis;font-size:12px;cursor:pointer;user-select:none}' +
+                '#summary:before{content:"BB10  ";color:#35c4ff;font-weight:bold}' +
+                '#panel{height:48px;display:none;align-items:center;gap:3px;padding:5px 4px}' +
+                '#bar.open #summary{display:none}#bar.open #panel{display:flex}' +
+                'button{height:36px;min-width:34px;padding:0 7px;border:1px solid #46566a;' +
+                'border-radius:5px;color:#fff;background:#243246;font-size:15px;line-height:34px}' +
+                'button:active{background:#126fa4}' +
+                'form{display:flex;flex:1;min-width:0;gap:3px;margin:0}' +
+                'input{height:36px;min-width:0;flex:1;border:1px solid #6c8199;border-radius:5px;' +
+                'padding:0 8px;background:#fff;color:#111;font-size:14px;outline:none}' +
+                'input:focus{border-color:#20aee9;box-shadow:0 0 0 1px #20aee9}' +
+                '#go{background:#087caf;border-color:#20aee9;font-weight:bold}' +
+                '</style>' +
+                '<div id="bar">' +
+                '<div id="summary" title="주소창 열기"></div>' +
+                '<div id="panel">' +
+                '<button id="back" type="button" aria-label="뒤로">&#x2039;</button>' +
+                '<button id="forward" type="button" aria-label="앞으로">&#x203A;</button>' +
+                '<button id="reload" type="button" aria-label="새로고침">&#x21BB;</button>' +
+                '<form id="form"><input id="url" type="url" inputmode="url" ' +
+                'autocomplete="url" autocapitalize="off" spellcheck="false" ' +
+                'aria-label="웹 주소"><button id="go" type="submit">Go</button></form>' +
+                '</div></div>';
+
+            documentRef.documentElement.appendChild(host);
+            var bar = root.querySelector('#bar');
+            var summary = root.querySelector('#summary');
+            var input = root.querySelector('#url');
+            var form = root.querySelector('#form');
+            var collapseTimer = 0;
+
+            function currentAddress() {
+                return String(location.href || '');
+            }
+            function update() {
+                var value = currentAddress();
+                summary.textContent = value;
+                /* document.activeElement is the shadow host while a closed
+                 * shadow child owns focus. Prefer the root-local value so a
+                 * pageshow/hash event cannot overwrite an address being
+                 * edited on engines that expose ShadowRoot.activeElement. */
+                var focused = root.activeElement || documentRef.activeElement;
+                if (focused !== input)
+                    input.value = value;
+            }
+            function collapse() {
+                bar.classList.remove('open');
+                host.style.height = '24px';
+                if (collapseTimer) {
+                    clearTimeout(collapseTimer);
+                    collapseTimer = 0;
+                }
+            }
+            function expand() {
+                update();
+                bar.classList.add('open');
+                host.style.height = '48px';
+                setTimeout(function () {
+                    try { input.focus(); input.select(); } catch (ignore) {}
+                }, 0);
+                if (collapseTimer)
+                    clearTimeout(collapseTimer);
+                collapseTimer = setTimeout(collapse, 12000);
+            }
+            function normalize(value) {
+                var text = String(value || '').replace(/^\s+|\s+$/g, '');
+                if (!text)
+                    return '';
+                if (/^https?:\/\//i.test(text))
+                    return text;
+                if (/^[a-z][a-z0-9+.-]*:/i.test(text))
+                    return '';
+                if (/\s/.test(text) || text.indexOf('.') < 0)
+                    return 'https://www.google.com/search?gbv=1&hl=ko&q=' +
+                        encodeURIComponent(text);
+                return 'https://' + text;
+            }
+            function navigate() {
+                var target = normalize(input.value);
+                if (!target)
+                    return;
+                collapse();
+                location.assign(target);
+            }
+            function stop(event) {
+                event.stopPropagation();
+            }
+
+            summary.addEventListener('click', expand, false);
+            root.querySelector('#back').addEventListener('click', function (event) {
+                stop(event); collapse(); history.back();
+            }, false);
+            root.querySelector('#forward').addEventListener('click', function (event) {
+                stop(event); collapse(); history.forward();
+            }, false);
+            root.querySelector('#reload').addEventListener('click', function (event) {
+                stop(event); collapse(); location.reload();
+            }, false);
+            form.addEventListener('submit', function (event) {
+                event.preventDefault(); stop(event); navigate();
+            }, false);
+            input.addEventListener('keydown', function (event) {
+                if (event.key === 'Escape') {
+                    event.preventDefault(); collapse();
+                }
+            }, false);
+            window.addEventListener('pageshow', update, false);
+            window.addEventListener('popstate', update, false);
+            window.addEventListener('hashchange', update, false);
+            window.addEventListener('scroll', function () {
+                if (bar.classList.contains('open'))
+                    collapse();
+            }, false);
+            update();
+            return true;
+        }
+
+        if (!start()) {
+            documentRef.addEventListener('DOMContentLoaded', start, false);
+            setTimeout(start, 0);
+        }
+    }
+
+    installAddressBar();
+
+    function isSlackHost(value) {
+        return value === 'slack.com' || /(^|\.)slack\.com$/.test(value);
+    }
+    function isRecaptchaFrame() {
+        return ((/(^|\.)google\.(com|co\.kr)$/.test(hostName) ||
+                /(^|\.)recaptcha\.net$/.test(hostName)) &&
+                pathName.indexOf('/recaptcha/') >= 0);
+    }
+
+    /* CAPTCHA instrumentation is observation-only. It never reads response
+     * contents, form values, request bodies, email addresses or tokens; only
+     * presence/count/timing and sanitized origin+path resource names leave JS. */
+    function installSlackTopProbe() {
+        if (window.top !== window || !isSlackHost(hostName) ||
+                window.__bb10SlackCaptchaProbe)
+            return;
+        var probe = {
+            version: 1,
+            startedMs: Date.now(),
+            samples: 0,
+            captchaFrames: 0,
+            captchaMessages: 0,
+            frameEvents: [],
+            responsePresent: false,
+            responseLength: 0,
+            resources: [],
+            lastStage: 'installed'
+        };
+        var seenResources = {};
+        window.__bb10SlackCaptchaProbe = probe;
+
+        function boundedPush(list, value, limit) {
+            list.push(value);
+            while (list.length > limit)
+                list.shift();
+        }
+        function safeResourceName(value) {
+            try {
+                var parsed = new URL(String(value || ''), location.href);
+                return parsed.origin + parsed.pathname;
+            } catch (ignore) {
+                return String(value || '').split('?')[0].slice(0, 180);
+            }
+        }
+        function relevantResource(name) {
+            return /(?:captcha|recaptcha|challenge|signin|auth|check|verify)/i.test(name);
+        }
+        function sample() {
+            probe.samples++;
+            try {
+                probe.captchaFrames = documentRef.querySelectorAll(
+                    'iframe[src*="recaptcha"],iframe[src*="captcha"]'
+                ).length;
+                var responses = documentRef.querySelectorAll(
+                    'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"]'
+                );
+                var maxLength = 0;
+                for (var index = 0; index < responses.length; index++) {
+                    var length = String(responses[index].value || '').length;
+                    if (length > maxLength)
+                        maxLength = length;
+                }
+                probe.responseLength = maxLength;
+                probe.responsePresent = maxLength > 0;
+                if (probe.responsePresent)
+                    probe.lastStage = 'response-present';
+            } catch (ignore) {}
+            try {
+                var entries = performance.getEntriesByType('resource');
+                for (var resourceIndex = 0; resourceIndex < entries.length; resourceIndex++) {
+                    var entry = entries[resourceIndex];
+                    var key = String(entry.name) + '|' + String(entry.startTime);
+                    if (seenResources[key])
+                        continue;
+                    seenResources[key] = 1;
+                    var safeName = safeResourceName(entry.name);
+                    if (!relevantResource(safeName))
+                        continue;
+                    boundedPush(probe.resources, {
+                        name: safeName.slice(0, 180),
+                        startMs: Math.round(entry.startTime || 0),
+                        durationMs: Math.round(entry.duration || 0),
+                        transferBytes: Math.max(0, Math.round(entry.transferSize || 0))
+                    }, 10);
+                    probe.lastStage = 'captcha-resource';
+                }
+            } catch (ignore) {}
+        }
+        window.addEventListener('message', function (event) {
+            var origin = String(event.origin || '');
+            if (!/(?:google\.(?:com|co\.kr)|recaptcha\.net)$/i.test(
+                    origin.replace(/^https?:\/\//i, '').split(':')[0]))
+                return;
+            probe.captchaMessages++;
+            var data = event.data;
+            if (data && data.__bb10CaptchaFrame === 1) {
+                boundedPush(probe.frameEvents, {
+                    kind: String(data.kind || 'unknown').slice(0, 40),
+                    responsePresent: !!data.responsePresent,
+                    responseLength: Math.max(0, Number(data.responseLength) || 0),
+                    atMs: Math.max(0, Number(data.atMs) || 0)
+                }, 12);
+                if (data.responsePresent) {
+                    probe.responsePresent = true;
+                    probe.responseLength = Math.max(probe.responseLength,
+                        Number(data.responseLength) || 0);
+                    probe.lastStage = 'frame-response-present';
+                } else {
+                    probe.lastStage = String(data.kind || 'frame-message').slice(0, 40);
+                }
+            }
+        }, false);
+        window.__bb10SlackCaptchaProbeSnapshot = function () {
+            sample();
+            return JSON.stringify({
+                version: probe.version,
+                ageMs: Date.now() - probe.startedMs,
+                samples: probe.samples,
+                captchaFrames: probe.captchaFrames,
+                captchaMessages: probe.captchaMessages,
+                responsePresent: probe.responsePresent,
+                responseLength: probe.responseLength,
+                lastStage: probe.lastStage,
+                frameEvents: probe.frameEvents.slice(-6),
+                resources: probe.resources.slice(-6)
+            });
+        };
+        sample();
+        var timer = setInterval(sample, 1000);
+        setTimeout(function () { clearInterval(timer); }, 120000);
+    }
+
+    function installRecaptchaFrameProbe() {
+        if (!isRecaptchaFrame() || window.__bb10CaptchaFrameProbe)
+            return;
+        window.__bb10CaptchaFrameProbe = 1;
+        var started = Date.now();
+        var lastSignature = '';
+        function report(kind) {
+            var length = 0;
+            try {
+                var response = documentRef.querySelector(
+                    'textarea[name="g-recaptcha-response"],input[name="g-recaptcha-response"]'
+                );
+                length = response ? String(response.value || '').length : 0;
+            } catch (ignore) {}
+            try {
+                parent.postMessage({
+                    __bb10CaptchaFrame: 1,
+                    kind: kind,
+                    responsePresent: length > 0,
+                    responseLength: length,
+                    atMs: Date.now() - started
+                }, '*');
+            } catch (ignore) {}
+        }
+        function sampleFrame() {
+            var signature = '';
+            try {
+                signature = (documentRef.querySelector('.rc-imageselect') ? 'image' : '') +
+                    (documentRef.querySelector('.rc-audiochallenge') ? 'audio' : '') +
+                    (documentRef.querySelector('.recaptcha-checkbox-checked') ? 'checked' : '');
+            } catch (ignore) {}
+            if (signature && signature !== lastSignature) {
+                lastSignature = signature;
+                report(signature);
+            }
+        }
+        documentRef.addEventListener('click', function () { report('frame-click'); }, true);
+        report('frame-ready');
+        var frameTimer = setInterval(sampleFrame, 1000);
+        setTimeout(function () { clearInterval(frameTimer); }, 120000);
+    }
+
+    installSlackTopProbe();
+    installRecaptchaFrameProbe();
+
+    /* The port intentionally has video playback disabled. YouTube's mobile
+     * application nevertheless names the media constructors while building
+     * its home/search list. Restore only standards-shaped constructor/probe
+     * surfaces and continue to report every codec as unsupported. */
+    function installYouTubeListMode() {
+        if (window.top !== window ||
+                !/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName) ||
+                window.__bb10YouTubeListMode)
+            return;
+        var originalCreateElement = documentRef.createElement;
+        var state = { version: 2, videoConstructor: 'native', mediaConstructor: 'native' };
+        window.__bb10YouTubeListMode = state;
+        try {
+            var video = originalCreateElement.call(documentRef, 'video');
+            var audio = originalCreateElement.call(documentRef, 'audio');
+            var plain = originalCreateElement.call(documentRef, 'div');
+            var videoPrototype = Object.getPrototypeOf(video);
+            var mediaPrototype = videoPrototype && Object.getPrototypeOf(videoPrototype);
+
+            function validVideoConstructor(Constructor) {
+                try {
+                    return typeof Constructor === 'function' &&
+                        video instanceof Constructor &&
+                        !(audio instanceof Constructor) &&
+                        !(plain instanceof Constructor);
+                } catch (ignore) {
+                    return false;
+                }
+            }
+
+            function validMediaConstructor(Constructor) {
+                try {
+                    return typeof Constructor === 'function' &&
+                        video instanceof Constructor &&
+                        audio instanceof Constructor &&
+                        !(plain instanceof Constructor);
+                } catch (ignore) {
+                    return false;
+                }
+            }
+
+            if (!validVideoConstructor(window.HTMLVideoElement) && videoPrototype) {
+                var VideoConstructor = function HTMLVideoElement() {
+                    throw new TypeError('Illegal constructor');
+                };
+                VideoConstructor.prototype = videoPrototype;
+                if (validVideoConstructor(VideoConstructor)) {
+                    Object.defineProperty(window, 'HTMLVideoElement', {
+                        configurable: true,
+                        writable: true,
+                        value: VideoConstructor
+                    });
+                    state.videoConstructor = 'prototype-bridge';
+                } else {
+                    state.videoConstructor = 'unavailable-distinct-prototype';
+                }
+            }
+            if (!validMediaConstructor(window.HTMLMediaElement) && mediaPrototype) {
+                var MediaConstructor = function HTMLMediaElement() {
+                    throw new TypeError('Illegal constructor');
+                };
+                MediaConstructor.prototype = mediaPrototype;
+                if (validMediaConstructor(MediaConstructor)) {
+                    Object.defineProperty(window, 'HTMLMediaElement', {
+                        configurable: true,
+                        writable: true,
+                        value: MediaConstructor
+                    });
+                    state.mediaConstructor = 'prototype-bridge';
+                } else {
+                    state.mediaConstructor = 'unavailable-distinct-prototype';
+                }
+            }
+            function unsupportedCodec() { return ''; }
+            var codecPrototype = null;
+            if (validMediaConstructor(window.HTMLMediaElement))
+                codecPrototype = window.HTMLMediaElement.prototype;
+            else if (validVideoConstructor(window.HTMLVideoElement))
+                codecPrototype = window.HTMLVideoElement.prototype;
+            if (codecPrototype && typeof codecPrototype.canPlayType !== 'function')
+                Object.defineProperty(codecPrototype, 'canPlayType', {
+                    configurable: true,
+                    writable: true,
+                    value: unsupportedCodec
+                });
+            documentRef.createElement = function (name, options) {
+                var element = originalCreateElement.call(this, name, options);
+                var tag = String(name || '').toLowerCase();
+                if ((tag === 'video' || tag === 'audio') &&
+                        typeof element.canPlayType !== 'function') {
+                    try {
+                        Object.defineProperty(element, 'canPlayType', {
+                            configurable: true,
+                            value: unsupportedCodec
+                        });
+                    } catch (ignore) {}
+                }
+                return element;
+            };
+            state.canPlayType = 'unsupported-empty-string';
+            state.videoElementCreated = !!video;
+            state.audioElementCreated = !!audio;
+        } catch (error) {
+            state.error = String(error && error.message || error).slice(0, 160);
+        }
+    }
+
+    installYouTubeListMode();
+}());

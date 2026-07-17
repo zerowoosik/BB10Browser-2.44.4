@@ -82,6 +82,9 @@ $manifestText = $manifest -join "`n"
 if ($manifestText -notmatch 'native/BB10Browser44') {
     throw 'BAR entry binary is missing from manifest'
 }
+if ($manifestText -notmatch 'native/assets/browser-integration.js') {
+    throw 'BAR browser integration script is missing from manifest'
+}
 if ($manifestText -notmatch 'Application-Development-Mode:\s*false') {
     throw 'BAR must be packaged with development mode disabled'
 }
@@ -122,6 +125,18 @@ if ($settingsText -notmatch '(?m)^recaptcha-math-compat=on\s*$') {
 }
 if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=disabled\s*$') {
     throw 'Packaged settings must select the scoped reCAPTCHA no-Worker fallback'
+}
+if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
+    throw 'Packaged settings must expose committed documents on a white progressive surface'
+}
+if ($settingsText -notmatch '(?m)^slack-captcha-probe=on\s*$') {
+    throw 'Packaged settings must enable the bounded RAM-only Slack CAPTCHA probe'
+}
+if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
+    throw 'Packaged settings must use the tuned Q20 trackpad response scale'
+}
+if ($settingsText -notmatch '(?m)^trackpad-dispatch-ms=8\s*$') {
+    throw 'Packaged settings must use the low-latency Q20 trackpad dispatch interval'
 }
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"
