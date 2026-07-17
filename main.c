@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b96-slack-supported-safari"
+#define APP_VERSION "b98-site-stability"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -103,6 +103,7 @@
 #define TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS 2000
 #define TELEGRAM_COLD_RETRY_MONITOR_MS 5000
 #define TELEGRAM_COLD_RETRY_MAX_SAMPLES 120
+#define TELEGRAM_COLD_RECOVERY_SETTLE_MS 2500
 /* BB10 exposes the real font repository below /base. The old /usr path made
  * the dedicated Hangul atlas fail and then rendered the DEL fallback glyph. */
 #define BB10_INDICATOR_FONT "/base/usr/fonts/font_repository/monotype/malgun.ttf"
@@ -654,6 +655,9 @@ typedef struct {
     unsigned browser_telegram_retry_samples;
     bool browser_telegram_retry_pending;
     bool browser_telegram_retry_attempted;
+    bool browser_telegram_recovery_pending;
+    long long browser_telegram_recovery_due_ms;
+    char browser_telegram_recovery_url[BROWSER_URL_LEN];
     long long browser_slack_probe_due_ms;
     unsigned browser_slack_probe_generation;
     unsigned browser_slack_probe_samples;
@@ -5058,6 +5062,12 @@ static void browser_load_url(app_state_t *state, const char *input)
     char normalized[BROWSER_URL_LEN];
     bool was_parked;
 
+    if (state->browser_telegram_recovery_pending) {
+        state->browser_telegram_recovery_pending = false;
+        state->browser_telegram_recovery_due_ms = 0;
+        state->browser_telegram_recovery_url[0] = '\0';
+        app_log("GATE5_TELEGRAM_COLD_RECOVERY action=cancel reason=user-navigation");
+    }
     browser_normalize_url(input, normalized, sizeof(normalized));
     browser_hide_top_tab(state, false, "load-url");
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
@@ -5103,6 +5113,12 @@ static void browser_load_url(app_state_t *state, const char *input)
 
 static void browser_reload(app_state_t *state)
 {
+    if (state->browser_telegram_recovery_pending) {
+        state->browser_telegram_recovery_pending = false;
+        state->browser_telegram_recovery_due_ms = 0;
+        state->browser_telegram_recovery_url[0] = '\0';
+        app_log("GATE5_TELEGRAM_COLD_RECOVERY action=cancel reason=user-reload");
+    }
     browser_hide_top_tab(state, true, "reload");
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
         browser_prepare_navigation_cover(state->browser_engine_parked ?
@@ -5122,12 +5138,72 @@ static void browser_reload(app_state_t *state)
     }
 }
 
+/* A normal reload begins the replacement Telegram document immediately while
+ * the preceding page's IndexedDB requests are still unwinding. On this QNX
+ * port that can leave the same account database open pending a second time.
+ * Detach the old origin into a tiny white about:blank document, give WebKit a
+ * bounded settle interval, then return to the exact Telegram URL. This keeps
+ * cookies and IndexedDB files intact and remains a one-shot recovery per app
+ * process; it is deliberately weaker and safer than terminating WebProcess. */
+static bool browser_begin_telegram_cold_recovery(app_state_t *state)
+{
+    const char *url;
+
+    if (!state || !g_webkit_view || !g_webkit_web_view_load_html_fn ||
+            state->browser_telegram_recovery_pending) {
+        return false;
+    }
+
+    url = state->browser_committed_url[0] ?
+        state->browser_committed_url : "https://web.telegram.org/k/?noWorker=1";
+    snprintf(state->browser_telegram_recovery_url,
+            sizeof(state->browser_telegram_recovery_url), "%s", url);
+    state->browser_telegram_recovery_pending = true;
+    state->browser_telegram_recovery_due_ms =
+        now_ms() + TELEGRAM_COLD_RECOVERY_SETTLE_MS;
+    state->browser_telegram_retry_due_ms = 0;
+    state->browser_telegram_retry_pending = false;
+    browser_prepare_navigation_cover("telegram-idb-settle", true);
+    set_browser_status(state, "Resetting Telegram storage connection");
+    app_log("GATE5_TELEGRAM_COLD_RECOVERY action=detach settle_ms=%d url=%s",
+            TELEGRAM_COLD_RECOVERY_SETTLE_MS,
+            state->browser_telegram_recovery_url);
+    g_webkit_web_view_load_html_fn(g_webkit_view,
+            "<!doctype html><meta charset='utf-8'>"
+            "<meta name='color-scheme' content='light'>"
+            "<style>html,body{margin:0;width:100%;height:100%;background:#fff}</style>"
+            "<title>Telegram recovery</title>",
+            "about:blank");
+    return true;
+}
+
+static void browser_finish_telegram_cold_recovery(app_state_t *state)
+{
+    char url[BROWSER_URL_LEN];
+
+    if (!state || !state->browser_telegram_recovery_pending ||
+            state->browser_telegram_recovery_due_ms <= 0 ||
+            now_ms() < state->browser_telegram_recovery_due_ms) {
+        return;
+    }
+
+    snprintf(url, sizeof(url), "%s",
+            state->browser_telegram_recovery_url[0] ?
+            state->browser_telegram_recovery_url :
+            "https://web.telegram.org/k/?noWorker=1");
+    state->browser_telegram_recovery_pending = false;
+    state->browser_telegram_recovery_due_ms = 0;
+    state->browser_telegram_recovery_url[0] = '\0';
+    app_log("GATE5_TELEGRAM_COLD_RECOVERY action=return url=%s", url);
+    browser_load_url(state, url);
+}
+
 /* Telegram Web K can finish its top-level navigation while an authenticated
  * IndexedDB open is still stalled. Its own transaction watchdog then throws
  * from a temporal-dead-zone closure and leaves #page-chats hidden. Keep
  * recovery native-owned and bounded: two tiny readiness samples on the same
- * navigation, followed by at most one reload per app process. No database is
- * opened, renamed, or deleted here. */
+ * navigation, followed by at most one detach/settle/return per app process.
+ * No database is opened, renamed, or deleted here. */
 static bool browser_telegram_cold_retry_enabled(const char **source_path)
 {
     char mode[24];
@@ -5154,7 +5230,7 @@ static void browser_telegram_retry_finished_cb(void *source_object,
     void *value = NULL;
     char *text = NULL;
     unsigned generation = (unsigned)(uintptr_t)user_data;
-    bool should_reload = false;
+    bool should_recover = false;
 
     if (state->browser_telegram_retry_generation == generation)
         state->browser_telegram_retry_pending = false;
@@ -5193,11 +5269,11 @@ static void browser_telegram_retry_finished_cb(void *source_object,
             app_log("GATE5_TELEGRAM_COLD_RETRY action=resample fault_checks=%u generation=%u",
                     state->browser_telegram_retry_fault_checks, generation);
         } else {
-            /* Set the guard before reloading so a synchronous load-start can
+            /* Set the guard before detaching so a synchronous load-start can
              * never re-enter the recovery path. */
             state->browser_telegram_retry_attempted = true;
-            should_reload = true;
-            app_log("GATE5_TELEGRAM_COLD_RETRY action=reload fault_checks=%u generation=%u",
+            should_recover = true;
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=recover fault_checks=%u generation=%u",
                     state->browser_telegram_retry_fault_checks, generation);
         }
     } else if ((strcmp(text, "ready-auth") == 0 ||
@@ -5225,8 +5301,10 @@ static void browser_telegram_retry_finished_cb(void *source_object,
     if (error)
         g_error_free(error);
 
-    if (should_reload)
+    if (should_recover && !browser_begin_telegram_cold_recovery(state)) {
+        app_log("GATE5_TELEGRAM_COLD_RECOVERY action=fallback-reload reason=detach-unavailable");
         browser_reload(state);
+    }
 }
 
 static void browser_probe_telegram_cold_retry(app_state_t *state)
@@ -14083,6 +14161,7 @@ int main(int argc, char *argv[])
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());
         if (!interaction_priority) {
+            browser_finish_telegram_cold_recovery(&g_state);
             browser_run_navigator_restore(&g_state);
             browser_refresh_title(&g_state);
             browser_refresh_load_progress(&g_state);

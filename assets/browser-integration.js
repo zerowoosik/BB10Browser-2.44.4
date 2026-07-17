@@ -237,7 +237,6 @@
             var summary = root.querySelector('#summary');
             var input = root.querySelector('#url');
             var form = root.querySelector('#form');
-            var hideTimer = 0;
             var chromeState = 'hidden';
             var stateChangedMs = 0;
 
@@ -255,16 +254,9 @@
                 if (focused !== input)
                     input.value = value;
             }
-            function clearHideTimer() {
-                if (hideTimer) {
-                    clearTimeout(hideTimer);
-                    hideTimer = 0;
-                }
-            }
             function setState(next) {
                 if (next !== 'summary' && next !== 'expanded')
                     next = 'hidden';
-                clearHideTimer();
                 chromeState = next;
                 stateChangedMs = Date.now();
                 bar.className = next;
@@ -273,13 +265,11 @@
                     spacer.style.setProperty('display', 'block', 'important');
                     spacer.style.setProperty('height', '48px', 'important');
                     spacer.style.setProperty('min-height', '48px', 'important');
-                    hideTimer = setTimeout(function () { setState('hidden'); }, 12000);
                 } else if (next === 'summary') {
                     host.style.height = '24px';
                     spacer.style.setProperty('display', 'block', 'important');
                     spacer.style.setProperty('height', '24px', 'important');
                     spacer.style.setProperty('min-height', '24px', 'important');
-                    hideTimer = setTimeout(function () { setState('hidden'); }, 5000);
                 } else {
                     host.style.height = '24px';
                     spacer.style.setProperty('display', 'none', 'important');
@@ -384,7 +374,11 @@
             window.addEventListener('popstate', update, false);
             window.addEventListener('hashchange', update, false);
             window.addEventListener('scroll', function () {
-                if (chromeState !== 'hidden' && Date.now() - stateChangedMs > 250)
+                var focused = root.activeElement || documentRef.activeElement;
+                if (chromeState === 'summary' && Date.now() - stateChangedMs > 250)
+                    setState('hidden');
+                else if (chromeState === 'expanded' && focused !== input &&
+                        Date.now() - stateChangedMs > 250)
                     setState('hidden');
             }, false);
             update();
@@ -399,6 +393,169 @@
     }
 
     installAddressBar();
+
+    /* Telegram Web K scrolls chat lists and conversations inside nested,
+     * virtualized overflow elements. The native compositor indicator follows
+     * only the document root, so it correctly remains at zero while the chat
+     * pane moves. Draw a Telegram-only overlay from the actual scroll-event
+     * target. Position updates have no CSS transition and are limited to one
+     * animation-frame callback, keeping the thumb aligned with touch and
+     * trackpad scrolling without changing the site's scrolling behaviour. */
+    function installTelegramScrollIndicator() {
+        if (window.top !== window || hostName !== 'web.telegram.org' ||
+                window.__bb10TelegramScrollIndicator)
+            return;
+        window.__bb10TelegramScrollIndicator = 1;
+
+        var bar = null;
+        var activeScroller = null;
+        var pendingFrame = 0;
+        var hideTimer = 0;
+
+        function rootScroller() {
+            return documentRef.scrollingElement || documentRef.documentElement ||
+                documentRef.body;
+        }
+        function metrics(node) {
+            if (!node || node === documentRef || node === window)
+                node = rootScroller();
+            if (!node)
+                return null;
+            var viewport = Number(node.clientHeight) || 0;
+            var content = Number(node.scrollHeight) || 0;
+            var offset = Number(node.scrollTop) || 0;
+            if (viewport <= 0 || content <= viewport + 8)
+                return null;
+            return {
+                node: node,
+                viewport: viewport,
+                content: content,
+                offset: Math.max(0, Math.min(offset, content - viewport))
+            };
+        }
+        function scrollableAncestor(node) {
+            while (node && node !== documentRef) {
+                var value = metrics(node);
+                if (value) {
+                    try {
+                        var overflow = String(getComputedStyle(node).overflowY || '');
+                        if (/auto|scroll|overlay/i.test(overflow) || node.scrollTop)
+                            return node;
+                    } catch (ignore) {
+                        return node;
+                    }
+                }
+                node = node.parentNode;
+            }
+            return rootScroller();
+        }
+        function ensureBar() {
+            if (bar && documentRef.documentElement.contains(bar))
+                return true;
+            if (!documentRef.documentElement)
+                return false;
+            bar = documentRef.createElement('div');
+            bar.id = '__bb10_telegram_scroll_indicator';
+            bar.setAttribute('aria-hidden', 'true');
+            bar.style.cssText =
+                'all:initial!important;position:fixed!important;right:1px!important;' +
+                'top:0!important;width:3px!important;height:28px!important;' +
+                'border-radius:2px!important;background:rgba(62,169,255,.88)!important;' +
+                'box-shadow:0 0 1px rgba(0,0,0,.45)!important;' +
+                'opacity:0!important;pointer-events:none!important;' +
+                'z-index:2147483646!important;transition:opacity 120ms linear!important;' +
+                'will-change:transform,height,opacity!important;';
+            documentRef.documentElement.appendChild(bar);
+            return true;
+        }
+        function findVisibleScroller() {
+            var selectors = '.scrollable-y,.scrollable,.bubbles,.bubbles-inner,' +
+                '.chatlist-container,[class*="scrollable"]';
+            var nodes;
+            try { nodes = documentRef.querySelectorAll(selectors); } catch (ignore) {}
+            var best = null;
+            var bestArea = 0;
+            for (var index = 0; nodes && index < nodes.length; index++) {
+                var value = metrics(nodes[index]);
+                if (!value)
+                    continue;
+                var rect;
+                try { rect = nodes[index].getBoundingClientRect(); } catch (ignore) {}
+                var area = rect && rect.width > 0 && rect.height > 0 ?
+                    rect.width * rect.height : 0;
+                if (area > bestArea) {
+                    best = nodes[index];
+                    bestArea = area;
+                }
+            }
+            return best || rootScroller();
+        }
+        function paint() {
+            pendingFrame = 0;
+            var value = metrics(activeScroller);
+            if (!value) {
+                activeScroller = findVisibleScroller();
+                value = metrics(activeScroller);
+            }
+            if (!value || !ensureBar()) {
+                if (bar)
+                    bar.style.setProperty('opacity', '0', 'important');
+                return;
+            }
+            var track = Math.max(1, window.innerHeight ||
+                documentRef.documentElement.clientHeight || 720);
+            var thumb = Math.max(28, Math.round(track * value.viewport / value.content));
+            thumb = Math.min(track, thumb);
+            var travel = Math.max(0, track - thumb);
+            var range = Math.max(1, value.content - value.viewport);
+            var y = Math.round(travel * value.offset / range);
+            bar.style.setProperty('height', thumb + 'px', 'important');
+            bar.style.setProperty('-webkit-transform',
+                'translate3d(0,' + y + 'px,0)', 'important');
+            bar.style.setProperty('transform',
+                'translate3d(0,' + y + 'px,0)', 'important');
+            bar.style.setProperty('opacity', '1', 'important');
+            if (hideTimer)
+                clearTimeout(hideTimer);
+            hideTimer = setTimeout(function () {
+                if (bar)
+                    bar.style.setProperty('opacity', '0', 'important');
+            }, 650);
+        }
+        function schedule(node) {
+            var candidate = scrollableAncestor(node);
+            if (metrics(candidate))
+                activeScroller = candidate;
+            if (pendingFrame)
+                return;
+            if (window.requestAnimationFrame)
+                pendingFrame = requestAnimationFrame(paint);
+            else
+                pendingFrame = setTimeout(paint, 0);
+        }
+
+        documentRef.addEventListener('scroll', function (event) {
+            schedule(event.target);
+        }, true);
+        documentRef.addEventListener('touchstart', function (event) {
+            schedule(event.target);
+        }, true);
+        documentRef.addEventListener('touchmove', function (event) {
+            schedule(event.target);
+        }, true);
+        documentRef.addEventListener('wheel', function (event) {
+            schedule(event.target);
+        }, true);
+        window.addEventListener('resize', function () { schedule(activeScroller); }, false);
+        if (documentRef.readyState === 'loading')
+            documentRef.addEventListener('DOMContentLoaded', function () {
+                activeScroller = findVisibleScroller();
+            }, false);
+        else
+            activeScroller = findVisibleScroller();
+    }
+
+    installTelegramScrollIndicator();
 
     function isSlackHost(value) {
         return value === 'slack.com' || /(^|\.)slack\.com$/.test(value);
