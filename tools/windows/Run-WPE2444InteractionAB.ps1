@@ -199,13 +199,20 @@ function Copy-ToDevice {
 function Get-DeviceSha256 {
     param([Parameter(Mandatory = $true)][string]$Path)
 
-    $output = Invoke-Device "sha256sum '$Path'"
-    foreach ($line in $output) {
-        if ($line -match '^([0-9A-Fa-f]{64})\s+') {
-            return $Matches[1].ToLowerInvariant()
+    # The rooted BB10 image does not provide sha256sum. Read the exact file
+    # through authenticated SCP and hash it with Windows' Get-FileHash. The
+    # unique temporary file is removed on every success/failure path.
+    $temporary = Join-Path $env:TEMP `
+        "bb10browser44-device-sha-$([Guid]::NewGuid().ToString('N')).bin"
+    try {
+        Copy-FromDevice -Remote $Path -Local $temporary
+        return (Get-FileHash -Algorithm SHA256 -LiteralPath $temporary).Hash.ToLowerInvariant()
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporary) {
+            Remove-Item -Force -LiteralPath $temporary
         }
     }
-    throw "Device sha256sum returned no parseable hash for $Path`: $($output -join ' | ')"
 }
 
 function Get-RemoteTopLevelTxtNames {
