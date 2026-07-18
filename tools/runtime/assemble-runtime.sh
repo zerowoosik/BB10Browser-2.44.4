@@ -14,10 +14,15 @@ strip="$toolchain/bin/arm-blackberry-qnx8eabi-strip"
 build_flavor=${BB10_BUILD_FLAVOR:-Debug}
 require_wasm_llint=${BB10_REQUIRE_WASM_LLINT:-0}
 require_brotli=${BB10_REQUIRE_BROTLI:-0}
+require_worker_runtime_r2=${BB10_REQUIRE_WORKER_RUNTIME_R2:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
     *) echo "Capability requirements must be 0 or 1" >&2; exit 36 ;;
+esac
+case "$require_worker_runtime_r2" in
+    0|1) ;;
+    *) echo "Worker runtime R2 requirement must be 0 or 1" >&2; exit 40 ;;
 esac
 
 export QNX_HOST="$qnx_host"
@@ -86,15 +91,23 @@ for manifest in \
     RELEASE60_JIT_BUILD_MANIFEST.txt \
     WASM_LLINT_BUILD_MANIFEST.txt \
     QNX_WORKER_STACK_BUILD_MANIFEST.txt \
+    QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
+    qnx-worker-runtime-r2-sha256.txt \
     install-sha256.txt; do
     if [[ -f "/artifacts/bootstrap/$manifest" ]]; then
         cp "/artifacts/bootstrap/$manifest" \
             "$runtime/lib/build-provenance/$manifest"
     fi
 done
+
+if [[ "$require_worker_runtime_r2" == 1 \
+    && ! -f "$runtime/lib/build-provenance/QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt" ]]; then
+    echo "Required QNX Worker runtime R2 build manifest is missing" >&2
+    exit 40
+fi
 
 if [[ "$require_wasm_llint" == 1 \
     && ! -f "$runtime/lib/build-provenance/WASM_LLINT_BUILD_MANIFEST.txt" ]]; then

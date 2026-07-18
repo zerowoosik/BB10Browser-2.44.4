@@ -12,7 +12,8 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
-    [switch]$RequireBrotli
+    [switch]$RequireBrotli,
+    [switch]$RequireWorkerRuntimeR2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,11 +90,13 @@ if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) 
 }
 $requireWebAssemblyValue = if ($RequireWebAssembly) { '1' } else { '0' }
 $requireBrotliValue = if ($RequireBrotli) { '1' } else { '0' }
+$requireWorkerRuntimeR2Value = if ($RequireWorkerRuntimeR2) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
     --env "BB10_REQUIRE_WASM_LLINT=$requireWebAssemblyValue" `
     --env "BB10_REQUIRE_BROTLI=$requireBrotliValue" `
+    --env "BB10_REQUIRE_WORKER_RUNTIME_R2=$requireWorkerRuntimeR2Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -155,6 +158,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "build_id_override=$BuildId"
     "require_webassembly=$requireWebAssemblyValue"
     "require_brotli=$requireBrotliValue"
+    "require_worker_runtime_r2=$requireWorkerRuntimeR2Value"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=16"
     "telegram_worker_mode_default=main"
@@ -240,6 +244,7 @@ $provenance = [pscustomobject]@{
     build_flavor = $BuildFlavor
     require_webassembly = [bool]$RequireWebAssembly
     require_brotli = [bool]$RequireBrotli
+    require_worker_runtime_r2 = [bool]$RequireWorkerRuntimeR2
     idle_frame_ms_default = 16
     telegram_worker_mode_default = 'main'
     telegram_legacy_idb_cleanup_default = 'auto'
