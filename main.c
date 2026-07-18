@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b105-visible-idle-and-web-progress"
+#define APP_VERSION "b106-telegram-ping-frame-policy"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4802,7 +4802,15 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
         snprintf(url, url_size, "%s", rewritten);
         changed = true;
     } else if (!(strncmp(path, "/k", 2) == 0 &&
-                (path[2] == '\0' || path[2] == '/' || path[2] == '?' || path[2] == '#'))) {
+                (path[2] == '\0' || path[2] == '?' || path[2] == '#' ||
+                 (path[2] == '/' &&
+                  (path[3] == '\0' || path[3] == '?' || path[3] == '#'))))) {
+        /* Only the K application shell accepts the noWorker compatibility
+         * switch. Telegram also navigates hidden frames to paths such as
+         * /k/ping/<nonce>.nocache; their successful response body is the
+         * literal word "pong". Rewriting that subframe decision and loading
+         * it in the product WebView replaces the entire chat UI with the
+         * health-check response. Leave every deeper /k/* path untouched. */
         return false;
     }
 
