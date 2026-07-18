@@ -724,7 +724,7 @@
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 6,
+            version: 7,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
@@ -839,6 +839,40 @@
             var data = event.data;
             var origin = String(event.origin || '');
             var originHost = origin.replace(/^https?:\/\//i, '').split(':')[0];
+            if (data && data.__bb10MessagePortProbe === 1) {
+                var transferredPortCount = event.ports ? event.ports.length : 0;
+                boundedPush(probe.frameEvents, {
+                    provider: 'diagnostic',
+                    kind: 'window-port-top-received',
+                    responsePresent: false,
+                    responseLength: 0,
+                    detail: 'ports=' + transferredPortCount,
+                    atMs: Date.now() - probe.startedMs
+                }, 64);
+                probe.lastStage = 'window-port-top-received';
+                if (transferredPortCount > 0) {
+                    try {
+                        event.ports[0].postMessage({
+                            __bb10MessagePortProbeAck: 1
+                        });
+                        setTimeout(function () {
+                            try { event.ports[0].close(); } catch (ignore) {}
+                        }, 1000);
+                    } catch (error) {
+                        boundedPush(probe.frameEvents, {
+                            provider: 'diagnostic',
+                            kind: 'window-port-top-ack-error',
+                            responsePresent: false,
+                            responseLength: 0,
+                            detail: String(error && error.name || error || '')
+                                .slice(0, 80),
+                            atMs: Date.now() - probe.startedMs
+                        }, 64);
+                        probe.lastStage = 'window-port-top-ack-error';
+                    }
+                }
+                return;
+            }
             if (data && data.__bb10FrameInventory === 1) {
                 boundedPush(probe.frameOrigins, {
                     provider: String(data.provider || '').slice(0, 24),
@@ -1044,6 +1078,79 @@
                     keys = Object.keys(value).length;
             } catch (ignore) {}
             return type + ':' + tag + ':keys=' + keys;
+        }
+        function installWindowMessageDiagnostics() {
+            var messageCount = 0;
+            window.addEventListener('message', function (event) {
+                var data = event && event.data;
+                if (data && (data.__bb10CaptchaFrame === 1 ||
+                        data.__bb10FrameInventory === 1 ||
+                        data.__bb10MessagePortProbe === 1))
+                    return;
+                messageCount++;
+                var portCount = event && event.ports ? event.ports.length : 0;
+                if (messageCount > 16 && portCount === 0)
+                    return;
+                var sourceKind = event && event.source === window ? 'self' :
+                    event && event.source === window.parent ? 'parent' :
+                    event && event.source === window.top ? 'top' : 'other';
+                report('frame-window-message',
+                    'count=' + messageCount + '|ports=' + portCount +
+                    '|source=' + sourceKind + '|' + messageShape(data));
+            }, true);
+            report('window-message-hook-ok');
+        }
+        function runCrossFrameMessagePortProbe() {
+            if (window.top === window)
+                return;
+            if (typeof MessageChannel !== 'function') {
+                report('window-port-test-missing');
+                return;
+            }
+            var channel;
+            var finished = false;
+            function finish(kind, detail) {
+                if (finished)
+                    return;
+                finished = true;
+                report(kind, detail);
+                try { channel.port1.close(); } catch (ignore) {}
+            }
+            try {
+                channel = new MessageChannel();
+                channel.port1.addEventListener('message', function (event) {
+                    var data = event && event.data;
+                    finish(data && data.__bb10MessagePortProbeAck === 1 ?
+                        'window-port-test-ack' : 'window-port-test-bad-ack',
+                        'ports=' + (event && event.ports ?
+                            event.ports.length : 0));
+                }, false);
+                channel.port1.addEventListener('messageerror', function () {
+                    finish('window-port-test-message-error', '');
+                }, false);
+                channel.port1.start();
+                setTimeout(function () {
+                    if (finished)
+                        return;
+                    try {
+                        window.top.postMessage({
+                            __bb10MessagePortProbe: 1
+                        }, '*', [channel.port2]);
+                        report('window-port-test-sent', 'transfer=1');
+                    } catch (error) {
+                        finish('window-port-test-send-error', safeDetail(
+                            String(error && error.name || '') + '|' +
+                            String(error && error.message || error || '')));
+                    }
+                }, 100);
+                setTimeout(function () {
+                    finish('window-port-test-timeout', '');
+                }, 4000);
+            } catch (error) {
+                finish('window-port-test-create-error', safeDetail(
+                    String(error && error.name || '') + '|' +
+                    String(error && error.message || error || '')));
+            }
         }
         function installWorkerDiagnostics() {
             if (typeof Worker !== 'function' || !Worker.prototype ||
@@ -1373,6 +1480,8 @@
         window.addEventListener('messageerror', function () {
             report('frame-message-error');
         }, false);
+        installWindowMessageDiagnostics();
+        runCrossFrameMessagePortProbe();
         installWorkerDiagnostics();
         installRequestDiagnostics();
         runSecureWorkerCryptoProbe();
