@@ -4810,7 +4810,7 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
          * /k/ping/<nonce>.nocache; their successful response body is the
          * literal word "pong". Rewriting that subframe decision and loading
          * it in the product WebView replaces the entire chat UI with the
-         * health-check response. Leave every deeper /k/* path untouched. */
+         * health-check response. Leave every deeper path below /k/ untouched. */
         return false;
     }
 
