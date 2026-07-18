@@ -156,6 +156,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "require_webassembly=$requireWebAssemblyValue"
     "require_brotli=$requireBrotliValue"
     "runtime_webassembly_default=off"
+    "idle_frame_ms_default=16"
     "telegram_worker_mode_default=main"
     "telegram_legacy_idb_cleanup_default=auto"
     "telegram_cold_idb_retry_default=auto"
@@ -239,6 +240,7 @@ $provenance = [pscustomobject]@{
     build_flavor = $BuildFlavor
     require_webassembly = [bool]$RequireWebAssembly
     require_brotli = [bool]$RequireBrotli
+    idle_frame_ms_default = 16
     telegram_worker_mode_default = 'main'
     telegram_legacy_idb_cleanup_default = 'auto'
     telegram_cold_idb_retry_default = 'auto'

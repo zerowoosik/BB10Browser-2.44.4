@@ -131,6 +131,9 @@ if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=native\s*$') {
 if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
     throw 'Packaged settings must expose committed documents on a white progressive surface'
 }
+if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
+    throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
+}
 if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
     throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
 }
@@ -138,6 +141,11 @@ if ($integrationText -notmatch 'function\s+slackCaptchaProbeEnabled\s*\(' -or
         $integrationText -notmatch '__bb10SlackCaptchaProbeEnabled\s*===\s*true' -or
         $integrationText -notmatch '!slackCaptchaProbeEnabled\(\)') {
     throw 'Packaged Slack CAPTCHA JavaScript must be inert unless its native diagnostic gate is explicitly enabled'
+}
+if ($integrationText -notmatch 'id="loadTrack"' -or
+        $integrationText -notmatch '__bb10BrowserChrome' -or
+        $integrationText -notmatch 'navigationPending') {
+    throw 'Packaged browser chrome must include progress and URL navigation acknowledgement'
 }
 if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
     throw 'Packaged settings must use the tuned Q20 trackpad response scale'

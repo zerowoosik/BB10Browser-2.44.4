@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b104-slack-probe-v6-gated"
+#define APP_VERSION "b105-visible-idle-and-web-progress"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -8643,6 +8643,35 @@ static int browser_all_frame_ms(void)
     return cached;
 }
 
+/* Keep visible pages smooth after the ten-second interaction grace expires.
+ * Older builds deliberately fell to 100ms and then 600ms, which made CSS
+ * animation and delayed page paint look frozen until the next touch. A
+ * positive idle-frame-ms value overrides only the idle/deep-idle bands;
+ * "adaptive", "off" or 0 restores the historical 10fps/1.7fps policy. */
+static int browser_idle_frame_ms(void)
+{
+    static int cached = 16;
+    static long long last_read_ms;
+
+    if (now_ms() - last_read_ms >= 5000) {
+        char buf[16];
+        const char *src = NULL;
+        last_read_ms = now_ms();
+        if (read_config_text(LOG_DIR "/idle-frame-ms.txt",
+                    "data/idle-frame-ms.txt", buf, sizeof(buf), &src)) {
+            char *end = NULL;
+            long parsed = strtol(buf, &end, 10);
+            if (strcasecmp(buf, "adaptive") == 0 ||
+                    strcasecmp(buf, "off") == 0 || parsed == 0) {
+                cached = 0;
+            } else if (end != buf && parsed >= 16 && parsed <= 600) {
+                cached = (int)parsed;
+            }
+        }
+    }
+    return cached;
+}
+
 static void browser_force_repaint(const char *reason)
 {
     if (!g_webkit_view || !g_webkit_web_view_set_zoom_level_fn) {
@@ -8837,6 +8866,7 @@ static void browser_update_idle_pacing(app_state_t *state)
     int loading_ms;
     int all_ms;
     int idle_ms;
+    int idle_override_ms;
 
     if (!state || !state->browser_ready) {
         return;
@@ -8845,6 +8875,7 @@ static void browser_update_idle_pacing(app_state_t *state)
     active_ms = browser_active_frame_ms();
     loading_ms = browser_loading_frame_ms();
     all_ms = browser_all_frame_ms();
+    idle_override_ms = browser_idle_frame_ms();
     idle_ms = active_ms * 3;
     if (idle_ms < 100) {
         idle_ms = 100;
@@ -8866,6 +8897,12 @@ static void browser_update_idle_pacing(app_state_t *state)
          * cannot split it). The lib's upload drain budget bounds it now. */
         target_ms = loading_ms;
         phase = "loading";
+    } else if (idle_override_ms > 0) {
+        /* App-only smooth-visible policy. This branch intentionally precedes
+         * both historical idle bands, while touch and loading retain their
+         * independently configurable frame intervals above. */
+        target_ms = idle_override_ms;
+        phase = "visible-idle-override";
     } else if (state->browser_last_load_finish_ms > 0 &&
             now_ms() - state->browser_last_load_finish_ms > 60000 &&
             (state->browser_last_touch_ms <= 0 ||
@@ -11167,6 +11204,36 @@ static void draw_browser_top_edge_marker(const app_state_t *state)
             0.0f, 0.0f, 0.0f, 1.0f);
 }
 
+/* The document-owned progress line cannot be visible while the native white
+ * navigation cover is above the WPE child. Draw the same two-pixel cyan line
+ * on that cover, then let browser-integration.js take over after the document
+ * surface becomes visible. OpenGL coordinates are bottom-origin. */
+static void draw_loading_cover_progress(const app_state_t *state)
+{
+    int progress;
+    int width;
+    int y;
+
+    if (!state || !state->browser_load_in_progress ||
+            state->browser_load_progress_pct <= 0 ||
+            state->screen_width <= 0 || state->screen_height < 2) {
+        return;
+    }
+    progress = state->browser_load_progress_pct;
+    if (progress < 2)
+        progress = 2;
+    if (progress > 100)
+        progress = 100;
+    width = state->screen_width * progress / 100;
+    if (width < 2)
+        width = 2;
+    y = state->screen_height - 2;
+    draw_solid_rect(0, y, state->screen_width, 2,
+            0.88f, 0.94f, 0.97f, 1.0f);
+    draw_solid_rect(0, y, width, 2,
+            0.15f, 0.75f, 1.0f, 1.0f);
+}
+
 static void render_status(const app_state_t *state)
 {
     char line[256];
@@ -11177,6 +11244,7 @@ static void render_status(const app_state_t *state)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        draw_loading_cover_progress(state);
         /* Normal navigation deliberately remains a clean white canvas. The
          * status text is retained only for startup, recovery and real load
          * failures where hiding it would leave the user without an action. */

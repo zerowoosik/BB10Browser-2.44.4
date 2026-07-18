@@ -201,6 +201,11 @@
                 '#bar.summary #summary{display:block}' +
                 '#bar.expanded{height:48px}#bar.expanded #trigger,#bar.expanded #summary{display:none}' +
                 '#bar.expanded #panel{display:flex}' +
+                '#loadTrack{position:fixed;left:0;top:0;width:100%;height:2px;display:none;' +
+                'overflow:hidden;pointer-events:none;background:rgba(22,38,54,.28);z-index:3}' +
+                '#loadFill{height:2px;width:0;background:#26bfff;box-shadow:0 0 3px rgba(38,191,255,.8);' +
+                '-webkit-transition:width 180ms linear;transition:width 180ms linear}' +
+                '#bar.summary #loadTrack{top:24px}#bar.expanded #loadTrack{top:48px}' +
                 'button{height:36px;min-width:34px;padding:0 7px;border:1px solid #46566a;' +
                 'border-radius:5px;color:#fff;background:#243246;font-size:15px;line-height:34px;' +
                 'touch-action:manipulation}' +
@@ -221,7 +226,7 @@
                 '<form id="form"><input id="url" type="url" inputmode="url" ' +
                 'autocomplete="url" autocapitalize="off" spellcheck="false" ' +
                 'aria-label="웹 주소"><button id="go" type="submit">Go</button></form>' +
-                '</div></div>';
+                '</div><div id="loadTrack" aria-hidden="true"><div id="loadFill"></div></div></div>';
 
             var spacer = documentRef.createElement('div');
             spacer.id = '__bb10_browser_chrome_spacer';
@@ -237,8 +242,68 @@
             var summary = root.querySelector('#summary');
             var input = root.querySelector('#url');
             var form = root.querySelector('#form');
+            var go = root.querySelector('#go');
+            var loadTrack = root.querySelector('#loadTrack');
+            var loadFill = root.querySelector('#loadFill');
             var chromeState = 'hidden';
             var stateChangedMs = 0;
+            var loadProgress = 0;
+            var loadTimer = 0;
+            var loadHideTimer = 0;
+            var navigationPending = false;
+
+            function clearLoadTimer() {
+                if (loadTimer) {
+                    clearInterval(loadTimer);
+                    loadTimer = 0;
+                }
+                if (loadHideTimer) {
+                    clearTimeout(loadHideTimer);
+                    loadHideTimer = 0;
+                }
+            }
+            function paintLoadProgress() {
+                if (!loadTrack || !loadFill)
+                    return;
+                loadTrack.style.setProperty('display', 'block', 'important');
+                loadFill.style.setProperty('width', loadProgress + '%', 'important');
+            }
+            function startLoadProgress(seed) {
+                clearLoadTimer();
+                loadProgress = Math.max(3, Math.min(92, Number(seed) || 5));
+                paintLoadProgress();
+                /* Indeterminate growth is local to the document and runs only
+                 * during navigation. It avoids continuous native/WebProcess
+                 * IPC while still making a slow response visibly alive. */
+                loadTimer = setInterval(function () {
+                    if (loadProgress >= 92) {
+                        clearInterval(loadTimer);
+                        loadTimer = 0;
+                        return;
+                    }
+                    loadProgress = Math.min(92, loadProgress +
+                        Math.max(1, Math.round((92 - loadProgress) / 10)));
+                    paintLoadProgress();
+                }, 400);
+            }
+            function finishLoadProgress() {
+                clearLoadTimer();
+                loadProgress = 100;
+                paintLoadProgress();
+                loadHideTimer = setTimeout(function () {
+                    if (loadTrack)
+                        loadTrack.style.setProperty('display', 'none', 'important');
+                    loadHideTimer = 0;
+                }, 240);
+            }
+            function setLoadProgress(percent, active) {
+                var value = Number(percent);
+                if (!active || value >= 100) {
+                    finishLoadProgress();
+                    return;
+                }
+                startLoadProgress(isFinite(value) ? value : 5);
+            }
 
             function currentAddress() {
                 return String(location.href || '');
@@ -307,10 +372,25 @@
             }
             function navigate() {
                 var target = normalize(input.value);
-                if (!target)
+                if (!target || navigationPending)
                     return;
-                setState('hidden');
-                location.assign(target);
+                navigationPending = true;
+                input.value = target;
+                summary.textContent = '이동 중  ' + target;
+                go.textContent = '이동 중';
+                try { input.blur(); } catch (ignore) {}
+                startLoadProgress(5);
+                /* Leave the normalized destination visible briefly so Enter
+                 * has immediate visual acknowledgement, then release the
+                 * full 720px page before starting the navigation. */
+                setTimeout(function () {
+                    setState('hidden');
+                    location.assign(target);
+                }, 90);
+                setTimeout(function () {
+                    navigationPending = false;
+                    go.textContent = 'Go';
+                }, 3000);
             }
             function bindFastTap(node, handler) {
                 var startX = 0;
@@ -353,13 +433,13 @@
             bindFastTap(trigger, showSummary);
             bindFastTap(summary, expand);
             bindFastTap(root.querySelector('#back'), function () {
-                setState('hidden'); history.back();
+                startLoadProgress(5); setState('hidden'); history.back();
             });
             bindFastTap(root.querySelector('#forward'), function () {
-                setState('hidden'); history.forward();
+                startLoadProgress(5); setState('hidden'); history.forward();
             });
             bindFastTap(root.querySelector('#reload'), function () {
-                setState('hidden'); location.reload();
+                startLoadProgress(5); setState('hidden'); location.reload();
             });
             bindFastTap(root.querySelector('#go'), navigate);
             form.addEventListener('submit', function (event) {
@@ -368,11 +448,29 @@
             input.addEventListener('keydown', function (event) {
                 if (event.key === 'Escape') {
                     event.preventDefault(); setState('hidden');
+                } else if (event.key === 'Enter' || event.keyCode === 13) {
+                    event.preventDefault(); event.stopPropagation(); navigate();
                 }
             }, false);
-            window.addEventListener('pageshow', update, false);
+            window.addEventListener('pageshow', function () {
+                update();
+                if (documentRef.readyState === 'complete')
+                    finishLoadProgress();
+            }, false);
             window.addEventListener('popstate', update, false);
             window.addEventListener('hashchange', update, false);
+            window.addEventListener('beforeunload', function () {
+                startLoadProgress(5);
+            }, false);
+            documentRef.addEventListener('readystatechange', function () {
+                if (documentRef.readyState === 'interactive') {
+                    if (loadProgress < 70)
+                        startLoadProgress(70);
+                } else if (documentRef.readyState === 'complete') {
+                    finishLoadProgress();
+                }
+            }, false);
+            window.addEventListener('load', finishLoadProgress, false);
             window.addEventListener('scroll', function () {
                 var focused = root.activeElement || documentRef.activeElement;
                 if (chromeState === 'summary' && Date.now() - stateChangedMs > 250)
@@ -383,6 +481,14 @@
             }, false);
             update();
             setState('hidden');
+            window.__bb10BrowserChrome = {
+                setLoadProgress: setLoadProgress,
+                getState: function () { return chromeState; }
+            };
+            if (documentRef.readyState === 'complete')
+                finishLoadProgress();
+            else
+                startLoadProgress(documentRef.readyState === 'interactive' ? 70 : 5);
             return true;
         }
 
