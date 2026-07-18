@@ -588,6 +588,9 @@
             'textarea[name="cf-turnstile-response"],input[name="cf-turnstile-response"],' +
             'textarea[name="fc-token"],input[name="fc-token"]';
     }
+    function slackCaptchaProbeEnabled() {
+        return window.__bb10SlackCaptchaProbeEnabled === true;
+    }
 
     /* Slack is a pointer-heavy application. manipulation removes the legacy
      * synthetic-click wait without changing pan or pinch behaviour. */
@@ -610,11 +613,12 @@
      * contents, form values, request bodies, email addresses or tokens; only
      * presence/count/timing and sanitized origin+path resource names leave JS. */
     function installSlackTopProbe() {
-        if (window.top !== window || !isSlackHost(hostName) ||
+        if (!slackCaptchaProbeEnabled() || window.top !== window ||
+                !isSlackHost(hostName) ||
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 5,
+            version: 6,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
@@ -751,7 +755,7 @@
                     responseLength: Math.max(0, Number(data.responseLength) || 0),
                     detail: String(data.detail || '').slice(0, 240),
                     atMs: Math.max(0, Number(data.atMs) || 0)
-                }, 32);
+                }, 64);
                 if (data.responsePresent) {
                     probe.responsePresent = true;
                     probe.responseLength = Math.max(probe.responseLength,
@@ -792,7 +796,7 @@
                 alertFlags: probe.alertFlags.slice(0, 8),
                 errors: probe.errors.slice(-6),
                 frameOrigins: probe.frameOrigins.slice(-10),
-                frameEvents: probe.frameEvents.slice(-20),
+                frameEvents: probe.frameEvents.slice(-48),
                 resources: probe.resources.slice(-6),
                 compatibility: probe.compatibility
             });
@@ -801,7 +805,8 @@
     }
 
     function installFrameInventory() {
-        if (window.top === window || window.__bb10FrameInventory)
+        if (!slackCaptchaProbeEnabled() || window.top === window ||
+                window.__bb10FrameInventory)
             return;
         var provider = captchaProviderKind();
         var referrerHost = '';
@@ -828,7 +833,8 @@
 
     function installCaptchaFrameProbe() {
         var provider = captchaProviderKind();
-        if (!provider || window.__bb10CaptchaFrameProbe)
+        if (!slackCaptchaProbeEnabled() || !provider ||
+                window.__bb10CaptchaFrameProbe)
             return;
         window.__bb10CaptchaFrameProbe = 1;
         var started = Date.now();
@@ -868,7 +874,15 @@
             }
         }
         function compatibilityDetail() {
+            var userAgent = String(navigator.userAgent || '');
+            var userAgentMatch = userAgent.match(/(?:Chrome|CriOS)\/([0-9.]+)/i) ||
+                userAgent.match(/Version\/([0-9.]+).*Safari\//i) ||
+                userAgent.match(/Firefox\/([0-9.]+)/i);
             var result = {
+                ua: /(?:Chrome|CriOS)\//i.test(userAgent) ? 'chromium' :
+                    /Safari\//i.test(userAgent) ? 'safari' :
+                    /Firefox\//i.test(userAgent) ? 'firefox' : 'other',
+                uaVersion: userAgentMatch ? userAgentMatch[1] : '',
                 worker: typeof Worker === 'function',
                 wasm: typeof WebAssembly === 'object',
                 bigint: false,
@@ -912,6 +926,280 @@
                     atMs: Date.now() - started
                 }, '*');
             } catch (ignore) {}
+        }
+        function messageShape(value) {
+            var type = typeof value;
+            var tag = '';
+            var keys = 0;
+            try { tag = Object.prototype.toString.call(value).slice(8, -1); }
+            catch (ignore) {}
+            try {
+                if (value && (type === 'object' || type === 'function'))
+                    keys = Object.keys(value).length;
+            } catch (ignore) {}
+            return type + ':' + tag + ':keys=' + keys;
+        }
+        function installWorkerDiagnostics() {
+            if (typeof Worker !== 'function' || !Worker.prototype ||
+                    window.__bb10CaptchaWorkerDiagnostics)
+                return;
+            window.__bb10CaptchaWorkerDiagnostics = 1;
+            var prototype = Worker.prototype;
+            var originalPostMessage = prototype.postMessage;
+            var postCount = 0;
+            var messageCount = 0;
+            var nextWorkerId = 0;
+            if (typeof originalPostMessage !== 'function') {
+                report('worker-hook-missing-postmessage');
+                return;
+            }
+            function attach(worker) {
+                if (!worker || worker.__bb10CaptchaWorkerObserved)
+                    return;
+                var workerId = ++nextWorkerId;
+                try {
+                    Object.defineProperty(worker, '__bb10CaptchaWorkerObserved', {
+                        configurable: true,
+                        value: workerId
+                    });
+                } catch (ignore) {
+                    worker.__bb10CaptchaWorkerObserved = workerId;
+                }
+                try {
+                    worker.addEventListener('error', function (event) {
+                        report('worker-error', safeDetail(
+                            'id=' + workerId + '|' +
+                            String(event && event.message || 'Error') + '|' +
+                            safePath(event && event.filename || '') + ':' +
+                            String(event && event.lineno || 0) + ':' +
+                            String(event && event.colno || 0)));
+                    }, false);
+                    worker.addEventListener('messageerror', function () {
+                        report('worker-message-error', 'id=' + workerId);
+                    }, false);
+                    worker.addEventListener('message', function (event) {
+                        messageCount++;
+                        if (messageCount <= 6 || messageCount === 10 ||
+                                messageCount === 25 || messageCount === 50) {
+                            report('worker-message', 'id=' + workerId +
+                                '|count=' + messageCount + '|' +
+                                messageShape(event && event.data) +
+                                '|ports=' + (event && event.ports ?
+                                    event.ports.length : 0));
+                        }
+                    }, false);
+                } catch (error) {
+                    report('worker-listener-error', safeDetail(
+                        'id=' + workerId + '|' +
+                        String(error && error.name || '') + '|' +
+                        String(error && error.message || error || '')));
+                }
+            }
+            function observedPostMessage(message) {
+                var transferCount = 0;
+                attach(this);
+                postCount++;
+                try {
+                    transferCount = arguments.length > 1 && arguments[1] &&
+                        typeof arguments[1].length === 'number' ?
+                        Number(arguments[1].length) : 0;
+                } catch (ignore) {}
+                if (postCount <= 6 || postCount === 10 || postCount === 25 ||
+                        postCount === 50) {
+                    report('worker-post', 'id=' +
+                        String(this && this.__bb10CaptchaWorkerObserved || 0) +
+                        '|count=' + postCount + '|' + messageShape(message) +
+                        '|transfer=' + transferCount);
+                }
+                try {
+                    return originalPostMessage.apply(this, arguments);
+                } catch (error) {
+                    report('worker-post-error', safeDetail(
+                        'id=' + String(this &&
+                            this.__bb10CaptchaWorkerObserved || 0) + '|' +
+                        String(error && error.name || '') + '|' +
+                        String(error && error.message || error || '')));
+                    throw error;
+                }
+            }
+            try {
+                prototype.postMessage = observedPostMessage;
+                report(prototype.postMessage === observedPostMessage ?
+                    'worker-hook-ok' : 'worker-hook-rejected');
+            } catch (error) {
+                report('worker-hook-error', safeDetail(
+                    String(error && error.name || '') + '|' +
+                    String(error && error.message || error || '')));
+            }
+        }
+        function installRequestDiagnostics() {
+            if (window.__bb10CaptchaRequestDiagnostics)
+                return;
+            window.__bb10CaptchaRequestDiagnostics = 1;
+            var requestCount = 0;
+            function relevant(path) {
+                return /(?:recaptcha|captcha|challenge|reload|userverify|fallback|payload|\/pat(?:$|\/))/i.test(path);
+            }
+            function reportRequest(kind, path, status, detail) {
+                requestCount++;
+                if (requestCount > 24)
+                    return;
+                report(kind, safePath(path).slice(0, 170) +
+                    '|status=' + String(status == null ? -1 : status) +
+                    (detail ? '|' + safeDetail(detail).slice(0, 50) : ''));
+            }
+            try {
+                if (typeof XMLHttpRequest === 'function' &&
+                        XMLHttpRequest.prototype) {
+                    var xhrPrototype = XMLHttpRequest.prototype;
+                    var originalOpen = xhrPrototype.open;
+                    var originalSend = xhrPrototype.send;
+                    if (typeof originalOpen === 'function' &&
+                            typeof originalSend === 'function') {
+                        xhrPrototype.open = function (method, url) {
+                            try {
+                                this.__bb10CaptchaRequestPath = safePath(url);
+                                this.__bb10CaptchaRequestMethod =
+                                    String(method || '').slice(0, 12);
+                            } catch (ignore) {}
+                            return originalOpen.apply(this, arguments);
+                        };
+                        xhrPrototype.send = function () {
+                            var xhr = this;
+                            var path = String(xhr.__bb10CaptchaRequestPath || '');
+                            if (path && relevant(path) &&
+                                    !xhr.__bb10CaptchaRequestObserved) {
+                                xhr.__bb10CaptchaRequestObserved = 1;
+                                reportRequest('xhr-start', path, -1,
+                                    String(xhr.__bb10CaptchaRequestMethod || ''));
+                                xhr.addEventListener('loadend', function () {
+                                    reportRequest('xhr-end', path,
+                                        Number(xhr.status) || 0,
+                                        String(xhr.statusText || ''));
+                                }, false);
+                                xhr.addEventListener('error', function () {
+                                    reportRequest('xhr-error', path,
+                                        Number(xhr.status) || 0, 'error');
+                                }, false);
+                                xhr.addEventListener('timeout', function () {
+                                    reportRequest('xhr-timeout', path,
+                                        Number(xhr.status) || 0, 'timeout');
+                                }, false);
+                                xhr.addEventListener('abort', function () {
+                                    reportRequest('xhr-abort', path,
+                                        Number(xhr.status) || 0, 'abort');
+                                }, false);
+                            }
+                            try {
+                                return originalSend.apply(this, arguments);
+                            } catch (error) {
+                                if (path && relevant(path))
+                                    reportRequest('xhr-send-error', path, -1,
+                                        String(error && error.name || error));
+                                throw error;
+                            }
+                        };
+                        report('xhr-hook-ok');
+                    }
+                }
+            } catch (error) {
+                report('xhr-hook-error', safeDetail(
+                    String(error && error.name || '') + '|' +
+                    String(error && error.message || error || '')));
+            }
+            try {
+                if (typeof window.fetch === 'function') {
+                    var originalFetch = window.fetch;
+                    window.fetch = function (input) {
+                        var path = '';
+                        try { path = safePath(input && input.url || input); }
+                        catch (ignore) {}
+                        if (path && relevant(path))
+                            reportRequest('fetch-start', path, -1, '');
+                        var promise;
+                        try {
+                            promise = originalFetch.apply(this, arguments);
+                        } catch (error) {
+                            if (path && relevant(path))
+                                reportRequest('fetch-call-error', path, -1,
+                                    String(error && error.name || error));
+                            throw error;
+                        }
+                        if (path && relevant(path) && promise &&
+                                typeof promise.then === 'function') {
+                            promise.then(function (response) {
+                                reportRequest('fetch-end', path,
+                                    response ? Number(response.status) || 0 : 0,
+                                    response && response.ok ? 'ok' : 'not-ok');
+                            }, function (error) {
+                                reportRequest('fetch-rejection', path, -1,
+                                    String(error && error.name || error));
+                            });
+                        }
+                        return promise;
+                    };
+                    report('fetch-hook-ok');
+                }
+            } catch (error) {
+                report('fetch-hook-error', safeDetail(
+                    String(error && error.name || '') + '|' +
+                    String(error && error.message || error || '')));
+            }
+        }
+        function runSecureWorkerCryptoProbe() {
+            if (!window.isSecureContext || typeof Worker !== 'function' ||
+                    typeof Blob !== 'function' || !window.URL ||
+                    typeof URL.createObjectURL !== 'function') {
+                report('secure-worker-test-skipped',
+                    'secure=' + !!window.isSecureContext +
+                    '|worker=' + (typeof Worker === 'function') +
+                    '|blob=' + (typeof Blob === 'function'));
+                return;
+            }
+            var blobUrl = '';
+            var worker = null;
+            var finished = false;
+            function close(kind, detail) {
+                if (finished)
+                    return;
+                finished = true;
+                report(kind, detail);
+                try { if (worker) worker.terminate(); } catch (ignore) {}
+                try { if (blobUrl) URL.revokeObjectURL(blobUrl); }
+                catch (ignore) {}
+            }
+            try {
+                var source =
+                    "self.onmessage=function(){var r={secure:!!self.isSecureContext,crypto:!!self.crypto,subtle:!!(self.crypto&&self.crypto.subtle)};" +
+                    "if(!r.subtle){self.postMessage(r);return;}try{self.crypto.subtle.digest('SHA-256',new Uint8Array([1,2,3])).then(function(v){r.digest=!!v&&v.byteLength===32;self.postMessage(r);},function(e){r.error=String(e&&e.name||e);self.postMessage(r);});}catch(e){r.error=String(e&&e.name||e);self.postMessage(r);}};";
+                blobUrl = URL.createObjectURL(new Blob([source], {
+                    type: 'application/javascript'
+                }));
+                worker = new Worker(blobUrl);
+                worker.addEventListener('message', function (event) {
+                    var value = event && event.data || {};
+                    close(value.secure && value.crypto && value.subtle &&
+                        value.digest ? 'secure-worker-crypto-ok' :
+                        'secure-worker-crypto-fail',
+                        'secure=' + !!value.secure +
+                        '|crypto=' + !!value.crypto +
+                        '|subtle=' + !!value.subtle +
+                        '|digest=' + !!value.digest +
+                        '|error=' + safeDetail(value.error || ''));
+                }, false);
+                worker.addEventListener('error', function (event) {
+                    close('secure-worker-crypto-error', safeDetail(
+                        String(event && event.message || 'worker-error')));
+                }, false);
+                worker.postMessage('start');
+                setTimeout(function () {
+                    close('secure-worker-crypto-timeout');
+                }, 5000);
+            } catch (error) {
+                close('secure-worker-crypto-error', safeDetail(
+                    String(error && error.name || '') + '|' +
+                    String(error && error.message || error || '')));
+            }
         }
         function sampleFrame() {
             var signature = '';
@@ -979,6 +1267,9 @@
         window.addEventListener('messageerror', function () {
             report('frame-message-error');
         }, false);
+        installWorkerDiagnostics();
+        installRequestDiagnostics();
+        runSecureWorkerCryptoProbe();
         report('frame-ready');
         report('frame-compat', compatibilityDetail());
         try {

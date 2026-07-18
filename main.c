@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b102-slack-probe-v5"
+#define APP_VERSION "b104-slack-probe-v6-gated"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -94,7 +94,7 @@
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
-#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 65536
+#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 98304
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
 #define SLACK_CAPTCHA_PROBE_MAX_SAMPLES 120
@@ -7324,6 +7324,8 @@ static void browser_install_document_start_policy(void)
         "if(!ok||window.__bb10RecaptchaWorkerFallback)return;var d=Object.getOwnPropertyDescriptor(window,'Worker');"
         "try{Object.defineProperty(window,'Worker',{configurable:d?d.configurable:true,enumerable:d?d.enumerable:false,writable:d?d.writable:true,value:void 0});"
         "window.__bb10RecaptchaWorkerFallback={version:1,mode:'disabled',scope:h};}catch(e){window.__bb10RecaptchaWorkerFallback={version:1,error:String(e&&e.message||e)};}})();";
+    static const char *slack_captcha_probe_gate_script =
+        "(function(){'use strict';window.__bb10SlackCaptchaProbeEnabled=true;})();";
     char language_script[2200];
     char policy_buf[24];
     char preconnect_buf[24];
@@ -7607,6 +7609,20 @@ static void browser_install_document_start_policy(void)
             SLACK_CAPTCHA_PROBE_FAST_INTERVAL_MS,
             SLACK_CAPTCHA_PROBE_INTERVAL_MS,
             SLACK_CAPTCHA_PROBE_MAX_SAMPLES);
+    if (g_slack_captcha_probe_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = NULL;
+        content = g_webkit_user_script_new_fn(
+                slack_captcha_probe_gate_script, 0, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_SLACK_CAPTCHA_PROBE_JS_GATE enabled=1 installed=%d frames=all",
+                content ? 1 : 0);
+    } else {
+        app_log("GATE5_SLACK_CAPTCHA_PROBE_JS_GATE enabled=0 installed=0 frames=none");
+    }
     app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
             telegram_retry_source ? telegram_retry_source : "default-auto",

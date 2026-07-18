@@ -102,6 +102,8 @@ $engineHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'lib\libWPEWeb
 $settingsHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'data\settings.conf')).Hash
 $entryHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'BB10Browser44')).Hash
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
+$integrationText = [IO.File]::ReadAllText(
+    (Join-Path $staging 'assets\browser-integration.js'))
 if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
     throw 'Packaged settings must select the proven Telegram main-realm worker fallback'
 }
@@ -131,6 +133,11 @@ if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
 }
 if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
     throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
+}
+if ($integrationText -notmatch 'function\s+slackCaptchaProbeEnabled\s*\(' -or
+        $integrationText -notmatch '__bb10SlackCaptchaProbeEnabled\s*===\s*true' -or
+        $integrationText -notmatch '!slackCaptchaProbeEnabled\(\)') {
+    throw 'Packaged Slack CAPTCHA JavaScript must be inert unless its native diagnostic gate is explicitly enabled'
 }
 if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
     throw 'Packaged settings must use the tuned Q20 trackpad response scale'
