@@ -103,7 +103,7 @@ $settingsHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'data\settin
 $entryHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'BB10Browser44')).Hash
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $integrationText = [IO.File]::ReadAllText(
-    (Join-Path $staging 'assets\browser-integration.js'))
+    (Join-Path $root 'assets\browser-integration.js'))
 if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
     throw 'Packaged settings must select the proven Telegram main-realm worker fallback'
 }
