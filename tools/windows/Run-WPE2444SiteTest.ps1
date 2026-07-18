@@ -24,6 +24,7 @@ param(
     [ValidateSet('on', 'off')]
     [string]$DomProbe = 'on',
     [switch]$DiagnosticTrace,
+    [switch]$SlackCaptchaProbe,
     [ValidateRange(20, 240)]
     [int]$WaitSeconds = 75,
     [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
@@ -146,6 +147,7 @@ $testError = $null
 $restoreError = ''
 $webAssemblyValue = if ($RequireWebAssembly) { 'on' } else { 'off' }
 $diagnosticTraceValue = if ($DiagnosticTrace) { 'on' } else { 'off' }
+$slackCaptchaProbeValue = if ($SlackCaptchaProbe) { 'on' } else { 'off' }
 $effectiveUa = if ([string]::IsNullOrWhiteSpace($CustomUa)) { $Ua } else { $CustomUa.Trim() }
 $debug = @()
 $stderr = @()
@@ -169,6 +171,7 @@ try {
         'startup-timing' = 'on'
         'performance-probe' = 'off'
         'diagnostic-trace' = $diagnosticTraceValue
+        'slack-captcha-probe' = $slackCaptchaProbeValue
         'network-trace' = 'off'
         'webkit-ipc-trace' = 'off'
         'content-filter' = 'off'
@@ -400,6 +403,7 @@ $result = [ordered]@{
     recaptcha_worker_mode = $RecaptchaWorkerMode
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
+    slack_captcha_probe = [bool]$SlackCaptchaProbe
     launch_attempts = $launchAttempts
     launch_detection_seconds = $launchDetectionSeconds
     waited_seconds = $WaitSeconds
