@@ -168,6 +168,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "slack_ua_default=supported-safari"
     "recaptcha_math_compat_default=off"
     "recaptcha_worker_mode_default=native"
+    "recaptcha_handshake_timeout_ms_default=60000"
     "progressive_white_loading_default=on"
     "slack_captcha_probe_default=off"
     "trackpad_scroll_scale_default=135"
@@ -253,6 +254,7 @@ $provenance = [pscustomobject]@{
     slack_ua_default = 'supported-safari'
     recaptcha_math_compat_default = 'off'
     recaptcha_worker_mode_default = 'native'
+    recaptcha_handshake_timeout_ms_default = 60000
     progressive_white_loading_default = 'on'
     slack_captcha_probe_default = 'off'
     trackpad_scroll_scale_default = 135

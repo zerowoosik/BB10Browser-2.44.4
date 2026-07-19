@@ -128,6 +128,9 @@ if ($settingsText -notmatch '(?m)^recaptcha-math-compat=off\s*$') {
 if ($settingsText -notmatch '(?m)^recaptcha-worker-mode=native\s*$') {
     throw 'Packaged settings must keep native reCAPTCHA Worker support enabled on the root-fixed engine'
 }
+if ($settingsText -notmatch '(?m)^recaptcha-handshake-timeout-ms=60000\s*$') {
+    throw 'Packaged settings must extend only the slow reCAPTCHA MessagePort handshake wait'
+}
 if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
     throw 'Packaged settings must expose committed documents on a white progressive surface'
 }
