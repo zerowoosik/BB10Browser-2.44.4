@@ -7335,6 +7335,7 @@ static void browser_install_document_start_policy(void)
     static const char *slack_captcha_probe_gate_script =
         "(function(){'use strict';window.__bb10SlackCaptchaProbeEnabled=true;})();";
     char language_script[2200];
+    char recaptcha_timeout_script[768];
     char policy_buf[24];
     char preconnect_buf[24];
     char hangul_buf[24];
@@ -7345,6 +7346,7 @@ static void browser_install_document_start_policy(void)
     char telegram_retry_buf[24];
     char recaptcha_math_buf[24];
     char recaptcha_worker_buf[24];
+    char recaptcha_timeout_buf[24];
     char slack_probe_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
@@ -7356,6 +7358,7 @@ static void browser_install_document_start_policy(void)
     const char *telegram_retry_source = NULL;
     const char *recaptcha_math_source = NULL;
     const char *recaptcha_worker_source = NULL;
+    const char *recaptcha_timeout_source = NULL;
     const char *slack_probe_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
@@ -7363,6 +7366,7 @@ static void browser_install_document_start_policy(void)
     bool telegram_retry_enabled = true;
     bool recaptcha_math_enabled = false;
     bool recaptcha_worker_disabled = false;
+    int recaptcha_timeout_ms = 0;
     bool webcore_scroll_indicator =
         g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_WEBCORE;
     bool legacy_scroll_indicator =
@@ -7438,6 +7442,15 @@ static void browser_install_document_start_policy(void)
             strcasecmp(recaptcha_worker_buf, "disabled") == 0 ||
             strcasecmp(recaptcha_worker_buf, "disable") == 0 ||
             strcasecmp(recaptcha_worker_buf, "no-worker") == 0;
+    }
+    if (read_config_text(LOG_DIR "/recaptcha-timeout-ms.txt",
+                "data/recaptcha-timeout-ms.txt", recaptcha_timeout_buf,
+                sizeof(recaptcha_timeout_buf), &recaptcha_timeout_source)) {
+        char *end = NULL;
+        long parsed = strtol(recaptcha_timeout_buf, &end, 10);
+        if (end != recaptcha_timeout_buf && parsed >= 30000 &&
+                parsed <= 120000)
+            recaptcha_timeout_ms = (int)parsed;
     }
     g_slack_captcha_probe_enabled = false;
     if (read_config_text(LOG_DIR "/slack-captcha-probe.txt",
@@ -7516,6 +7529,36 @@ static void browser_install_document_start_policy(void)
         }
         app_log("GATE5_LANGUAGE_SCRIPT requested=%s installed=%d",
                 g_browser_language, content ? 1 : 0);
+    }
+
+    /* Slack's reCAPTCHA Enterprise loader stores these values in
+     * window.___grecaptcha_cfg before it constructs the anchor frame.  On the
+     * Q20 the challenge bframe can become ready after the upstream 20/30s
+     * defaults, so the otherwise-valid MessagePort arrives after the anchor
+     * has already rejected with `reCAPTCHA Timeout`.  Extend only that wait;
+     * this does not create a token, alter a response or bypass verification. */
+    if (recaptcha_timeout_ms > 0 && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        snprintf(recaptcha_timeout_script, sizeof(recaptcha_timeout_script),
+                "(function(){'use strict';if(window.top!==window||!/(^|\\.)slack\\.com$/i.test(String(location.hostname||'')))return;"
+                "var c=window.___grecaptcha_cfg||(window.___grecaptcha_cfg={}),v=%d;"
+                "function s(k){var a=c[k],o=Number(a&&a[0])||0;c[k]=[o>v?o:v];}"
+                "s('anchor-ms');s('execute-ms');window.__bb10RecaptchaTimeoutMs=v;})();",
+                recaptcha_timeout_ms);
+        content = g_webkit_user_script_new_fn(recaptcha_timeout_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_RECAPTCHA_TIMEOUT enabled=1 timeout_ms=%d installed=%d scope=slack-top source=%s",
+                recaptcha_timeout_ms, content ? 1 : 0,
+                recaptcha_timeout_source ? recaptcha_timeout_source :
+                "config");
+    } else {
+        app_log("GATE5_RECAPTCHA_TIMEOUT enabled=0 source=%s",
+                recaptcha_timeout_source ? recaptcha_timeout_source :
+                "default-off");
     }
 
     if (performance_probe_enabled && g_webkit_user_script_new_fn &&
