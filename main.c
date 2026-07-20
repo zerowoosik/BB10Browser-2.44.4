@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b113-presented-frame-white-cover"
+#define APP_VERSION "b114-presented-frame-white-cover"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5119,18 +5119,6 @@ static void browser_reset_loading_cover_retire(void)
     g_loading_cover_retire_reason[0] = '\0';
 }
 
-static bool browser_surface_ack_tail_is_space(const char *tail)
-{
-    if (!tail)
-        return false;
-    while (*tail) {
-        if (*tail != ' ' && *tail != '\t' && *tail != '\r' && *tail != '\n')
-            return false;
-        ++tail;
-    }
-    return true;
-}
-
 static bool browser_read_surface_ack(unsigned int *generation_out,
         unsigned long long *frame_out)
 {
@@ -5139,9 +5127,9 @@ static bool browser_read_surface_ack(unsigned int *generation_out,
     unsigned int generation_begin = 0;
     unsigned int generation_end = 0;
     unsigned long long frame = 0;
+    char trailing = '\0';
     ssize_t count;
     ssize_t verify_count;
-    int consumed = 0;
     int fields;
 
     if (g_wpe_surface_ack_fd < 0 || !generation_out || !frame_out)
@@ -5152,11 +5140,14 @@ static bool browser_read_surface_ack(unsigned int *generation_out,
             memcmp(buffer, verify, (size_t)count) != 0)
         return false;
     buffer[count] = '\0';
-    fields = sscanf(buffer, "V1 %u %llu %u %n", &generation_begin,
-            &frame, &generation_end, &consumed);
-    if (fields != 3 || consumed <= 0 || !generation_begin ||
-            generation_begin != generation_end ||
-            !browser_surface_ack_tail_is_space(buffer + consumed))
+    /* QNX libc deliberately leaves %n untouched even after all preceding
+     * fields parse successfully.  A whitespace-skipping trailing %c gives
+     * the same strict-tail check: valid whitespace/EOF returns three fields,
+     * while any non-whitespace suffix produces a fourth field and is rejected. */
+    fields = sscanf(buffer, "V1 %u %llu %u %c", &generation_begin,
+            &frame, &generation_end, &trailing);
+    if (fields != 3 || !generation_begin ||
+            generation_begin != generation_end)
         return false;
     *generation_out = generation_begin;
     *frame_out = frame;

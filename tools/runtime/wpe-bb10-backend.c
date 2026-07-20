@@ -39,7 +39,7 @@
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
 #define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
-#define BB10_BACKEND_SURFACE_ACK_V3_MARKER "BB10_BACKEND_SURFACE_ACK_V3"
+#define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 
 typedef struct {
@@ -173,23 +173,11 @@ typedef struct {
     int is_v8;
 } BB10ScrollState;
 
-static int bb10_scroll_state_tail_is_space(const char* tail)
-{
-    if (!tail)
-        return 0;
-    while (*tail) {
-        if (*tail != ' ' && *tail != '\t' && *tail != '\r' && *tail != '\n')
-            return 0;
-        ++tail;
-    }
-    return 1;
-}
-
 static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
 {
     unsigned int publication_begin = 0;
     unsigned int publication_end = 0;
-    int consumed = 0;
+    char trailing = '\0';
     int fields;
 
     if (!buffer || !state)
@@ -197,23 +185,22 @@ static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
     memset(state, 0, sizeof(*state));
 
     if (!strncmp(buffer, "V8 ", 3)) {
-        int tail_ok;
         static unsigned int rejected_log_count;
         static int accepted_logged;
 
         fields = sscanf(buffer,
-                "V8 %u %lld %lld %d %u %d %u %lld %lld %lld %d %u %n",
+                "V8 %u %lld %lld %d %u %d %u %lld %lld %lld %d %u %c",
                 &publication_begin, &state->motion_ms,
                 &state->settle_until_ms, &state->load_ready,
                 &state->generation, &state->surface_ready,
                 &state->interaction_sequence, &state->input_ms,
                 &state->move_ms, &state->dispatch_ms,
-                &state->interaction_kind, &publication_end, &consumed);
-        tail_ok = consumed > 0 &&
-            bb10_scroll_state_tail_is_space(buffer + consumed);
-        if (fields != 12 || consumed <= 0 || !publication_begin ||
+                &state->interaction_kind, &publication_end, &trailing);
+        /* QNX libc does not assign %n.  The final whitespace-skipping %c
+         * conversion stays absent for a valid record (twelve fields), but
+         * becomes field thirteen when any non-whitespace suffix is present. */
+        if (fields != 12 || !publication_begin ||
                 publication_begin != publication_end ||
-                !tail_ok ||
                 state->motion_ms < 0 || state->settle_until_ms < 0 ||
                 state->input_ms < 0 || state->move_ms < 0 ||
                 state->dispatch_ms < 0 ||
@@ -221,9 +208,10 @@ static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
                 (state->surface_ready != 0 && state->surface_ready != 1)) {
             if (bb10_diagnostic_trace_enabled() && rejected_log_count < 8) {
                 rejected_log_count++;
-                bb10_trace("scroll-state-v8 rejected fields=%d consumed=%d begin=%u end=%u tail_ok=%d motion=%lld settle=%lld load=%d generation=%u surface=%d input=%lld move=%lld dispatch=%lld raw=%s",
-                        fields, consumed, publication_begin, publication_end,
-                        tail_ok, state->motion_ms, state->settle_until_ms,
+                bb10_trace("scroll-state-v8 rejected fields=%d begin=%u end=%u trailing=0x%02x motion=%lld settle=%lld load=%d generation=%u surface=%d input=%lld move=%lld dispatch=%lld raw=%s",
+                        fields, publication_begin, publication_end,
+                        (unsigned int)(unsigned char)trailing,
+                        state->motion_ms, state->settle_until_ms,
                         state->load_ready, state->generation,
                         state->surface_ready, state->input_ms,
                         state->move_ms, state->dispatch_ms, buffer);
@@ -353,7 +341,7 @@ static int bb10_write_surface_ack(BB10RendererTargetEGL* target,
     target->surface_ack_generation = generation;
     bb10_log("surface-ack generation=%u frame=%llu marker=%s",
             generation, (unsigned long long)target->frame_count,
-            BB10_BACKEND_SURFACE_ACK_V3_MARKER);
+            BB10_BACKEND_SURFACE_ACK_V4_MARKER);
     return 1;
 }
 
@@ -765,7 +753,7 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
             BB10_BACKEND_RAM_PACING_MARKER,
             BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
             BB10_BACKEND_SCROLL_STATE_V8_MARKER,
-            BB10_BACKEND_SURFACE_ACK_V3_MARKER, host_fd, (void*)target,
+            BB10_BACKEND_SURFACE_ACK_V4_MARKER, host_fd, (void*)target,
             egl_target->min_frame_interval_ms, egl_target->pacing_file,
             egl_target->surface_ack_file[0] ?
                 egl_target->surface_ack_file : "none");
