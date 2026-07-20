@@ -106,7 +106,7 @@ $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
 $integrationText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\browser-integration.js'))
-if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V2') {
+if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V3') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
 if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
