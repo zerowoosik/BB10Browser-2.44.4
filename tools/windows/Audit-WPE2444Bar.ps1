@@ -102,8 +102,13 @@ $engineHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'lib\libWPEWeb
 $settingsHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'data\settings.conf')).Hash
 $entryHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'BB10Browser44')).Hash
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
+$backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
+    (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
 $integrationText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\browser-integration.js'))
+if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V1') {
+    throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
+}
 if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
     throw 'Packaged settings must select the proven Telegram main-realm worker fallback'
 }

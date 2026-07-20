@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b110-recaptcha-handshake-timeout"
+#define APP_VERSION "b111-presented-frame-white-cover"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -125,6 +125,9 @@ static char g_wpe_pacing_file[WPE_PACING_PATH_LEN];
 static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static char g_wpe_scrollbar_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
+#define WPE_SURFACE_ACK_PATH_LEN 128
+static char g_wpe_surface_ack_file[WPE_SURFACE_ACK_PATH_LEN];
+static int g_wpe_surface_ack_fd = -1;
 /* V8 RAM-state records carry this value at both ends. Readers reject a
  * record observed while pwrite() is replacing it, instead of correlating a
  * new touch timestamp with an older scroll sequence. */
@@ -751,6 +754,17 @@ static bool g_loading_cover_visible = true;
 static bool g_loading_cover_retired;
 static bool g_loading_cover_failed;
 static bool g_loading_surface_ready;
+/* Readiness only gives the backend permission to expose the renderer. Keep
+ * the native white cover until that backend acknowledges a completed frame
+ * for this exact navigation generation. */
+static bool g_loading_cover_retire_pending;
+static unsigned int g_loading_cover_retire_navigation_generation;
+static unsigned int g_loading_cover_retire_cover_generation;
+static long long g_loading_cover_retire_started_ms;
+static long long g_loading_cover_retire_last_repaint_ms;
+static unsigned int g_loading_cover_retire_repaint_count;
+static long g_loading_cover_retire_paint_signal;
+static char g_loading_cover_retire_reason[48];
 static bool g_loading_cover_fcp_enabled = true;
 /* White-cover each main-frame transition, then expose the new document at
  * commit. A document-start white bootstrap prevents the child surface from
@@ -3607,6 +3621,47 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
                 g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
+        {
+            static const char initial_ack[] = "V1 0 0 0\n";
+            int ack_seed_fd;
+
+            snprintf(g_wpe_surface_ack_file,
+                    sizeof(g_wpe_surface_ack_file),
+                    "/dev/shmem/bb10browser-surface-ack-%ld.txt",
+                    (long)getpid());
+            ack_seed_fd = open(g_wpe_surface_ack_file,
+                    O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (ack_seed_fd >= 0 &&
+                    write(ack_seed_fd, initial_ack,
+                        sizeof(initial_ack) - 1) ==
+                    (ssize_t)(sizeof(initial_ack) - 1)) {
+                close(ack_seed_fd);
+                g_wpe_surface_ack_fd = open(g_wpe_surface_ack_file, O_RDONLY);
+                if (g_wpe_surface_ack_fd >= 0)
+                    fcntl(g_wpe_surface_ack_fd, F_SETFD, FD_CLOEXEC);
+            } else {
+                int saved_errno = errno;
+                if (ack_seed_fd >= 0)
+                    close(ack_seed_fd);
+                unlink(g_wpe_surface_ack_file);
+                g_wpe_surface_ack_file[0] = '\0';
+                app_log("GATE0_SURFACE_ACK_INIT_FAIL errno=%d %s",
+                        saved_errno, strerror(saved_errno));
+            }
+            if (g_wpe_surface_ack_fd < 0 && g_wpe_surface_ack_file[0]) {
+                int saved_errno = errno;
+                unlink(g_wpe_surface_ack_file);
+                g_wpe_surface_ack_file[0] = '\0';
+                app_log("GATE0_SURFACE_ACK_READ_FAIL errno=%d %s",
+                        saved_errno, strerror(saved_errno));
+            }
+            setenv("BB10_WPE_SURFACE_ACK_FILE",
+                    g_wpe_surface_ack_file, 1);
+            app_log("GATE0_SURFACE_ACK_INIT enabled=%d path=%s",
+                    g_wpe_surface_ack_fd >= 0 ? 1 : 0,
+                    g_wpe_surface_ack_file[0] ?
+                        g_wpe_surface_ack_file : "none");
+        }
         snprintf(g_interaction_metrics_file,
                 sizeof(g_interaction_metrics_file),
                 "/dev/shmem/bb10browser-interaction-%ld.log", (long)getpid());
@@ -5030,8 +5085,151 @@ static bool browser_remote_dom_probe_enabled(void)
     return browser_text_is_true(buffer);
 }
 
+static void browser_reset_loading_cover_retire(void)
+{
+    g_loading_cover_retire_pending = false;
+    g_loading_cover_retire_navigation_generation = 0;
+    g_loading_cover_retire_cover_generation = 0;
+    g_loading_cover_retire_started_ms = 0;
+    g_loading_cover_retire_last_repaint_ms = 0;
+    g_loading_cover_retire_repaint_count = 0;
+    g_loading_cover_retire_paint_signal = 0;
+    g_loading_cover_retire_reason[0] = '\0';
+}
+
+static bool browser_surface_ack_tail_is_space(const char *tail)
+{
+    if (!tail)
+        return false;
+    while (*tail) {
+        if (*tail != ' ' && *tail != '\t' && *tail != '\r' && *tail != '\n')
+            return false;
+        ++tail;
+    }
+    return true;
+}
+
+static bool browser_read_surface_ack(unsigned int *generation_out,
+        unsigned long long *frame_out)
+{
+    char buffer[96] = { 0 };
+    char verify[96] = { 0 };
+    unsigned int generation_begin = 0;
+    unsigned int generation_end = 0;
+    unsigned long long frame = 0;
+    ssize_t count;
+    ssize_t verify_count;
+    int consumed = 0;
+    int fields;
+
+    if (g_wpe_surface_ack_fd < 0 || !generation_out || !frame_out)
+        return false;
+    count = pread(g_wpe_surface_ack_fd, buffer, sizeof(buffer) - 1, 0);
+    verify_count = pread(g_wpe_surface_ack_fd, verify, sizeof(verify) - 1, 0);
+    if (count <= 0 || count != verify_count ||
+            memcmp(buffer, verify, (size_t)count) != 0)
+        return false;
+    buffer[count] = '\0';
+    fields = sscanf(buffer, "V1 %u %llu %u %n", &generation_begin,
+            &frame, &generation_end, &consumed);
+    if (fields != 3 || consumed <= 0 || !generation_begin ||
+            generation_begin != generation_end ||
+            !browser_surface_ack_tail_is_space(buffer + consumed))
+        return false;
+    *generation_out = generation_begin;
+    *frame_out = frame;
+    return true;
+}
+
+static void browser_request_loading_cover_retire(const char *reason,
+        long paint_signal)
+{
+    g_loading_surface_ready = true;
+    browser_publish_scroll_metadata();
+
+    if (!g_loading_cover_visible || g_loading_cover_failed)
+        return;
+    /* The hidden QNX child can suspend rAF and stop producing frames. A
+     * single same-zoom invalidation guarantees a post-readiness frame for
+     * the backend to present and acknowledge; the cover stays opaque while
+     * that work happens. */
+    browser_force_repaint("loading-cover-surface-ack");
+    if (g_loading_cover_retire_pending &&
+            g_loading_cover_retire_navigation_generation ==
+                g_browser_navigation_generation &&
+            g_loading_cover_retire_cover_generation ==
+                g_loading_cover_generation) {
+        g_loading_cover_retire_last_repaint_ms = now_ms();
+        g_loading_cover_retire_repaint_count++;
+        return;
+    }
+
+    g_loading_cover_retire_pending = true;
+    g_loading_cover_retire_navigation_generation =
+        g_browser_navigation_generation;
+    g_loading_cover_retire_cover_generation = g_loading_cover_generation;
+    g_loading_cover_retire_started_ms = now_ms();
+    g_loading_cover_retire_last_repaint_ms =
+        g_loading_cover_retire_started_ms;
+    g_loading_cover_retire_repaint_count = 1;
+    g_loading_cover_retire_paint_signal = paint_signal;
+    snprintf(g_loading_cover_retire_reason,
+            sizeof(g_loading_cover_retire_reason), "%s",
+            reason ? reason : "render-ready");
+    app_log("GATE0_LOADING_COVER_RETIRE_ARM reason=%s paint_signal=%ld navigation_generation=%u cover_generation=%u",
+            g_loading_cover_retire_reason, paint_signal,
+            g_loading_cover_retire_navigation_generation,
+            g_loading_cover_retire_cover_generation);
+}
+
+static void browser_finish_loading_cover_retire(void)
+{
+    unsigned int ack_generation = 0;
+    unsigned long long ack_frame = 0;
+    long long now;
+
+    if (!g_loading_cover_retire_pending)
+        return;
+    if (g_loading_cover_failed || !g_loading_cover_visible ||
+            g_loading_cover_retire_navigation_generation !=
+                g_browser_navigation_generation ||
+            g_loading_cover_retire_cover_generation !=
+                g_loading_cover_generation) {
+        browser_reset_loading_cover_retire();
+        return;
+    }
+    if (!browser_read_surface_ack(&ack_generation, &ack_frame) ||
+            ack_generation != g_loading_cover_retire_navigation_generation) {
+        now = now_ms();
+        if (g_loading_cover_retire_repaint_count < 5 &&
+                (g_loading_cover_retire_last_repaint_ms <= 0 ||
+                 now - g_loading_cover_retire_last_repaint_ms >= 500)) {
+            browser_force_repaint("loading-cover-surface-ack-retry");
+            g_loading_cover_retire_last_repaint_ms = now;
+            g_loading_cover_retire_repaint_count++;
+        }
+        return;
+    }
+
+    now = now_ms();
+    g_loading_cover_visible = false;
+    g_loading_cover_retired = true;
+    g_loading_cover_retire_pending = false;
+    g_native_overlay_dirty = true;
+    app_log("GATE0_LOADING_COVER_HIDE reason=%s paint_signal=%ld ack_generation=%u ack_frame=%llu ack_wait_ms=%lld cover_ms=%lld",
+            g_loading_cover_retire_reason,
+            g_loading_cover_retire_paint_signal,
+            ack_generation, ack_frame,
+            g_loading_cover_retire_started_ms > 0 ?
+                now - g_loading_cover_retire_started_ms : -1,
+            g_loading_cover_started_ms > 0 ?
+                now - g_loading_cover_started_ms : -1);
+    browser_reset_loading_cover_retire();
+}
+
 static void browser_show_navigation_cover(const char *reason)
 {
+    browser_reset_loading_cover_retire();
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
     g_loading_cover_failed = false;
@@ -5058,6 +5256,7 @@ static void browser_prepare_navigation_cover(const char *reason, bool force)
         g_loading_paint_last_probe_ms = 0;
         g_loading_cover_started_ms = 0;
         g_loading_surface_ready = false;
+        browser_reset_loading_cover_retire();
         browser_publish_scroll_metadata();
         app_log("GATE0_LOADING_COVER_SKIP reason=%s generation=%u mode=retain-previous-frame",
                 reason ? reason : "navigation", g_loading_cover_generation);
@@ -6509,16 +6708,9 @@ static void browser_loading_paint_finished_cb(void *source_object, void *result,
 
     if (generation == g_loading_cover_generation &&
             fcp_ms > 0 && g_loading_cover_visible) {
-        g_loading_surface_ready = true;
-        browser_publish_scroll_metadata();
-        g_loading_cover_visible = false;
-        g_loading_cover_retired = true;
-        g_native_overlay_dirty = true;
-        app_log("GATE0_LOADING_COVER_HIDE reason=%s paint_signal=%ld cover_ms=%lld",
+        browser_request_loading_cover_retire(
                 fcp_ms == 1 ? "document-visual-ready" : "fcp",
-                fcp_ms,
-                g_loading_cover_started_ms > 0 ?
-                now_ms() - g_loading_cover_started_ms : -1);
+                fcp_ms);
     }
     if (text && g_g_free_fn) {
         g_g_free_fn(text);
@@ -8054,8 +8246,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
              * load-finished. From here the engine may retain completed tiles
              * and paint farther viewports one tile at a time while idle. */
             g_idle_prepaint_ready = true;
-            g_loading_surface_ready = true;
-            browser_publish_scroll_metadata();
+            browser_request_loading_cover_retire("load-finished", 0);
             set_browser_status(&g_state, "Loaded %s",
                     g_state.browser_title[0] ? g_state.browser_title : "(untitled)");
             app_log("GATE5_LOAD_FINISHED title=%s url=%s",
@@ -8079,14 +8270,6 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                 browser_probe_dom("load-finished");
             }
             browser_probe_startup_timing();
-            if (g_loading_cover_visible) {
-                g_loading_cover_visible = false;
-                g_loading_cover_retired = true;
-                g_native_overlay_dirty = true;
-                app_log("GATE0_LOADING_COVER_HIDE reason=load-finished cover_ms=%lld",
-                        g_loading_cover_started_ms > 0 ?
-                        now_ms() - g_loading_cover_started_ms : -1);
-            }
             browser_enter_fullscreen_after_load(&g_state);
             if (!g_state.browser_telegram_retry_attempted &&
                     browser_url_is_telegram_web(
@@ -8146,6 +8329,7 @@ static int webkit_load_failed_cb(void *web_view,
          * revealing the backend's black clear color. */
         g_idle_prepaint_ready = false;
         g_loading_surface_ready = false;
+        browser_reset_loading_cover_retire();
         browser_publish_scroll_motion(0);
         g_state.browser_load_in_progress = false;
         g_state.browser_load_progress_pct = 0;
@@ -8225,6 +8409,7 @@ static void browser_recover_after_web_process_death(const char *cause)
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
     g_loading_surface_ready = false;
+    browser_reset_loading_cover_retire();
     g_loading_cover_started_ms = 0;
     g_loading_paint_probe_pending = false;
     browser_publish_scroll_motion(0);
@@ -13965,6 +14150,14 @@ static void shutdown_native_shell(void)
     }
     screen_stop_events(g_screen_context);
 
+    if (g_wpe_surface_ack_fd >= 0) {
+        close(g_wpe_surface_ack_fd);
+        g_wpe_surface_ack_fd = -1;
+    }
+    if (g_wpe_surface_ack_file[0]) {
+        unlink(g_wpe_surface_ack_file);
+        g_wpe_surface_ack_file[0] = '\0';
+    }
     if (g_wpe_scroll_state_fd >= 0) {
         close(g_wpe_scroll_state_fd);
         g_wpe_scroll_state_fd = -1;
@@ -14395,6 +14588,7 @@ int main(int argc, char *argv[])
             browser_check_storm(&g_state);
             browser_update_idle_pacing(&g_state);
         }
+        browser_finish_loading_cover_retire();
         if (g_state.browser_vkb_resume_ms > 0 && now_ms() >= g_state.browser_vkb_resume_ms) {
             g_state.browser_vkb_resume_ms = 0;
             browser_governor_resume_page(&g_state, "drain-stopped");

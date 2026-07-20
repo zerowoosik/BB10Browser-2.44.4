@@ -39,6 +39,7 @@
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
 #define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
+#define BB10_BACKEND_SURFACE_ACK_V1_MARKER "BB10_BACKEND_SURFACE_ACK_V1"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 
 typedef struct {
@@ -72,6 +73,8 @@ typedef struct {
     int swap_interval_set;
     int swap_interval_attempts;
     int frame_started_direct;
+    int frame_started_surface_ready;
+    unsigned int frame_started_generation;
     screen_context_t screen_context;
     int defer_visibility;
     int window_visible;
@@ -82,6 +85,10 @@ typedef struct {
     unsigned int initial_load_generation;
     int saw_surface_not_ready;
     struct timespec visibility_started;
+    int surface_ack_fd;
+    int64_t surface_ack_next_open_ms;
+    unsigned int surface_ack_generation;
+    char surface_ack_file[128];
     int direct_scroll_active;
     struct timespec direct_scroll_started;
     struct timespec direct_scroll_last_frame;
@@ -279,6 +286,48 @@ static int bb10_read_load_state(BB10RendererTargetEGL* target,
     return 1;
 }
 
+static int bb10_write_surface_ack(BB10RendererTargetEGL* target,
+        unsigned int generation, const struct timespec* now)
+{
+    char record[96];
+    int length;
+    int64_t now_ms;
+
+    if (!target || !generation || !now || !target->surface_ack_file[0])
+        return 0;
+    now_ms = (int64_t)now->tv_sec * 1000 + now->tv_nsec / 1000000;
+    if (target->surface_ack_fd < 0 &&
+            now_ms >= target->surface_ack_next_open_ms) {
+        target->surface_ack_fd = open(target->surface_ack_file, O_WRONLY);
+        if (target->surface_ack_fd < 0) {
+            target->surface_ack_next_open_ms = now_ms + 1000;
+            return 0;
+        }
+    }
+    if (target->surface_ack_fd < 0)
+        return 0;
+
+    length = snprintf(record, sizeof(record), "V1 %u %llu %u\n",
+            generation, (unsigned long long)target->frame_count, generation);
+    if (length <= 0 || length >= (int)sizeof(record) ||
+            pwrite(target->surface_ack_fd, record, (size_t)length, 0) != length ||
+            ftruncate(target->surface_ack_fd, (off_t)length) != 0) {
+        int saved_errno = errno;
+        close(target->surface_ack_fd);
+        target->surface_ack_fd = -1;
+        target->surface_ack_next_open_ms = now_ms + 1000;
+        bb10_log("surface-ack write failed generation=%u errno=%d %s",
+                generation, saved_errno, strerror(saved_errno));
+        return 0;
+    }
+
+    target->surface_ack_generation = generation;
+    bb10_log("surface-ack generation=%u frame=%llu marker=%s",
+            generation, (unsigned long long)target->frame_count,
+            BB10_BACKEND_SURFACE_ACK_V1_MARKER);
+    return 1;
+}
+
 static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         const struct timespec* now)
 {
@@ -287,6 +336,7 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     unsigned int generation = 0;
     int have_state;
     int show = 0;
+    int rendered_ready;
     const char* reason = NULL;
     int64_t hidden_ms;
 
@@ -295,6 +345,8 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         return;
     have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
             &generation);
+    rendered_ready = target->frame_started_surface_ready &&
+        target->frame_started_generation == generation;
     if (have_state && !surface_ready) {
         /* A renderer target can survive a top-level navigation.  WebKit may
          * clear that already-visible child window to its uninitialised black
@@ -322,11 +374,15 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         target->saw_surface_not_ready = 1;
         return;
     }
-    if (target->window_visible)
+    if (target->window_visible) {
+        if (have_state && surface_ready && rendered_ready && generation &&
+                generation != target->surface_ack_generation)
+            bb10_write_surface_ack(target, generation, now);
         return;
-    if (have_state && surface_ready &&
+    }
+    if (have_state && surface_ready && rendered_ready &&
             (target->saw_surface_not_ready ||
-             generation > target->initial_load_generation)) {
+             generation >= target->initial_load_generation)) {
         show = 1;
         reason = "committed-renderable-frame";
     }
@@ -354,6 +410,8 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
                 (long long)hidden_ms, generation,
                 target->initial_load_generation, load_ready, surface_ready,
                 (unsigned long long)target->frame_count);
+        if (have_state && surface_ready && rendered_ready && generation)
+            bb10_write_surface_ack(target, generation, now);
     }
 }
 
@@ -640,9 +698,14 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     egl_target->frame_count = 0;
     egl_target->swap_interval_set = 0;
     egl_target->swap_interval_attempts = 0;
+    egl_target->frame_started_surface_ready = 0;
+    egl_target->frame_started_generation = 0;
     egl_target->pacing_fd = -1;
     egl_target->visibility_state_fd = -2;
     egl_target->visibility_state_next_open_ms = 0;
+    egl_target->surface_ack_fd = -1;
+    egl_target->surface_ack_next_open_ms = 0;
+    egl_target->surface_ack_generation = 0;
     egl_target->defer_visibility =
         bb10_env_int("BB10_WPE_DEFER_WINDOW_VISIBILITY", 0) ? 1 : 0;
     {
@@ -650,6 +713,12 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
         snprintf(egl_target->visibility_state_file,
                 sizeof(egl_target->visibility_state_file), "%s",
                 state_file && state_file[0] ? state_file : "");
+    }
+    {
+        const char* ack_file = getenv("BB10_WPE_SURFACE_ACK_FILE");
+        snprintf(egl_target->surface_ack_file,
+                sizeof(egl_target->surface_ack_file), "%s",
+                ack_file && ack_file[0] ? ack_file : "");
     }
 
     snprintf(egl_target->pacing_file, sizeof(egl_target->pacing_file), "%s",
@@ -662,11 +731,14 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     if (egl_target->min_frame_interval_ms > 600)
         egl_target->min_frame_interval_ms = 600;
 
-    bb10_trace("renderer target created markers=%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s",
+    bb10_trace("renderer target created markers=%s,%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s surface_ack=%s",
             BB10_BACKEND_RAM_PACING_MARKER,
             BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
-            BB10_BACKEND_SCROLL_STATE_V8_MARKER, host_fd, (void*)target,
-            egl_target->min_frame_interval_ms, egl_target->pacing_file);
+            BB10_BACKEND_SCROLL_STATE_V8_MARKER,
+            BB10_BACKEND_SURFACE_ACK_V1_MARKER, host_fd, (void*)target,
+            egl_target->min_frame_interval_ms, egl_target->pacing_file,
+            egl_target->surface_ack_file[0] ?
+                egl_target->surface_ack_file : "none");
     return egl_target;
 }
 
@@ -693,6 +765,8 @@ static void bb10_renderer_target_egl_destroy(void* data)
         close(target->pacing_fd);
     if (target->visibility_state_fd >= 0)
         close(target->visibility_state_fd);
+    if (target->surface_ack_fd >= 0)
+        close(target->surface_ack_fd);
     bb10_trace("renderer target destroyed host_fd=%d frames=%llu",
             target->host_fd, (unsigned long long)target->frame_count);
     free(target);
@@ -969,6 +1043,19 @@ static void bb10_renderer_target_egl_frame_will_render(void* data)
      * frame start so its completion does not accidentally re-enable glFinish
      * after the zero-upload direct-scroll path has already been selected. */
     target->frame_started_direct = bb10_direct_scroll_active();
+    {
+        int load_ready = 0;
+        int surface_ready = 0;
+        unsigned int generation = 0;
+        if (bb10_read_load_state(target, &load_ready, &surface_ready,
+                    &generation)) {
+            target->frame_started_surface_ready = surface_ready;
+            target->frame_started_generation = generation;
+        } else {
+            target->frame_started_surface_ready = 0;
+            target->frame_started_generation = 0;
+        }
+    }
 
     /* Pick up the app's 16ms touch wake before this frame is rendered and
      * before frame-complete can inherit a stale idle interval. */
