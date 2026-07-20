@@ -142,6 +142,13 @@ if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
 if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
     throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
 }
+if ($settingsText -notmatch '(?m)^memory-soft-suspend-mb=560\s*$' -or
+        $settingsText -notmatch '(?m)^memory-soft-resume-mb=620\s*$') {
+    throw 'Packaged settings must use the unlock-safe soft memory governor band'
+}
+if ($settingsText -notmatch '(?m)^foreground-resume-grace-ms=30000\s*$') {
+    throw 'Packaged settings must protect the foreground restore from immediate soft suspension'
+}
 if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
     throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
 }

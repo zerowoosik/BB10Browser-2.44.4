@@ -52,6 +52,17 @@ logging. It defaults to `off`.
   timeout does not interrupt an unattended run. `off` restores the normal
   system idle policy after an app restart; closing or backgrounding the app
   also releases the visible-window keep-awake condition.
+- Screen unlock/foreground restoration reasserts the native and WPE child
+  window idle policy, WPE visible/focused/in-window activity, 16ms pacing,
+  size, z-order and repaint in two passes. These passes run even when touch or
+  trackpad interaction starts immediately after unlock.
+- `foreground-resume-grace-ms` defaults to `30000`. During this grace period
+  the memory cache may still be trimmed, but the soft governor cannot hide a
+  page that has just returned from the QNX APS stop partition.
+- `memory-soft-suspend-mb` / `memory-soft-resume-mb` default to `560` / `620`.
+  Background windows are already inactive and are never marked soft-suspended
+  during the ten-second interval before APS stops the process. The independent
+  `mem-guard=300` emergency path is unchanged.
 - `startup-timing` defaults to `off`. `on` creates the RAM-only
   `/dev/shmem/bb10browser44-timing.log` and records native startup checkpoints,
   every prefault HIT/MISS and duration, effective JSC/Nicosia/filter/preconnect

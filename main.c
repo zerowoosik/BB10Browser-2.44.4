@@ -200,8 +200,9 @@ static unsigned int g_browser_navigation_generation;
 /* Staged memory governor: keep usage inside a healthy band instead of letting
  * the page run until a hard cap kills it. */
 #define BROWSER_GOV_CACHE_CLEAR_MB 800
-#define BROWSER_GOV_SUSPEND_MB 680
-#define BROWSER_GOV_RESUME_MB 720
+#define BROWSER_GOV_SUSPEND_DEFAULT_MB 560
+#define BROWSER_GOV_RESUME_DEFAULT_MB 620
+#define BROWSER_GOV_FOREGROUND_GRACE_DEFAULT_MS 30000
 #define BROWSER_GOV_INTERACTION_GRACE_MS 15000
 #define BROWSER_GOV_POST_LOAD_GRACE_MS 60000
 #define BROWSER_GOV_EDITOR_IDLE_GRACE_MS 60000
@@ -633,6 +634,8 @@ typedef struct {
     screen_window_t browser_web_windows[BROWSER_WEB_WINDOW_MAX];
     int browser_web_window_count;
     bool browser_navigator_active;
+    long long browser_background_entered_ms;
+    long long browser_foreground_resume_grace_until_ms;
     long long browser_navigator_restore_due_ms;
     int browser_navigator_restore_pass;
     bool browser_page_suspended;
@@ -2257,6 +2260,8 @@ static const char *g_browser_cache_model_source = "default";
 static bool g_browser_dns_prefetch_done = false;
 static bool browser_text_is_true(const char *text);
 static void browser_force_repaint(const char *reason);
+static int browser_governor_suspend_mb(void);
+static void configure_native_keep_awake(void);
 static void browser_reset_screen_magnifier(app_state_t *state, const char *reason);
 static void browser_publish_scroll_motion(long long motion_ms);
 static void browser_publish_scroll_metadata(void);
@@ -8276,7 +8281,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_committed_url : "(unknown)",
                     device_free_memory_mb());
             app_log("GATE9_POST_LOAD_GRACE ms=%d soft_suspend_mb=%d hard_guard_mb=%d",
-                    BROWSER_GOV_POST_LOAD_GRACE_MS, BROWSER_GOV_SUSPEND_MB,
+                    BROWSER_GOV_POST_LOAD_GRACE_MS, browser_governor_suspend_mb(),
                     g_state.browser_mem_guard_mb);
             browser_apply_fast_page_policy("load-finished");
             if (g_app_diagnostics_enabled) {
@@ -8496,6 +8501,74 @@ static void webkit_web_process_terminated_cb(void *web_view, int reason, void *u
     }
 }
 
+/* Screen lock moves the whole application into QNX's APS stop partition.
+ * A long-running modern page can therefore return with less free RAM than
+ * the historical 680/720MB band even though it is still healthy. Keep the
+ * soft governor configurable and leave the independent 300MB hard guard as
+ * the final safety net. */
+static int browser_governor_suspend_mb(void)
+{
+    static int cached = BROWSER_GOV_SUSPEND_DEFAULT_MB;
+    static long long last_read_ms;
+
+    if (now_ms() - last_read_ms >= 5000) {
+        char buf[24];
+        const char *src = NULL;
+        last_read_ms = now_ms();
+        if (read_config_text(LOG_DIR "/memory-soft-suspend-mb.txt",
+                    "data/memory-soft-suspend-mb.txt", buf, sizeof(buf), &src)) {
+            char *end = NULL;
+            long parsed = strtol(buf, &end, 10);
+            if (end != buf && parsed >= 400 && parsed <= 900)
+                cached = (int)parsed;
+        }
+    }
+    return cached;
+}
+
+static int browser_governor_resume_mb(void)
+{
+    static int cached = BROWSER_GOV_RESUME_DEFAULT_MB;
+    static long long last_read_ms;
+    int suspend_mb = browser_governor_suspend_mb();
+
+    if (now_ms() - last_read_ms >= 5000) {
+        char buf[24];
+        const char *src = NULL;
+        last_read_ms = now_ms();
+        if (read_config_text(LOG_DIR "/memory-soft-resume-mb.txt",
+                    "data/memory-soft-resume-mb.txt", buf, sizeof(buf), &src)) {
+            char *end = NULL;
+            long parsed = strtol(buf, &end, 10);
+            if (end != buf && parsed >= 420 && parsed <= 1024)
+                cached = (int)parsed;
+        }
+    }
+    if (cached < suspend_mb + 20)
+        return suspend_mb + 20;
+    return cached;
+}
+
+static int browser_foreground_resume_grace_ms(void)
+{
+    static int cached = BROWSER_GOV_FOREGROUND_GRACE_DEFAULT_MS;
+    static long long last_read_ms;
+
+    if (now_ms() - last_read_ms >= 5000) {
+        char buf[24];
+        const char *src = NULL;
+        last_read_ms = now_ms();
+        if (read_config_text(LOG_DIR "/foreground-resume-grace-ms.txt",
+                    "data/foreground-resume-grace-ms.txt", buf, sizeof(buf), &src)) {
+            char *end = NULL;
+            long parsed = strtol(buf, &end, 10);
+            if (end != buf && parsed >= 0 && parsed <= 120000)
+                cached = (int)parsed;
+        }
+    }
+    return cached;
+}
+
 static void browser_governor_suspend_page(app_state_t *state, long long free_mb)
 {
     if (state->browser_engine_parked || state->browser_page_suspended ||
@@ -8551,6 +8624,9 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
 {
     bool post_load_grace;
     bool editor_grace;
+    bool foreground_resume_grace;
+    int suspend_mb;
+    int resume_mb;
 
     if (state->browser_engine_parked) {
         return;
@@ -8560,6 +8636,10 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
     editor_grace = state->browser_editor_active ||
         (state->browser_editor_last_activity_ms > 0 &&
          now - state->browser_editor_last_activity_ms < BROWSER_GOV_EDITOR_IDLE_GRACE_MS);
+    foreground_resume_grace = state->browser_navigator_active &&
+        state->browser_foreground_resume_grace_until_ms > now;
+    suspend_mb = browser_governor_suspend_mb();
+    resume_mb = browser_governor_resume_mb();
     if (free_mb < BROWSER_GOV_CACHE_CLEAR_MB && g_webkit_context &&
             (state->browser_last_cache_clear_ms <= 0 ||
              now - state->browser_last_cache_clear_ms >= BROWSER_GOV_CACHE_CLEAR_INTERVAL_MS)) {
@@ -8599,20 +8679,26 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
         }
     }
 
-    /* b96: the normal Q20 working set sits around 700-740MB free. Suspending
-     * at 720MB therefore turned the governor into a one-way black-screen
-     * latch: a touch resumed the page briefly, then the same interaction
-     * pushed free RAM below 720MB and hid it again. Keep a loading or recently
-     * used page visible; the independent memory guard still terminates a
-     * sustained runaway or an emergency below 500MB. */
-    if (!state->browser_page_suspended &&
+    /* b96: the normal Q20 working set sits around 700-740MB free. The former
+     * 680/720MB band therefore became a one-way black-screen latch as modern
+     * sites grew. Keep a loading, recently used, or newly foregrounded page
+     * visible; the independent 300MB memory guard still terminates a
+     * sustained runaway. */
+    /* The page is already invisible while Navigator has the application in
+     * the background. Marking it soft-suspended during the ten seconds before
+     * APS stops the process used to leave a persistent latch on unlock.
+     * Likewise, let the foreground restore and cache trim settle before a
+     * low-memory decision can hide the page again. */
+    if (state->browser_navigator_active &&
+            !foreground_resume_grace &&
+            !state->browser_page_suspended &&
             !state->browser_load_in_progress &&
             !post_load_grace &&
             !editor_grace &&
-            free_mb < BROWSER_GOV_SUSPEND_MB &&
+            free_mb < suspend_mb &&
             now >= state->browser_governor_interaction_grace_until_ms) {
         browser_governor_suspend_page(state, free_mb);
-    } else if (state->browser_page_suspended && free_mb > BROWSER_GOV_RESUME_MB) {
+    } else if (state->browser_page_suspended && free_mb > resume_mb) {
         browser_governor_resume_page(state, "memory-recovered");
     }
 }
@@ -8971,6 +9057,9 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
         int zorder_after = -1;
         int visible_rc;
         int zorder_rc;
+        int idle_mode = g_keep_awake_enabled ?
+            SCREEN_IDLE_MODE_KEEP_AWAKE : SCREEN_IDLE_MODE_NORMAL;
+        int idle_rc;
 
         if (!window)
             continue;
@@ -8983,17 +9072,20 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
                 SCREEN_PROPERTY_ZORDER, &zorder);
         visible_rc = screen_set_window_property_iv(window,
                 SCREEN_PROPERTY_VISIBLE, &visible);
+        idle_rc = screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_IDLE_MODE, &idle_mode);
         screen_get_window_property_iv(window, SCREEN_PROPERTY_VISIBLE,
                 &visible_after);
         screen_get_window_property_iv(window, SCREEN_PROPERTY_ZORDER,
                 &zorder_after);
         if (zorder_rc == 0 && visible_rc == 0)
             restored++;
-        app_log("GATE9_NAVIGATOR_WINDOW_RESTORE reason=%s window=%p visible=%d->%d rc=%d zorder=%d->%d rc=%d errno=%d",
+        app_log("GATE9_NAVIGATOR_WINDOW_RESTORE reason=%s window=%p visible=%d->%d rc=%d zorder=%d->%d rc=%d idle_mode=%d idle_rc=%d errno=%d",
                 reason ? reason : "unknown", (void *)window,
                 visible_before, visible_after, visible_rc,
                 zorder_before, zorder_after, zorder_rc,
-                (zorder_rc != 0 || visible_rc != 0) ? errno : 0);
+                idle_mode, idle_rc,
+                (zorder_rc != 0 || visible_rc != 0 || idle_rc != 0) ? errno : 0);
     }
 
     if (bbutil_screen_context() &&
@@ -9010,6 +9102,7 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
 {
     uint32_t foreground_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
         WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
+    long long lifecycle_now;
 
     if (!state)
         return;
@@ -9017,7 +9110,10 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
     switch (code) {
     case NAVIGATOR_WINDOW_INACTIVE:
     case NAVIGATOR_WINDOW_COVER_ENTER:
+        lifecycle_now = now_ms();
         state->browser_navigator_active = false;
+        state->browser_background_entered_ms = lifecycle_now;
+        state->browser_foreground_resume_grace_until_ms = 0;
         state->browser_navigator_restore_due_ms = 0;
         state->browser_navigator_restore_pass = 0;
         state->browser_touch_active = false;
@@ -9044,9 +9140,22 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
 
     case NAVIGATOR_WINDOW_ACTIVE:
     case NAVIGATOR_WINDOW_COVER_EXIT:
+        lifecycle_now = now_ms();
         state->browser_navigator_active = true;
+        state->browser_foreground_resume_grace_until_ms = lifecycle_now +
+            browser_foreground_resume_grace_ms();
+        if (state->browser_governor_interaction_grace_until_ms <
+                state->browser_foreground_resume_grace_until_ms) {
+            state->browser_governor_interaction_grace_until_ms =
+                state->browser_foreground_resume_grace_until_ms;
+        }
+        state->browser_last_touch_ms = lifecycle_now;
+        /* Undo a stale soft-suspend before calculating the foreground
+         * activity flags. The memory cache clear still runs below 800MB;
+         * only the destructive visible-state latch is deferred. */
+        browser_governor_resume_page(state, "navigator-foreground");
         state->browser_navigator_restore_pass = 0;
-        state->browser_navigator_restore_due_ms = now_ms() + 80;
+        state->browser_navigator_restore_due_ms = lifecycle_now;
         if (!state->browser_page_suspended)
             foreground_flags |= WPE_VIEW_ACTIVITY_STATE_VISIBLE;
         if (g_wpe_view_backend &&
@@ -9054,8 +9163,23 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
             g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
                     foreground_flags);
         }
-        app_log("GATE9_NAVIGATOR_FOREGROUND code=%d activity_added=0x%x restore_due_ms=80",
-                code, foreground_flags);
+        /* Reassert both the native window idle policy and the renderer pacing
+         * before the delayed repaint passes. A stopped process must not wait
+         * for the next ordinary idle-pacing tick to become interactive. */
+        configure_native_keep_awake();
+        {
+            int active_frame_ms = browser_active_frame_ms();
+            bool pacing_written = write_wpe_pacing_file(active_frame_ms,
+                    "navigator-foreground-immediate");
+            state->browser_pacing_ms = active_frame_ms;
+            app_log("GATE9_NAVIGATOR_PACING_IMMEDIATE min_frame_ms=%d transport=%s",
+                    active_frame_ms,
+                    pacing_written ? "ram" : "ram-failed-static");
+        }
+        app_log("GATE9_NAVIGATOR_FOREGROUND code=%d activity_added=0x%x restore_due_ms=0 grace_ms=%d background_ms=%lld",
+                code, foreground_flags, browser_foreground_resume_grace_ms(),
+                state->browser_background_entered_ms > 0 ?
+                lifecycle_now - state->browser_background_entered_ms : -1);
         break;
 
     default:
@@ -9369,7 +9493,8 @@ static void browser_check_memory_guard(app_state_t *state)
      * draining at 1.5-2.5MB/s although every browser process stayed small.
      * Snapshot per-process memory while the drain is happening so the
      * post-mortem can name the consumer. Async, rate-limited, 2 rotations. */
-    if ((drop_mb >= 15 || free_mb < 820) &&
+    if (g_app_diagnostics_enabled &&
+            (drop_mb >= 15 || free_mb < 820) &&
             (state->browser_last_memdump_ms <= 0 ||
              now - state->browser_last_memdump_ms >= 30000)) {
         char dump_cmd[160];
@@ -14576,6 +14701,11 @@ int main(int argc, char *argv[])
             }
         }
 
+        /* Foreground window/activity restoration is lifecycle work, not
+         * optional diagnostics. Run it even if the user touches immediately
+         * after unlock; the former interaction-priority gate could postpone
+         * both restore passes until the gesture had already felt broken. */
+        browser_run_navigator_restore(&g_state);
         browser_flush_pending_scroll(&g_state, false);
         browser_finish_trackpad_scroll_if_idle(&g_state);
         browser_step_kinetic_scroll(&g_state);
@@ -14584,7 +14714,6 @@ int main(int argc, char *argv[])
             browser_interaction_priority_active(&g_state, now_ms());
         if (!interaction_priority) {
             browser_finish_telegram_cold_recovery(&g_state);
-            browser_run_navigator_restore(&g_state);
             browser_refresh_title(&g_state);
             browser_refresh_load_progress(&g_state);
             browser_probe_loading_paint(&g_state);
