@@ -46,7 +46,7 @@
 #include "hangul.h"
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b111-presented-frame-white-cover"
+#define APP_VERSION "b112-presented-frame-white-cover"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3600,7 +3600,18 @@ static void configure_wpe_child_environment(void)
         snprintf(g_wpe_scroll_state_file, sizeof(g_wpe_scroll_state_file),
                 "/dev/shmem/bb10browser-scroll-%ld.txt", (long)getpid());
         g_wpe_scroll_state_fd = open(g_wpe_scroll_state_file,
-                O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        /* The renderer target lives in WebProcess under a separate QNX
+         * sandbox identity.  It only reads this RAM publication, so make the
+         * final mode explicit instead of relying on Navigator's umask. */
+        if (g_wpe_scroll_state_fd >= 0 &&
+                fchmod(g_wpe_scroll_state_fd, 0644) != 0) {
+            app_log("GATE9_SMOOTH_FIRST_STATE_CHMOD_FAIL path=%s errno=%d %s",
+                    g_wpe_scroll_state_file, errno, strerror(errno));
+            close(g_wpe_scroll_state_fd);
+            g_wpe_scroll_state_fd = -1;
+            unlink(g_wpe_scroll_state_file);
+        }
         if (g_wpe_scroll_state_fd >= 0) {
             fcntl(g_wpe_scroll_state_fd, F_SETFD, FD_CLOEXEC);
             if (write(g_wpe_scroll_state_fd, initial_state,
@@ -3630,7 +3641,18 @@ static void configure_wpe_child_environment(void)
                     "/dev/shmem/bb10browser-surface-ack-%ld.txt",
                     (long)getpid());
             ack_seed_fd = open(g_wpe_surface_ack_file,
-                    O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                    O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            /* WebProcess is the sole normal writer and the app is the reader.
+             * Both are sandboxed identities, so an owner-only file silently
+             * deadlocks the presented-frame handshake.  The file is
+             * volatile, PID-scoped, generation-checked and contains no user
+             * data; force the cross-sandbox RAM permissions after umask. */
+            if (ack_seed_fd >= 0 && fchmod(ack_seed_fd, 0666) != 0) {
+                int saved_errno = errno;
+                close(ack_seed_fd);
+                ack_seed_fd = -1;
+                errno = saved_errno;
+            }
             if (ack_seed_fd >= 0 &&
                     write(ack_seed_fd, initial_ack,
                         sizeof(initial_ack) - 1) ==
@@ -5149,21 +5171,22 @@ static void browser_request_loading_cover_retire(const char *reason,
 
     if (!g_loading_cover_visible || g_loading_cover_failed)
         return;
-    /* The hidden QNX child can suspend rAF and stop producing frames. A
-     * single same-zoom invalidation guarantees a post-readiness frame for
-     * the backend to present and acknowledge; the cover stays opaque while
-     * that work happens. */
-    browser_force_repaint("loading-cover-surface-ack");
+    /* Paint Timing can be returned by every 500ms probe while the cover is
+     * still waiting for its backend ACK.  A duplicate is not a new repaint
+     * request and must not reset or inflate the bounded retry budget. */
     if (g_loading_cover_retire_pending &&
             g_loading_cover_retire_navigation_generation ==
                 g_browser_navigation_generation &&
             g_loading_cover_retire_cover_generation ==
                 g_loading_cover_generation) {
-        g_loading_cover_retire_last_repaint_ms = now_ms();
-        g_loading_cover_retire_repaint_count++;
         return;
     }
-
+    if (g_loading_cover_retire_pending)
+        browser_reset_loading_cover_retire();
+    /* The hidden QNX child can suspend rAF and stop producing frames. A
+     * single same-zoom invalidation guarantees a post-readiness frame for
+     * the backend to present and acknowledge; the cover stays opaque while
+     * that work happens. */
     g_loading_cover_retire_pending = true;
     g_loading_cover_retire_navigation_generation =
         g_browser_navigation_generation;
@@ -5180,6 +5203,7 @@ static void browser_request_loading_cover_retire(const char *reason,
             g_loading_cover_retire_reason, paint_signal,
             g_loading_cover_retire_navigation_generation,
             g_loading_cover_retire_cover_generation);
+    browser_force_repaint("loading-cover-surface-ack");
 }
 
 static void browser_finish_loading_cover_retire(void)
@@ -6736,7 +6760,8 @@ static void browser_probe_loading_paint(app_state_t *state)
         "return w&&w.ready?'1':'0';}catch(e){return '0';}})()";
     long long now;
 
-    if (!state || !g_loading_cover_visible || !state->browser_ready ||
+    if (!state || !g_loading_cover_visible ||
+            g_loading_cover_retire_pending || !state->browser_ready ||
             !state->browser_load_committed ||
             !g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
         return;

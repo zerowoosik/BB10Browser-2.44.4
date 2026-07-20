@@ -39,7 +39,7 @@
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
 #define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
-#define BB10_BACKEND_SURFACE_ACK_V1_MARKER "BB10_BACKEND_SURFACE_ACK_V1"
+#define BB10_BACKEND_SURFACE_ACK_V2_MARKER "BB10_BACKEND_SURFACE_ACK_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 
 typedef struct {
@@ -268,8 +268,13 @@ static int bb10_read_load_state(BB10RendererTargetEGL* target,
             now_ms >= target->visibility_state_next_open_ms) {
         target->visibility_state_fd = target->visibility_state_file[0] ?
             open(target->visibility_state_file, O_RDONLY) : -1;
-        if (target->visibility_state_fd < 0)
+        if (target->visibility_state_fd < 0) {
             target->visibility_state_next_open_ms = now_ms + 1000;
+            bb10_trace("visibility-state open pending path=%s errno=%d %s",
+                    target->visibility_state_file[0] ?
+                        target->visibility_state_file : "none",
+                    errno, strerror(errno));
+        }
     }
     if (target->visibility_state_fd < 0)
         return 0;
@@ -301,6 +306,8 @@ static int bb10_write_surface_ack(BB10RendererTargetEGL* target,
         target->surface_ack_fd = open(target->surface_ack_file, O_WRONLY);
         if (target->surface_ack_fd < 0) {
             target->surface_ack_next_open_ms = now_ms + 1000;
+            bb10_trace("surface-ack open pending path=%s errno=%d %s",
+                    target->surface_ack_file, errno, strerror(errno));
             return 0;
         }
     }
@@ -324,7 +331,7 @@ static int bb10_write_surface_ack(BB10RendererTargetEGL* target,
     target->surface_ack_generation = generation;
     bb10_log("surface-ack generation=%u frame=%llu marker=%s",
             generation, (unsigned long long)target->frame_count,
-            BB10_BACKEND_SURFACE_ACK_V1_MARKER);
+            BB10_BACKEND_SURFACE_ACK_V2_MARKER);
     return 1;
 }
 
@@ -390,7 +397,8 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     /* Fall back only when the state channel is unavailable.  A valid
      * surface_ready=0 is an explicit instruction to retain the white parent,
      * not a timer that should expose a black child after twenty seconds. */
-    if (!show && !have_state && hidden_ms >= 20000) {
+    if (!show && !have_state && !target->surface_ack_file[0] &&
+            hidden_ms >= 20000) {
         show = 1;
         reason = "20s-no-state-fallback";
     }
@@ -735,7 +743,7 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
             BB10_BACKEND_RAM_PACING_MARKER,
             BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
             BB10_BACKEND_SCROLL_STATE_V8_MARKER,
-            BB10_BACKEND_SURFACE_ACK_V1_MARKER, host_fd, (void*)target,
+            BB10_BACKEND_SURFACE_ACK_V2_MARKER, host_fd, (void*)target,
             egl_target->min_frame_interval_ms, egl_target->pacing_file,
             egl_target->surface_ack_file[0] ?
                 egl_target->surface_ack_file : "none");

@@ -170,7 +170,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "recaptcha_worker_mode_default=native"
     "recaptcha_handshake_timeout_ms_default=60000"
     "progressive_white_loading_default=on"
-    "loading_cover_surface_ack=v1"
+    "loading_cover_surface_ack=v2"
     "slack_captcha_probe_default=off"
     "trackpad_scroll_scale_default=135"
     "trackpad_dispatch_ms_default=8"
@@ -257,7 +257,7 @@ $provenance = [pscustomobject]@{
     recaptcha_worker_mode_default = 'native'
     recaptcha_handshake_timeout_ms_default = 60000
     progressive_white_loading_default = 'on'
-    loading_cover_surface_ack = 'v1'
+    loading_cover_surface_ack = 'v2'
     slack_captcha_probe_default = 'off'
     trackpad_scroll_scale_default = 135
     trackpad_dispatch_ms_default = 8
