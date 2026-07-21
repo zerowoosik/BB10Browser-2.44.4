@@ -19,7 +19,7 @@ button:active{background:rgba(42,185,255,.28);border-color:rgba(76,202,255,.88)}
 #url{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;line-height:36px;color:#e5eef3}
 #loadTrack{position:absolute;left:0;bottom:0;width:720px;height:2px;background:rgba(255,255,255,.11);overflow:visible;opacity:0;transition:opacity 100ms linear}
 #loadFill{width:0;height:2px;background:linear-gradient(90deg,#149ff2,#42d8ff);transition:width 120ms linear;box-shadow:0 0 3px rgba(48,194,255,.65)}
-#loadDot{position:absolute;left:5px;top:-7px;width:9px;height:9px;border:1px solid #7e8991;border-radius:50%;background:rgba(255,255,255,.82);box-shadow:0 0 3px rgba(255,255,255,.55);transform:translateX(-50%);opacity:.96;transition:left 120ms linear}
+#loadDot{position:absolute;left:0;bottom:0;width:32px;height:32px;border:2px solid #7e8991;border-radius:50%;background:rgba(255,255,255,.82);box-shadow:0 0 4px rgba(255,255,255,.55);transform:translateX(-50%);opacity:.96;transition:left 120ms linear}
 body.loading #loadTrack{opacity:1}
 </style>
 </head>
@@ -49,8 +49,8 @@ body.loading #loadTrack{opacity:1}
     url.textContent=String(nextUrl||'새 페이지').replace(/^https?:\/\//,'');
     progress=Math.max(0,Math.min(100,Number(progress)||0));
     fill.style.width=progress+'%';
-    /* Keep the whole 9px marker inside the 720px surface at both ends. */
-    dot.style.left=(5+progress*7.10)+'px';
+    /* The marker centre is the exact horizontal endpoint of the 720px bar. */
+    dot.style.left=(progress*7.2)+'px';
     isLoading=!!loading&&progress<100;paintClasses();
   }};
 })();

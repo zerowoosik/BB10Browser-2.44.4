@@ -173,11 +173,13 @@ if ($integrationText -notmatch 'id="loadTrack"' -or
 if ($chromeText -notmatch 'width:720px' -or
         $chromeText -notmatch 'height:50px' -or
         $chromeText -notmatch 'id="loadDot"' -or
-        $chromeText -notmatch 'border:1px solid' -or
+        $chromeText -notmatch 'width:32px' -or
+        $chromeText -notmatch 'height:32px' -or
+        $chromeText -notmatch 'border:2px solid' -or
         $chromeText -notmatch 'body\.collapsed #controls\{visibility:hidden\}' -or
         $chromeText -notmatch 'setToolbarVisible' -or
-        $chromeText -notmatch 'progress\*7\.10') {
-    throw 'Local Chrome View must remain 720x50 with collapsed controls, reveal state, and the clamped bordered progress endpoint'
+        $chromeText -notmatch 'progress\*7\.2') {
+    throw 'Local Chrome View must remain 720x50 with collapsed controls, reveal state, and the 32px bordered progress endpoint centred on the bar value'
 }
 if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
     throw 'Packaged settings must use the tuned Q20 trackpad response scale'
@@ -185,8 +187,8 @@ if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
 if ($settingsText -notmatch '(?m)^trackpad-dispatch-ms=8\s*$') {
     throw 'Packaged settings must use the low-latency Q20 trackpad dispatch interval'
 }
-if ($settingsText -notmatch '(?m)^chrome-view-smoke=on\s*$') {
-    throw 'Packaged settings must enable the isolated 720x50 local Chrome View smoke test'
+if ($settingsText -notmatch '(?m)^chrome-view-smoke=off\s*$') {
+    throw 'Packaged settings must disable the failed isolated WPE Chrome View and use native overlay fallback'
 }
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"

@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-local-chrome-view-v5"
+#define APP_VERSION "b116-native-chrome-fallback-v6"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -103,7 +103,7 @@
 #define CHROME_VIEW_HTML_MAX_BYTES 16384
 #define CHROME_VIEW_WIDTH 720
 #define CHROME_VIEW_HEIGHT 50
-#define CHROME_VIEW_COLLAPSED_HEIGHT 9
+#define CHROME_VIEW_COLLAPSED_HEIGHT 32
 #define CHROME_VIEW_ZORDER 150
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
@@ -199,7 +199,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
-#define BROWSER_TOP_TAB_HEIGHT 46
+#define BROWSER_TOP_TAB_HEIGHT 50
 #define BROWSER_URL_EDIT_HEIGHT 78
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
@@ -783,11 +783,10 @@ static bool g_loading_cover_fcp_enabled = true;
  * commit. A document-start white bootstrap prevents the child surface from
  * flashing black while normal page content paints progressively. */
 static bool g_progressive_white_loading_enabled = true;
-/* The former native top-edge overlay could draw above the WPE child but could
- * not reliably receive/forward a complete tap. Browser chrome now belongs to
- * the document-start integration layer, so every top-edge touch must reach
- * WPE and the legacy marker/tab must stay dormant. */
-static bool g_web_address_bar_enabled = true;
+/* Keep page-owned address controls disabled. The isolated second WPE view
+ * receives touches but does not reliably present its front buffer on this
+ * BB10 backend, so the proven native OpenGL overlay owns browser chrome. */
+static bool g_web_address_bar_enabled = false;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
@@ -810,7 +809,7 @@ static void *g_webkit_view;
 static void *g_chrome_wpe_view_backend;
 static void *g_chrome_webkit_view_backend;
 static void *g_chrome_webkit_view;
-static bool g_chrome_view_smoke_enabled = true;
+static bool g_chrome_view_smoke_enabled = false;
 static bool g_chrome_view_active;
 static bool g_chrome_view_ready;
 static screen_window_t g_chrome_screen_window;
@@ -3299,19 +3298,24 @@ static void configure_wpe_child_environment(void)
     {
         char chrome_buf[16];
         const char *chrome_source = NULL;
+        bool chrome_requested = false;
 
-        g_chrome_view_smoke_enabled = true;
+        g_chrome_view_smoke_enabled = false;
         if (read_config_text(LOG_DIR "/chrome-view-smoke.txt",
                     "data/chrome-view-smoke.txt", chrome_buf,
                     sizeof(chrome_buf), &chrome_source)) {
-            g_chrome_view_smoke_enabled = browser_text_is_true(chrome_buf);
+            chrome_requested = browser_text_is_true(chrome_buf);
         }
+        /* A stale shared setting must not revive the failed two-WPE-window
+         * experiment. V6 deliberately pins browser chrome to native. */
+        g_chrome_view_smoke_enabled = false;
         setenv("BB10_WPE_CHROME_SMOKE",
                 g_chrome_view_smoke_enabled ? "1" : "0", 1);
-        app_log("GATE9_CHROME_VIEW_CONFIG enabled=%d size=%dx%d source=%s",
+        app_log("GATE9_CHROME_VIEW_CONFIG enabled=%d requested=%d size=%dx%d source=%s policy=native-v6",
                 g_chrome_view_smoke_enabled ? 1 : 0,
+                chrome_requested ? 1 : 0,
                 CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT,
-                chrome_source ? chrome_source : "default-on");
+                chrome_source ? chrome_source : "default-off");
     }
     {
         /* b117: expose the native 1.0 comparison profile through libwpe's
@@ -4599,7 +4603,7 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
 
     /* The WebKit child was created at the final full-screen size. Keep the
      * source-over native overlay transparent instead of resizing either EGL
-     * surface. Browser chrome is injected into the WPE document. */
+     * surface. It is painted only for the native address line and progress. */
     g_webview_fullscreen_active = true;
     state->browser_top_tab_visible = false;
     state->url_editing = false;
@@ -7850,7 +7854,8 @@ static void browser_install_document_start_policy(void)
         return;
     }
 
-    if (g_chrome_view_active && g_webkit_user_script_new_fn &&
+    if ((g_chrome_view_active || !g_web_address_bar_enabled) &&
+            g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
         static const char *external_chrome_script =
             "(function(){window.__bb10ExternalChromeView=true;})();";
@@ -7860,8 +7865,9 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE9_EXTERNAL_CHROME_SITE_GATE installed=%d frames=top",
-                content ? 1 : 0);
+        app_log("GATE9_EXTERNAL_CHROME_SITE_GATE installed=%d frames=top owner=%s",
+                content ? 1 : 0,
+                g_chrome_view_active ? "wpe" : "native");
     }
 
     browser_install_content_filters(manager);
@@ -8136,7 +8142,9 @@ static void browser_install_document_start_policy(void)
         app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=all bytes=%u path=%s features=progressive-white,%s,slack-probe,youtube-list",
                 content ? 1 : 0, (unsigned int)integration_script_length,
                 integration_script_path_used,
-                g_chrome_view_active ? "external-chrome" : "dom-address");
+                g_chrome_view_active ? "external-chrome" :
+                (!g_web_address_bar_enabled ? "native-chrome" :
+                 "dom-address"));
     } else {
         app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d path=%s",
                 errno, integration_script_path_used);
@@ -9339,74 +9347,6 @@ static void browser_restore_chrome_window(const char *reason)
             rc_position, rc_size, rc_zorder, rc_visible);
 }
 
-/* WebKit API2 can create the local Chrome renderer at its transient 800x600
- * default and only apply our 720x50 size after the first frame.  Changing the
- * Screen buffer at that point discards the old pixels, but a static local
- * document does not necessarily schedule another frame.  Pulse the logical
- * view width whenever the toolbar is revealed so WebCore has an unambiguous
- * layout/paint invalidation while the BB10 backend keeps the physical Chrome
- * surface clamped to 720x50. */
-static void browser_pulse_chrome_repaint(const char *reason)
-{
-    if (!g_chrome_view_active || !g_chrome_wpe_view_backend)
-        return;
-    if (g_wpe_view_backend_add_activity_state_fn) {
-        g_wpe_view_backend_add_activity_state_fn(g_chrome_wpe_view_backend,
-                WPE_VIEW_ACTIVITY_STATE_VISIBLE |
-                WPE_VIEW_ACTIVITY_STATE_FOCUSED |
-                WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
-    }
-    if (g_wpe_view_backend_dispatch_set_size_fn) {
-        g_wpe_view_backend_dispatch_set_size_fn(g_chrome_wpe_view_backend,
-                CHROME_VIEW_WIDTH - 1, CHROME_VIEW_HEIGHT);
-        g_wpe_view_backend_dispatch_set_size_fn(g_chrome_wpe_view_backend,
-                CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
-    }
-    app_log("GATE9_CHROME_REPAINT_PULSE reason=%s sizes=%dx%d->%dx%d",
-            reason ? reason : "unknown",
-            CHROME_VIEW_WIDTH - 1, CHROME_VIEW_HEIGHT,
-            CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
-}
-
-/* Once the renderer's Screen window has actually reached 720x50, reload the
- * tiny packaged local document exactly once.  Its replacement frame is then
- * painted into the final-size buffer instead of the discarded 800x600
- * startup buffer.  This does not navigate or resize the Site View. */
-static void browser_reload_chrome_after_geometry(const char *reason)
-{
-    char chrome_html_path[PATH_MAX];
-    size_t chrome_html_length = 0;
-    char *chrome_html;
-
-    if (!g_chrome_view_active || !g_chrome_webkit_view ||
-            !g_webkit_web_view_load_html_fn)
-        return;
-    chrome_html = read_text_file_allocated(CHROME_VIEW_HTML_FILE,
-            CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
-    if (!chrome_html) {
-        const char *package_name = package_name_from_home(getenv("HOME"));
-        if (package_name && package_name[0]) {
-            snprintf(chrome_html_path, sizeof(chrome_html_path),
-                    "/apps/%s/native/%s", package_name,
-                    CHROME_VIEW_HTML_FILE);
-            chrome_html = read_text_file_allocated(chrome_html_path,
-                    CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
-        }
-    }
-    if (!chrome_html) {
-        app_log("GATE9_CHROME_GEOMETRY_RELOAD ok=0 reason=%s errno=%d",
-                reason ? reason : "unknown", errno);
-        return;
-    }
-    g_chrome_view_ready = false;
-    g_webkit_web_view_load_html_fn(g_chrome_webkit_view,
-            chrome_html, "about:blank");
-    free(chrome_html);
-    app_log("GATE9_CHROME_GEOMETRY_RELOAD ok=1 reason=%s bytes=%u size=%dx%d",
-            reason ? reason : "unknown", (unsigned int)chrome_html_length,
-            CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
-}
-
 static void browser_set_chrome_toolbar_visible(bool visible,
         const char *reason)
 {
@@ -9426,8 +9366,6 @@ static void browser_set_chrome_toolbar_visible(bool visible,
         g_webkit_web_view_run_javascript_fn(g_chrome_webkit_view,
                 script, NULL, NULL, NULL);
     }
-    if (visible)
-        browser_pulse_chrome_repaint(reason);
     if (bbutil_screen_context())
         screen_flush_context(bbutil_screen_context(), 0);
     app_log("GATE9_CHROME_TOOLBAR visible=%d reason=%s",
@@ -9504,7 +9442,6 @@ static void browser_refresh_chrome_window_tracking(app_state_t *state)
         state->browser_web_window_count--;
         state->browser_web_windows[state->browser_web_window_count] = NULL;
         browser_restore_chrome_window("late-720x50-classification");
-        browser_reload_chrome_after_geometry("late-720x50-classification");
         app_log("GATE9_CHROME_WINDOW_CLASSIFIED window=%p size=%d,%d buffer=%d,%d remaining_site_windows=%d",
                 (void *)window, size[0], size[1], buffer_size[0],
                 buffer_size[1], state->browser_web_window_count);
@@ -12064,39 +12001,43 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
-/* A compact antialiased-looking 9px marker made from integer scanlines. This
- * avoids another shader/texture allocation on the old Adreno driver while
- * keeping the progress endpoint visible against the white loading cover. */
-static void draw_progress_endpoint_dot(int endpoint_x, int bar_y,
-        int screen_width)
+/* Draw a 32px endpoint marker without a texture or shader allocation. Its
+ * horizontal centre is the exact progress endpoint; Screen clipping handles
+ * the first/last pixels instead of shifting the marker away from the value. */
+static void draw_progress_endpoint_circle(int endpoint_x, int bar_y)
 {
-    static const unsigned char outer_width[9] =
-        { 3, 7, 9, 9, 9, 9, 9, 7, 3 };
-    static const unsigned char inner_width[7] =
-        { 3, 5, 7, 7, 7, 5, 3 };
-    int left;
+    static const unsigned char outer_widths[16] = {
+        12, 18, 24, 26, 28, 30, 32, 32,
+        32, 32, 30, 28, 26, 24, 18, 12
+    };
+    static const unsigned char inner_widths[14] = {
+        10, 18, 22, 24, 26, 28, 28,
+        28, 28, 26, 24, 22, 18, 10
+    };
+    const int outer_radius = 16;
     int base_y;
     int row;
 
-    if (screen_width < 9 || bar_y < 8)
+    if (bar_y < outer_radius * 2 - 1)
         return;
-    left = endpoint_x - 4;
-    if (left < 0)
-        left = 0;
-    if (left > screen_width - 9)
-        left = screen_width - 9;
-    base_y = bar_y - 8;
+    base_y = bar_y - outer_radius * 2;
 
-    for (row = 0; row < 9; ++row) {
-        int width = outer_width[row];
-        draw_solid_rect(left + (9 - width) / 2, base_y + row,
-                width, 1, 0.50f, 0.54f, 0.57f, 1.0f);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.50f, 0.54f, 0.57f, 1.0f);
+    for (row = 0; row < 16; ++row) {
+        int width = outer_widths[row];
+        glScissor(endpoint_x - width / 2, base_y + row * 2,
+                width, 2);
+        glClear(GL_COLOR_BUFFER_BIT);
     }
-    for (row = 0; row < 7; ++row) {
-        int width = inner_width[row];
-        draw_solid_rect(left + (9 - width) / 2, base_y + row + 1,
-                width, 1, 0.88f, 0.92f, 0.94f, 1.0f);
+    glClearColor(0.88f, 0.92f, 0.94f, 1.0f);
+    for (row = 0; row < 14; ++row) {
+        int width = inner_widths[row];
+        glScissor(endpoint_x - width / 2, base_y + 2 + row * 2,
+                width, 2);
+        glClear(GL_COLOR_BUFFER_BIT);
     }
+    glDisable(GL_SCISSOR_TEST);
 }
 
 /* Match Term49's one-font-cell IME badge. The second tiny atlas uses the BB10
@@ -12192,15 +12133,15 @@ static void draw_browser_top_edge_marker(const app_state_t *state)
             0.0f, 0.0f, 0.0f, 1.0f);
 }
 
-/* The document-owned progress line cannot be visible while the native white
- * navigation cover is above the WPE child. Draw the same two-pixel cyan line
- * on that cover, then let browser-integration.js take over after the document
- * surface becomes visible. OpenGL coordinates are bottom-origin. */
+/* Keep one native progress indicator visible both over the white navigation
+ * cover and over the transparent page overlay. OpenGL coordinates are
+ * bottom-origin, so the 32px marker hangs into content below the 2px line. */
 static void draw_loading_cover_progress(const app_state_t *state)
 {
     int progress;
     int width;
     int y;
+    int top_inset = 0;
 
     if (!state || !state->browser_load_in_progress ||
             state->browser_load_progress_pct <= 0 ||
@@ -12215,12 +12156,18 @@ static void draw_loading_cover_progress(const app_state_t *state)
     width = state->screen_width * progress / 100;
     if (width < 2)
         width = 2;
-    y = state->screen_height - 2;
+    if (!g_web_address_bar_enabled && state->browser_top_tab_visible) {
+        top_inset = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
+            BROWSER_TOP_TAB_HEIGHT;
+    }
+    y = state->screen_height - top_inset - 2;
+    if (y < 32)
+        return;
     draw_solid_rect(0, y, state->screen_width, 2,
             0.88f, 0.94f, 0.97f, 1.0f);
     draw_solid_rect(0, y, width, 2,
             0.15f, 0.75f, 1.0f, 1.0f);
-    draw_progress_endpoint_dot(width, y, state->screen_width);
+    draw_progress_endpoint_circle(width, y);
 }
 
 static void render_status(const app_state_t *state)
@@ -12261,6 +12208,7 @@ static void render_status(const app_state_t *state)
         glClear(GL_COLOR_BUFFER_BIT);
         draw_browser_top_edge_marker(state);
         draw_browser_top_tab(state);
+        draw_loading_cover_progress(state);
 
         bbutil_swap();
         return;
@@ -14625,8 +14573,8 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
     }
 
     if (g_webview_fullscreen_active) {
-        /* The document-owned address bar occupies the top strip. Do not let
-         * the retired native 0..30px gesture gate consume its first touch. */
+        /* When document-owned chrome is enabled, its top strip owns input.
+         * Otherwise the native 0..30px gate reveals the native address line. */
         if (g_web_address_bar_enabled)
             return false;
         if (state->browser_top_tab_visible) {
