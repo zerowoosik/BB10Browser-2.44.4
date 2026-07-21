@@ -160,17 +160,19 @@
      * failed to present their color buffers on this backend. A shadow root
      * isolates page CSS while keeping input and pixels on one WPE surface. */
     function installAddressBar() {
-        if (window.top !== window || window.__bb10AddressBar)
+        if (window.top !== window || window.__bb10AddressBarInstalling)
             return;
-        window.__bb10AddressBar = 1;
+        window.__bb10AddressBarInstalling = 1;
 
         function start() {
-            /* Do not insert a normal element before the HTML parser has made
-             * a body; doing so can alter its insertion mode on old WebKit.
-             * DOMContentLoaded below is the deterministic fallback. */
-            if (!documentRef.documentElement || !documentRef.body ||
-                    documentRef.getElementById('__bb10_browser_chrome'))
+            /* The address strip is a fixed child of documentElement, so it
+             * does not need a body. Some large sites keep the parser in
+             * readyState=loading without creating body for many seconds; the
+             * old body guard left the physical top edge with nothing to open. */
+            if (!documentRef.documentElement)
                 return false;
+            if (documentRef.getElementById('__bb10_browser_chrome'))
+                return true;
 
             var host = documentRef.createElement('div');
             host.id = '__bb10_browser_chrome';
@@ -241,7 +243,6 @@
                 'all:initial!important;display:none!important;width:100%!important;' +
                 'height:0!important;min-height:0!important;flex:none!important;' +
                 'pointer-events:none!important;visibility:hidden!important;';
-            documentRef.body.insertBefore(spacer, documentRef.body.firstChild);
             documentRef.documentElement.appendChild(host);
             var bar = root.querySelector('#bar');
             var trigger = root.querySelector('#trigger');
@@ -259,6 +260,34 @@
             var loadTimer = 0;
             var loadHideTimer = 0;
             var navigationPending = false;
+
+            function ensureSpacer() {
+                var body;
+                if (spacer.parentNode)
+                    return true;
+                body = documentRef.body;
+                if (!body)
+                    return false;
+                body.insertBefore(spacer, body.firstChild);
+                return true;
+            }
+            function syncSpacerState() {
+                if (!ensureSpacer())
+                    return;
+                if (chromeState === 'expanded') {
+                    spacer.style.setProperty('display', 'block', 'important');
+                    spacer.style.setProperty('height', '48px', 'important');
+                    spacer.style.setProperty('min-height', '48px', 'important');
+                } else if (chromeState === 'summary') {
+                    spacer.style.setProperty('display', 'block', 'important');
+                    spacer.style.setProperty('height', '24px', 'important');
+                    spacer.style.setProperty('min-height', '24px', 'important');
+                } else {
+                    spacer.style.setProperty('display', 'none', 'important');
+                    spacer.style.setProperty('height', '0', 'important');
+                    spacer.style.setProperty('min-height', '0', 'important');
+                }
+            }
 
             function clearLoadTimer() {
                 if (loadTimer) {
@@ -336,21 +365,13 @@
                 bar.className = next;
                 if (next === 'expanded') {
                     host.style.height = '48px';
-                    spacer.style.setProperty('display', 'block', 'important');
-                    spacer.style.setProperty('height', '48px', 'important');
-                    spacer.style.setProperty('min-height', '48px', 'important');
                 } else if (next === 'summary') {
                     host.style.height = '24px';
-                    spacer.style.setProperty('display', 'block', 'important');
-                    spacer.style.setProperty('height', '24px', 'important');
-                    spacer.style.setProperty('min-height', '24px', 'important');
                 } else {
                     host.style.height = topEdgeHeight + 'px';
-                    spacer.style.setProperty('display', 'none', 'important');
-                    spacer.style.setProperty('height', '0', 'important');
-                    spacer.style.setProperty('min-height', '0', 'important');
                     try { input.blur(); } catch (ignore) {}
                 }
+                syncSpacerState();
                 window.__bb10AddressBarState = next;
             }
             function syncTopEdgeHeight() {
@@ -474,6 +495,7 @@
             documentRef.addEventListener('touchstart', openFromTopEdge, true);
             documentRef.addEventListener('mousedown', openFromTopEdge, true);
             window.addEventListener('resize', syncTopEdgeHeight, false);
+            documentRef.addEventListener('DOMContentLoaded', syncSpacerState, false);
             bindFastTap(summary, expand);
             bindFastTap(root.querySelector('#back'), function () {
                 startLoadProgress(5); setState('hidden'); history.back();
@@ -527,8 +549,16 @@
             setState('hidden');
             window.__bb10BrowserChrome = {
                 setLoadProgress: setLoadProgress,
-                getState: function () { return chromeState; }
+                getState: function () { return chromeState; },
+                showSummary: showSummary,
+                expand: expand,
+                hide: function () { setState('hidden'); }
             };
+            window.__bb10AddressBar = 1;
+            if (window.__bb10PendingAddressBarOpen) {
+                window.__bb10PendingAddressBarOpen = false;
+                showSummary();
+            }
             if (documentRef.readyState === 'complete')
                 finishLoadProgress();
             else

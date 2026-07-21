@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-site-chrome-fallback-v7"
+#define APP_VERSION "b116-site-chrome-bodyless-v8"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -14604,13 +14604,46 @@ static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
             now - state->browser_trackpad_last_motion_ms);
 }
 
+/* Screen coordinates are the only reliable definition of the physical Q20
+ * top edge. Send an idempotent open request into the visible Site View before
+ * forwarding the same contact to WPE. The page-side capture remains the fast
+ * path; this native request also survives pages that have not created body or
+ * that install an aggressive full-screen touch handler. */
+static void browser_request_site_chrome_summary(void)
+{
+    static const char *script =
+        "(function(){window.__bb10PendingAddressBarOpen=true;"
+        "var c=window.__bb10BrowserChrome;"
+        "if(c&&c.getState&&c.getState()==='hidden'&&c.showSummary){"
+        "window.__bb10PendingAddressBarOpen=false;c.showSummary();return 'shown';}"
+        "return c&&c.getState?String(c.getState()):'pending';})()";
+
+    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn)
+        return;
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
+            NULL, NULL, NULL);
+    if (g_app_diagnostics_enabled)
+        app_log("GATE9_SITE_CHROME_OPEN_REQUEST source=physical-top-edge");
+}
+
 static bool browser_handle_touch_command(app_state_t *state, int type, int x, int y)
 {
     int top_height;
 
-    if (!state->browser_ready || type != SCREEN_EVENT_MTOUCH_TOUCH) {
+    if (type != SCREEN_EVENT_MTOUCH_TOUCH) {
         return false;
     }
+
+    if (g_webview_fullscreen_active && g_web_address_bar_enabled &&
+            y >= 0 && y <= BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
+        browser_request_site_chrome_summary();
+        /* Keep forwarding the contact. When the summary or editor is already
+         * visible, its Shadow DOM controls must receive the second tap. */
+        return false;
+    }
+
+    if (!state->browser_ready)
+        return false;
 
     if (g_webview_fullscreen_active) {
         /* When document-owned chrome is enabled, its top strip owns input.

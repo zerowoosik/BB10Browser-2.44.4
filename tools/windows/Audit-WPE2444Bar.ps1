@@ -171,9 +171,14 @@ if ($integrationText -notmatch 'id="loadTrack"' -or
         $integrationText -notmatch 'border:2px solid' -or
         $integrationText -notmatch '__bb10BrowserChrome' -or
         $integrationText -notmatch 'navigationPending' -or
+        $integrationText -notmatch 'function ensureSpacer' -or
+        $integrationText -notmatch 'showSummary: showSummary' -or
         $integrationText -notmatch 'function openFromTopEdge' -or
         $integrationText -notmatch "addEventListener\('touchstart', openFromTopEdge, true\)") {
-    throw 'Packaged Site View chrome must include the 32px progress endpoint, immediate top-edge capture, and URL navigation acknowledgement'
+    throw 'Packaged Site View chrome must include the 32px progress endpoint, body-independent spacer, immediate top-edge capture, and URL navigation acknowledgement'
+}
+if ($integrationText -match '!documentRef\.documentElement\s*\|\|\s*!documentRef\.body') {
+    throw 'Packaged Site View chrome must not wait for document.body before installing the physical top-edge control'
 }
 if ($chromeText -notmatch 'width:720px' -or
         $chromeText -notmatch 'height:50px' -or
