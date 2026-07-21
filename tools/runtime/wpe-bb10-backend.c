@@ -40,7 +40,7 @@
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
 #define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
-#define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V1"
+#define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 #define BB10_RENDERER_HOST_CLIENT_MAX 16
 
@@ -1034,8 +1034,35 @@ static EGLNativeWindowType bb10_renderer_target_egl_get_native_window(void* data
 static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t height)
 {
     BB10RendererTargetEGL* target = (BB10RendererTargetEGL*)data;
+    int promoted_to_chrome = 0;
     if (!target)
         return;
+
+    /* WebKit can initialise a second view with its transient 800x600 or the
+     * process-wide Site geometry before it delivers the application's
+     * dispatch_set_size(720, 50).  Classifying the role only in initialize()
+     * therefore leaves the Chrome View stretched to 720x720 at Site z-order.
+     * The exact 720x50 resize is the first reliable per-view signal, so latch
+     * the Chrome role here and keep it for every later resize. */
+    if (!target->is_chrome &&
+            bb10_env_int("BB10_WPE_CHROME_SMOKE", 0) &&
+            width == 720 && height == 50) {
+        target->is_chrome = 1;
+        target->defer_visibility = 0;
+        target->initial_surface_ready = 1;
+        target->saw_surface_not_ready = 0;
+        if (target->visibility_state_fd >= 0) {
+            close(target->visibility_state_fd);
+            target->visibility_state_fd = -1;
+        }
+        if (target->surface_ack_fd >= 0) {
+            close(target->surface_ack_fd);
+            target->surface_ack_fd = -1;
+        }
+        target->visibility_state_file[0] = '\0';
+        target->surface_ack_file[0] = '\0';
+        promoted_to_chrome = 1;
+    }
 
     if (target->is_chrome) {
         target->x = 0;
@@ -1062,6 +1089,9 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
         int display_size[2];
         int source_size[2] = { (int)width, (int)height };
         int position[2] = { target->x, target->y };
+        int chrome_zorder = 150;
+        int chrome_visible = 1;
+        const char* chrome_id = "BB10Browser44-ChromeView";
         if (scale_pct < 100)
             scale_pct = 100;
         if (scale_pct > 400)
@@ -1088,7 +1118,28 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
         if (screen_set_window_property_iv(target->screen_window, SCREEN_PROPERTY_POSITION, position) != 0)
             bb10_log("resize SCREEN_PROPERTY_POSITION failed %d,%d errno=%d %s",
                     position[0], position[1], errno, strerror(errno));
-        bb10_trace("GATE6_WEBVIEW_RESIZE position=%d,%d buffer=%ux%u display=%dx%d render_pct=%d",
+        if (target->is_chrome) {
+            if (screen_set_window_property_iv(target->screen_window,
+                        SCREEN_PROPERTY_ZORDER, &chrome_zorder) != 0)
+                bb10_log("resize chrome zorder failed errno=%d %s",
+                        errno, strerror(errno));
+            if (screen_set_window_property_cv(target->screen_window,
+                        SCREEN_PROPERTY_ID_STRING,
+                        (int)strlen(chrome_id), chrome_id) != 0)
+                bb10_log("resize chrome id failed errno=%d %s",
+                        errno, strerror(errno));
+            if (screen_set_window_property_iv(target->screen_window,
+                        SCREEN_PROPERTY_VISIBLE, &chrome_visible) != 0)
+                bb10_log("resize chrome visible failed errno=%d %s",
+                        errno, strerror(errno));
+            else
+                target->window_visible = 1;
+            if (target->screen_context)
+                screen_flush_context(target->screen_context, 0);
+        }
+        bb10_trace("GATE6_WEBVIEW_RESIZE role=%s promoted=%d target=%p position=%d,%d buffer=%ux%u display=%dx%d render_pct=%d",
+                target->is_chrome ? "chrome" : "site",
+                promoted_to_chrome, (void*)target,
                 position[0], position[1], width, height,
                 display_size[0], display_size[1], scale_pct);
     }

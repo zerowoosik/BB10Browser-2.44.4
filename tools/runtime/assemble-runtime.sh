@@ -191,7 +191,7 @@ grep -aFq 'BB10_BACKEND_SCROLL_STATE_V8' \
     "$runtime/lib/libWPEBackend-bb10.so"
 grep -aFq 'BB10_BACKEND_SURFACE_ACK_V4' \
     "$runtime/lib/libWPEBackend-bb10.so"
-grep -aFq 'BB10_BACKEND_MULTI_VIEW_CHROME_V1' \
+grep -aFq 'BB10_BACKEND_MULTI_VIEW_CHROME_V2' \
     "$runtime/lib/libWPEBackend-bb10.so"
 
 "$cc" -std=gnu11 "${app_build_flags[@]}" "${common_flags[@]}" \
