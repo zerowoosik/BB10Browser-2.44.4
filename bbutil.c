@@ -958,6 +958,103 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
     free(indices);
 }
 
+int bbutil_render_texture(unsigned int tex, float tex_x, float tex_y,
+        float x, float y, float width, float height,
+        float r, float g, float b, float a, int premultiplied_alpha) {
+    if (!tex || width <= 0.0f || height <= 0.0f ||
+            tex_x <= 0.0f || tex_y <= 0.0f) {
+        return EXIT_FAILURE;
+    }
+    (void)glGetError();
+#ifdef USING_GL11
+    {
+        const GLfloat vertices[] = {
+            x, y,
+            x + width, y,
+            x, y + height,
+            x + width, y + height
+        };
+        const GLfloat texture_coords[] = {
+            0.0f, 0.0f,
+            tex_x, 0.0f,
+            0.0f, tex_y,
+            tex_x, tex_y
+        };
+        const GLushort indices[] = { 0, 1, 2, 2, 1, 3 };
+
+        glEnable(GL_TEXTURE_2D);
+        glEnable(GL_BLEND);
+        glBlendFunc(premultiplied_alpha ? GL_ONE : GL_SRC_ALPHA,
+                GL_ONE_MINUS_SRC_ALPHA);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glColor4f(r, g, b, a);
+        glVertexPointer(2, GL_FLOAT, 0, vertices);
+        glTexCoordPointer(2, GL_FLOAT, 0, texture_coords);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_BLEND);
+    }
+#elif defined USING_GL20
+    {
+        EGLint surface_width = 0;
+        EGLint surface_height = 0;
+        EGLSurface draw_surface = eglGetCurrentSurface(EGL_DRAW);
+        GLfloat vertices[8];
+        const GLfloat texture_coords[] = {
+            0.0f, 0.0f,
+            tex_x, 0.0f,
+            0.0f, tex_y,
+            tex_x, tex_y
+        };
+        const GLushort indices[] = { 0, 1, 2, 2, 1, 3 };
+
+        if (!bbutil_init_text_program() || draw_surface == EGL_NO_SURFACE ||
+                !eglQuerySurface(egl_disp, draw_surface, EGL_WIDTH,
+                    &surface_width) ||
+                !eglQuerySurface(egl_disp, draw_surface, EGL_HEIGHT,
+                    &surface_height) ||
+                surface_width <= 0 || surface_height <= 0) {
+            return EXIT_FAILURE;
+        }
+        vertices[0] = 2.0f * x / surface_width - 1.0f;
+        vertices[1] = 2.0f * y / surface_height - 1.0f;
+        vertices[2] = 2.0f * (x + width) / surface_width - 1.0f;
+        vertices[3] = vertices[1];
+        vertices[4] = vertices[0];
+        vertices[5] = 2.0f * (y + height) / surface_height - 1.0f;
+        vertices[6] = vertices[2];
+        vertices[7] = vertices[5];
+
+        glUseProgram(text_rendering_program);
+        glEnable(GL_BLEND);
+        glBlendFunc(premultiplied_alpha ? GL_ONE : GL_SRC_ALPHA,
+                GL_ONE_MINUS_SRC_ALPHA);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glUniform1i(textureLoc, 0);
+        glUniform4f(colorLoc, r, g, b, a);
+        glEnableVertexAttribArray(positionLoc);
+        glEnableVertexAttribArray(texcoordLoc);
+        glVertexAttribPointer(positionLoc, 2, GL_FLOAT, GL_FALSE, 0,
+                vertices);
+        glVertexAttribPointer(texcoordLoc, 2, GL_FLOAT, GL_FALSE, 0,
+                texture_coords);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+        glDisableVertexAttribArray(texcoordLoc);
+        glDisableVertexAttribArray(positionLoc);
+        glDisable(GL_BLEND);
+    }
+#else
+    return EXIT_FAILURE;
+#endif
+    return glGetError() == GL_NO_ERROR ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
 void bbutil_destroy_font(font_t* font) {
     if (!font) {
         return;

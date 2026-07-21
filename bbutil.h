@@ -146,6 +146,16 @@ void bbutil_measure_text(font_t* font, const  char* msg, float* width, float* he
 int bbutil_load_texture(const char* filename, int* width, int* height, float* tex_x, float* tex_y, unsigned int* tex);
 
 /**
+ * Draws an RGBA texture into the current EGL surface.  Texture coordinates
+ * are supplied separately because bbutil_load_texture() may pad an image to a
+ * power-of-two allocation.  Set premultiplied_alpha when the source RGB has
+ * already been multiplied by alpha (for example a procedural coverage mask).
+ */
+int bbutil_render_texture(unsigned int tex, float tex_x, float tex_y,
+        float x, float y, float width, float height,
+        float r, float g, float b, float a, int premultiplied_alpha);
+
+/**
  * Returns dpi for a given screen
 
  *

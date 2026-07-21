@@ -50,10 +50,11 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b117-native-screen-chrome-v15"
+#define APP_VERSION "b118-native-home-v1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
+#define BROWSER_HOME_QUERY_LEN 192
 #define BROWSER_STATUS_LEN 256
 #define BROWSER_TITLE_LEN 160
 #define LOG_DIR "/accounts/1000/shared/misc/BB10Browser44"
@@ -107,6 +108,17 @@
 #define CHROME_VIEW_ZORDER 150
 #define NATIVE_CHROME_OVERLAY_HEIGHT 96
 #define NATIVE_CHROME_OVERLAY_ZORDER 200
+#define NATIVE_HOME_SEARCH_X 60
+#define NATIVE_HOME_SEARCH_TOP 120
+#define NATIVE_HOME_SEARCH_WIDTH 600
+#define NATIVE_HOME_SEARCH_HEIGHT 64
+#define NATIVE_HOME_BUTTON_LEFT_X 60
+#define NATIVE_HOME_BUTTON_RIGHT_X 380
+#define NATIVE_HOME_BUTTON_TOP 220
+#define NATIVE_HOME_BUTTON_WIDTH 280
+#define NATIVE_HOME_BUTTON_HEIGHT 70
+#define NATIVE_HOME_BUTTON_ROW_GAP 20
+#define NATIVE_HOME_BUTTON_COUNT 8
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
 #define SLACK_CAPTCHA_PROBE_MAX_SAMPLES 120
@@ -564,6 +576,12 @@ typedef struct {
     char jsc_status[JSC_STATUS_LEN];
     char wpe_status[WPE_STATUS_LEN];
     bool browser_ready;
+    bool browser_home_visible;
+    bool browser_home_search_editing;
+    bool browser_native_touch_captured;
+    int browser_native_touch_id;
+    size_t browser_home_query_cursor;
+    char browser_home_query[BROWSER_HOME_QUERY_LEN];
     bool url_editing;
     bool browser_url_select_all;
     size_t browser_url_cursor;
@@ -813,6 +831,32 @@ static unsigned long long g_native_overlay_swap_count;
 static unsigned long long g_native_overlay_skip_count;
 static long long g_native_overlay_last_stats_ms;
 static long long g_native_chrome_input_started_ms;
+static int g_startup_progress_pct = 8;
+static GLuint g_progress_circle_texture;
+static GLuint g_app_icon_texture;
+static int g_app_icon_width;
+static int g_app_icon_height;
+static float g_app_icon_tex_x;
+static float g_app_icon_tex_y;
+
+typedef struct {
+    const char *name;
+    const char *url;
+    float accent_r;
+    float accent_g;
+    float accent_b;
+} native_home_site_t;
+
+static const native_home_site_t g_native_home_sites[NATIVE_HOME_BUTTON_COUNT] = {
+    { "NAVER", "https://m.naver.com/", 0.01f, 0.78f, 0.35f },
+    { "Telegram", "https://web.telegram.org/k/", 0.13f, 0.62f, 0.89f },
+    { "Slack", "https://slack.com/", 0.38f, 0.18f, 0.43f },
+    { NULL, NULL, 0.82f, 0.84f, 0.87f },
+    { NULL, NULL, 0.82f, 0.84f, 0.87f },
+    { NULL, NULL, 0.82f, 0.84f, 0.87f },
+    { NULL, NULL, 0.82f, 0.84f, 0.87f },
+    { NULL, NULL, 0.82f, 0.84f, 0.87f }
+};
 static void *g_wpe_library_handle;
 static void *g_wpe_core_handle;
 static void *g_glib_handle;
@@ -4310,6 +4354,12 @@ static void browser_load_config(app_state_t *state)
     const char *source_path = NULL;
 
     state->browser_mode = BROWSER_MODE_COMPAT_JS;
+    state->browser_home_visible = true;
+    state->browser_home_search_editing = false;
+    state->browser_native_touch_captured = false;
+    state->browser_native_touch_id = -1;
+    state->browser_home_query_cursor = 0;
+    state->browser_home_query[0] = '\0';
     state->browser_mode_configured = false;
     state->browser_ua_configured = false;
     g_browser_use_webkit_default_ua = false;
@@ -4589,18 +4639,95 @@ static bool browser_set_native_overlay_alpha(int alpha, const char *reason)
     return true;
 }
 
+static bool browser_native_chrome_available(const app_state_t *state)
+{
+    return state && state->browser_ready && !g_web_address_bar_enabled &&
+        (g_webview_fullscreen_active || g_fullscreen_after_load_enabled ||
+         g_loading_cover_visible || state->browser_home_visible);
+}
+
+static void browser_set_startup_progress(int progress, const char *stage)
+{
+    if (progress < 0)
+        progress = 0;
+    if (progress > 100)
+        progress = 100;
+    if (g_startup_progress_pct == progress)
+        return;
+    g_startup_progress_pct = progress;
+    g_native_overlay_dirty = true;
+    app_log("GATE0_NATIVE_SPLASH progress=%d stage=%s", progress,
+            stage ? stage : "unknown");
+}
+
+static void browser_leave_native_home(app_state_t *state, const char *reason)
+{
+    if (!state || !state->browser_home_visible)
+        return;
+    state->browser_home_visible = false;
+    state->browser_home_search_editing = false;
+    state->browser_home_query_cursor = strlen(state->browser_home_query);
+    g_native_overlay_dirty = true;
+    app_log("GATE9_NATIVE_HOME visible=0 reason=%s",
+            reason ? reason : "navigation");
+}
+
+static void browser_build_google_search_url(const char *query, char *output,
+        size_t output_size)
+{
+    static const char prefix[] = "https://www.google.com/search?q=";
+    static const char hex[] = "0123456789ABCDEF";
+    size_t source = 0;
+    size_t target = 0;
+
+    if (!output || output_size == 0)
+        return;
+    output[0] = '\0';
+    if (!query)
+        query = "";
+    while (prefix[target] && target + 1 < output_size) {
+        output[target] = prefix[target];
+        target++;
+    }
+    while (query[source] && target + 1 < output_size) {
+        unsigned char value = (unsigned char)query[source++];
+        bool unreserved = (value >= 'a' && value <= 'z') ||
+            (value >= 'A' && value <= 'Z') ||
+            (value >= '0' && value <= '9') ||
+            value == '-' || value == '_' || value == '.' || value == '~';
+
+        if (unreserved) {
+            output[target++] = (char)value;
+        } else if (value == ' ') {
+            output[target++] = '+';
+        } else {
+            if (target + 3 >= output_size)
+                break;
+            output[target++] = '%';
+            output[target++] = hex[value >> 4];
+            output[target++] = hex[value & 0x0f];
+        }
+    }
+    output[target] = '\0';
+}
+
 static void browser_show_top_tab(app_state_t *state)
 {
     if (g_web_address_bar_enabled)
         return;
-    if (!state || !state->browser_ready || !g_webview_fullscreen_active)
+    if (!browser_native_chrome_available(state))
         return;
     state->browser_top_tab_visible = true;
+    state->browser_home_search_editing = false;
     state->url_editing = false;
     state->browser_url_select_all = false;
-    snprintf(state->browser_url, sizeof(state->browser_url), "%s",
-            state->browser_committed_url[0] ?
-            state->browser_committed_url : BROWSER_DEFAULT_URL);
+    if (state->browser_home_visible) {
+        state->browser_url[0] = '\0';
+    } else {
+        snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                state->browser_committed_url[0] ?
+                state->browser_committed_url : BROWSER_DEFAULT_URL);
+    }
     state->browser_url_cursor = strlen(state->browser_url);
     g_native_chrome_input_started_ms = now_ms();
     browser_set_native_overlay_alpha(255, "top-tab-show");
@@ -4615,29 +4742,34 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     if (!state)
         return;
     if (cancel_edit && state->url_editing) {
-        snprintf(state->browser_url, sizeof(state->browser_url), "%s",
-                state->browser_committed_url[0] ?
-                state->browser_committed_url : BROWSER_DEFAULT_URL);
+        if (state->browser_home_visible) {
+            state->browser_url[0] = '\0';
+        } else {
+            snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                    state->browser_committed_url[0] ?
+                    state->browser_committed_url : BROWSER_DEFAULT_URL);
+        }
     }
     state->url_editing = false;
     state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
     g_native_chrome_input_started_ms = 0;
-    if (g_webview_fullscreen_active) {
+    if (browser_native_chrome_available(state)) {
         /* Keep the source-over overlay enabled so it can remain transparent
          * above the web surface. The legacy marker is drawn only when the
          * native address fallback owns browser chrome. */
         browser_set_native_overlay_alpha(255,
                 reason ? reason : "transparent-web-address-overlay");
-        g_native_overlay_dirty = true;
     }
+    g_native_overlay_dirty = true;
     app_log("GATE9_TOP_TAB visible=0 cancel_edit=%d reason=%s",
             cancel_edit ? 1 : 0, reason ? reason : "unknown");
 }
 
 static void browser_enter_fullscreen_after_load(app_state_t *state)
 {
+    bool preserve_top_tab;
 
     if (!state || !g_fullscreen_after_load_enabled ||
             g_webview_fullscreen_active) {
@@ -4647,11 +4779,13 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
     /* The WebKit child was created at the final full-screen size. Browser
      * chrome is independently composited by the app's native Screen child;
      * showing it therefore does not resize or relayout the Site View. */
+    preserve_top_tab = state->browser_top_tab_visible;
     g_webview_fullscreen_active = true;
-    state->browser_top_tab_visible = false;
-    state->url_editing = false;
-    state->browser_url_select_all = false;
-    state->browser_url_cursor = strlen(state->browser_url);
+    if (!preserve_top_tab) {
+        state->url_editing = false;
+        state->browser_url_select_all = false;
+        state->browser_url_cursor = strlen(state->browser_url);
+    }
     browser_set_native_overlay_alpha(255, "load-finished-web-address-bar");
     g_native_overlay_dirty = true;
     app_log("GATE9_ADDRESS_BAR owner=%s native_top_edge=%d",
@@ -5442,6 +5576,7 @@ static void browser_load_url(app_state_t *state, const char *input)
         app_log("GATE5_TELEGRAM_COLD_RECOVERY action=cancel reason=user-navigation");
     }
     browser_normalize_url(input, normalized, sizeof(normalized));
+    browser_leave_native_home(state, "load-url");
     browser_hide_top_tab(state, false, "load-url");
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url), "%s", normalized);
@@ -5980,32 +6115,44 @@ static void browser_pump_briefly(const char *reason, unsigned loops)
     }
 }
 
-static void browser_run_gate5_product_smoke(app_state_t *state)
+static void browser_show_native_home(app_state_t *state)
 {
-    const char *target_url = state->browser_committed_url[0] ?
-        state->browser_committed_url : BROWSER_DEFAULT_URL;
+    char configured_start[BROWSER_URL_LEN];
+    bool legacy_auto_remote;
 
-    app_log("GATE5_PRODUCT_LOAD_START");
-
-    if (browser_url_is_remote(target_url) && !browser_auto_remote_load_enabled()) {
-        snprintf(state->browser_url, sizeof(state->browser_url), "%s", target_url);
-        snprintf(state->browser_title, sizeof(state->browser_title), "Remote paused");
-        set_browser_status(state, "Remote autoload paused");
-        app_log("GATE6_REMOTE_AUTOSTART_BLOCKED url=%s reason=device-reboot-guard enable_with=%s",
-                target_url,
-                SANDBOX_AUTO_REMOTE_FILE);
+    if (!state)
         return;
-    }
-
-    browser_load_url(state, target_url);
-    browser_pump_briefly("gate5-load-url", 20);
-
-    app_log("GATE5_PRODUCT_LOAD_QUEUED url=%s profile=%dx%d loads=%u timeout_ms=%d",
-            state->browser_committed_url,
-            state->browser_view_width,
-            state->browser_view_height,
-            state->browser_loads,
-            BROWSER_LOAD_TIMEOUT_MS);
+    browser_start_url(configured_start, sizeof(configured_start));
+    legacy_auto_remote = browser_auto_remote_load_enabled();
+    state->browser_home_visible = true;
+    state->browser_home_search_editing = false;
+    state->browser_home_query[0] = '\0';
+    state->browser_home_query_cursor = 0;
+    state->browser_top_tab_visible = false;
+    state->url_editing = false;
+    state->browser_url_select_all = false;
+    state->browser_url[0] = '\0';
+    state->browser_committed_url[0] = '\0';
+    snprintf(state->browser_title, sizeof(state->browser_title), "Home");
+    state->browser_load_in_progress = false;
+    state->browser_load_progress_pct = 0;
+    state->browser_load_committed = false;
+    g_loading_surface_ready = false;
+    g_loading_cover_visible = true;
+    g_loading_cover_retired = false;
+    browser_reset_loading_cover_retire();
+    browser_publish_scroll_metadata();
+    /* The Site View was created at 720x720 already. Marking this UI state at
+     * Gate5 enables the independent native address child during the first
+     * navigation; it does not resize WebKit or start a compositor frame. */
+    if (g_fullscreen_after_load_enabled)
+        g_webview_fullscreen_active = true;
+    browser_set_startup_progress(100, "native-home-ready");
+    set_browser_status(state, "Home ready");
+    g_native_overlay_dirty = true;
+    app_log("GATE5_NATIVE_HOME visible=1 configured_start_ignored=%s auto_remote_ignored=%d layout=2x4 search=google",
+            configured_start[0] ? configured_start : "(none)",
+            legacy_auto_remote ? 1 : 0);
 }
 
 static void browser_start_gate5(app_state_t *state)
@@ -6024,10 +6171,9 @@ static void browser_start_gate5(app_state_t *state)
     state->browser_naver_fallback_attempted = false;
     state->browser_auto_safe_attempted = false;
     browser_load_config(state);
-    browser_start_url(state->browser_committed_url, sizeof(state->browser_committed_url));
-    browser_apply_site_mode_for_url(state, state->browser_committed_url);
-    snprintf(state->browser_url, sizeof(state->browser_url), "%s", state->browser_committed_url);
-    snprintf(state->browser_title, sizeof(state->browser_title), "Loading");
+    state->browser_url[0] = '\0';
+    state->browser_committed_url[0] = '\0';
+    snprintf(state->browser_title, sizeof(state->browser_title), "Home");
     browser_apply_profile(state, 0);
     browser_apply_mobile_user_agent();
     /* b117: match the proven BB10Browser native-render plus 150% page-zoom
@@ -6052,13 +6198,12 @@ static void browser_start_gate5(app_state_t *state)
     }
     g_browser_dom_debug_enabled = browser_remote_dom_probe_enabled();
     set_browser_status(state, "Ready");
-    app_log("GATE5_READY url=%s profile=%dx%d cache_model=%d/%s",
-            state->browser_committed_url,
+    app_log("GATE5_READY start=native-home profile=%dx%d cache_model=%d/%s",
             state->browser_view_width,
             state->browser_view_height,
             g_browser_cache_model,
             browser_cache_model_name(g_browser_cache_model));
-    browser_run_gate5_product_smoke(state);
+    browser_show_native_home(state);
 }
 
 static bool resolve_jsc_symbol(void *handle, const char *name, void **out, char *error, size_t error_size)
@@ -12195,11 +12340,293 @@ static void draw_chrome_reload(int x, int y)
     draw_solid_rect(x + 19, y + 16, 3, 3, r, g, b, 1.0f);
 }
 
+static bool initialize_progress_circle_texture(void)
+{
+    enum { TEXTURE_SIZE = 64, SAMPLE_GRID = 4 };
+    unsigned char pixels[TEXTURE_SIZE * TEXTURE_SIZE * 4];
+    const float center = TEXTURE_SIZE * 0.5f;
+    const float outer_radius = 30.0f;
+    const float inner_radius = 26.25f;
+    const float border_r = 0.50f;
+    const float border_g = 0.54f;
+    const float border_b = 0.57f;
+    const float fill_r = 0.88f;
+    const float fill_g = 0.92f;
+    const float fill_b = 0.94f;
+    int x;
+    int y;
+
+    if (g_progress_circle_texture)
+        return true;
+    memset(pixels, 0, sizeof(pixels));
+    for (y = 0; y < TEXTURE_SIZE; ++y) {
+        for (x = 0; x < TEXTURE_SIZE; ++x) {
+            int outer_samples = 0;
+            int inner_samples = 0;
+            int sx;
+            int sy;
+            size_t offset = ((size_t)y * TEXTURE_SIZE + (size_t)x) * 4;
+            float outer_coverage;
+            float inner_coverage;
+            float border_coverage;
+
+            for (sy = 0; sy < SAMPLE_GRID; ++sy) {
+                for (sx = 0; sx < SAMPLE_GRID; ++sx) {
+                    float px = (float)x + ((float)sx + 0.5f) / SAMPLE_GRID;
+                    float py = (float)y + ((float)sy + 0.5f) / SAMPLE_GRID;
+                    float dx = px - center;
+                    float dy = py - center;
+                    float distance_squared = dx * dx + dy * dy;
+
+                    if (distance_squared <= outer_radius * outer_radius)
+                        outer_samples++;
+                    if (distance_squared <= inner_radius * inner_radius)
+                        inner_samples++;
+                }
+            }
+            outer_coverage = (float)outer_samples /
+                (float)(SAMPLE_GRID * SAMPLE_GRID);
+            inner_coverage = (float)inner_samples /
+                (float)(SAMPLE_GRID * SAMPLE_GRID);
+            border_coverage = outer_coverage - inner_coverage;
+            /* Store premultiplied coverage. The existing GLES text shader and
+             * GL_ONE blend path then give smooth edges without a new shader or
+             * an MSAA EGL configuration on Adreno 225. */
+            pixels[offset + 0] = (unsigned char)(255.0f *
+                    (border_r * border_coverage + fill_r * inner_coverage) +
+                    0.5f);
+            pixels[offset + 1] = (unsigned char)(255.0f *
+                    (border_g * border_coverage + fill_g * inner_coverage) +
+                    0.5f);
+            pixels[offset + 2] = (unsigned char)(255.0f *
+                    (border_b * border_coverage + fill_b * inner_coverage) +
+                    0.5f);
+            pixels[offset + 3] = (unsigned char)(255.0f * outer_coverage +
+                    0.5f);
+        }
+    }
+    glGenTextures(1, &g_progress_circle_texture);
+    if (!g_progress_circle_texture)
+        return false;
+    glBindTexture(GL_TEXTURE_2D, g_progress_circle_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, TEXTURE_SIZE, TEXTURE_SIZE, 0,
+            GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (glGetError() != GL_NO_ERROR) {
+        glDeleteTextures(1, &g_progress_circle_texture);
+        g_progress_circle_texture = 0;
+        return false;
+    }
+    return true;
+}
+
+static void initialize_native_ui_textures(void)
+{
+    const char *icon_name = BB10_BUILD_DIAGNOSTICS ?
+        "icon-debug.png" : "icon-release.png";
+    const char *icon_path = icon_name;
+    char packaged_icon_path[512];
+    const char *package_name;
+    bool circle_ok = initialize_progress_circle_texture();
+
+    if (bbutil_load_texture(icon_name, &g_app_icon_width,
+                &g_app_icon_height, &g_app_icon_tex_x, &g_app_icon_tex_y,
+                &g_app_icon_texture) != EXIT_SUCCESS) {
+        package_name = package_name_from_home(getenv("HOME"));
+        if (package_name && package_name[0]) {
+            snprintf(packaged_icon_path, sizeof(packaged_icon_path),
+                    "/apps/%s/native/%s", package_name, icon_name);
+            icon_path = packaged_icon_path;
+        }
+        if (!package_name || !package_name[0] ||
+                bbutil_load_texture(icon_path, &g_app_icon_width,
+                    &g_app_icon_height, &g_app_icon_tex_x,
+                    &g_app_icon_tex_y, &g_app_icon_texture) != EXIT_SUCCESS) {
+            g_app_icon_texture = 0;
+            g_app_icon_width = 0;
+            g_app_icon_height = 0;
+        }
+    }
+    app_log("GATE0_NATIVE_TEXTURES circle=%d icon=%d icon_path=%s icon_size=%dx%d",
+            circle_ok ? 1 : 0, g_app_icon_texture ? 1 : 0, icon_path,
+            g_app_icon_width, g_app_icon_height);
+}
+
+static void draw_text_centered(font_t *font, const char *text, int x, int y,
+        int width, int height, float r, float g, float b)
+{
+    float text_width = 0.0f;
+    float text_height = 0.0f;
+
+    if (!font || !text || !text[0])
+        return;
+    bbutil_measure_text(font, text, &text_width, &text_height);
+    bbutil_render_text(font, text,
+            (float)x + ((float)width - text_width) * 0.5f,
+            (float)y + ((float)height - text_height) * 0.5f,
+            r, g, b, 1.0f);
+}
+
+static int native_y_from_top(const app_state_t *state, int top, int height)
+{
+    return state ? state->screen_height - top - height : 0;
+}
+
+static void draw_native_app_icon(const app_state_t *state, int x, int top,
+        int size)
+{
+    int y = native_y_from_top(state, top, size);
+
+    if (g_app_icon_texture &&
+            bbutil_render_texture(g_app_icon_texture, g_app_icon_tex_x,
+                g_app_icon_tex_y, (float)x, (float)y, (float)size,
+                (float)size, 1.0f, 1.0f, 1.0f, 1.0f, 0) == EXIT_SUCCESS) {
+        return;
+    }
+    draw_rounded_solid_rect(x, y, size, size, 0.055f, 0.07f, 0.09f);
+    draw_text_centered(g_font, "BB", x, y, size, size,
+            0.15f, 0.75f, 1.0f);
+}
+
+static void draw_native_startup_splash(const app_state_t *state)
+{
+    int progress;
+    int fill;
+    int bar_y;
+
+    if (!state)
+        return;
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.965f, 0.976f, 0.988f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_native_app_icon(state, (state->screen_width - 192) / 2, 176, 192);
+    progress = g_startup_progress_pct;
+    if (progress < 4)
+        progress = 4;
+    if (progress > 100)
+        progress = 100;
+    bar_y = native_y_from_top(state, 432, 12);
+    draw_rounded_solid_rect(110, bar_y, 500, 12,
+            0.82f, 0.86f, 0.90f);
+    fill = 500 * progress / 100;
+    if (fill < 12)
+        fill = 12;
+    draw_rounded_solid_rect(110, bar_y, fill, 12,
+            0.15f, 0.75f, 1.0f);
+}
+
+static void draw_native_home_logo(int site_index, int x, int y)
+{
+    if (site_index == 0) {
+        draw_rounded_solid_rect(x, y, 44, 44, 0.01f, 0.78f, 0.35f);
+        draw_text_centered(g_font, "N", x, y, 44, 44,
+                1.0f, 1.0f, 1.0f);
+    } else if (site_index == 1) {
+        draw_rounded_solid_rect(x, y, 44, 44, 0.13f, 0.62f, 0.89f);
+        draw_text_centered(g_font, "T", x, y, 44, 44,
+                1.0f, 1.0f, 1.0f);
+    } else if (site_index == 2) {
+        draw_rounded_solid_rect(x + 16, y + 4, 10, 36,
+                0.22f, 0.72f, 0.58f);
+        draw_rounded_solid_rect(x + 4, y + 16, 36, 10,
+                0.86f, 0.22f, 0.39f);
+        draw_rounded_solid_rect(x + 8, y + 8, 10, 10,
+                0.25f, 0.63f, 0.85f);
+        draw_rounded_solid_rect(x + 26, y + 26, 10, 10,
+                0.93f, 0.70f, 0.16f);
+    }
+}
+
+static void draw_native_home(const app_state_t *state)
+{
+    char query_line[64];
+    int search_y;
+    int slot;
+
+    if (!state)
+        return;
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.965f, 0.976f, 0.988f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    draw_native_app_icon(state, 48, 28, 54);
+    draw_line("BB10Browser", 118, native_y_from_top(state, 43, 24),
+            0.08f, 0.12f, 0.17f);
+    draw_line("Native Home", 495, native_y_from_top(state, 43, 24),
+            0.38f, 0.45f, 0.53f);
+
+    search_y = native_y_from_top(state, NATIVE_HOME_SEARCH_TOP,
+            NATIVE_HOME_SEARCH_HEIGHT);
+    draw_rounded_bordered_rect(NATIVE_HOME_SEARCH_X, search_y,
+            NATIVE_HOME_SEARCH_WIDTH, NATIVE_HOME_SEARCH_HEIGHT,
+            state->browser_home_search_editing ? 0.15f : 0.74f,
+            state->browser_home_search_editing ? 0.62f : 0.78f,
+            state->browser_home_search_editing ? 0.92f : 0.83f,
+            1.0f, 1.0f, 1.0f);
+    if (state->browser_home_query[0]) {
+        size_t length = strlen(state->browser_home_query);
+        if (length > 49) {
+            snprintf(query_line, sizeof(query_line), "...%.*s", 49,
+                    state->browser_home_query + length - 49);
+        } else {
+            snprintf(query_line, sizeof(query_line), "%.*s", (int)length,
+                    state->browser_home_query);
+        }
+        if (state->browser_home_search_editing &&
+                strlen(query_line) + 1 < sizeof(query_line)) {
+            strcat(query_line, "|");
+        }
+        draw_line(query_line, NATIVE_HOME_SEARCH_X + 20, search_y + 22,
+                0.08f, 0.12f, 0.17f);
+    } else {
+        draw_line(state->browser_home_search_editing ?
+                "Search Google |" : "Search Google",
+                NATIVE_HOME_SEARCH_X + 20, search_y + 22,
+                0.42f, 0.47f, 0.53f);
+    }
+    draw_text_centered(g_font, "G", NATIVE_HOME_SEARCH_X +
+            NATIVE_HOME_SEARCH_WIDTH - 54, search_y + 10, 44, 44,
+            0.15f, 0.55f, 0.88f);
+
+    for (slot = 0; slot < NATIVE_HOME_BUTTON_COUNT; ++slot) {
+        int column = slot & 1;
+        int row = slot / 2;
+        int x = column ? NATIVE_HOME_BUTTON_RIGHT_X :
+            NATIVE_HOME_BUTTON_LEFT_X;
+        int top = NATIVE_HOME_BUTTON_TOP + row *
+            (NATIVE_HOME_BUTTON_HEIGHT + NATIVE_HOME_BUTTON_ROW_GAP);
+        int y = native_y_from_top(state, top, NATIVE_HOME_BUTTON_HEIGHT);
+        const native_home_site_t *site = &g_native_home_sites[slot];
+
+        draw_rounded_bordered_rect(x, y, NATIVE_HOME_BUTTON_WIDTH,
+                NATIVE_HOME_BUTTON_HEIGHT,
+                site->url ? 0.76f : 0.85f,
+                site->url ? 0.80f : 0.87f,
+                site->url ? 0.85f : 0.90f,
+                site->url ? 1.0f : 0.94f,
+                site->url ? 1.0f : 0.95f,
+                site->url ? 1.0f : 0.97f);
+        if (site->url) {
+            draw_native_home_logo(slot, x + 14, y + 13);
+            draw_line(site->name, x + 74, y + 25,
+                    0.08f, 0.12f, 0.17f);
+            draw_solid_rect(x + NATIVE_HOME_BUTTON_WIDTH - 8, y + 8,
+                    4, NATIVE_HOME_BUTTON_HEIGHT - 16,
+                    site->accent_r, site->accent_g, site->accent_b, 1.0f);
+        }
+    }
+}
+
 /* Draw a 32px endpoint marker without a texture or shader allocation. Its X
  * and Y centre are the exact endpoint of the two-pixel progress line. Screen
  * clipping intentionally leaves a half-circle when that centre is at the
  * physical top edge. */
-static void draw_progress_endpoint_circle(int endpoint_x, int endpoint_y)
+static void draw_progress_endpoint_circle_fallback(int endpoint_x,
+        int endpoint_y)
 {
     static const unsigned char outer_widths[16] = {
         12, 18, 24, 26, 28, 30, 32, 32,
@@ -12231,6 +12658,23 @@ static void draw_progress_endpoint_circle(int endpoint_x, int endpoint_y)
         glClear(GL_COLOR_BUFFER_BIT);
     }
     glDisable(GL_SCISSOR_TEST);
+}
+
+static void draw_progress_endpoint_circle(int endpoint_x, int endpoint_y)
+{
+    /* 30 texture pixels map to a physical 16px radius; the transparent POT
+     * padding prevents CLAMP_TO_EDGE from smearing the antialiased edge. */
+    const float draw_size = 34.133333f;
+
+    if (g_progress_circle_texture &&
+            bbutil_render_texture(g_progress_circle_texture, 1.0f, 1.0f,
+                (float)endpoint_x - draw_size * 0.5f,
+                (float)endpoint_y - draw_size * 0.5f,
+                draw_size, draw_size, 1.0f, 1.0f, 1.0f, 1.0f, 1) ==
+                EXIT_SUCCESS) {
+        return;
+    }
+    draw_progress_endpoint_circle_fallback(endpoint_x, endpoint_y);
 }
 
 /* Match Term49's one-font-cell IME badge. The second tiny atlas uses the BB10
@@ -12371,8 +12815,7 @@ static void draw_browser_top_tab(const app_state_t *state)
     int control_y;
     int url_width;
 
-    if (g_web_address_bar_enabled || !state || !state->browser_ready ||
-            !g_webview_fullscreen_active ||
+    if (!browser_native_chrome_available(state) ||
             !state->browser_top_tab_visible) {
         return;
     }
@@ -12423,8 +12866,12 @@ static void draw_browser_top_tab(const app_state_t *state)
                 state->browser_url_select_all ? 0.99f : 0.07f,
                 state->browser_url_select_all ? 1.0f : 0.09f);
     } else {
-        format_native_url_summary(line, sizeof(line),
-                state->browser_committed_url, 58);
+        if (state->browser_home_visible) {
+            snprintf(line, sizeof(line), "BB10Browser Home");
+        } else {
+            format_native_url_summary(line, sizeof(line),
+                    state->browser_committed_url, 58);
+        }
         draw_line("BB10", 13, tab_y + 10, 0.208f, 0.769f, 1.0f);
         draw_line(line, 87, tab_y + 10, 0.88f, 0.92f, 0.95f);
     }
@@ -12434,9 +12881,8 @@ static void draw_browser_top_edge_marker(const app_state_t *state)
 {
     int marker_y;
 
-    if (g_web_address_bar_enabled || !state || !state->browser_ready ||
-            !g_webview_fullscreen_active ||
-            state->browser_top_tab_visible) {
+    if (!browser_native_chrome_available(state) ||
+            state->browser_top_tab_visible || state->browser_home_visible) {
         return;
     }
 
@@ -12477,7 +12923,7 @@ static void draw_loading_cover_progress(const app_state_t *state)
             BROWSER_TOP_TAB_HEIGHT;
     }
     y = state->screen_height - top_inset - 2;
-    if (y < 32)
+    if (y < 0)
         return;
     draw_solid_rect(0, y, state->screen_width, 2,
             0.88f, 0.94f, 0.97f, 1.0f);
@@ -12539,26 +12985,33 @@ static bool render_native_chrome_overlay(const app_state_t *state)
 
 static void render_status(const app_state_t *state)
 {
-    char line[256];
-
     glViewport(0, 0, state->screen_width, state->screen_height);
+
+    if (state->browser_home_visible) {
+        if (state->browser_ready)
+            draw_native_home(state);
+        else
+            draw_native_startup_splash(state);
+        bbutil_swap();
+        render_native_chrome_overlay(state);
+        return;
+    }
 
     if (g_loading_cover_visible) {
         glDisable(GL_SCISSOR_TEST);
         glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        draw_loading_cover_progress(state);
-        /* Normal navigation deliberately remains a clean white canvas. The
-         * status text is retained only for startup, recovery and real load
-         * failures where hiding it would leave the user without an action. */
-        if (!state->browser_ready || g_loading_cover_failed ||
-                state->browser_engine_parked) {
+        if (!bbutil_chrome_overlay_available() || g_web_address_bar_enabled)
+            draw_loading_cover_progress(state);
+        /* Normal navigation deliberately remains a clean white canvas. Only
+         * actual failure/recovery states carry text; startup is the native
+         * icon splash above, never a diagnostic message wall. */
+        if (g_loading_cover_failed || state->browser_engine_parked) {
             draw_line("BB10Browser", 38, state->screen_height - 118,
                     0.08f, 0.12f, 0.17f);
             draw_line(state->browser_engine_parked ?
                     "Web engine stopped - press R or tap reload" :
-                    (state->browser_ready ? "Loading page..." :
-                     "Starting browser..."),
+                    "Page load failed",
                     38, state->screen_height - 170, 0.24f, 0.31f, 0.39f);
             draw_line(state->browser_status[0] ? state->browser_status :
                     "Please wait", 38, state->screen_height - 215,
@@ -12592,42 +13045,7 @@ static void render_status(const app_state_t *state)
         return;
     }
 
-    glClearColor(0.055f, 0.07f, 0.09f, state->browser_ready ? 0.72f : 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-
-    draw_line(APP_NAME " " APP_VERSION, 28, state->screen_height - 52, 0.55f, 0.9f, 1.0f);
-    draw_line("Core Native + WPE WebKit", 28, state->screen_height - 92, 0.92f, 0.94f, 0.96f);
-
-    snprintf(line, sizeof(line), "Gate: %s%s", gate_name(state->gate),
-            state->jsc_smoke_ok ? " passed" : "");
-    draw_line(line, 28, state->screen_height - 140, 0.75f, 1.0f, 0.68f);
-
-    snprintf(line, sizeof(line), "JSC: %s", state->jsc_status[0] ? state->jsc_status : "not run");
-    draw_line(line, 28, state->screen_height - 190,
-            state->jsc_smoke_ok ? 0.6f : 1.0f,
-            state->jsc_smoke_ok ? 1.0f : 0.55f,
-            state->jsc_smoke_ok ? 0.72f : 0.45f);
-
-    snprintf(line, sizeof(line), "WPE: %.250s",
-            state->wpe_status[0] ? state->wpe_status : "not run");
-    draw_line(line, 28, state->screen_height - 230,
-            state->wpe_smoke_ok ? 0.6f : 1.0f,
-            state->wpe_smoke_ok ? 1.0f : 0.55f,
-            state->wpe_smoke_ok ? 0.72f : 0.45f);
-
-    snprintf(line, sizeof(line), "Surface: %dx%d", state->screen_width, state->screen_height);
-    draw_line(line, 28, state->screen_height - 270, 0.86f, 0.89f, 0.92f);
-
-    snprintf(line, sizeof(line), "Touch: %d down / %d move / %d up, raw=%d,%d gl-y=%d",
-            state->touches, state->moves, state->releases,
-            state->last_x, state->last_y, state->last_gl_y);
-    draw_line(line, 28, state->screen_height - 310, 0.86f, 0.89f, 0.92f);
-
-    snprintf(line, sizeof(line), "Last: %s id=%d type=%d pressure=%d, keys=%d, frame=%lu",
-            state->last_event[0] ? state->last_event : "none",
-            state->last_touch_id, state->last_touch_type, state->last_pressure,
-            state->keys, state->frames);
-    draw_line(line, 28, state->screen_height - 350, 0.86f, 0.89f, 0.92f);
+    draw_native_startup_splash(state);
 
     bbutil_swap();
     render_native_chrome_overlay(state);
@@ -13205,7 +13623,8 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
     }
     browser_consume_sticky_modifiers(sym, cap);
 
-    if (!state->url_editing && !state->browser_engine_parked) {
+    if (!state->url_editing && !state->browser_home_search_editing &&
+            !state->browser_engine_parked) {
         long long interaction_now = now_ms();
         state->browser_governor_interaction_grace_until_ms =
             interaction_now + BROWSER_GOV_INTERACTION_GRACE_MS;
@@ -13217,11 +13636,12 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
 
     ch = printable_dom_key_char(effective_sym, cap, alternate_sym);
     dom_ch = ch;
-    app_log("keyboard event keys=%d flags=0x%x sym=%d effective_sym=%d cap=%d alt=%d mod=0x%x sticky_shift=%d sticky_alt=%d ch=%c editing=%d ime=%s",
+    app_log("keyboard event keys=%d flags=0x%x sym=%d effective_sym=%d cap=%d alt=%d mod=0x%x sticky_shift=%d sticky_alt=%d ch=%c editing=%d home_search=%d ime=%s",
             state->keys, flags, sym, effective_sym, cap, alternate_sym,
             effective_modifiers,
             sticky_shift ? 1 : 0, sticky_alt ? 1 : 0,
             ch ? ch : '.', state->url_editing ? 1 : 0,
+            state->browser_home_search_editing ? 1 : 0,
             hangul_enabled() ? "han" : "A");
 
     /* b106: the parked-state status explicitly offered the physical R key,
@@ -13333,6 +13753,60 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
                     (unsigned int)strlen(state->browser_url),
                     (unsigned int)state->browser_url_cursor);
             set_browser_status(state, "Editing URL");
+            return;
+        }
+        return;
+    }
+
+    if (state->browser_home_visible && state->browser_home_search_editing) {
+        if (is_enter_key(sym, cap)) {
+            char search_url[BROWSER_URL_LEN];
+            if (!state->browser_home_query[0]) {
+                set_browser_status(state, "Enter a search term");
+                return;
+            }
+            browser_build_google_search_url(state->browser_home_query,
+                    search_url, sizeof(search_url));
+            state->browser_home_search_editing = false;
+            app_log("GATE9_NATIVE_HOME action=search-submit length=%u provider=google",
+                    (unsigned int)strlen(state->browser_home_query));
+            browser_load_url(state, search_url);
+            return;
+        }
+        if (is_escape_key(sym, cap)) {
+            state->browser_home_search_editing = false;
+            set_browser_status(state, "Home search canceled");
+            return;
+        }
+        if (is_backspace_key(sym, cap)) {
+            length = strlen(state->browser_home_query);
+            if (state->browser_home_query_cursor > length)
+                state->browser_home_query_cursor = length;
+            if (state->browser_home_query_cursor > 0) {
+                memmove(state->browser_home_query +
+                            state->browser_home_query_cursor - 1,
+                        state->browser_home_query +
+                            state->browser_home_query_cursor,
+                        length - state->browser_home_query_cursor + 1);
+                state->browser_home_query_cursor--;
+            }
+            g_native_overlay_dirty = true;
+            return;
+        }
+        if (ch) {
+            length = strlen(state->browser_home_query);
+            if (state->browser_home_query_cursor > length)
+                state->browser_home_query_cursor = length;
+            if (length + 1 < sizeof(state->browser_home_query)) {
+                memmove(state->browser_home_query +
+                            state->browser_home_query_cursor + 1,
+                        state->browser_home_query +
+                            state->browser_home_query_cursor,
+                        length - state->browser_home_query_cursor + 1);
+                state->browser_home_query[
+                    state->browser_home_query_cursor++] = ch;
+            }
+            g_native_overlay_dirty = true;
             return;
         }
         return;
@@ -14980,6 +15454,60 @@ static void browser_request_site_chrome_summary(void)
         app_log("GATE9_SITE_CHROME_OPEN_REQUEST source=physical-top-edge");
 }
 
+static bool browser_handle_native_home_touch(app_state_t *state, int x, int y)
+{
+    int slot;
+
+    if (!state || !state->browser_home_visible)
+        return false;
+    /* The startup splash intentionally has no controls. Consume the touch so
+     * an uninitialised Site View never receives it. */
+    if (!state->browser_ready)
+        return true;
+    if (x >= NATIVE_HOME_SEARCH_X &&
+            x < NATIVE_HOME_SEARCH_X + NATIVE_HOME_SEARCH_WIDTH &&
+            y >= NATIVE_HOME_SEARCH_TOP &&
+            y < NATIVE_HOME_SEARCH_TOP + NATIVE_HOME_SEARCH_HEIGHT) {
+        state->browser_home_search_editing = true;
+        state->browser_home_query_cursor = strlen(state->browser_home_query);
+        state->url_editing = false;
+        state->browser_top_tab_visible = false;
+        set_browser_status(state, "Editing home search");
+        app_log("GATE9_NATIVE_HOME action=search-focus length=%u",
+                (unsigned int)strlen(state->browser_home_query));
+        return true;
+    }
+    for (slot = 0; slot < NATIVE_HOME_BUTTON_COUNT; ++slot) {
+        int column = slot & 1;
+        int row = slot / 2;
+        int button_x = column ? NATIVE_HOME_BUTTON_RIGHT_X :
+            NATIVE_HOME_BUTTON_LEFT_X;
+        int button_y = NATIVE_HOME_BUTTON_TOP + row *
+            (NATIVE_HOME_BUTTON_HEIGHT + NATIVE_HOME_BUTTON_ROW_GAP);
+
+        if (x < button_x || x >= button_x + NATIVE_HOME_BUTTON_WIDTH ||
+                y < button_y || y >= button_y + NATIVE_HOME_BUTTON_HEIGHT) {
+            continue;
+        }
+        state->browser_home_search_editing = false;
+        if (g_native_home_sites[slot].url) {
+            app_log("GATE9_NATIVE_HOME action=open slot=%d site=%s", slot + 1,
+                    g_native_home_sites[slot].name);
+            browser_load_url(state, g_native_home_sites[slot].url);
+        } else {
+            g_native_overlay_dirty = true;
+            app_log("GATE9_NATIVE_HOME action=inactive slot=%d navigation=0",
+                    slot + 1);
+        }
+        return true;
+    }
+    if (state->browser_home_search_editing) {
+        state->browser_home_search_editing = false;
+        g_native_overlay_dirty = true;
+    }
+    return true;
+}
+
 static bool browser_handle_touch_command(app_state_t *state, int type, int x, int y)
 {
     int top_height;
@@ -14997,13 +15525,9 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
     }
 
     if (!state->browser_ready)
-        return false;
+        return state->browser_home_visible;
 
-    if (g_webview_fullscreen_active) {
-        /* When document-owned chrome is enabled, its top strip owns input.
-         * Otherwise the native 0..30px gate reveals the native address line. */
-        if (g_web_address_bar_enabled)
-            return false;
+    if (browser_native_chrome_available(state)) {
         if (state->browser_top_tab_visible) {
             top_height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
                 BROWSER_TOP_TAB_HEIGHT;
@@ -15047,10 +15571,16 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                     }
                 } else {
                     state->url_editing = true;
-                    state->browser_url_select_all = true;
-                    snprintf(state->browser_url, sizeof(state->browser_url), "%s",
-                            state->browser_committed_url[0] ?
-                            state->browser_committed_url : BROWSER_DEFAULT_URL);
+                    state->browser_home_search_editing = false;
+                    state->browser_url_select_all =
+                        !state->browser_home_visible;
+                    if (state->browser_home_visible) {
+                        state->browser_url[0] = '\0';
+                    } else {
+                        snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                                state->browser_committed_url[0] ?
+                                state->browser_committed_url : BROWSER_DEFAULT_URL);
+                    }
                     state->browser_url_cursor = strlen(state->browser_url);
                     g_native_chrome_input_started_ms = now_ms();
                     set_browser_status(state, "Editing URL");
@@ -15062,6 +15592,8 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
             /* A content touch dismisses the tab and remains the first event
              * of that page gesture, so hiding the bar never costs a swipe. */
             browser_hide_top_tab(state, true, "content-touch");
+            if (state->browser_home_visible)
+                return browser_handle_native_home_touch(state, x, y);
             return false;
         }
 
@@ -15070,8 +15602,13 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
             browser_show_top_tab(state);
             return true;
         }
+        if (state->browser_home_visible)
+            return browser_handle_native_home_touch(state, x, y);
         return false;
     }
+
+    if (state->browser_home_visible)
+        return browser_handle_native_home_touch(state, x, y);
 
     if (y >= BROWSER_TOOLBAR_HEIGHT) {
         return false;
@@ -15129,6 +15666,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
     int key_alternate_sym = 0;
     int key_modifiers = 0;
     bool touch_command_handled = false;
+    bool native_touch_handled = false;
     const char *type_name = NULL;
 
     screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_TYPE, &type);
@@ -15158,12 +15696,20 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
+        state->browser_native_touch_captured = false;
+        state->browser_native_touch_id = -1;
         touch_command_handled = browser_handle_chrome_touch(type,
                 position[0], position[1], touch_id,
                 (uint32_t)(handler_entry_ms & 0xffffffffu));
-        if (!touch_command_handled)
-            touch_command_handled = browser_handle_touch_command(state, type,
+        if (!touch_command_handled) {
+            native_touch_handled = browser_handle_touch_command(state, type,
                     position[0], position[1]);
+            touch_command_handled = native_touch_handled;
+        }
+        if (native_touch_handled) {
+            state->browser_native_touch_captured = true;
+            state->browser_native_touch_id = touch_id;
+        }
         if (!touch_command_handled) {
             browser_dispatch_content_touch(state, type, position[0], position[1],
                     touch_id, handler_entry_ms);
@@ -15184,6 +15730,11 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
+        if (state->browser_native_touch_captured &&
+                (state->browser_native_touch_id < 0 || touch_id < 0 ||
+                 state->browser_native_touch_id == touch_id)) {
+            break;
+        }
         if (!browser_handle_chrome_touch(type, position[0], position[1],
                     touch_id, (uint32_t)(handler_entry_ms & 0xffffffffu))) {
             browser_dispatch_content_touch(state, type, position[0], position[1],
@@ -15198,6 +15749,13 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
+        if (state->browser_native_touch_captured &&
+                (state->browser_native_touch_id < 0 || touch_id < 0 ||
+                 state->browser_native_touch_id == touch_id)) {
+            state->browser_native_touch_captured = false;
+            state->browser_native_touch_id = -1;
+            break;
+        }
         if (!browser_handle_chrome_touch(type, position[0], position[1],
                     touch_id, (uint32_t)(handler_entry_ms & 0xffffffffu))) {
             browser_dispatch_content_touch(state, type, position[0], position[1],
@@ -15329,6 +15887,12 @@ static int initialize_native_shell(app_state_t *state)
 {
     memset(state, 0, sizeof(*state));
     state->browser_navigator_active = true;
+    state->browser_home_visible = true;
+    state->browser_home_search_editing = false;
+    state->browser_home_query_cursor = 0;
+    state->browser_home_query[0] = '\0';
+    state->browser_native_touch_captured = false;
+    state->browser_native_touch_id = -1;
     state->gate = PORT_GATE_JSC;
     state->last_touch_id = -1;
     state->last_touch_type = -1;
@@ -15394,6 +15958,7 @@ static int initialize_native_shell(app_state_t *state)
             18, 72, 0xd55c);
     app_log("GATE9_IME_INDICATOR_FONT loaded=%d path=%s glyph=U+D55C cell=24",
             g_indicator_font ? 1 : 0, BB10_INDICATOR_FONT);
+    initialize_native_ui_textures();
     if (screen_request_events(g_screen_context) != BPS_SUCCESS) {
         app_log("screen_request_events failed");
         return EXIT_FAILURE;
@@ -15469,6 +16034,15 @@ static void shutdown_native_shell(void)
         g_chrome_html_smoke.renderer_fd = -1;
     }
     g_chrome_screen_window = NULL;
+
+    if (g_progress_circle_texture) {
+        glDeleteTextures(1, &g_progress_circle_texture);
+        g_progress_circle_texture = 0;
+    }
+    if (g_app_icon_texture) {
+        glDeleteTextures(1, &g_app_icon_texture);
+        g_app_icon_texture = 0;
+    }
 
     if (g_font) {
         bbutil_destroy_font(g_font);
@@ -15726,18 +16300,21 @@ int main(int argc, char *argv[])
 
     query_surface_size(&g_state);
     g_native_surface_check_pending = false;
+    browser_set_startup_progress(18, "native-shell-ready");
     set_browser_status(&g_state, "Loading browser runtime...");
     present_native_overlay(&g_state, true);
     app_log("GATE0_NATIVE_LOADING_FRAME before_prefault=1");
     flush_runtime_logs_if_due(true);
 
     browser_prefault_runtime();
+    browser_set_startup_progress(38, "prefault-ready");
     app_log("GATE0_STARTUP_CHECKPOINT stage=prefault-ready");
     startup_timing_log("event=STARTUP_CHECKPOINT stage=prefault-ready free_mb=%lld",
             device_free_memory_mb());
     flush_runtime_logs_if_due(true);
     configure_wpe_child_environment();
     run_nettle_benchmark_if_requested();
+    browser_set_startup_progress(52, "child-env-ready");
     app_log("GATE0_STARTUP_CHECKPOINT stage=child-env-ready");
     startup_timing_log("event=STARTUP_CHECKPOINT stage=child-env-ready free_mb=%lld",
             device_free_memory_mb());
@@ -15759,13 +16336,17 @@ int main(int argc, char *argv[])
                 "skipped (startup-smoke.txt=on to run)");
         app_log("GATE3_JSC_SMOKE_SKIPPED production-startup");
     }
+    browser_set_startup_progress(66, "jsc-ready");
     present_native_overlay(&g_state, true);
     app_log("post-jsc frame rendered");
     flush_runtime_logs_if_due(true);
 
     app_log("GATE0_STARTUP_CHECKPOINT stage=wpe-loader-enter");
+    browser_set_startup_progress(74, "wpe-loader-enter");
+    present_native_overlay(&g_state, true);
     flush_runtime_logs_if_due(true);
     run_wpe_loader_smoke(&g_state);
+    browser_set_startup_progress(92, "wpe-loader-return");
     app_log("GATE0_STARTUP_CHECKPOINT stage=wpe-loader-return");
     flush_runtime_logs_if_due(true);
     browser_start_gate5(&g_state);
