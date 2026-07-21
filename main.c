@@ -599,6 +599,8 @@ typedef struct {
     int browser_webview_destination_y;
     int browser_webview_destination_height;
     bool browser_webview_destination_dirty;
+    long long browser_webview_reassert_due_ms;
+    int browser_webview_reassert_pass;
     int browser_profile;
     int browser_view_width;
     int browser_view_height;
@@ -4370,7 +4372,8 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
     int size[2];
     int applied = 0;
     int failed = 0;
-    int tracked = 0;
+    int verified = 0;
+    int mismatch = 0;
     bool flush_ok = true;
     int i;
 
@@ -4411,7 +4414,6 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
 
         if (!window)
             continue;
-        tracked++;
         errno = 0;
         position_rc = screen_set_window_property_iv(window,
                 SCREEN_PROPERTY_POSITION, position);
@@ -4424,7 +4426,23 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
             app_log("GATE9_WEBVIEW_DESTINATION_FAIL window=%p position_rc=%d size_rc=%d errno=%d reason=%s",
                     (void *)window, position_rc, size_rc, errno,
                     reason ? reason : "unknown");
+            /* Screen handles are not reusable after a WebProcess target is
+             * destroyed. Keeping one stale entry would make every later
+             * geometry sync fail even when the live replacement succeeded. */
+            state->browser_web_windows[i] = NULL;
         }
+    }
+    if (failed > 0) {
+        int write_index = 0;
+
+        for (i = 0; i < state->browser_web_window_count; ++i) {
+            if (state->browser_web_windows[i])
+                state->browser_web_windows[write_index++] =
+                    state->browser_web_windows[i];
+        }
+        while (write_index < state->browser_web_window_count)
+            state->browser_web_windows[write_index++] = NULL;
+        state->browser_web_window_count = applied;
     }
 
     /* Keep the target even before the Site child is discovered; registration
@@ -4437,7 +4455,38 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
         app_log("GATE9_WEBVIEW_DESTINATION_FLUSH_FAIL errno=%d reason=%s",
                 errno, reason ? reason : "unknown");
     }
-    if ((tracked == 0 || failed == 0) && flush_ok) {
+    if (force && applied > 0 && flush_ok) {
+        for (i = 0; i < state->browser_web_window_count; ++i) {
+            int actual_position[2] = { -1, -1 };
+            int actual_size[2] = { -1, -1 };
+            screen_window_t window = state->browser_web_windows[i];
+            int position_rc;
+            int size_rc;
+
+            if (!window)
+                continue;
+            position_rc = screen_get_window_property_iv(window,
+                    SCREEN_PROPERTY_POSITION, actual_position);
+            size_rc = screen_get_window_property_iv(window,
+                    SCREEN_PROPERTY_SIZE, actual_size);
+            if (position_rc == 0 && size_rc == 0 &&
+                    actual_position[0] == position[0] &&
+                    actual_position[1] == position[1] &&
+                    actual_size[0] == size[0] && actual_size[1] == size[1]) {
+                verified++;
+            } else {
+                mismatch++;
+                app_log("GATE9_WEBVIEW_DESTINATION_READBACK_FAIL window=%p actual=%d,%d/%dx%d expected=%d,%d/%dx%d rc=%d/%d reason=%s",
+                        (void *)window, actual_position[0], actual_position[1],
+                        actual_size[0], actual_size[1], position[0], position[1],
+                        size[0], size[1], position_rc, size_rc,
+                        reason ? reason : "unknown");
+            }
+        }
+        if (mismatch > 0)
+            flush_ok = false;
+    }
+    if ((applied > 0 || state->browser_web_window_count == 0) && flush_ok) {
         state->browser_webview_destination_y = destination_y;
         state->browser_webview_destination_height = destination_height;
         state->browser_webview_destination_dirty = false;
@@ -4445,11 +4494,38 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
         state->browser_webview_destination_dirty = true;
     }
     if (force || applied > 0 || failed > 0) {
-        app_log("GATE9_WEBVIEW_DESTINATION y=%d height=%d applied=%d failed=%d force=%d reason=%s",
+        app_log("GATE9_WEBVIEW_DESTINATION y=%d height=%d applied=%d failed=%d verified=%d mismatch=%d force=%d reason=%s",
                 destination_y, destination_height, applied, failed,
+                verified, mismatch,
                 force ? 1 : 0, reason ? reason : "unknown");
     }
-    return failed == 0 && flush_ok;
+    return (applied > 0 || state->browser_web_window_count == 0) && flush_ok;
+}
+
+static void browser_step_webview_destination_reassert(app_state_t *state)
+{
+    static const int retry_delays_ms[] = { 16, 64, 250 };
+    long long now;
+
+    if (!state || state->browser_webview_reassert_due_ms <= 0)
+        return;
+    now = now_ms();
+    if (now < state->browser_webview_reassert_due_ms)
+        return;
+    if (!browser_sync_webview_destination(state, true,
+                "navigator-bounded-reassert")) {
+        state->browser_webview_reassert_due_ms = now + 16;
+        return;
+    }
+    state->browser_webview_reassert_pass++;
+    if (state->browser_webview_reassert_pass <
+            (int)(sizeof(retry_delays_ms) / sizeof(retry_delays_ms[0]))) {
+        state->browser_webview_reassert_due_ms = now +
+            retry_delays_ms[state->browser_webview_reassert_pass];
+    } else {
+        state->browser_webview_reassert_due_ms = 0;
+        state->browser_webview_reassert_pass = 0;
+    }
 }
 
 static const char *browser_mode_name(browser_mode_t mode)
@@ -4511,6 +4587,8 @@ static void browser_load_config(app_state_t *state)
         (g_fullscreen_after_load_enabled ? BROWSER_DEFAULT_VIEW_WIDTH :
          BROWSER_DEFAULT_VIEW_HEIGHT);
     state->browser_webview_destination_dirty = true;
+    state->browser_webview_reassert_due_ms = 0;
+    state->browser_webview_reassert_pass = 0;
     state->browser_trackpad_chrome_direction = 0;
     state->browser_home_query_cursor = 0;
     state->browser_home_query[0] = '\0';
@@ -4984,6 +5062,17 @@ static void browser_step_top_tab_animation(app_state_t *state)
 
     if (!state || state->url_editing)
         return;
+    /* Keep chrome reveal and Site destination geometry in lockstep. During a
+     * direct gesture the destination is intentionally frozen so pointer
+     * coordinates cannot jump; freeze the visual reveal as well, then start
+     * the 112ms animation after the gesture/kinetic phase has settled. */
+    if (browser_webview_geometry_deferred(state)) {
+        state->browser_top_tab_animation_from_px =
+            state->browser_top_tab_reveal_px;
+        state->browser_top_tab_animation_started_ms = 0;
+        state->browser_top_tab_animation_last_frame_ms = 0;
+        return;
+    }
     if (state->browser_top_tab_reveal_px ==
             state->browser_top_tab_target_px) {
         state->browser_top_tab_animation_started_ms = 0;
@@ -9903,8 +9992,11 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
             state->browser_web_window_count);
     /* The backend size dispatch immediately before this restore is
      * asynchronous. Ask the next normal loop to assert the destination once
-     * more after queued Screen/WPE work has run. */
+     * more after queued Screen/WPE work has run, then at bounded 64/250ms
+     * offsets so a late renderer resize cannot be the final writer. */
     state->browser_webview_destination_dirty = true;
+    state->browser_webview_reassert_due_ms = now_ms() + 16;
+    state->browser_webview_reassert_pass = 0;
 }
 
 static void browser_restore_chrome_window(const char *reason)
@@ -16445,6 +16537,8 @@ static int initialize_native_shell(app_state_t *state)
     state->browser_webview_destination_y = 0;
     state->browser_webview_destination_height = 0;
     state->browser_webview_destination_dirty = true;
+    state->browser_webview_reassert_due_ms = 0;
+    state->browser_webview_reassert_pass = 0;
     state->browser_trackpad_chrome_direction = 0;
     state->gate = PORT_GATE_JSC;
     state->last_touch_id = -1;
@@ -17026,6 +17120,7 @@ int main(int argc, char *argv[])
         browser_finish_loading_cover_retire();
         browser_step_top_tab_animation(&g_state);
         browser_sync_webview_destination(&g_state, false, "top-tab");
+        browser_step_webview_destination_reassert(&g_state);
         if (g_state.browser_vkb_resume_ms > 0 && now_ms() >= g_state.browser_vkb_resume_ms) {
             g_state.browser_vkb_resume_ms = 0;
             browser_governor_resume_page(&g_state, "drain-stopped");
