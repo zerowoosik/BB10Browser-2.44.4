@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-local-chrome-view-v4"
+#define APP_VERSION "b116-local-chrome-view-v5"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -9339,6 +9339,74 @@ static void browser_restore_chrome_window(const char *reason)
             rc_position, rc_size, rc_zorder, rc_visible);
 }
 
+/* WebKit API2 can create the local Chrome renderer at its transient 800x600
+ * default and only apply our 720x50 size after the first frame.  Changing the
+ * Screen buffer at that point discards the old pixels, but a static local
+ * document does not necessarily schedule another frame.  Pulse the logical
+ * view width whenever the toolbar is revealed so WebCore has an unambiguous
+ * layout/paint invalidation while the BB10 backend keeps the physical Chrome
+ * surface clamped to 720x50. */
+static void browser_pulse_chrome_repaint(const char *reason)
+{
+    if (!g_chrome_view_active || !g_chrome_wpe_view_backend)
+        return;
+    if (g_wpe_view_backend_add_activity_state_fn) {
+        g_wpe_view_backend_add_activity_state_fn(g_chrome_wpe_view_backend,
+                WPE_VIEW_ACTIVITY_STATE_VISIBLE |
+                WPE_VIEW_ACTIVITY_STATE_FOCUSED |
+                WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
+    }
+    if (g_wpe_view_backend_dispatch_set_size_fn) {
+        g_wpe_view_backend_dispatch_set_size_fn(g_chrome_wpe_view_backend,
+                CHROME_VIEW_WIDTH - 1, CHROME_VIEW_HEIGHT);
+        g_wpe_view_backend_dispatch_set_size_fn(g_chrome_wpe_view_backend,
+                CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
+    }
+    app_log("GATE9_CHROME_REPAINT_PULSE reason=%s sizes=%dx%d->%dx%d",
+            reason ? reason : "unknown",
+            CHROME_VIEW_WIDTH - 1, CHROME_VIEW_HEIGHT,
+            CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
+}
+
+/* Once the renderer's Screen window has actually reached 720x50, reload the
+ * tiny packaged local document exactly once.  Its replacement frame is then
+ * painted into the final-size buffer instead of the discarded 800x600
+ * startup buffer.  This does not navigate or resize the Site View. */
+static void browser_reload_chrome_after_geometry(const char *reason)
+{
+    char chrome_html_path[PATH_MAX];
+    size_t chrome_html_length = 0;
+    char *chrome_html;
+
+    if (!g_chrome_view_active || !g_chrome_webkit_view ||
+            !g_webkit_web_view_load_html_fn)
+        return;
+    chrome_html = read_text_file_allocated(CHROME_VIEW_HTML_FILE,
+            CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
+    if (!chrome_html) {
+        const char *package_name = package_name_from_home(getenv("HOME"));
+        if (package_name && package_name[0]) {
+            snprintf(chrome_html_path, sizeof(chrome_html_path),
+                    "/apps/%s/native/%s", package_name,
+                    CHROME_VIEW_HTML_FILE);
+            chrome_html = read_text_file_allocated(chrome_html_path,
+                    CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
+        }
+    }
+    if (!chrome_html) {
+        app_log("GATE9_CHROME_GEOMETRY_RELOAD ok=0 reason=%s errno=%d",
+                reason ? reason : "unknown", errno);
+        return;
+    }
+    g_chrome_view_ready = false;
+    g_webkit_web_view_load_html_fn(g_chrome_webkit_view,
+            chrome_html, "about:blank");
+    free(chrome_html);
+    app_log("GATE9_CHROME_GEOMETRY_RELOAD ok=1 reason=%s bytes=%u size=%dx%d",
+            reason ? reason : "unknown", (unsigned int)chrome_html_length,
+            CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
+}
+
 static void browser_set_chrome_toolbar_visible(bool visible,
         const char *reason)
 {
@@ -9358,6 +9426,8 @@ static void browser_set_chrome_toolbar_visible(bool visible,
         g_webkit_web_view_run_javascript_fn(g_chrome_webkit_view,
                 script, NULL, NULL, NULL);
     }
+    if (visible)
+        browser_pulse_chrome_repaint(reason);
     if (bbutil_screen_context())
         screen_flush_context(bbutil_screen_context(), 0);
     app_log("GATE9_CHROME_TOOLBAR visible=%d reason=%s",
@@ -9434,6 +9504,7 @@ static void browser_refresh_chrome_window_tracking(app_state_t *state)
         state->browser_web_window_count--;
         state->browser_web_windows[state->browser_web_window_count] = NULL;
         browser_restore_chrome_window("late-720x50-classification");
+        browser_reload_chrome_after_geometry("late-720x50-classification");
         app_log("GATE9_CHROME_WINDOW_CLASSIFIED window=%p size=%d,%d buffer=%d,%d remaining_site_windows=%d",
                 (void *)window, size[0], size[1], buffer_size[0],
                 buffer_size[1], state->browser_web_window_count);

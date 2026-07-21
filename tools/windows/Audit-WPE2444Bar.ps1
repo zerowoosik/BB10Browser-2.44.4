@@ -174,9 +174,10 @@ if ($chromeText -notmatch 'width:720px' -or
         $chromeText -notmatch 'height:50px' -or
         $chromeText -notmatch 'id="loadDot"' -or
         $chromeText -notmatch 'border:1px solid' -or
+        $chromeText -notmatch 'body\.collapsed #controls\{visibility:hidden\}' -or
         $chromeText -notmatch 'setToolbarVisible' -or
         $chromeText -notmatch 'progress\*7\.10') {
-    throw 'Local Chrome View must remain 720x50 with reveal state and the clamped bordered progress endpoint'
+    throw 'Local Chrome View must remain 720x50 with collapsed controls, reveal state, and the clamped bordered progress endpoint'
 }
 if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
     throw 'Packaged settings must use the tuned Q20 trackpad response scale'
