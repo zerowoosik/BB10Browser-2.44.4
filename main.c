@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-native-screen-chrome-v10"
+#define APP_VERSION "b117-native-screen-chrome-v11"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -201,8 +201,16 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
-#define BROWSER_TOP_TAB_HEIGHT 50
-#define BROWSER_URL_EDIT_HEIGHT 78
+#define BROWSER_TOP_TAB_HEIGHT 32
+#define BROWSER_URL_EDIT_HEIGHT 50
+#define BROWSER_CHROME_BUTTON_WIDTH 40
+#define BROWSER_CHROME_BUTTON_HEIGHT 40
+#define BROWSER_CHROME_BACK_X 4
+#define BROWSER_CHROME_RELOAD_X 48
+#define BROWSER_CHROME_FORWARD_X 92
+#define BROWSER_CHROME_URL_X 138
+#define BROWSER_CHROME_GO_X 602
+#define BROWSER_CHROME_GO_WIDTH 48
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
 #define BROWSER_WEB_WINDOW_MAX 4
@@ -1357,6 +1365,31 @@ static char *read_text_file_allocated(const char *path, size_t max_bytes,
         *length_out = total;
     }
     return buffer;
+}
+
+/* Keep optional compatibility code in the packaged source while removing
+ * inactive sections before WebKit parses the document-start user script.
+ * The integration asset is injected into every new document, so stripping a
+ * dormant multi-kilobyte feature is materially cheaper than a runtime guard
+ * inside JavaScript: a guard still makes JSC parse the whole function body. */
+static size_t strip_script_section(char *script, const char *begin_marker,
+        const char *end_marker)
+{
+    char *begin;
+    char *end;
+    size_t removed;
+
+    if (!script || !begin_marker || !end_marker)
+        return 0;
+    begin = strstr(script, begin_marker);
+    if (!begin)
+        return 0;
+    end = strstr(begin, end_marker);
+    if (!end || end <= begin)
+        return 0;
+    removed = (size_t)(end - begin);
+    memmove(begin, end, strlen(end) + 1);
+    return removed;
 }
 
 typedef struct {
@@ -7527,6 +7560,18 @@ static void browser_install_document_start_policy(void)
 {
     static const char *fast_style =
         "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}";
+    /* The complete integration script is top-frame-only during normal use.
+     * Child frames need only a white root to avoid uninitialised black iframe
+     * surfaces; do not make them parse the large Telegram/Slack/YouTube
+     * compatibility bundle. */
+    static const char *frame_white_bootstrap_script =
+        "(function(){'use strict';if(window.top===window)return;var d=document;"
+        "function a(){if(d.getElementById('__bb10_frame_white'))return true;"
+        "var p=d.documentElement||d.head||d.body;if(!p)return false;"
+        "var s=d.createElement('style');s.id='__bb10_frame_white';"
+        "s.textContent='html{background-color:#fff!important;}body{background-color:#fff!important;}';"
+        "p.appendChild(s);return true;}if(!a()){d.addEventListener('DOMContentLoaded',a,false);"
+        "setTimeout(a,0);}})();";
     static const char *scrollbar_style_hidden =
         "*::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}"
         "html,body{scrollbar-width:none!important;-ms-overflow-style:none!important;}";
@@ -8158,6 +8203,18 @@ static void browser_install_document_start_policy(void)
     }
     free(input_bridge_script);
 
+    if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
+        content = NULL;
+        content = g_webkit_user_script_new_fn(
+                frame_white_bootstrap_script, 0, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_FRAME_WHITE_BOOTSTRAP installed=%d frames=child-only payload=lightweight",
+                content ? 1 : 0);
+    }
+
     integration_script = read_text_file_allocated(
             BROWSER_INTEGRATION_SCRIPT_FILE,
             BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
@@ -8177,21 +8234,47 @@ static void browser_install_document_start_policy(void)
     }
     if (integration_script && g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
-        /* ALL_FRAMES is needed for the temporary white frame background and
-         * the cross-origin reCAPTCHA observation frame. Address chrome and
-         * YouTube list compatibility self-limit to the top document. */
+        size_t raw_length = integration_script_length;
+        size_t address_removed = 0;
+        size_t probe_removed = 0;
+        int injected_frames = g_slack_captcha_probe_enabled ? 0 : 1;
+
+        if (!g_web_address_bar_enabled) {
+            address_removed = strip_script_section(integration_script,
+                    "    /* This is deliberately inside the already-visible Site View.",
+                    "    /* Telegram Web K scrolls chat lists and conversations inside nested,");
+        }
+        if (!g_slack_captcha_probe_enabled) {
+            probe_removed = strip_script_section(integration_script,
+                    "    /* CAPTCHA instrumentation is observation-only.",
+                    "    /* The port intentionally has video playback disabled.");
+        }
+        integration_script_length = strlen(integration_script);
+
+        /* Normal browsing injects the complete compatibility bundle only in
+         * the top document. The tiny child-frame white bootstrap above keeps
+         * iframe surfaces safe. Explicit Slack CAPTCHA diagnostics retain the
+         * former all-frame bundle because their probes run in provider frames. */
+        content = NULL;
         content = g_webkit_user_script_new_fn(integration_script,
-                0, 0, NULL, NULL);
+                injected_frames, 0, NULL, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=all bytes=%u path=%s features=progressive-white,%s,slack-probe,youtube-list",
-                content ? 1 : 0, (unsigned int)integration_script_length,
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,youtube-list",
+                content ? 1 : 0,
+                injected_frames == 0 ? "all-diagnostic" : "top",
+                (unsigned int)integration_script_length,
+                (unsigned int)raw_length,
+                (unsigned int)address_removed,
+                (unsigned int)probe_removed,
                 integration_script_path_used,
                 g_chrome_view_active ? "external-chrome" :
                 (!g_web_address_bar_enabled ? "native-chrome" :
-                 "dom-address"));
+                 "dom-address"),
+                g_slack_captcha_probe_enabled ? "slack-probe" :
+                "slack-probe-stripped");
     } else {
         app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d path=%s",
                 errno, integration_script_path_used);
@@ -12048,6 +12131,18 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
+static void draw_bordered_rect(int x, int y, int width, int height,
+        float border_r, float border_g, float border_b,
+        float fill_r, float fill_g, float fill_b)
+{
+    draw_solid_rect(x, y, width, height,
+            border_r, border_g, border_b, 1.0f);
+    if (width > 2 && height > 2) {
+        draw_solid_rect(x + 1, y + 1, width - 2, height - 2,
+                fill_r, fill_g, fill_b, 1.0f);
+    }
+}
+
 /* Draw a 32px endpoint marker without a texture or shader allocation. Its X
  * and Y centre are the exact endpoint of the two-pixel progress line. Screen
  * clipping intentionally leaves a half-circle when that centre is at the
@@ -12112,11 +12207,106 @@ static void draw_hangul_input_indicator(const app_state_t *state)
     draw_indicator_text(g_indicator_font, "\x7f", x, y, ink, ink, ink);
 }
 
+/* Restore the one-shot Shift/Alt badge that was previously drawn into the
+ * parent application surface. That surface sits below WPE after startup, so
+ * the state disappeared when browser chrome moved to its Screen child. Keep
+ * the proven symbols but place the active modifier beside A/Han at the real
+ * top-right of the independent native layer. */
+static void draw_keyboard_modifier_indicators(const app_state_t *state)
+{
+    int x;
+    int y;
+    const float ink = 0.03f;
+
+    if (!state || state->screen_width < 90 || state->screen_height < 40)
+        return;
+    x = state->screen_width - 58;
+    y = state->screen_height - 30;
+
+    if (g_keyboard_shift_active) {
+        draw_solid_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, 1.0f);
+        draw_solid_rect(x + 10, y + 4, 4, 10, ink, ink, ink, 1.0f);
+        draw_solid_rect(x + 5, y + 13, 14, 3, ink, ink, ink, 1.0f);
+        draw_solid_rect(x + 7, y + 16, 10, 3, ink, ink, ink, 1.0f);
+        draw_solid_rect(x + 9, y + 19, 6, 3, ink, ink, ink, 1.0f);
+    } else if (g_keyboard_alt_active) {
+        draw_solid_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, 1.0f);
+        draw_indicator_text(g_font, "a", x, y, ink, ink, ink);
+    }
+}
+
+static void format_native_url_summary(char *output, size_t output_size,
+        const char *url, size_t max_chars)
+{
+    size_t length;
+
+    if (!output || output_size == 0)
+        return;
+    if (!url || !url[0])
+        url = BROWSER_DEFAULT_URL;
+    length = strlen(url);
+    if (length <= max_chars || max_chars < 4) {
+        snprintf(output, output_size, "%.*s", (int)max_chars, url);
+        return;
+    }
+    snprintf(output, output_size, "%.*s...", (int)(max_chars - 3), url);
+}
+
+static void format_native_url_editor(const app_state_t *state, char *output,
+        size_t output_size)
+{
+    const size_t max_chars = 46;
+    const char *url;
+    size_t length;
+    size_t cursor;
+    size_t start;
+    size_t left;
+    size_t prefix;
+    size_t right;
+    size_t available;
+    bool tail;
+    char selected[64];
+
+    if (!output || output_size == 0)
+        return;
+    output[0] = '\0';
+    if (!state)
+        return;
+    url = state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL;
+    length = strlen(url);
+    if (state->browser_url_select_all) {
+        format_native_url_summary(selected, sizeof(selected), url,
+                max_chars - 2);
+        snprintf(output, output_size, "[%s]", selected);
+        return;
+    }
+
+    cursor = state->browser_url_cursor;
+    if (cursor > length)
+        cursor = length;
+    start = cursor > 26 ? cursor - 26 : 0;
+    left = cursor - start;
+    prefix = start ? 3 : 0;
+    available = max_chars - prefix - left - 1;
+    right = length - cursor;
+    tail = right > available;
+    if (tail && available > 3)
+        available -= 3;
+    else if (tail)
+        available = 0;
+    snprintf(output, output_size, "%s%.*s|%.*s%s",
+            start ? "..." : "", (int)left, url + start,
+            (int)(right < available ? right : available), url + cursor,
+            tail ? "..." : "");
+}
+
 static void draw_browser_top_tab(const app_state_t *state)
 {
-    char line[BROWSER_URL_LEN + 32];
+    char line[96];
     int height;
     int tab_y;
+    int control_y;
+    int url_width;
 
     if (g_web_address_bar_enabled || !state || !state->browser_ready ||
             !g_webview_fullscreen_active ||
@@ -12131,32 +12321,51 @@ static void draw_browser_top_tab(const app_state_t *state)
         tab_y = 0;
 
     draw_solid_rect(0, tab_y, state->screen_width, height,
-            0.025f, 0.035f, 0.05f, 0.96f);
+            0.025f, 0.032f, 0.042f, 0.98f);
     draw_solid_rect(0, tab_y, state->screen_width, 2,
-            0.08f, 0.64f, 0.94f, 0.92f);
+            0.08f, 0.55f, 0.78f, 1.0f);
 
     if (state->url_editing) {
-        draw_line("URL  [Enter: open] [Esc: cancel]",
-                12, state->screen_height - 25, 0.55f, 0.88f, 1.0f);
-        if (state->browser_url_select_all) {
-            snprintf(line, sizeof(line), "> [%s]",
-                    state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL);
-        } else {
-            size_t cursor = state->browser_url_cursor;
-            size_t length = strlen(state->browser_url);
-            if (cursor > length)
-                cursor = length;
-            snprintf(line, sizeof(line), "> %.*s|%s", (int)cursor,
-                    state->browser_url, state->browser_url + cursor);
-        }
-        draw_line(line, 12, state->screen_height - 59,
-                0.96f, 0.98f, 1.0f);
+        control_y = tab_y + 5;
+        url_width = BROWSER_CHROME_GO_X - BROWSER_CHROME_URL_X - 4;
+
+        draw_bordered_rect(BROWSER_CHROME_BACK_X, control_y,
+                BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
+                0.19f, 0.23f, 0.28f, 0.065f, 0.08f, 0.105f);
+        draw_bordered_rect(BROWSER_CHROME_RELOAD_X, control_y,
+                BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
+                0.19f, 0.23f, 0.28f, 0.065f, 0.08f, 0.105f);
+        draw_bordered_rect(BROWSER_CHROME_FORWARD_X, control_y,
+                BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
+                0.19f, 0.23f, 0.28f, 0.065f, 0.08f, 0.105f);
+        draw_indicator_text(g_font, "<", BROWSER_CHROME_BACK_X + 8,
+                control_y + 8, 0.91f, 0.94f, 0.97f);
+        draw_indicator_text(g_font, "R", BROWSER_CHROME_RELOAD_X + 8,
+                control_y + 8, 0.91f, 0.94f, 0.97f);
+        draw_indicator_text(g_font, ">", BROWSER_CHROME_FORWARD_X + 8,
+                control_y + 8, 0.91f, 0.94f, 0.97f);
+
+        draw_bordered_rect(BROWSER_CHROME_URL_X, control_y, url_width,
+                BROWSER_CHROME_BUTTON_HEIGHT,
+                state->browser_url_select_all ? 0.08f : 0.20f,
+                state->browser_url_select_all ? 0.63f : 0.25f,
+                state->browser_url_select_all ? 0.88f : 0.31f,
+                state->browser_url_select_all ? 0.035f : 0.018f,
+                state->browser_url_select_all ? 0.08f : 0.025f,
+                state->browser_url_select_all ? 0.115f : 0.035f);
+        format_native_url_editor(state, line, sizeof(line));
+        draw_line(line, BROWSER_CHROME_URL_X + 8, control_y + 11,
+                0.93f, 0.96f, 0.98f);
+
+        draw_bordered_rect(BROWSER_CHROME_GO_X, control_y,
+                BROWSER_CHROME_GO_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
+                0.08f, 0.57f, 0.80f, 0.025f, 0.23f, 0.34f);
+        draw_indicator_text(g_font, "GO", BROWSER_CHROME_GO_X + 12,
+                control_y + 8, 0.94f, 0.98f, 1.0f);
     } else {
-        snprintf(line, sizeof(line), "%s",
-                state->browser_committed_url[0] ?
-                state->browser_committed_url : BROWSER_DEFAULT_URL);
-        draw_line(line, 12, state->screen_height - 29,
-                0.92f, 0.97f, 1.0f);
+        format_native_url_summary(line, sizeof(line),
+                state->browser_committed_url, 64);
+        draw_line(line, 12, tab_y + 8, 0.88f, 0.92f, 0.95f);
     }
 }
 
@@ -12246,6 +12455,8 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     draw_browser_top_edge_marker(&chrome_state);
     draw_browser_top_tab(&chrome_state);
     draw_loading_cover_progress(&chrome_state);
+    draw_keyboard_modifier_indicators(&chrome_state);
+    draw_hangul_input_indicator(&chrome_state);
 
     if (bbutil_present_chrome_overlay() != EXIT_SUCCESS) {
         app_log("GATE9_NATIVE_CHROME_RENDER present=0");
@@ -14722,7 +14933,39 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                 BROWSER_TOP_TAB_HEIGHT;
             if (y < top_height) {
                 browser_stop_kinetic_scroll(state, true);
-                if (!state->url_editing) {
+                if (state->url_editing) {
+                    if (x >= BROWSER_CHROME_BACK_X &&
+                            x < BROWSER_CHROME_BACK_X +
+                                BROWSER_CHROME_BUTTON_WIDTH) {
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=back point=%d,%d",
+                                x, y);
+                        browser_go_back(state);
+                    } else if (x >= BROWSER_CHROME_RELOAD_X &&
+                            x < BROWSER_CHROME_RELOAD_X +
+                                BROWSER_CHROME_BUTTON_WIDTH) {
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=reload point=%d,%d",
+                                x, y);
+                        browser_reload(state);
+                    } else if (x >= BROWSER_CHROME_FORWARD_X &&
+                            x < BROWSER_CHROME_FORWARD_X +
+                                BROWSER_CHROME_BUTTON_WIDTH) {
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=forward point=%d,%d",
+                                x, y);
+                        browser_go_forward(state);
+                    } else if (x >= BROWSER_CHROME_GO_X &&
+                            x < BROWSER_CHROME_GO_X +
+                                BROWSER_CHROME_GO_WIDTH) {
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=go point=%d,%d url=%s",
+                                x, y, state->browser_url);
+                        browser_load_url(state, state->browser_url);
+                    } else if (x >= BROWSER_CHROME_URL_X &&
+                            x < BROWSER_CHROME_GO_X - 4) {
+                        /* A second address-field tap keeps the existing
+                         * select-all contract. Physical typing replaces it;
+                         * cursor keys collapse the selection precisely. */
+                        set_browser_status(state, "Editing URL");
+                    }
+                } else {
                     state->url_editing = true;
                     state->browser_url_select_all = true;
                     snprintf(state->browser_url, sizeof(state->browser_url), "%s",
