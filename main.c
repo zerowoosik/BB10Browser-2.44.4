@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b117-native-screen-chrome-v12"
+#define APP_VERSION "b117-native-screen-chrome-v13"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -201,16 +201,19 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
-#define BROWSER_TOP_TAB_HEIGHT 24
-#define BROWSER_URL_EDIT_HEIGHT 48
-#define BROWSER_CHROME_BUTTON_WIDTH 34
-#define BROWSER_CHROME_BUTTON_HEIGHT 36
-#define BROWSER_CHROME_BACK_X 4
-#define BROWSER_CHROME_FORWARD_X 41
-#define BROWSER_CHROME_RELOAD_X 78
-#define BROWSER_CHROME_URL_X 115
-#define BROWSER_CHROME_GO_X 606
-#define BROWSER_CHROME_GO_WIDTH 44
+/* b116's document chrome used 24/48 CSS pixels inside a 150% WPE page.
+ * Native Screen coordinates are physical pixels, so preserving its observed
+ * Q20 geometry requires the exact 3/2 conversion below. */
+#define BROWSER_TOP_TAB_HEIGHT 36
+#define BROWSER_URL_EDIT_HEIGHT 72
+#define BROWSER_CHROME_BUTTON_WIDTH 51
+#define BROWSER_CHROME_BUTTON_HEIGHT 54
+#define BROWSER_CHROME_BACK_X 6
+#define BROWSER_CHROME_FORWARD_X 62
+#define BROWSER_CHROME_RELOAD_X 118
+#define BROWSER_CHROME_URL_X 174
+#define BROWSER_CHROME_GO_X 599
+#define BROWSER_CHROME_GO_WIDTH 51
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
 #define BROWSER_WEB_WINDOW_MAX 4
@@ -738,6 +741,7 @@ static screen_context_t g_screen_context;
 static screen_session_t g_trackpad_joystick_session;
 static font_t *g_font;
 static font_t *g_indicator_font;
+static font_t *g_chrome_font;
 static app_state_t g_state;
 static FILE *g_debug_log;
 static FILE *g_touch_log;
@@ -12118,6 +12122,26 @@ static void draw_indicator_text(font_t *font, const char *text, int x, int y,
                 24.0f, 24.0f, r, g, b, 1.0f);
 }
 
+static void draw_chrome_text(const char *text, int x, int y,
+        float r, float g, float b)
+{
+    font_t *font = g_chrome_font ? g_chrome_font : g_font;
+
+    if (font)
+        bbutil_render_text(font, text, (float)x, (float)y,
+                r, g, b, 1.0f);
+}
+
+static void draw_chrome_text_centered(const char *text, int x, int y,
+        int width, int height, float r, float g, float b)
+{
+    font_t *font = g_chrome_font ? g_chrome_font : g_font;
+
+    if (font)
+        bbutil_render_text_centered(font, text, (float)x, (float)y,
+                (float)width, (float)height, r, g, b, 1.0f);
+}
+
 static void draw_solid_rect(int x, int y, int width, int height,
         float r, float g, float b, float a)
 {
@@ -12131,21 +12155,20 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
-/* The old document-owned address bar used five-pixel rounded controls. Keep
- * that visual contract in the native child without allocating icon or panel
- * textures. Four overlapping rectangles are enough at Q20 resolution and
- * keep every toolbar repaint to simple scissored clears. */
+/* b116 used a 5 CSS px radius at 150% page zoom. These seven-pixel physical
+ * corners preserve that shape without allocating control textures. */
 static void draw_rounded_solid_rect(int x, int y, int width, int height,
         float r, float g, float b)
 {
-    if (width < 8 || height < 8) {
+    if (width < 14 || height < 14) {
         draw_solid_rect(x, y, width, height, r, g, b, 1.0f);
         return;
     }
-    draw_solid_rect(x + 4, y, width - 8, height, r, g, b, 1.0f);
-    draw_solid_rect(x + 2, y + 1, width - 4, height - 2, r, g, b, 1.0f);
-    draw_solid_rect(x + 1, y + 2, width - 2, height - 4, r, g, b, 1.0f);
-    draw_solid_rect(x, y + 4, width, height - 8, r, g, b, 1.0f);
+    draw_solid_rect(x + 7, y, width - 14, height, r, g, b, 1.0f);
+    draw_solid_rect(x + 4, y + 1, width - 8, height - 2, r, g, b, 1.0f);
+    draw_solid_rect(x + 2, y + 3, width - 4, height - 6, r, g, b, 1.0f);
+    draw_solid_rect(x + 1, y + 5, width - 2, height - 10, r, g, b, 1.0f);
+    draw_solid_rect(x, y + 7, width, height - 14, r, g, b, 1.0f);
 }
 
 static void draw_rounded_bordered_rect(int x, int y, int width, int height,
@@ -12167,11 +12190,11 @@ static void draw_chrome_chevron(int x, int y, bool right)
     const float ink_g = 0.94f;
     const float ink_b = 0.97f;
 
-    for (row = 0; row < 5; ++row) {
-        int dx = right ? row * 2 : (4 - row) * 2;
-        draw_solid_rect(x + dx, y + row * 2, 3, 3,
+    for (row = 0; row < 7; ++row) {
+        int dx = right ? row * 2 : (6 - row) * 2;
+        draw_solid_rect(x + dx, y + row * 2, 4, 4,
                 ink_r, ink_g, ink_b, 1.0f);
-        draw_solid_rect(x + dx, y + 16 - row * 2, 3, 3,
+        draw_solid_rect(x + dx, y + 24 - row * 2, 4, 4,
                 ink_r, ink_g, ink_b, 1.0f);
     }
 }
@@ -12182,16 +12205,16 @@ static void draw_chrome_reload(int x, int y)
     const float g = 0.94f;
     const float b = 0.97f;
 
-    draw_solid_rect(x + 5, y + 17, 10, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 2, y + 14, 5, 3, r, g, b, 1.0f);
-    draw_solid_rect(x, y + 7, 3, 8, r, g, b, 1.0f);
-    draw_solid_rect(x + 2, y + 4, 4, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 5, y + 2, 10, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 14, y + 4, 3, 4, r, g, b, 1.0f);
-    draw_solid_rect(x + 13, y + 14, 7, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 17, y + 11, 3, 6, r, g, b, 1.0f);
-    draw_solid_rect(x + 16, y + 16, 3, 5, r, g, b, 1.0f);
-    draw_solid_rect(x + 19, y + 16, 3, 3, r, g, b, 1.0f);
+    draw_solid_rect(x + 8, y + 26, 15, 4, r, g, b, 1.0f);
+    draw_solid_rect(x + 3, y + 21, 8, 5, r, g, b, 1.0f);
+    draw_solid_rect(x, y + 10, 4, 12, r, g, b, 1.0f);
+    draw_solid_rect(x + 3, y + 6, 6, 4, r, g, b, 1.0f);
+    draw_solid_rect(x + 8, y + 3, 15, 4, r, g, b, 1.0f);
+    draw_solid_rect(x + 21, y + 6, 4, 6, r, g, b, 1.0f);
+    draw_solid_rect(x + 20, y + 21, 10, 4, r, g, b, 1.0f);
+    draw_solid_rect(x + 26, y + 17, 4, 9, r, g, b, 1.0f);
+    draw_solid_rect(x + 24, y + 24, 5, 7, r, g, b, 1.0f);
+    draw_solid_rect(x + 28, y + 24, 5, 4, r, g, b, 1.0f);
 }
 
 /* Draw a 32px endpoint marker without a texture or shader allocation. Its X
@@ -12306,7 +12329,7 @@ static void format_native_url_summary(char *output, size_t output_size,
 static void format_native_url_editor(const app_state_t *state, char *output,
         size_t output_size)
 {
-    const size_t max_chars = 48;
+    const size_t max_chars = 40;
     const char *url;
     size_t length;
     size_t cursor;
@@ -12384,49 +12407,49 @@ static void draw_browser_top_tab(const app_state_t *state)
             0.08f, 0.64f, 0.94f, 1.0f);
 
     if (state->url_editing) {
-        control_y = tab_y + 6;
-        url_width = BROWSER_CHROME_GO_X - BROWSER_CHROME_URL_X - 3;
+        control_y = tab_y + 9;
+        url_width = BROWSER_CHROME_GO_X - BROWSER_CHROME_URL_X - 5;
 
         draw_rounded_bordered_rect(BROWSER_CHROME_BACK_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.29f, 0.34f, 0.42f, 0.14f, 0.20f, 0.28f);
+                0.275f, 0.337f, 0.416f, 0.141f, 0.196f, 0.275f);
         draw_rounded_bordered_rect(BROWSER_CHROME_FORWARD_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.29f, 0.34f, 0.42f, 0.14f, 0.20f, 0.28f);
+                0.275f, 0.337f, 0.416f, 0.141f, 0.196f, 0.275f);
         draw_rounded_bordered_rect(BROWSER_CHROME_RELOAD_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.29f, 0.34f, 0.42f, 0.14f, 0.20f, 0.28f);
-        draw_chrome_chevron(BROWSER_CHROME_BACK_X + 11,
-                control_y + 8, false);
-        draw_chrome_chevron(BROWSER_CHROME_FORWARD_X + 11,
-                control_y + 8, true);
-        draw_chrome_reload(BROWSER_CHROME_RELOAD_X + 6,
-                control_y + 7);
+                0.275f, 0.337f, 0.416f, 0.141f, 0.196f, 0.275f);
+        draw_chrome_chevron(BROWSER_CHROME_BACK_X + 18,
+                control_y + 13, false);
+        draw_chrome_chevron(BROWSER_CHROME_FORWARD_X + 18,
+                control_y + 13, true);
+        draw_chrome_reload(BROWSER_CHROME_RELOAD_X + 9,
+                control_y + 11);
 
         draw_rounded_bordered_rect(BROWSER_CHROME_URL_X, control_y, url_width,
                 BROWSER_CHROME_BUTTON_HEIGHT,
-                state->browser_url_select_all ? 0.13f : 0.42f,
-                state->browser_url_select_all ? 0.68f : 0.51f,
-                state->browser_url_select_all ? 0.91f : 0.60f,
+                state->browser_url_select_all ? 0.125f : 0.424f,
+                state->browser_url_select_all ? 0.682f : 0.506f,
+                state->browser_url_select_all ? 0.914f : 0.60f,
                 state->browser_url_select_all ? 0.04f : 0.96f,
                 state->browser_url_select_all ? 0.43f : 0.97f,
                 state->browser_url_select_all ? 0.66f : 0.98f);
         format_native_url_editor(state, line, sizeof(line));
-        draw_line(line, BROWSER_CHROME_URL_X + 8, control_y + 9,
+        draw_chrome_text(line, BROWSER_CHROME_URL_X + 12, control_y + 16,
                 state->browser_url_select_all ? 0.97f : 0.05f,
                 state->browser_url_select_all ? 0.99f : 0.07f,
                 state->browser_url_select_all ? 1.0f : 0.09f);
 
         draw_rounded_bordered_rect(BROWSER_CHROME_GO_X, control_y,
                 BROWSER_CHROME_GO_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.08f, 0.57f, 0.80f, 0.025f, 0.23f, 0.34f);
-        draw_indicator_text(g_font, "Go", BROWSER_CHROME_GO_X + 10,
-                control_y + 6, 0.94f, 0.98f, 1.0f);
+                0.125f, 0.682f, 0.914f, 0.031f, 0.486f, 0.686f);
+        draw_chrome_text_centered("Go", BROWSER_CHROME_GO_X + 10,
+                control_y + 11, 31, 31, 0.94f, 0.98f, 1.0f);
     } else {
         format_native_url_summary(line, sizeof(line),
                 state->browser_committed_url, 58);
-        draw_line("BB10", 8, tab_y + 4, 0.20f, 0.77f, 1.0f);
-        draw_line(line, 58, tab_y + 4, 0.88f, 0.92f, 0.95f);
+        draw_line("BB10", 13, tab_y + 10, 0.208f, 0.769f, 1.0f);
+        draw_line(line, 87, tab_y + 10, 0.88f, 0.92f, 0.95f);
     }
 }
 
@@ -15398,6 +15421,9 @@ static int initialize_native_shell(app_state_t *state)
             18, 72, 0xd55c);
     app_log("GATE9_IME_INDICATOR_FONT loaded=%d path=%s glyph=U+D55C cell=24",
             g_indicator_font ? 1 : 0, BB10_INDICATOR_FONT);
+    g_chrome_font = bbutil_load_font(BBUTIL_DEFAULT_FONT, 21, 72);
+    app_log("GATE9_NATIVE_CHROME_FONT loaded=%d point_size=21 physical_scale=150",
+            g_chrome_font ? 1 : 0);
 
     if (screen_request_events(g_screen_context) != BPS_SUCCESS) {
         app_log("screen_request_events failed");
@@ -15482,6 +15508,10 @@ static void shutdown_native_shell(void)
     if (g_indicator_font) {
         bbutil_destroy_font(g_indicator_font);
         g_indicator_font = NULL;
+    }
+    if (g_chrome_font) {
+        bbutil_destroy_font(g_chrome_font);
+        g_chrome_font = NULL;
     }
     if (g_native_input_context) {
         g_object_unref(g_native_input_context);
