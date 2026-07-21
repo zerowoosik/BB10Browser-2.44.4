@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b117-native-screen-chrome-v14"
+#define APP_VERSION "b117-native-screen-chrome-v15"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -15031,9 +15031,14 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                     } else if (x >= BROWSER_CHROME_URL_X &&
                             x < BROWSER_CHROME_URL_RIGHT) {
                         /* The first transition into the editor selects all,
-                         * matching the old HTML input. Keep that selection on
-                         * field taps so typing replaces the URL and its front
-                         * never disappears merely because the user tapped it. */
+                         * matching the old HTML input. A field tap must restore
+                         * the previous native-editor behavior: collapse that
+                         * selection at the URL end so Backspace removes exactly
+                         * one character at a time. */
+                        if (state->browser_url_select_all) {
+                            state->browser_url_select_all = false;
+                            state->browser_url_cursor = strlen(state->browser_url);
+                        }
                         set_browser_status(state, "Editing URL");
                         app_log("GATE9_NATIVE_URL_EDIT action=field-tap length=%u cursor=%u select_all=%d",
                                 (unsigned int)strlen(state->browser_url),
