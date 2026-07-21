@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-local-chrome-view-v3"
+#define APP_VERSION "b116-local-chrome-view-v4"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -9371,10 +9371,38 @@ static void browser_set_chrome_toolbar_visible(bool visible,
  * updates can never demote or distort it again. */
 static void browser_refresh_chrome_window_tracking(app_state_t *state)
 {
+    static long long last_size_dispatch_ms;
+    static unsigned int size_dispatch_attempts;
+    long long current_ms;
     int i;
 
     if (!state || !g_chrome_view_active || g_chrome_screen_window)
         return;
+    current_ms = now_ms();
+    /* API2 may drop dispatch_set_size when it is sent before the second
+     * renderer target connects. Reissue it at a bounded rate until Screen
+     * exposes the requested geometry; this is lifecycle control, not a
+     * per-frame resize. */
+    if (g_chrome_wpe_view_backend &&
+            g_wpe_view_backend_dispatch_set_size_fn &&
+            size_dispatch_attempts < 120 &&
+            (last_size_dispatch_ms <= 0 ||
+             current_ms - last_size_dispatch_ms >= 250)) {
+        g_wpe_view_backend_dispatch_set_size_fn(g_chrome_wpe_view_backend,
+                CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
+        if (g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
+            g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
+                    g_chrome_wpe_view_backend, 1.0f);
+        }
+        last_size_dispatch_ms = current_ms;
+        size_dispatch_attempts++;
+        if (size_dispatch_attempts == 1 ||
+                size_dispatch_attempts % 8 == 0) {
+            app_log("GATE9_CHROME_SIZE_REDISPATCH size=%dx%d attempt=%u",
+                    CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT,
+                    size_dispatch_attempts);
+        }
+    }
     for (i = 0; i < state->browser_web_window_count; ++i) {
         screen_window_t window = state->browser_web_windows[i];
         int size[2] = { 0, 0 };
