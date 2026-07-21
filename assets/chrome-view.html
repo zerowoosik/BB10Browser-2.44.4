@@ -8,6 +8,7 @@
 html,body{width:720px;height:50px;margin:0;overflow:hidden;background:#111820;color:#edf4f8;font-family:"Malgun Gothic",Arial,sans-serif;-webkit-user-select:none;user-select:none}
 *{box-sizing:border-box}
 #chrome{position:relative;width:720px;height:50px;background:linear-gradient(#18232d,#10171e);box-shadow:0 1px 0 rgba(255,255,255,.10) inset}
+body.collapsed #chrome{background:#fff;box-shadow:none}
 #controls{display:flex;align-items:center;gap:6px;height:48px;padding:5px 8px}
 button{width:42px;height:38px;margin:0;padding:0;border:1px solid rgba(151,175,190,.42);border-radius:9px;background:rgba(255,255,255,.075);color:#eaf6fb;font:24px/36px Arial,sans-serif;text-align:center;outline:0;-webkit-tap-highlight-color:transparent}
 button:active{background:rgba(42,185,255,.28);border-color:rgba(76,202,255,.88)}
@@ -15,13 +16,13 @@ button:active{background:rgba(42,185,255,.28);border-color:rgba(76,202,255,.88)}
 #location{display:flex;align-items:center;min-width:0;flex:1;height:38px;padding:0 13px;border:1px solid rgba(151,175,190,.38);border-radius:12px;background:rgba(3,8,12,.50);box-shadow:0 1px 2px rgba(0,0,0,.36) inset}
 #secure{width:7px;height:7px;margin-right:9px;border-radius:50%;background:#28c981;box-shadow:0 0 0 2px rgba(40,201,129,.14)}
 #url{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;line-height:36px;color:#e5eef3}
-#loadTrack{position:absolute;left:0;bottom:0;width:720px;height:2px;background:rgba(255,255,255,.11);overflow:visible}
-#loadFill{position:relative;width:0;height:2px;background:linear-gradient(90deg,#149ff2,#42d8ff);transition:width 120ms linear;box-shadow:0 0 3px rgba(48,194,255,.65)}
-#loadDot{position:absolute;right:-4px;top:-3px;width:8px;height:8px;border:1px solid #7e8991;border-radius:50%;background:rgba(255,255,255,.82);box-shadow:0 0 3px rgba(255,255,255,.55);opacity:0;transition:opacity 100ms linear}
-body.loading #loadDot{opacity:1}
+#loadTrack{position:absolute;left:0;bottom:0;width:720px;height:2px;background:rgba(255,255,255,.11);overflow:visible;opacity:0;transition:opacity 100ms linear}
+#loadFill{width:0;height:2px;background:linear-gradient(90deg,#149ff2,#42d8ff);transition:width 120ms linear;box-shadow:0 0 3px rgba(48,194,255,.65)}
+#loadDot{position:absolute;left:5px;top:-7px;width:9px;height:9px;border:1px solid #7e8991;border-radius:50%;background:rgba(255,255,255,.82);box-shadow:0 0 3px rgba(255,255,255,.55);transform:translateX(-50%);opacity:.96;transition:left 120ms linear}
+body.loading #loadTrack{opacity:1}
 </style>
 </head>
-<body>
+<body class="collapsed">
 <div id="chrome">
   <div id="controls">
     <button id="back" aria-label="뒤로">&#8249;</button>
@@ -29,21 +30,27 @@ body.loading #loadDot{opacity:1}
     <button id="reload" aria-label="새로고침">&#8635;</button>
     <div id="location"><span id="secure"></span><span id="url">새 페이지</span></div>
   </div>
-  <div id="loadTrack"><div id="loadFill"><span id="loadDot"></span></div></div>
+  <div id="loadTrack"><div id="loadFill"></div><span id="loadDot"></span></div>
 </div>
 <script>
 (function(){
   'use strict';
-  var url=document.getElementById('url'),fill=document.getElementById('loadFill');
+  var url=document.getElementById('url'),fill=document.getElementById('loadFill'),dot=document.getElementById('loadDot');
+  var toolbarVisible=false,isLoading=false;
+  function paintClasses(){document.body.className=(toolbarVisible?'toolbar-visible':'collapsed')+(isLoading?' loading':'');}
   function command(name){location.href='bb10chrome:'+name;}
   document.getElementById('back').onclick=function(){command('back');};
   document.getElementById('forward').onclick=function(){command('forward');};
   document.getElementById('reload').onclick=function(){command('reload');};
-  window.__bb10Chrome={setState:function(nextUrl,progress,loading){
+  window.__bb10Chrome={setToolbarVisible:function(visible){
+    toolbarVisible=!!visible;paintClasses();
+  },setState:function(nextUrl,progress,loading){
     url.textContent=String(nextUrl||'새 페이지').replace(/^https?:\/\//,'');
     progress=Math.max(0,Math.min(100,Number(progress)||0));
     fill.style.width=progress+'%';
-    document.body.className=loading&&progress<100?'loading':'';
+    /* Keep the whole 9px marker inside the 720px surface at both ends. */
+    dot.style.left=(5+progress*7.10)+'px';
+    isLoading=!!loading&&progress<100;paintClasses();
   }};
 })();
 </script>

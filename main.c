@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-local-chrome-view"
+#define APP_VERSION "b116-local-chrome-view-v3"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -103,6 +103,7 @@
 #define CHROME_VIEW_HTML_MAX_BYTES 16384
 #define CHROME_VIEW_WIDTH 720
 #define CHROME_VIEW_HEIGHT 50
+#define CHROME_VIEW_COLLAPSED_HEIGHT 9
 #define CHROME_VIEW_ZORDER 150
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
@@ -813,11 +814,14 @@ static bool g_chrome_view_smoke_enabled = true;
 static bool g_chrome_view_active;
 static bool g_chrome_view_ready;
 static screen_window_t g_chrome_screen_window;
+static bool g_chrome_toolbar_visible;
 static bool g_chrome_touch_captured;
 static bool g_chrome_touch_moved;
+static bool g_chrome_touch_opened_toolbar;
 static int g_chrome_touch_id = -1;
 static int g_chrome_touch_start_x;
 static int g_chrome_touch_start_y;
+static void browser_restore_chrome_window(const char *reason);
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
 static WebKitWebContextGetWebsiteDataManagerFn
@@ -6511,6 +6515,8 @@ static void browser_chrome_sync(void)
             g_state.browser_load_in_progress ? "true" : "false");
     g_webkit_web_view_run_javascript_fn(g_chrome_webkit_view,
             script, NULL, NULL, NULL);
+    if (!g_chrome_toolbar_visible && g_chrome_screen_window)
+        browser_restore_chrome_window("progress-sync");
 }
 
 static bool browser_refresh_uri(app_state_t *state, void *view)
@@ -9296,7 +9302,14 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
 
 static void browser_restore_chrome_window(const char *reason)
 {
-    int position[2] = { 0, 0 };
+    int collapsed_height = g_state.browser_load_in_progress ?
+        CHROME_VIEW_COLLAPSED_HEIGHT : 0;
+    /* Keep only the 9px progress marker strip on-screen while loading and
+     * move the toolbar fully off-screen once idle. The local Chrome View
+     * itself remains alive, so a top-edge tap can reveal the complete 48px
+     * toolbar without recreating a WebProcess or surface. */
+    int position[2] = { 0, g_chrome_toolbar_visible ? 0 :
+        -(CHROME_VIEW_HEIGHT - collapsed_height) };
     int size[2] = { CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT };
     int zorder = CHROME_VIEW_ZORDER;
     int visible = 1;
@@ -9318,9 +9331,86 @@ static void browser_restore_chrome_window(const char *reason)
             SCREEN_PROPERTY_VISIBLE, &visible);
     screen_set_window_property_iv(g_chrome_screen_window,
             SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
-    app_log("GATE9_CHROME_WINDOW_RESTORE reason=%s window=%p rc=%d/%d/%d/%d",
+    app_log("GATE9_CHROME_WINDOW_RESTORE reason=%s window=%p toolbar=%s collapsed_height=%d position=%d,%d rc=%d/%d/%d/%d",
             reason ? reason : "unknown", (void *)g_chrome_screen_window,
+            g_chrome_toolbar_visible ? "visible" : "hidden",
+            collapsed_height,
+            position[0], position[1],
             rc_position, rc_size, rc_zorder, rc_visible);
+}
+
+static void browser_set_chrome_toolbar_visible(bool visible,
+        const char *reason)
+{
+    const char *script;
+
+    if (!g_chrome_view_active)
+        return;
+    if (g_chrome_toolbar_visible == visible && g_chrome_screen_window)
+        return;
+    g_chrome_toolbar_visible = visible;
+    browser_restore_chrome_window(reason);
+    script = visible ?
+        "window.__bb10Chrome&&window.__bb10Chrome.setToolbarVisible(true)" :
+        "window.__bb10Chrome&&window.__bb10Chrome.setToolbarVisible(false)";
+    if (g_chrome_view_ready && g_chrome_webkit_view &&
+            g_webkit_web_view_run_javascript_fn) {
+        g_webkit_web_view_run_javascript_fn(g_chrome_webkit_view,
+                script, NULL, NULL, NULL);
+    }
+    if (bbutil_screen_context())
+        screen_flush_context(bbutil_screen_context(), 0);
+    app_log("GATE9_CHROME_TOOLBAR visible=%d reason=%s",
+            visible ? 1 : 0, reason ? reason : "unknown");
+}
+
+/* The renderer initially creates every WPE target at a transient Site-sized
+ * geometry. Its later 720x50 resize is the reliable Chrome identity. Recheck
+ * the tracked windows until that resize arrives, then remove the Chrome
+ * window from the Site list so lifecycle restore, pinch and source-rectangle
+ * updates can never demote or distort it again. */
+static void browser_refresh_chrome_window_tracking(app_state_t *state)
+{
+    int i;
+
+    if (!state || !g_chrome_view_active || g_chrome_screen_window)
+        return;
+    for (i = 0; i < state->browser_web_window_count; ++i) {
+        screen_window_t window = state->browser_web_windows[i];
+        int size[2] = { 0, 0 };
+        int buffer_size[2] = { 0, 0 };
+        int size_rc;
+        int buffer_rc;
+        bool matches;
+
+        if (!window)
+            continue;
+        size_rc = screen_get_window_property_iv(window,
+                SCREEN_PROPERTY_SIZE, size);
+        buffer_rc = screen_get_window_property_iv(window,
+                SCREEN_PROPERTY_BUFFER_SIZE, buffer_size);
+        matches = (size_rc == 0 && size[0] == CHROME_VIEW_WIDTH &&
+                size[1] == CHROME_VIEW_HEIGHT) ||
+            (buffer_rc == 0 && buffer_size[0] == CHROME_VIEW_WIDTH &&
+             buffer_size[1] == CHROME_VIEW_HEIGHT);
+        if (!matches)
+            continue;
+
+        g_chrome_screen_window = window;
+        if (i + 1 < state->browser_web_window_count) {
+            memmove(&state->browser_web_windows[i],
+                    &state->browser_web_windows[i + 1],
+                    sizeof(state->browser_web_windows[0]) *
+                    (state->browser_web_window_count - i - 1));
+        }
+        state->browser_web_window_count--;
+        state->browser_web_windows[state->browser_web_window_count] = NULL;
+        browser_restore_chrome_window("late-720x50-classification");
+        app_log("GATE9_CHROME_WINDOW_CLASSIFIED window=%p size=%d,%d buffer=%d,%d remaining_site_windows=%d",
+                (void *)window, size[0], size[1], buffer_size[0],
+                buffer_size[1], state->browser_web_window_count);
+        return;
+    }
 }
 
 static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
@@ -9352,7 +9442,9 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_pinch_block_until_release = false;
         g_chrome_touch_captured = false;
         g_chrome_touch_moved = false;
+        g_chrome_touch_opened_toolbar = false;
         g_chrome_touch_id = -1;
+        browser_set_chrome_toolbar_visible(false, "navigator-background");
         memset(state->browser_touch_slot_down, 0,
                 sizeof(state->browser_touch_slot_down));
         browser_stop_kinetic_scroll(state, true);
@@ -11157,6 +11249,8 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
      * document chrome as the automatic fallback. */
     g_chrome_view_active = false;
     g_chrome_view_ready = false;
+    g_chrome_toolbar_visible = false;
+    g_chrome_touch_opened_toolbar = false;
     if (g_chrome_view_smoke_enabled) {
         chrome_html = read_text_file_allocated(CHROME_VIEW_HTML_FILE,
                 CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
@@ -11871,6 +11965,41 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
+/* A compact antialiased-looking 9px marker made from integer scanlines. This
+ * avoids another shader/texture allocation on the old Adreno driver while
+ * keeping the progress endpoint visible against the white loading cover. */
+static void draw_progress_endpoint_dot(int endpoint_x, int bar_y,
+        int screen_width)
+{
+    static const unsigned char outer_width[9] =
+        { 3, 7, 9, 9, 9, 9, 9, 7, 3 };
+    static const unsigned char inner_width[7] =
+        { 3, 5, 7, 7, 7, 5, 3 };
+    int left;
+    int base_y;
+    int row;
+
+    if (screen_width < 9 || bar_y < 8)
+        return;
+    left = endpoint_x - 4;
+    if (left < 0)
+        left = 0;
+    if (left > screen_width - 9)
+        left = screen_width - 9;
+    base_y = bar_y - 8;
+
+    for (row = 0; row < 9; ++row) {
+        int width = outer_width[row];
+        draw_solid_rect(left + (9 - width) / 2, base_y + row,
+                width, 1, 0.50f, 0.54f, 0.57f, 1.0f);
+    }
+    for (row = 0; row < 7; ++row) {
+        int width = inner_width[row];
+        draw_solid_rect(left + (9 - width) / 2, base_y + row + 1,
+                width, 1, 0.88f, 0.92f, 0.94f, 1.0f);
+    }
+}
+
 /* Match Term49's one-font-cell IME badge. The second tiny atlas uses the BB10
  * system Malgun font and maps U+D55C to byte 0x7f, so both A and 한 have the
  * same baseline and the cyan box no longer changes apparent size by mode. */
@@ -11992,6 +12121,7 @@ static void draw_loading_cover_progress(const app_state_t *state)
             0.88f, 0.94f, 0.97f, 1.0f);
     draw_solid_rect(0, y, width, 2,
             0.15f, 0.75f, 1.0f, 1.0f);
+    draw_progress_endpoint_dot(width, y, state->screen_width);
 }
 
 static void render_status(const app_state_t *state)
@@ -13545,10 +13675,28 @@ static bool browser_handle_chrome_touch(int screen_event_type,
             !g_chrome_wpe_view_backend)
         return false;
     if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
-        if (screen_y < 0 || screen_y >= CHROME_VIEW_HEIGHT)
+        if (!g_chrome_toolbar_visible) {
+            if (screen_y < 0 ||
+                    screen_y > BROWSER_TOP_EDGE_TRIGGER_HEIGHT)
+                return false;
+            g_chrome_touch_captured = true;
+            g_chrome_touch_moved = false;
+            g_chrome_touch_opened_toolbar = true;
+            g_chrome_touch_id = effective_touch_id;
+            g_chrome_touch_start_x = screen_x;
+            g_chrome_touch_start_y = screen_y;
+            browser_set_chrome_toolbar_visible(true, "top-edge-touch");
+            app_log("GATE9_CHROME_TOP_EDGE_OPEN point=%d,%d trigger_height=%d",
+                    screen_x, screen_y, BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
+            return true;
+        }
+        if (screen_y < 0 || screen_y >= CHROME_VIEW_HEIGHT) {
+            browser_set_chrome_toolbar_visible(false, "content-touch");
             return false;
+        }
         g_chrome_touch_captured = true;
         g_chrome_touch_moved = false;
+        g_chrome_touch_opened_toolbar = false;
         g_chrome_touch_id = effective_touch_id;
         g_chrome_touch_start_x = screen_x;
         g_chrome_touch_start_y = screen_y;
@@ -13565,7 +13713,8 @@ static bool browser_handle_chrome_touch(int screen_event_type,
         return true;
     }
     if (screen_event_type == SCREEN_EVENT_MTOUCH_RELEASE) {
-        if (!g_chrome_touch_moved && screen_y >= 0 &&
+        if (!g_chrome_touch_opened_toolbar && !g_chrome_touch_moved &&
+                screen_y >= 0 &&
                 screen_y < CHROME_VIEW_HEIGHT) {
             int chrome_x = screen_x;
             int chrome_y = screen_y;
@@ -13580,6 +13729,7 @@ static bool browser_handle_chrome_touch(int screen_event_type,
         }
         g_chrome_touch_captured = false;
         g_chrome_touch_moved = false;
+        g_chrome_touch_opened_toolbar = false;
         g_chrome_touch_id = -1;
         return true;
     }
@@ -15166,6 +15316,7 @@ int main(int argc, char *argv[])
          * optional diagnostics. Run it even if the user touches immediately
          * after unlock; the former interaction-priority gate could postpone
          * both restore passes until the gesture had already felt broken. */
+        browser_refresh_chrome_window_tracking(&g_state);
         browser_run_navigator_restore(&g_state);
         browser_flush_pending_scroll(&g_state, false);
         browser_finish_trackpad_scroll_if_idle(&g_state);
