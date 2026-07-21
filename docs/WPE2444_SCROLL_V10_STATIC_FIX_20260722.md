@@ -3,7 +3,7 @@
 작성일: 2026-07-22  
 대상: `BB10Browser44` + WPE WebKit 2.44.4 QNX ARM32  
 기준 빌드: B122 / scroll-priority V9 r2  
-후속 빌드: B123 / scroll-priority V10 r1
+후속 빌드: B123 / scroll-priority V10 r2
 
 ## 1. 사용자 재현 결과 판정
 
@@ -102,3 +102,23 @@ V9의 held `RefPtr<Nicosia::Scene>`은 스냅샷이 아니라 같은 mutable Sce
 - 수평 carousel과 fixed/sticky 요소의 시각적 정확성
 
 PGO는 사용자 요청에 따라 사용하지 않는다. Docker build는 bind mount 없이 새 named volume과 `-j8`만 사용한다.
+
+## 6. 엔진 빌드 결과
+
+- 엔진 패치 커밋: `c4ca8295304cdbdbac828e300387cc572e3297d9`
+- 첫 `scroll-priority-v10-r1` 링크는 QNX 10.3 런타임에
+  `__tls_get_addr`가 없어 실패했다. 컴파일러 TLS를 억지로 링크하지
+  않고, WebKit의 pthread-specific `Thread::current().uid()`와 32비트
+  Atomic owner/depth scope로 교체했다.
+- 실패한 r1 볼륨은 재사용하지 않았다. 불변
+  `qnx-worker-runtime-r2` 부모에서 새 named volume 세트를 만든
+  `scroll-priority-v10-r2`가 `-j8`로 최종 성공했다.
+- artifact volume:
+  `bb10browser-2444-artifacts-scroll-priority-v10-r2`
+- dependency volume:
+  `bb10browser-2444-deps-scroll-priority-v10-r2`
+- `WPE2444_SCROLL_PRIORITY_V10_BINARY_OK`, Worker Runtime R2, JIT,
+  WASM LLInt capability, P2/P3/P4 통합 검사가 모두 통과했다.
+- 기존 라이브러리와의 ABI 비교도 통과했다:
+  exports 921, dynamic entries 34.
+- 빌드에는 bind mount와 PGO를 사용하지 않았다.
