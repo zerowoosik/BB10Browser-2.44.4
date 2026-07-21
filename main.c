@@ -4589,6 +4589,14 @@ static void browser_reserve_loading_chrome_inset(app_state_t *state,
      * navigation, then repeat it at bounded intervals so that a late Screen
      * write cannot leave the first page underneath the address bar. */
     state->browser_webview_destination_dirty = true;
+    /* Load callbacks may arrive after Navigator has detached the child.
+     * Foreground restore already performs its own forced sync and bounded
+     * reassert, so avoid accumulating Screen failures while backgrounded. */
+    if (!state->browser_navigator_active) {
+        state->browser_webview_reassert_due_ms = 0;
+        state->browser_webview_reassert_pass = 0;
+        return;
+    }
     browser_sync_webview_destination(state, true,
             reason ? reason : "loading-chrome-inset");
     state->browser_webview_reassert_due_ms = now_ms() + 16;
