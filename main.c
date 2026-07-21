@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b119-native-chrome-v2"
+#define APP_VERSION "b120-native-chrome-inset"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -218,6 +218,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_TOP_TAB_HEIGHT 36
 #define BROWSER_URL_EDIT_HEIGHT 72
 #define BROWSER_TOP_TAB_ANIMATION_MS 112
+#define BROWSER_TOP_TAB_FRAME_MS 16
 #define BROWSER_CHROME_BUTTON_WIDTH 48
 #define BROWSER_CHROME_BUTTON_HEIGHT 50
 #define BROWSER_CHROME_BACK_X 4
@@ -593,7 +594,11 @@ typedef struct {
     int browser_top_tab_target_px;
     int browser_top_tab_animation_from_px;
     long long browser_top_tab_animation_started_ms;
+    long long browser_top_tab_animation_last_frame_ms;
     bool browser_touch_chrome_direction_decided;
+    int browser_webview_destination_y;
+    int browser_webview_destination_height;
+    bool browser_webview_destination_dirty;
     int browser_profile;
     int browser_view_width;
     int browser_view_height;
@@ -1060,6 +1065,7 @@ static wpe_html_smoke_state_t g_chrome_html_smoke = {
 
 static long long now_ms(void);
 static void app_log(const char *format, ...);
+static int clamp_int(int value, int minimum, int maximum);
 static void slack_captcha_probe_log(const char *format, ...);
 static void startup_timing_log(const char *format, ...);
 static void pump_glib_main_context(const char *reason, unsigned passes);
@@ -4323,7 +4329,127 @@ static int browser_profile_height(int profile)
 
 static int browser_webview_inset(void)
 {
-    return g_fullscreen_after_load_enabled ? 0 : BROWSER_TOOLBAR_HEIGHT;
+    if (!g_fullscreen_after_load_enabled)
+        return BROWSER_TOOLBAR_HEIGHT;
+    return g_state.browser_webview_destination_y > 0 ?
+        g_state.browser_webview_destination_y : 0;
+}
+
+static int browser_desired_webview_inset(const app_state_t *state)
+{
+    int reveal;
+
+    if (!state)
+        return 0;
+    if (!g_fullscreen_after_load_enabled)
+        return BROWSER_TOOLBAR_HEIGHT;
+    if (state->browser_home_visible || !state->browser_top_tab_visible)
+        return 0;
+
+    /* Only the compact 36px chrome reserves page space. The 72px editor is
+     * intentionally still an overlay: resizing the Site View to 648px while
+     * editing would introduce a much larger transient scale change. */
+    reveal = state->browser_top_tab_reveal_px;
+    return clamp_int(reveal, 0, BROWSER_TOP_TAB_HEIGHT);
+}
+
+static bool browser_webview_geometry_deferred(const app_state_t *state)
+{
+    return state && (state->browser_touch_active ||
+        state->browser_trackpad_scroll_active || state->browser_pinch_active ||
+        state->browser_pinch_block_until_release ||
+        state->browser_scroll_kinetic_active);
+}
+
+static bool browser_sync_webview_destination(app_state_t *state, bool force,
+        const char *reason)
+{
+    int destination_y;
+    int destination_height;
+    int position[2];
+    int size[2];
+    int applied = 0;
+    int failed = 0;
+    int tracked = 0;
+    bool flush_ok = true;
+    int i;
+
+    if (!state)
+        return false;
+    if (force)
+        state->browser_webview_destination_dirty = true;
+    if (browser_webview_geometry_deferred(state)) {
+        state->browser_webview_destination_dirty = true;
+        return false;
+    }
+    /* A 720x50 Chrome View may briefly look like a Site child while Screen is
+     * publishing its final geometry. Wait for its explicit classification so
+     * the address surface is never resized as page content. */
+    if (g_chrome_view_active && !g_chrome_screen_window) {
+        state->browser_webview_destination_dirty = true;
+        return false;
+    }
+
+    destination_y = browser_desired_webview_inset(state);
+    destination_height = state->screen_height - destination_y;
+    if (destination_height <= 0)
+        destination_height = 1;
+    if (!force && !state->browser_webview_destination_dirty &&
+            destination_y == state->browser_webview_destination_y &&
+            destination_height == state->browser_webview_destination_height)
+        return true;
+
+    position[0] = 0;
+    position[1] = destination_y;
+    size[0] = state->screen_width > 0 ? state->screen_width :
+        BROWSER_DEFAULT_VIEW_WIDTH;
+    size[1] = destination_height;
+    for (i = 0; i < state->browser_web_window_count; ++i) {
+        screen_window_t window = state->browser_web_windows[i];
+        int position_rc;
+        int size_rc;
+
+        if (!window)
+            continue;
+        tracked++;
+        errno = 0;
+        position_rc = screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_POSITION, position);
+        size_rc = position_rc == 0 ? screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_SIZE, size) : -1;
+        if (position_rc == 0 && size_rc == 0) {
+            applied++;
+        } else {
+            failed++;
+            app_log("GATE9_WEBVIEW_DESTINATION_FAIL window=%p position_rc=%d size_rc=%d errno=%d reason=%s",
+                    (void *)window, position_rc, size_rc, errno,
+                    reason ? reason : "unknown");
+        }
+    }
+
+    /* Keep the target even before the Site child is discovered; registration
+     * will apply it to the new window. Do not change BUFFER_SIZE, SOURCE_SIZE,
+     * or the WPE backend size here, so no WebKit relayout/tile invalidation is
+     * introduced by showing the compact chrome. */
+    if (applied > 0 && bbutil_screen_context() &&
+            screen_flush_context(bbutil_screen_context(), 0) != 0) {
+        flush_ok = false;
+        app_log("GATE9_WEBVIEW_DESTINATION_FLUSH_FAIL errno=%d reason=%s",
+                errno, reason ? reason : "unknown");
+    }
+    if ((tracked == 0 || failed == 0) && flush_ok) {
+        state->browser_webview_destination_y = destination_y;
+        state->browser_webview_destination_height = destination_height;
+        state->browser_webview_destination_dirty = false;
+    } else {
+        state->browser_webview_destination_dirty = true;
+    }
+    if (force || applied > 0 || failed > 0) {
+        app_log("GATE9_WEBVIEW_DESTINATION y=%d height=%d applied=%d failed=%d force=%d reason=%s",
+                destination_y, destination_height, applied, failed,
+                force ? 1 : 0, reason ? reason : "unknown");
+    }
+    return failed == 0 && flush_ok;
 }
 
 static const char *browser_mode_name(browser_mode_t mode)
@@ -4375,7 +4501,16 @@ static void browser_load_config(app_state_t *state)
     state->browser_top_tab_target_px = 0;
     state->browser_top_tab_animation_from_px = 0;
     state->browser_top_tab_animation_started_ms = 0;
+    state->browser_top_tab_animation_last_frame_ms = 0;
     state->browser_touch_chrome_direction_decided = false;
+    state->browser_webview_destination_y =
+        g_fullscreen_after_load_enabled ? 0 : BROWSER_TOOLBAR_HEIGHT;
+    state->browser_webview_destination_height = state->screen_height >
+        state->browser_webview_destination_y ?
+        state->screen_height - state->browser_webview_destination_y :
+        (g_fullscreen_after_load_enabled ? BROWSER_DEFAULT_VIEW_WIDTH :
+         BROWSER_DEFAULT_VIEW_HEIGHT);
+    state->browser_webview_destination_dirty = true;
     state->browser_trackpad_chrome_direction = 0;
     state->browser_home_query_cursor = 0;
     state->browser_home_query[0] = '\0';
@@ -4636,6 +4771,7 @@ static void browser_apply_profile(app_state_t *state, int profile)
                 g_wpe_view_backend,
                 (void *)g_wpe_view_backend_dispatch_set_size_fn);
     }
+    browser_sync_webview_destination(state, true, "profile-change");
 }
 
 static bool browser_set_native_overlay_alpha(int alpha, const char *reason)
@@ -4765,6 +4901,7 @@ static void browser_show_small_top_tab(app_state_t *state, bool animate,
     state->browser_top_tab_animation_from_px =
         state->browser_top_tab_reveal_px;
     state->browser_top_tab_animation_started_ms = animate ? now_ms() : 0;
+    state->browser_top_tab_animation_last_frame_ms = 0;
     g_native_chrome_input_started_ms = state->browser_top_tab_reveal_px >=
         BROWSER_TOP_TAB_HEIGHT ? 0 : now_ms();
     browser_set_native_overlay_alpha(255,
@@ -4830,6 +4967,7 @@ static void browser_animate_small_top_tab(app_state_t *state, bool show,
         state->browser_top_tab_reveal_px;
     state->browser_top_tab_target_px = 0;
     state->browser_top_tab_animation_started_ms = now_ms();
+    state->browser_top_tab_animation_last_frame_ms = 0;
     g_native_overlay_dirty = true;
     app_log("GATE9_TOP_TAB target=hidden reveal=%d animate=1 reason=%s",
             state->browser_top_tab_reveal_px,
@@ -4841,21 +4979,33 @@ static void browser_step_top_tab_animation(app_state_t *state)
     long long now;
     long long elapsed;
     int distance;
+    int previous_reveal;
     int travelled;
 
-    if (!state || state->url_editing ||
-            state->browser_top_tab_reveal_px ==
-                state->browser_top_tab_target_px)
+    if (!state || state->url_editing)
         return;
+    if (state->browser_top_tab_reveal_px ==
+            state->browser_top_tab_target_px) {
+        state->browser_top_tab_animation_started_ms = 0;
+        state->browser_top_tab_animation_last_frame_ms = 0;
+        return;
+    }
     now = now_ms();
     if (state->browser_top_tab_animation_started_ms <= 0) {
         state->browser_top_tab_animation_from_px =
             state->browser_top_tab_reveal_px;
         state->browser_top_tab_animation_started_ms = now;
+        state->browser_top_tab_animation_last_frame_ms = 0;
     }
     elapsed = now - state->browser_top_tab_animation_started_ms;
     if (elapsed <= 0)
         return;
+    if (elapsed < BROWSER_TOP_TAB_ANIMATION_MS &&
+            state->browser_top_tab_animation_last_frame_ms > 0 &&
+            now - state->browser_top_tab_animation_last_frame_ms <
+                BROWSER_TOP_TAB_FRAME_MS)
+        return;
+    previous_reveal = state->browser_top_tab_reveal_px;
     distance = state->browser_top_tab_target_px -
         state->browser_top_tab_animation_from_px;
     if (elapsed >= BROWSER_TOP_TAB_ANIMATION_MS) {
@@ -4867,14 +5017,19 @@ static void browser_step_top_tab_animation(app_state_t *state)
         state->browser_top_tab_reveal_px =
             state->browser_top_tab_animation_from_px + travelled;
     }
+    if (state->browser_top_tab_reveal_px == previous_reveal)
+        return;
+    state->browser_top_tab_animation_last_frame_ms = now;
     if (state->browser_top_tab_reveal_px == 0 &&
             state->browser_top_tab_target_px == 0) {
         state->browser_top_tab_visible = false;
         g_native_chrome_input_started_ms = 0;
     }
     if (state->browser_top_tab_reveal_px ==
-            state->browser_top_tab_target_px)
+            state->browser_top_tab_target_px) {
         state->browser_top_tab_animation_started_ms = 0;
+        state->browser_top_tab_animation_last_frame_ms = 0;
+    }
     g_native_overlay_dirty = true;
 }
 
@@ -4900,6 +5055,7 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     state->browser_top_tab_target_px = 0;
     state->browser_top_tab_animation_from_px = 0;
     state->browser_top_tab_animation_started_ms = 0;
+    state->browser_top_tab_animation_last_frame_ms = 0;
     g_native_chrome_input_started_ms = 0;
     if (browser_native_chrome_available(state)) {
         /* Keep the source-over overlay enabled so it can remain transparent
@@ -6281,6 +6437,7 @@ static void browser_show_native_home(app_state_t *state)
     state->browser_top_tab_target_px = 0;
     state->browser_top_tab_animation_from_px = 0;
     state->browser_top_tab_animation_started_ms = 0;
+    state->browser_top_tab_animation_last_frame_ms = 0;
     state->url_editing = false;
     state->browser_url_select_all = false;
     state->browser_url[0] = '\0';
@@ -9730,6 +9887,12 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
                 (zorder_rc != 0 || visible_rc != 0 || idle_rc != 0) ? errno : 0);
     }
 
+    /* dispatch_set_size() in the navigator restore path can reset the child
+     * destination to 720x720. Reapply the compact-chrome compositor inset in
+     * the same restore pass, after WPE has restored its backend size. */
+    browser_sync_webview_destination(state, true,
+            reason ? reason : "navigator-restore");
+
     if (bbutil_screen_context() &&
             screen_flush_context(bbutil_screen_context(), 0) != 0) {
         app_log("GATE9_NAVIGATOR_WINDOW_FLUSH_FAIL reason=%s errno=%d %s",
@@ -9738,6 +9901,10 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
     app_log("GATE9_NAVIGATOR_WINDOW_RESTORE_DONE reason=%s restored=%d tracked=%d",
             reason ? reason : "unknown", restored,
             state->browser_web_window_count);
+    /* The backend size dispatch immediately before this restore is
+     * asynchronous. Ask the next normal loop to assert the destination once
+     * more after queued Screen/WPE work has run. */
+    state->browser_webview_destination_dirty = true;
 }
 
 static void browser_restore_chrome_window(const char *reason)
@@ -9903,7 +10070,6 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_touch_axis_samples = 0;
-        state->browser_touch_chrome_direction_decided = false;
         state->browser_touch_chrome_direction_decided = false;
         state->browser_native_touch_captured = false;
         state->browser_native_touch_id = -1;
@@ -12246,6 +12412,8 @@ static void query_surface_size(app_state_t *state)
                 state->screen_width, state->screen_height, width, height);
         state->screen_width = width;
         state->screen_height = height;
+        state->browser_webview_destination_dirty = true;
+        browser_sync_webview_destination(state, false, "surface-size");
         g_native_overlay_dirty = true;
     }
 }
@@ -14171,9 +14339,55 @@ static int clamp_int(int value, int minimum, int maximum)
     return value;
 }
 
-static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int screen_y, int *web_x, int *web_y)
+static bool browser_screen_to_view_local(const app_state_t *state,
+        int screen_x, int screen_y, bool clamp_outside,
+        int *local_x, int *local_y)
 {
-    int toolbar_inset;
+    int destination_x = 0;
+    int destination_y;
+    int destination_width;
+    int destination_height;
+    int relative_x;
+    int relative_y;
+
+    if (!state || state->browser_view_width <= 0 ||
+            state->browser_view_height <= 0)
+        return false;
+    destination_y = state->browser_webview_destination_y;
+    destination_width = state->screen_width > 0 ? state->screen_width :
+        BROWSER_DEFAULT_VIEW_WIDTH;
+    destination_height = state->browser_webview_destination_height > 0 ?
+        state->browser_webview_destination_height :
+        state->screen_height - destination_y;
+    if (destination_width <= 0 || destination_height <= 0)
+        return false;
+
+    relative_x = screen_x - destination_x;
+    relative_y = screen_y - destination_y;
+    if (relative_x < 0 || relative_y < 0 ||
+            relative_x >= destination_width ||
+            relative_y >= destination_height) {
+        if (!clamp_outside)
+            return false;
+        relative_x = clamp_int(relative_x, 0, destination_width - 1);
+        relative_y = clamp_int(relative_y, 0, destination_height - 1);
+    }
+    if (local_x) {
+        *local_x = clamp_int((int)((long long)relative_x *
+                    state->browser_view_width / destination_width),
+                0, state->browser_view_width - 1);
+    }
+    if (local_y) {
+        *local_y = clamp_int((int)((long long)relative_y *
+                    state->browser_view_height / destination_height),
+                0, state->browser_view_height - 1);
+    }
+    return true;
+}
+
+static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
+        int screen_y, int *web_x, int *web_y)
+{
     int local_x;
     int local_y;
     int source_x;
@@ -14186,13 +14400,10 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x, int sc
     if (!state || !state->browser_ready || !g_wpe_view_backend) {
         return false;
     }
-
-    toolbar_inset = browser_webview_inset();
-    local_x = screen_x * 100 / g_render_scale_pct;
-    local_y = (screen_y - toolbar_inset) * 100 / g_render_scale_pct;
-    if (local_x < 0 || screen_y < toolbar_inset ||
-            local_x >= state->browser_view_width ||
-            local_y >= state->browser_view_height) {
+    if (!browser_screen_to_view_local(state, screen_x, screen_y,
+                state->browser_touch_active || state->browser_pinch_active ||
+                state->browser_trackpad_scroll_active,
+                &local_x, &local_y)) {
         return false;
     }
 
@@ -14669,6 +14880,7 @@ static void browser_register_web_window(app_state_t *state, screen_window_t wind
                 state->browser_screen_source_x, state->browser_screen_source_y,
                 "window-create");
     }
+    browser_sync_webview_destination(state, true, "window-create");
 }
 
 static bool browser_handle_pinch(app_state_t *state, int screen_event_type,
@@ -14751,10 +14963,11 @@ static bool browser_handle_pinch(app_state_t *state, int screen_event_type,
                 magnify_pct = clamp_int(magnify_pct, BROWSER_PINCH_ZOOM_MIN_PCT,
                         BROWSER_PINCH_ZOOM_MAX_PCT);
                 browser_pinch_midpoint(state, &midpoint_x, &midpoint_y);
-                local_x = clamp_int(midpoint_x * 100 / g_render_scale_pct,
-                        0, state->browser_view_width - 1);
-                local_y = clamp_int((midpoint_y - browser_webview_inset()) * 100 /
-                        g_render_scale_pct, 0, state->browser_view_height - 1);
+                if (!browser_screen_to_view_local(state, midpoint_x,
+                            midpoint_y, true, &local_x, &local_y)) {
+                    local_x = state->browser_view_width / 2;
+                    local_y = state->browser_view_height / 2;
+                }
                 source_width = clamp_int((state->browser_view_width * 100 +
                             magnify_pct / 2) / magnify_pct,
                         1, state->browser_view_width);
@@ -15610,6 +15823,15 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     delta_y = raw_y * scale / 100;
     if (!delta_y)
         delta_y = raw_y > 0 ? 1 : -1;
+    if (state->browser_webview_destination_height > 0) {
+        int source_height = state->browser_screen_source_height > 0 ?
+            state->browser_screen_source_height : state->browser_view_height;
+        int scaled_delta = (int)((long long)delta_y *
+                source_height /
+                state->browser_webview_destination_height);
+        if (scaled_delta)
+            delta_y = scaled_delta;
+    }
     delta_y = clamp_int(delta_y, -240, 240);
 
     web_x = state->browser_last_web_x;
@@ -15628,7 +15850,11 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
 
     motion_ms = handler_entry_ms > 0 ? handler_entry_ms : now_ms();
     if (!state->browser_trackpad_scroll_active) {
-        browser_stop_kinetic_scroll(state, true);
+        /* Do not publish a brief idle/settled state between the old kinetic
+         * burst and the first trackpad axis event. That gap let held scene and
+         * tile work run ahead of direct input on the WebProcess. */
+        browser_stop_kinetic_scroll(state, false);
+        browser_publish_scroll_motion(motion_ms);
         browser_begin_interaction_metrics(state, 2, motion_ms);
         state->browser_interaction_present_expected = true;
         browser_mark_interaction_move(state, motion_ms);
@@ -16214,7 +16440,11 @@ static int initialize_native_shell(app_state_t *state)
     state->browser_top_tab_target_px = 0;
     state->browser_top_tab_animation_from_px = 0;
     state->browser_top_tab_animation_started_ms = 0;
+    state->browser_top_tab_animation_last_frame_ms = 0;
     state->browser_touch_chrome_direction_decided = false;
+    state->browser_webview_destination_y = 0;
+    state->browser_webview_destination_height = 0;
+    state->browser_webview_destination_dirty = true;
     state->browser_trackpad_chrome_direction = 0;
     state->gate = PORT_GATE_JSC;
     state->last_touch_id = -1;
@@ -16795,6 +17025,7 @@ int main(int argc, char *argv[])
         }
         browser_finish_loading_cover_retire();
         browser_step_top_tab_animation(&g_state);
+        browser_sync_webview_destination(&g_state, false, "top-tab");
         if (g_state.browser_vkb_resume_ms > 0 && now_ms() >= g_state.browser_vkb_resume_ms) {
             g_state.browser_vkb_resume_ms = 0;
             browser_governor_resume_page(&g_state, "drain-stopped");
