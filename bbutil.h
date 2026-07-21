@@ -51,6 +51,25 @@ void bbutil_terminate();
 void bbutil_swap();
 
 /**
+ * Creates a small RGBA child window in the default application's Screen
+ * group.  It uses the existing EGL context and is intended for independent
+ * native browser chrome drawn above renderer child windows.
+ */
+int bbutil_create_chrome_overlay(int width, int height, int zorder);
+
+/** Makes the native chrome surface current for GLES rendering. */
+int bbutil_begin_chrome_overlay(void);
+
+/** Swaps the native chrome surface, then restores the default app surface. */
+int bbutil_present_chrome_overlay(void);
+
+/** Returns whether the independent native chrome surface is available. */
+int bbutil_chrome_overlay_available(void);
+
+/** Returns the native chrome Screen window, or NULL when unavailable. */
+screen_window_t bbutil_chrome_overlay_window(void);
+
+/**
  * Returns the default bbutil screen window.
  */
 screen_window_t bbutil_screen_window(void);

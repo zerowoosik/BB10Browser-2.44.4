@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-site-chrome-bodyless-v8"
+#define APP_VERSION "b116-native-screen-chrome-v9"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -105,6 +105,8 @@
 #define CHROME_VIEW_HEIGHT 50
 #define CHROME_VIEW_COLLAPSED_HEIGHT 32
 #define CHROME_VIEW_ZORDER 150
+#define NATIVE_CHROME_OVERLAY_HEIGHT 96
+#define NATIVE_CHROME_OVERLAY_ZORDER 200
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
 #define SLACK_CAPTCHA_PROBE_MAX_SAMPLES 120
@@ -783,10 +785,11 @@ static bool g_loading_cover_fcp_enabled = true;
  * commit. A document-start white bootstrap prevents the child surface from
  * flashing black while normal page content paints progressively. */
 static bool g_progressive_white_loading_enabled = true;
-/* Both separate Screen overlays accepted input without presenting their
- * post-load color buffers on this backend. Keep browser chrome inside the
- * already-visible Site View so input and pixels share one WPE surface. */
-static bool g_web_address_bar_enabled = true;
+/* Address chrome must never wait for the site's WebProcess main thread.  The
+ * app owns input and a dedicated Screen/GLES sibling child owns presentation.
+ * The former native attempt drew into the application group parent, which is
+ * structurally below WPE's child window and therefore could not be visible. */
+static bool g_web_address_bar_enabled = false;
 static long long g_address_bar_probe_due_ms;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
@@ -4603,8 +4606,8 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
     }
 
     /* The WebKit child was created at the final full-screen size. Browser
-     * chrome is injected into that same Site View so it cannot disappear
-     * behind a separately composed Screen window. */
+     * chrome is independently composited by the app's native Screen child;
+     * showing it therefore does not resize or relayout the Site View. */
     g_webview_fullscreen_active = true;
     state->browser_top_tab_visible = false;
     state->url_editing = false;
@@ -12210,6 +12213,42 @@ static void draw_loading_cover_progress(const app_state_t *state)
     draw_progress_endpoint_circle(width, y + 1);
 }
 
+/* The application window parents the WPE child, so drawing chrome into that
+ * parent cannot place it above the page.  Render the same lightweight GLES
+ * UI into a sibling Screen child with an explicit higher z-order instead.
+ * The 96px surface leaves room for the 78px editor plus the 16px endpoint
+ * marker below its 2px progress line; all unused pixels remain transparent. */
+static bool render_native_chrome_overlay(const app_state_t *state)
+{
+    app_state_t chrome_state;
+
+    if (g_web_address_bar_enabled || !state ||
+            !bbutil_chrome_overlay_available()) {
+        return false;
+    }
+    if (bbutil_begin_chrome_overlay() != EXIT_SUCCESS) {
+        app_log("GATE9_NATIVE_CHROME_RENDER begin=0");
+        return false;
+    }
+
+    chrome_state = *state;
+    chrome_state.screen_height = NATIVE_CHROME_OVERLAY_HEIGHT;
+    glViewport(0, 0, chrome_state.screen_width,
+            NATIVE_CHROME_OVERLAY_HEIGHT);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_browser_top_edge_marker(&chrome_state);
+    draw_browser_top_tab(&chrome_state);
+    draw_loading_cover_progress(&chrome_state);
+
+    if (bbutil_present_chrome_overlay() != EXIT_SUCCESS) {
+        app_log("GATE9_NATIVE_CHROME_RENDER present=0");
+        return false;
+    }
+    return true;
+}
+
 static void render_status(const app_state_t *state)
 {
     char line[256];
@@ -12239,6 +12278,7 @@ static void render_status(const app_state_t *state)
             draw_hangul_input_indicator(state);
         }
         bbutil_swap();
+        render_native_chrome_overlay(state);
         return;
     }
 
@@ -12251,6 +12291,7 @@ static void render_status(const app_state_t *state)
         draw_loading_cover_progress(state);
 
         bbutil_swap();
+        render_native_chrome_overlay(state);
         return;
     }
 
@@ -12292,6 +12333,7 @@ static void render_status(const app_state_t *state)
     draw_line(line, 28, state->screen_height - 350, 0.86f, 0.89f, 0.92f);
 
     bbutil_swap();
+    render_native_chrome_overlay(state);
 }
 
 /* b80: the WPE page is a separate child Screen window. Re-swapping this
@@ -14886,7 +14928,8 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             app_log("GATE9_FOREIGN_WINDOW_CREATE no window handle errno=%d", errno);
             break;
         }
-        if (child_window == bbutil_screen_window()) {
+        if (child_window == bbutil_screen_window() ||
+                child_window == bbutil_chrome_overlay_window()) {
             break;
         }
         screen_get_window_property_iv(child_window, SCREEN_PROPERTY_SENSITIVITY, &sens_before);
@@ -14971,6 +15014,26 @@ static int initialize_native_shell(app_state_t *state)
     app_log("surface size %dx%d", state->screen_width, state->screen_height);
     configure_native_overlay_window();
     configure_native_keep_awake();
+
+    if (bbutil_create_chrome_overlay(state->screen_width,
+                NATIVE_CHROME_OVERLAY_HEIGHT,
+                NATIVE_CHROME_OVERLAY_ZORDER) == EXIT_SUCCESS) {
+        /* Post a fully transparent first buffer before any WPE child joins;
+         * otherwise an uninitialized RGBA buffer can flash black at startup. */
+        if (bbutil_begin_chrome_overlay() == EXIT_SUCCESS) {
+            glViewport(0, 0, state->screen_width,
+                    NATIVE_CHROME_OVERLAY_HEIGHT);
+            glDisable(GL_SCISSOR_TEST);
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            bbutil_present_chrome_overlay();
+        }
+        app_log("GATE9_NATIVE_CHROME_CREATE ok=1 size=%dx%d zorder=%d sensitivity=never owner=app",
+                state->screen_width, NATIVE_CHROME_OVERLAY_HEIGHT,
+                NATIVE_CHROME_OVERLAY_ZORDER);
+    } else {
+        app_log("GATE9_NATIVE_CHROME_CREATE ok=0 fallback=parent-overlay");
+    }
 
     g_font = bbutil_load_font(BBUTIL_DEFAULT_FONT, 18, 72);
     if (!g_font) {

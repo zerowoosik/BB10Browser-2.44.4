@@ -46,9 +46,11 @@ EGLSurface egl_surf;
 
 static EGLConfig egl_conf;
 static EGLContext egl_ctx;
+static EGLSurface egl_chrome_surf = EGL_NO_SURFACE;
 
 static screen_context_t screen_ctx;
 static screen_window_t screen_win;
+static screen_window_t screen_chrome_win;
 static screen_display_t screen_disp;
 static int nbuffers = 2;
 static int initialized = 0;
@@ -299,6 +301,10 @@ bbutil_terminate() {
         text_program_initialized = 0;
 #endif
         eglMakeCurrent(egl_disp, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (egl_chrome_surf != EGL_NO_SURFACE) {
+            eglDestroySurface(egl_disp, egl_chrome_surf);
+            egl_chrome_surf = EGL_NO_SURFACE;
+        }
         if (egl_surf != EGL_NO_SURFACE) {
             eglDestroySurface(egl_disp, egl_surf);
             egl_surf = EGL_NO_SURFACE;
@@ -306,6 +312,10 @@ bbutil_terminate() {
         if (egl_ctx != EGL_NO_CONTEXT) {
             eglDestroyContext(egl_disp, egl_ctx);
             egl_ctx = EGL_NO_CONTEXT;
+        }
+        if (screen_chrome_win != NULL) {
+            screen_destroy_window(screen_chrome_win);
+            screen_chrome_win = NULL;
         }
         if (screen_win != NULL) {
             screen_destroy_window(screen_win);
@@ -325,6 +335,149 @@ bbutil_swap() {
     if (rc != EGL_TRUE) {
         bbutil_egl_perror("eglSwapBuffers");
     }
+}
+
+int
+bbutil_create_chrome_overlay(int width, int height, int zorder) {
+    int rc;
+    int format = SCREEN_FORMAT_RGBA8888;
+    int usage;
+    int size[2];
+    int position[2] = { 0, 0 };
+    int visible = 1;
+    int sensitivity = SCREEN_SENSITIVITY_NEVER;
+    int transparency = SCREEN_TRANSPARENCY_SOURCE_OVER;
+    int alpha = 255;
+    const char *id = "BB10Browser44-NativeChrome";
+
+#ifdef USING_GL11
+    usage = SCREEN_USAGE_OPENGL_ES1 | SCREEN_USAGE_ROTATION;
+#elif defined(USING_GL20)
+    usage = SCREEN_USAGE_OPENGL_ES2 | SCREEN_USAGE_ROTATION;
+#endif
+
+    if (!initialized || !screen_ctx || !screen_win ||
+            egl_disp == EGL_NO_DISPLAY || egl_ctx == EGL_NO_CONTEXT ||
+            width <= 0 || height <= 0) {
+        fprintf(stderr, "Native chrome overlay prerequisites are unavailable\n");
+        return EXIT_FAILURE;
+    }
+    if (screen_chrome_win && egl_chrome_surf != EGL_NO_SURFACE)
+        return EXIT_SUCCESS;
+
+    size[0] = width;
+    size[1] = height;
+    rc = screen_create_window_type(&screen_chrome_win, screen_ctx,
+            SCREEN_CHILD_WINDOW);
+    if (rc != 0) {
+        perror("screen_create_window_type(native chrome)");
+        goto fail;
+    }
+    rc = screen_join_window_group(screen_chrome_win, get_window_group_id());
+    if (rc != 0) {
+        perror("screen_join_window_group(native chrome)");
+        goto fail;
+    }
+    rc = screen_set_window_property_cv(screen_chrome_win,
+            SCREEN_PROPERTY_ID_STRING, (int)strlen(id), id);
+    if (rc != 0) {
+        perror("SCREEN_PROPERTY_ID_STRING(native chrome)");
+        goto fail;
+    }
+    if (screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_FORMAT, &format) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_USAGE, &usage) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_BUFFER_SIZE, size) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_SOURCE_SIZE, size) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_SIZE, size) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_POSITION, position) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_ZORDER, &zorder) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_TRANSPARENCY, &transparency) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha) != 0 ||
+            screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_SENSITIVITY, &sensitivity) != 0) {
+        perror("screen_set_window_property(native chrome)");
+        goto fail;
+    }
+    if (screen_create_window_buffers(screen_chrome_win, nbuffers) != 0) {
+        perror("screen_create_window_buffers(native chrome)");
+        goto fail;
+    }
+    if (screen_set_window_property_iv(screen_chrome_win,
+                SCREEN_PROPERTY_VISIBLE, &visible) != 0) {
+        perror("SCREEN_PROPERTY_VISIBLE(native chrome)");
+        goto fail;
+    }
+    if (screen_flush_context(screen_ctx, 0) != 0) {
+        perror("screen_flush_context(native chrome)");
+        goto fail;
+    }
+
+    egl_chrome_surf = eglCreateWindowSurface(egl_disp, egl_conf,
+            screen_chrome_win, NULL);
+    if (egl_chrome_surf == EGL_NO_SURFACE) {
+        bbutil_egl_perror("eglCreateWindowSurface(native chrome)");
+        goto fail;
+    }
+    return EXIT_SUCCESS;
+
+fail:
+    if (egl_chrome_surf != EGL_NO_SURFACE) {
+        eglDestroySurface(egl_disp, egl_chrome_surf);
+        egl_chrome_surf = EGL_NO_SURFACE;
+    }
+    if (screen_chrome_win) {
+        screen_destroy_window(screen_chrome_win);
+        screen_chrome_win = NULL;
+    }
+    return EXIT_FAILURE;
+}
+
+int
+bbutil_begin_chrome_overlay(void) {
+    if (!screen_chrome_win || egl_chrome_surf == EGL_NO_SURFACE)
+        return EXIT_FAILURE;
+    if (eglMakeCurrent(egl_disp, egl_chrome_surf, egl_chrome_surf,
+                egl_ctx) != EGL_TRUE) {
+        bbutil_egl_perror("eglMakeCurrent(native chrome)");
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+int
+bbutil_present_chrome_overlay(void) {
+    int result = EXIT_SUCCESS;
+
+    if (!screen_chrome_win || egl_chrome_surf == EGL_NO_SURFACE)
+        return EXIT_FAILURE;
+    if (eglSwapBuffers(egl_disp, egl_chrome_surf) != EGL_TRUE) {
+        bbutil_egl_perror("eglSwapBuffers(native chrome)");
+        result = EXIT_FAILURE;
+    }
+    if (eglMakeCurrent(egl_disp, egl_surf, egl_surf, egl_ctx) != EGL_TRUE) {
+        bbutil_egl_perror("eglMakeCurrent(default app)");
+        result = EXIT_FAILURE;
+    }
+    return result;
+}
+
+int
+bbutil_chrome_overlay_available(void) {
+    return screen_chrome_win && egl_chrome_surf != EGL_NO_SURFACE;
+}
+
+screen_window_t
+bbutil_chrome_overlay_window(void) {
+    return screen_chrome_win;
 }
 
 screen_window_t
@@ -753,14 +906,18 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
     //this make our vertex shader very simple and also works irrespective of orientation changes
     EGLint surface_width, surface_height;
 
-    if (!eglQuerySurface(egl_disp, egl_surf, EGL_WIDTH, &surface_width) ||
-            !eglQuerySurface(egl_disp, egl_surf, EGL_HEIGHT, &surface_height) ||
+    {
+        EGLSurface draw_surface = eglGetCurrentSurface(EGL_DRAW);
+        if (draw_surface == EGL_NO_SURFACE ||
+            !eglQuerySurface(egl_disp, draw_surface, EGL_WIDTH, &surface_width) ||
+            !eglQuerySurface(egl_disp, draw_surface, EGL_HEIGHT, &surface_height) ||
             surface_width <= 0 || surface_height <= 0) {
-        fprintf(stderr, "Unable to query EGL surface size\n");
-        free(vertices);
-        free(texture_coords);
-        free(indices);
-        return;
+            fprintf(stderr, "Unable to query EGL surface size\n");
+            free(vertices);
+            free(texture_coords);
+            free(indices);
+            return;
+        }
     }
 
     for(i = 0; i < 4 * msg_len; ++i) {
