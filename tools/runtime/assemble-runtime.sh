@@ -92,6 +92,7 @@ for manifest in \
     WASM_LLINT_BUILD_MANIFEST.txt \
     QNX_WORKER_STACK_BUILD_MANIFEST.txt \
     QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -193,6 +194,8 @@ grep -aFq 'BB10_BACKEND_SURFACE_ACK_V4' \
     "$runtime/lib/libWPEBackend-bb10.so"
 grep -aFq 'BB10_BACKEND_MULTI_VIEW_CHROME_V2' \
     "$runtime/lib/libWPEBackend-bb10.so"
+grep -aFq 'BB10_WPE_ASYNC_SCROLL_OVERLAY' \
+    "$runtime/lib/libWPEWebKit-2.0.so.1"
 
 "$cc" -std=gnu11 "${app_build_flags[@]}" "${common_flags[@]}" \
     -DUSING_GL20 \

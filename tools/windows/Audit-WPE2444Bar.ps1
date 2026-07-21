@@ -111,6 +111,15 @@ $integrationText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\browser-integration.js'))
 $chromeText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\chrome-view.html'))
+$scrollV10Manifest = Join-Path $staging `
+    'lib\build-provenance\SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt'
+if (-not (Test-Path $scrollV10Manifest)) {
+    throw 'Packaged runtime must include the scroll-priority V10 provenance manifest'
+}
+if (-not (Select-String -Path $scrollV10Manifest -SimpleMatch `
+        'scroll_commit=position-and-bounds-origin-overlay-only' -Quiet)) {
+    throw 'Packaged scroll-priority V10 manifest is invalid'
+}
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
@@ -149,6 +158,12 @@ if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
 }
 if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
     throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
+}
+if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
+    throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
+}
+if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
+    throw 'Packaged settings must use the low-latency two-pixel tap slop'
 }
 if ($settingsText -notmatch '(?m)^memory-soft-suspend-mb=560\s*$' -or
         $settingsText -notmatch '(?m)^memory-soft-resume-mb=620\s*$') {

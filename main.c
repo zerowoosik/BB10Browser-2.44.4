@@ -166,7 +166,7 @@ enum {
 static int g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_COMPOSITOR;
 /* Physical-input candidates stay rollback-only until they are exercised on
  * the Q20.  Their defaults exactly preserve the P1 winner. */
-static int g_touch_tap_slop_px = 8;
+static int g_touch_tap_slop_px = 2;
 static int g_touch_axis_decision_px = 24;
 /* b58: with tap-slop=2 the very first post-slop sample decided the axis, so
  * 2-4px of finger noise locked vertical scrolls into the horizontal
@@ -3997,6 +3997,24 @@ static void configure_wpe_child_environment(void)
                     (layer_only && g_smooth_first_enabled) ? 1 : 0,
                     lo_source ? lo_source : "default-on");
         }
+        /* V10 isolates scrolling-thread position/bounds updates from the
+         * mutable loading scene.  Keeping this as an independent restart
+         * knob makes rollback possible without repackaging the engine. */
+        {
+            char overlay_buf[16];
+            const char *overlay_source = NULL;
+            bool overlay_enabled = true;
+
+            if (read_config_text(LOG_DIR "/async-scroll-overlay.txt",
+                        "data/async-scroll-overlay.txt", overlay_buf,
+                        sizeof(overlay_buf), &overlay_source))
+                overlay_enabled = browser_text_is_true(overlay_buf);
+            setenv("BB10_WPE_ASYNC_SCROLL_OVERLAY",
+                    (overlay_enabled && g_smooth_first_enabled) ? "1" : "0", 1);
+            app_log("GATE9_ASYNC_SCROLL_OVERLAY enabled=%d source=%s",
+                    (overlay_enabled && g_smooth_first_enabled) ? 1 : 0,
+                    overlay_source ? overlay_source : "default-on");
+        }
         /* B122 engine knobs are independent rollback points. PhaseBegan fixes
          * wheel latching, raster quiescence keeps CPU paint off the direct
          * gesture path, and clip culling avoids issuing GL draws for retained
@@ -4046,7 +4064,7 @@ static void configure_wpe_child_environment(void)
                 g_touch_early_scroll_priority ? 1 : 0,
                 touch_priority_source ? touch_priority_source : "default-off",
                 g_touch_tap_slop_px,
-                tap_slop_source ? tap_slop_source : "default-8",
+                tap_slop_source ? tap_slop_source : "default-2",
                 g_touch_axis_decision_px,
                 axis_decision_source ? axis_decision_source : "default-24",
                 dispatch_source ? dispatch_source : "default-16",
@@ -7493,6 +7511,31 @@ static void browser_probe_login_state(void)
             browser_login_probe_finished_cb, NULL);
 }
 
+/* Debug diagnostics remain available, but they must never begin close to a
+ * user gesture. A DOM serialization or resource-timing query already running
+ * inside WebProcess cannot be preempted by the native event loop, so starting
+ * it immediately after a gesture caused multi-second scroll stalls. */
+static bool browser_diagnostics_interaction_idle(const app_state_t *state,
+        long long required_idle_ms)
+{
+    long long now;
+    long long latest;
+
+    if (!state)
+        return false;
+    now = now_ms();
+    if (browser_interaction_priority_active(state, now))
+        return false;
+    latest = state->browser_last_touch_ms;
+    if (state->browser_trackpad_last_motion_ms > latest)
+        latest = state->browser_trackpad_last_motion_ms;
+    if (state->browser_scroll_last_dispatch_ms > latest)
+        latest = state->browser_scroll_last_dispatch_ms;
+    if (state->browser_horizontal_last_dispatch_ms > latest)
+        latest = state->browser_horizontal_last_dispatch_ms;
+    return latest <= 0 || now - latest >= required_idle_ms;
+}
+
 /* b76: log the page's own network waterfall. gapMs = time with NO request
  * in flight inside the resource span (CPU/scheduler-bound time); span ~=
  * netBusy means network-bound. top = slowest resources, s=start d=duration
@@ -7586,7 +7629,11 @@ static void browser_probe_performance_followup(app_state_t *state)
             state->browser_load_in_progress ||
             now_ms() < state->browser_perf_followup_due_ms)
         return;
+    if (!browser_diagnostics_interaction_idle(state, 2000))
+        return;
     state->browser_perf_followup_due_ms = 0;
+    browser_probe_language();
+    browser_probe_login_state();
     browser_probe_waterfall("post-load-10s");
 }
 
@@ -8320,15 +8367,17 @@ static void browser_install_document_start_policy(void)
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
         "if(!add()){new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}})();";
-    /* Four timer callbacks per second measure WebProcess event-loop delay for
-     * 30 seconds. Only load-finished summaries cross the process boundary. */
+    /* Debug keeps the event-loop probe enabled, but starts it after load and
+     * samples once per second. The old four callbacks per second competed with
+     * hydration/layout during the exact window being measured. */
     static const char *performance_probe_script =
         "(function(){'use strict';if(window.top!==window||window.__bb10Perf)return;"
-        "var interval=250,start=performance.now(),last=start,end=start+30000;"
-        "var p={intervalMs:interval,startMs:start,lastMs:start,samples:0,delayed:0,delayMs:0,maxDelayMs:0,done:0};"
-        "window.__bb10Perf=p;function tick(){var now=performance.now(),late=now-last-interval;"
-        "p.samples++;p.lastMs=now;if(late>50){p.delayed++;p.delayMs+=late;if(late>p.maxDelayMs)p.maxDelayMs=late;}"
-        "last=now;if(now<end)setTimeout(tick,interval);else p.done=1;}setTimeout(tick,interval);})();";
+        "var interval=1000,p={intervalMs:interval,startMs:0,lastMs:0,samples:0,delayed:0,delayMs:0,maxDelayMs:0,done:0,pending:1};"
+        "window.__bb10Perf=p;function begin(){var start=performance.now(),last=start,end=start+30000;p.startMs=start;p.lastMs=start;p.pending=0;"
+        "function tick(){var now=performance.now(),late=now-last-interval;p.samples++;p.lastMs=now;"
+        "if(late>50){p.delayed++;p.delayMs+=late;if(late>p.maxDelayMs)p.maxDelayMs=late;}last=now;"
+        "if(now<end)setTimeout(tick,interval);else p.done=1;}setTimeout(tick,interval);}"
+        "function defer(){setTimeout(begin,2000);}if(document.readyState==='complete')defer();else addEventListener('load',defer,{once:true});})();";
     /* P0-only observer: no timers, IPC or logging. It captures the two paint
      * entries at document start so a busy page cannot lose them before the
      * single post-load query eventually runs. */
@@ -8758,7 +8807,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_PERF_PROBE enabled=1 installed=%d interval_ms=250 window_ms=30000 source=%s kind=event-loop-delay-not-cpu",
+        app_log("GATE6_PERF_PROBE enabled=1 installed=%d interval_ms=1000 window_ms=30000 phase=post-load-idle source=%s kind=event-loop-delay-not-cpu",
                 content ? 1 : 0,
                 performance_source ? performance_source : "config-on");
     } else {
@@ -9187,6 +9236,11 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_title(&g_state);
         if (load_event == 0) {
             browser_end_input_streams(&g_state, false, "navigation-start");
+            /* A stale Screen source crop from pinch zoom must never survive
+             * into a new loading scene. Otherwise a 240x240 source region can
+             * be expanded over the full 720x720 destination and look like a
+             * loading-time image/viewport stretch. */
+            browser_reset_screen_magnifier(&g_state, "navigation-start");
             g_state.browser_touch_active = false;
             g_state.browser_touch_moved = false;
             g_state.browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
@@ -9277,8 +9331,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             browser_arm_slack_captcha_probe(&g_state);
             browser_chrome_sync();
             if (g_app_diagnostics_enabled) {
-                browser_probe_dom("committed");
-                app_log("GATE8_COMMIT_AFTER_PROBE url=%s title=%s freemem_mb=%lld",
+                app_log("GATE8_COMMIT_PROBE_DEFERRED url=%s title=%s freemem_mb=%lld",
                         g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
                         g_state.browser_title[0] ? g_state.browser_title : "(null)",
                         device_free_memory_mb());
@@ -9328,10 +9381,10 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_mem_guard_mb);
             browser_apply_fast_page_policy("load-finished");
             if (g_app_diagnostics_enabled) {
-                browser_probe_language();
-                browser_probe_login_state();
-                browser_probe_waterfall("load-finished");
-                browser_probe_dom("load-finished");
+                /* Heavy Debug probes run from the 10s follow-up only after
+                 * two seconds with no touch/trackpad/scroll activity. */
+                app_log("GATE6_LOAD_FINISHED_PROBES_DEFERRED due_ms=%lld",
+                        g_state.browser_perf_followup_due_ms);
             }
             browser_probe_startup_timing();
             browser_enter_fullscreen_after_load(&g_state);
@@ -14930,7 +14983,8 @@ static void browser_touch_highlight_clear(int delay_ms)
 {
     char script[192];
 
-    if (!g_touch_highlight_enabled || !g_webkit_view ||
+    if (!g_touch_highlight_enabled || g_state.browser_load_in_progress ||
+            !g_webkit_view ||
             !g_webkit_web_view_run_javascript_fn) {
         return;
     }
@@ -14946,7 +15000,8 @@ static void browser_touch_highlight_show(int web_x, int web_y)
     int css_x;
     int css_y;
 
-    if (!g_touch_highlight_enabled || !g_webkit_view ||
+    if (!g_touch_highlight_enabled || g_state.browser_load_in_progress ||
+            !g_webkit_view ||
             !g_webkit_web_view_run_javascript_fn) {
         return;
     }
@@ -17650,7 +17705,11 @@ int main(int argc, char *argv[])
             browser_probe_slack_captcha(&g_state);
             /* The DOM probe serializes the whole page and is never allowed to
              * enter the direct/settling interaction window. */
-            if (g_browser_dom_debug_enabled) {
+            if (g_browser_dom_debug_enabled &&
+                    !g_state.browser_load_in_progress &&
+                    browser_diagnostics_interaction_idle(&g_state, 2000)) {
+                /* Retain the helper as a no-op compatibility gate; loading
+                 * DOM serialization is intentionally deferred in V10. */
                 browser_probe_dom_progress(&g_state);
                 browser_probe_dom_post_load(&g_state);
             }
