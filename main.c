@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b117-native-screen-chrome-v11"
+#define APP_VERSION "b117-native-screen-chrome-v12"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -201,16 +201,16 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
 #define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
-#define BROWSER_TOP_TAB_HEIGHT 32
-#define BROWSER_URL_EDIT_HEIGHT 50
-#define BROWSER_CHROME_BUTTON_WIDTH 40
-#define BROWSER_CHROME_BUTTON_HEIGHT 40
+#define BROWSER_TOP_TAB_HEIGHT 24
+#define BROWSER_URL_EDIT_HEIGHT 48
+#define BROWSER_CHROME_BUTTON_WIDTH 34
+#define BROWSER_CHROME_BUTTON_HEIGHT 36
 #define BROWSER_CHROME_BACK_X 4
-#define BROWSER_CHROME_RELOAD_X 48
-#define BROWSER_CHROME_FORWARD_X 92
-#define BROWSER_CHROME_URL_X 138
-#define BROWSER_CHROME_GO_X 602
-#define BROWSER_CHROME_GO_WIDTH 48
+#define BROWSER_CHROME_FORWARD_X 41
+#define BROWSER_CHROME_RELOAD_X 78
+#define BROWSER_CHROME_URL_X 115
+#define BROWSER_CHROME_GO_X 606
+#define BROWSER_CHROME_GO_WIDTH 44
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
 #define BROWSER_WEB_WINDOW_MAX 4
@@ -12131,16 +12131,67 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
-static void draw_bordered_rect(int x, int y, int width, int height,
+/* The old document-owned address bar used five-pixel rounded controls. Keep
+ * that visual contract in the native child without allocating icon or panel
+ * textures. Four overlapping rectangles are enough at Q20 resolution and
+ * keep every toolbar repaint to simple scissored clears. */
+static void draw_rounded_solid_rect(int x, int y, int width, int height,
+        float r, float g, float b)
+{
+    if (width < 8 || height < 8) {
+        draw_solid_rect(x, y, width, height, r, g, b, 1.0f);
+        return;
+    }
+    draw_solid_rect(x + 4, y, width - 8, height, r, g, b, 1.0f);
+    draw_solid_rect(x + 2, y + 1, width - 4, height - 2, r, g, b, 1.0f);
+    draw_solid_rect(x + 1, y + 2, width - 2, height - 4, r, g, b, 1.0f);
+    draw_solid_rect(x, y + 4, width, height - 8, r, g, b, 1.0f);
+}
+
+static void draw_rounded_bordered_rect(int x, int y, int width, int height,
         float border_r, float border_g, float border_b,
         float fill_r, float fill_g, float fill_b)
 {
-    draw_solid_rect(x, y, width, height,
-            border_r, border_g, border_b, 1.0f);
-    if (width > 2 && height > 2) {
-        draw_solid_rect(x + 1, y + 1, width - 2, height - 2,
-                fill_r, fill_g, fill_b, 1.0f);
+    draw_rounded_solid_rect(x, y, width, height,
+            border_r, border_g, border_b);
+    if (width > 4 && height > 4) {
+        draw_rounded_solid_rect(x + 1, y + 1, width - 2, height - 2,
+                fill_r, fill_g, fill_b);
     }
+}
+
+static void draw_chrome_chevron(int x, int y, bool right)
+{
+    int row;
+    const float ink_r = 0.91f;
+    const float ink_g = 0.94f;
+    const float ink_b = 0.97f;
+
+    for (row = 0; row < 5; ++row) {
+        int dx = right ? row * 2 : (4 - row) * 2;
+        draw_solid_rect(x + dx, y + row * 2, 3, 3,
+                ink_r, ink_g, ink_b, 1.0f);
+        draw_solid_rect(x + dx, y + 16 - row * 2, 3, 3,
+                ink_r, ink_g, ink_b, 1.0f);
+    }
+}
+
+static void draw_chrome_reload(int x, int y)
+{
+    const float r = 0.91f;
+    const float g = 0.94f;
+    const float b = 0.97f;
+
+    draw_solid_rect(x + 5, y + 17, 10, 3, r, g, b, 1.0f);
+    draw_solid_rect(x + 2, y + 14, 5, 3, r, g, b, 1.0f);
+    draw_solid_rect(x, y + 7, 3, 8, r, g, b, 1.0f);
+    draw_solid_rect(x + 2, y + 4, 4, 3, r, g, b, 1.0f);
+    draw_solid_rect(x + 5, y + 2, 10, 3, r, g, b, 1.0f);
+    draw_solid_rect(x + 14, y + 4, 3, 4, r, g, b, 1.0f);
+    draw_solid_rect(x + 13, y + 14, 7, 3, r, g, b, 1.0f);
+    draw_solid_rect(x + 17, y + 11, 3, 6, r, g, b, 1.0f);
+    draw_solid_rect(x + 16, y + 16, 3, 5, r, g, b, 1.0f);
+    draw_solid_rect(x + 19, y + 16, 3, 3, r, g, b, 1.0f);
 }
 
 /* Draw a 32px endpoint marker without a texture or shader allocation. Its X
@@ -12255,7 +12306,7 @@ static void format_native_url_summary(char *output, size_t output_size,
 static void format_native_url_editor(const app_state_t *state, char *output,
         size_t output_size)
 {
-    const size_t max_chars = 46;
+    const size_t max_chars = 48;
     const char *url;
     size_t length;
     size_t cursor;
@@ -12272,12 +12323,19 @@ static void format_native_url_editor(const app_state_t *state, char *output,
     output[0] = '\0';
     if (!state)
         return;
-    url = state->browser_url[0] ? state->browser_url : BROWSER_DEFAULT_URL;
+    /* An empty edit buffer must stay visibly empty. The v11 renderer replaced
+     * it with the default URL, so Backspace did clear the buffer internally
+     * while making it look as if deletion had failed. */
+    url = state->browser_url;
     length = strlen(url);
     if (state->browser_url_select_all) {
+        if (!length) {
+            snprintf(output, output_size, "|");
+            return;
+        }
         format_native_url_summary(selected, sizeof(selected), url,
-                max_chars - 2);
-        snprintf(output, output_size, "[%s]", selected);
+                max_chars);
+        snprintf(output, output_size, "%s", selected);
         return;
     }
 
@@ -12321,51 +12379,54 @@ static void draw_browser_top_tab(const app_state_t *state)
         tab_y = 0;
 
     draw_solid_rect(0, tab_y, state->screen_width, height,
-            0.025f, 0.032f, 0.042f, 0.98f);
+            0.055f, 0.09f, 0.13f, 0.98f);
     draw_solid_rect(0, tab_y, state->screen_width, 2,
-            0.08f, 0.55f, 0.78f, 1.0f);
+            0.08f, 0.64f, 0.94f, 1.0f);
 
     if (state->url_editing) {
-        control_y = tab_y + 5;
-        url_width = BROWSER_CHROME_GO_X - BROWSER_CHROME_URL_X - 4;
+        control_y = tab_y + 6;
+        url_width = BROWSER_CHROME_GO_X - BROWSER_CHROME_URL_X - 3;
 
-        draw_bordered_rect(BROWSER_CHROME_BACK_X, control_y,
+        draw_rounded_bordered_rect(BROWSER_CHROME_BACK_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.19f, 0.23f, 0.28f, 0.065f, 0.08f, 0.105f);
-        draw_bordered_rect(BROWSER_CHROME_RELOAD_X, control_y,
+                0.29f, 0.34f, 0.42f, 0.14f, 0.20f, 0.28f);
+        draw_rounded_bordered_rect(BROWSER_CHROME_FORWARD_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.19f, 0.23f, 0.28f, 0.065f, 0.08f, 0.105f);
-        draw_bordered_rect(BROWSER_CHROME_FORWARD_X, control_y,
+                0.29f, 0.34f, 0.42f, 0.14f, 0.20f, 0.28f);
+        draw_rounded_bordered_rect(BROWSER_CHROME_RELOAD_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.19f, 0.23f, 0.28f, 0.065f, 0.08f, 0.105f);
-        draw_indicator_text(g_font, "<", BROWSER_CHROME_BACK_X + 8,
-                control_y + 8, 0.91f, 0.94f, 0.97f);
-        draw_indicator_text(g_font, "R", BROWSER_CHROME_RELOAD_X + 8,
-                control_y + 8, 0.91f, 0.94f, 0.97f);
-        draw_indicator_text(g_font, ">", BROWSER_CHROME_FORWARD_X + 8,
-                control_y + 8, 0.91f, 0.94f, 0.97f);
+                0.29f, 0.34f, 0.42f, 0.14f, 0.20f, 0.28f);
+        draw_chrome_chevron(BROWSER_CHROME_BACK_X + 11,
+                control_y + 8, false);
+        draw_chrome_chevron(BROWSER_CHROME_FORWARD_X + 11,
+                control_y + 8, true);
+        draw_chrome_reload(BROWSER_CHROME_RELOAD_X + 6,
+                control_y + 7);
 
-        draw_bordered_rect(BROWSER_CHROME_URL_X, control_y, url_width,
+        draw_rounded_bordered_rect(BROWSER_CHROME_URL_X, control_y, url_width,
                 BROWSER_CHROME_BUTTON_HEIGHT,
-                state->browser_url_select_all ? 0.08f : 0.20f,
-                state->browser_url_select_all ? 0.63f : 0.25f,
-                state->browser_url_select_all ? 0.88f : 0.31f,
-                state->browser_url_select_all ? 0.035f : 0.018f,
-                state->browser_url_select_all ? 0.08f : 0.025f,
-                state->browser_url_select_all ? 0.115f : 0.035f);
+                state->browser_url_select_all ? 0.13f : 0.42f,
+                state->browser_url_select_all ? 0.68f : 0.51f,
+                state->browser_url_select_all ? 0.91f : 0.60f,
+                state->browser_url_select_all ? 0.04f : 0.96f,
+                state->browser_url_select_all ? 0.43f : 0.97f,
+                state->browser_url_select_all ? 0.66f : 0.98f);
         format_native_url_editor(state, line, sizeof(line));
-        draw_line(line, BROWSER_CHROME_URL_X + 8, control_y + 11,
-                0.93f, 0.96f, 0.98f);
+        draw_line(line, BROWSER_CHROME_URL_X + 8, control_y + 9,
+                state->browser_url_select_all ? 0.97f : 0.05f,
+                state->browser_url_select_all ? 0.99f : 0.07f,
+                state->browser_url_select_all ? 1.0f : 0.09f);
 
-        draw_bordered_rect(BROWSER_CHROME_GO_X, control_y,
+        draw_rounded_bordered_rect(BROWSER_CHROME_GO_X, control_y,
                 BROWSER_CHROME_GO_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
                 0.08f, 0.57f, 0.80f, 0.025f, 0.23f, 0.34f);
-        draw_indicator_text(g_font, "GO", BROWSER_CHROME_GO_X + 12,
-                control_y + 8, 0.94f, 0.98f, 1.0f);
+        draw_indicator_text(g_font, "Go", BROWSER_CHROME_GO_X + 10,
+                control_y + 6, 0.94f, 0.98f, 1.0f);
     } else {
         format_native_url_summary(line, sizeof(line),
-                state->browser_committed_url, 64);
-        draw_line(line, 12, tab_y + 8, 0.88f, 0.92f, 0.95f);
+                state->browser_committed_url, 58);
+        draw_line("BB10", 8, tab_y + 4, 0.20f, 0.77f, 1.0f);
+        draw_line(line, 58, tab_y + 4, 0.88f, 0.92f, 0.95f);
     }
 }
 
@@ -13186,9 +13247,17 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
 
     if (state->url_editing) {
         if (is_enter_key(sym, cap)) {
+            if (!state->browser_url[0]) {
+                set_browser_status(state, "Enter a web address");
+                app_log("GATE9_NATIVE_URL_EDIT action=submit-empty length=0 cursor=0");
+                return;
+            }
             state->url_editing = false;
             state->browser_url_select_all = false;
             state->browser_url_cursor = strlen(state->browser_url);
+            app_log("GATE9_NATIVE_URL_EDIT action=submit length=%u cursor=%u",
+                    (unsigned int)strlen(state->browser_url),
+                    (unsigned int)state->browser_url_cursor);
             browser_load_url(state, state->browser_url);
             return;
         }
@@ -13238,6 +13307,10 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
                     state->browser_url_cursor--;
                 }
             }
+            app_log("GATE9_NATIVE_URL_EDIT action=backspace length=%u cursor=%u select_all=%d",
+                    (unsigned int)strlen(state->browser_url),
+                    (unsigned int)state->browser_url_cursor,
+                    state->browser_url_select_all ? 1 : 0);
             set_browser_status(state, "Editing URL");
             return;
         }
@@ -13256,6 +13329,9 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
                         length - state->browser_url_cursor + 1);
                 state->browser_url[state->browser_url_cursor++] = ch;
             }
+            app_log("GATE9_NATIVE_URL_EDIT action=insert length=%u cursor=%u",
+                    (unsigned int)strlen(state->browser_url),
+                    (unsigned int)state->browser_url_cursor);
             set_browser_status(state, "Editing URL");
             return;
         }
@@ -14960,10 +15036,18 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                         browser_load_url(state, state->browser_url);
                     } else if (x >= BROWSER_CHROME_URL_X &&
                             x < BROWSER_CHROME_GO_X - 4) {
-                        /* A second address-field tap keeps the existing
-                         * select-all contract. Physical typing replaces it;
-                         * cursor keys collapse the selection precisely. */
+                        /* The first transition into the editor selects all,
+                         * matching the old HTML input. A later field tap
+                         * collapses that selection to a real caret so the
+                         * native field never feels like a non-editable label. */
+                        if (state->browser_url_select_all) {
+                            state->browser_url_select_all = false;
+                            state->browser_url_cursor = strlen(state->browser_url);
+                        }
                         set_browser_status(state, "Editing URL");
+                        app_log("GATE9_NATIVE_URL_EDIT action=field-tap length=%u cursor=%u",
+                                (unsigned int)strlen(state->browser_url),
+                                (unsigned int)state->browser_url_cursor);
                     }
                 } else {
                     state->url_editing = true;
