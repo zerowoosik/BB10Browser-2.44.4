@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-native-chrome-fallback-v6"
+#define APP_VERSION "b116-site-chrome-fallback-v7"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -783,10 +783,11 @@ static bool g_loading_cover_fcp_enabled = true;
  * commit. A document-start white bootstrap prevents the child surface from
  * flashing black while normal page content paints progressively. */
 static bool g_progressive_white_loading_enabled = true;
-/* Keep page-owned address controls disabled. The isolated second WPE view
- * receives touches but does not reliably present its front buffer on this
- * BB10 backend, so the proven native OpenGL overlay owns browser chrome. */
-static bool g_web_address_bar_enabled = false;
+/* Both separate Screen overlays accepted input without presenting their
+ * post-load color buffers on this backend. Keep browser chrome inside the
+ * already-visible Site View so input and pixels share one WPE surface. */
+static bool g_web_address_bar_enabled = true;
+static long long g_address_bar_probe_due_ms;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
@@ -3307,11 +3308,11 @@ static void configure_wpe_child_environment(void)
             chrome_requested = browser_text_is_true(chrome_buf);
         }
         /* A stale shared setting must not revive the failed two-WPE-window
-         * experiment. V6 deliberately pins browser chrome to native. */
+         * experiment. V7 deliberately keeps chrome inside the Site View. */
         g_chrome_view_smoke_enabled = false;
         setenv("BB10_WPE_CHROME_SMOKE",
                 g_chrome_view_smoke_enabled ? "1" : "0", 1);
-        app_log("GATE9_CHROME_VIEW_CONFIG enabled=%d requested=%d size=%dx%d source=%s policy=native-v6",
+        app_log("GATE9_CHROME_VIEW_CONFIG enabled=%d requested=%d size=%dx%d source=%s policy=site-v7",
                 g_chrome_view_smoke_enabled ? 1 : 0,
                 chrome_requested ? 1 : 0,
                 CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT,
@@ -4601,9 +4602,9 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
         return;
     }
 
-    /* The WebKit child was created at the final full-screen size. Keep the
-     * source-over native overlay transparent instead of resizing either EGL
-     * surface. It is painted only for the native address line and progress. */
+    /* The WebKit child was created at the final full-screen size. Browser
+     * chrome is injected into that same Site View so it cannot disappear
+     * behind a separately composed Screen window. */
     g_webview_fullscreen_active = true;
     state->browser_top_tab_visible = false;
     state->url_editing = false;
@@ -7035,6 +7036,8 @@ static void browser_probe_dom(const char *reason)
         "authFlowPresent:!!authFlow,authPagesPresent:!!authPages,authPagesVisible:!!(authPages&&visible(authPages)),authPagesOpacity:authPages?getComputedStyle(authPages).opacity:'missing',"
         "authCandidates:authNodes.length,visibleAuthCandidates:visibleAuth,visibleInputs:visibleInputs,visibleEditables:visibleEditable,"
         "errors:(window.__bb10Errors||[]).slice(-12),"
+        "browserChromePresent:!!document.getElementById('__bb10_browser_chrome'),"
+        "browserChromeState:window.__bb10AddressBarState||'missing',"
         "capabilities:window.__bb10CapabilityProbe||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
         "htmlLength:html.length,"
@@ -7107,6 +7110,44 @@ static void browser_probe_dom(const char *reason)
                 browser_dom_dump_finished_cb,
                 NULL);
     }
+}
+
+/* Debug-only, bounded verification for the top-edge UI. It reads only the
+ * injected chrome host and shadow-root geometry, not the page DOM. This lets
+ * a physical tap prove both event handling and visible CSS state without the
+ * expensive full DOM probe. */
+static void browser_probe_address_chrome_if_due(void)
+{
+    static const char *script =
+        "(function(){var h=document.getElementById('__bb10_browser_chrome');"
+        "var r=h&&h.shadowRoot?h.shadowRoot:h;var b=r&&r.querySelector?r.querySelector('#bar'):null;"
+        "var s=r&&r.querySelector?r.querySelector('#summary'):null;var t=r&&r.querySelector?r.querySelector('#trigger'):null;"
+        "var q=h?h.getBoundingClientRect():null;return JSON.stringify({present:!!h,state:window.__bb10AddressBarState||'missing',"
+        "host:q?[Math.round(q.left),Math.round(q.top),Math.round(q.width),Math.round(q.height)]:null,"
+        "barClass:b?b.className:'missing',summaryDisplay:s?getComputedStyle(s).display:'missing',"
+        "triggerHeight:t?Math.round(t.getBoundingClientRect().height):-1});})()";
+
+    if (g_address_bar_probe_due_ms <= 0 ||
+            now_ms() < g_address_bar_probe_due_ms)
+        return;
+    if (!g_app_diagnostics_enabled) {
+        g_address_bar_probe_due_ms = 0;
+        return;
+    }
+    if (g_browser_dom_probe_pending)
+        return;
+    g_address_bar_probe_due_ms = 0;
+    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
+        app_log("GATE9_SITE_CHROME_PROBE unavailable view=%p run_js=%p",
+                g_webkit_view,
+                (void *)g_webkit_web_view_run_javascript_fn);
+        return;
+    }
+    g_browser_dom_probe_pending = true;
+    app_log("GATE9_SITE_CHROME_PROBE start=1 trigger=top-edge-touch");
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL,
+            browser_dom_probe_finished_cb,
+            (void *)"address-top-touch");
 }
 
 /* b53: probe (and dump) the DOM again after the load settles, to measure
@@ -12001,10 +12042,11 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
-/* Draw a 32px endpoint marker without a texture or shader allocation. Its
- * horizontal centre is the exact progress endpoint; Screen clipping handles
- * the first/last pixels instead of shifting the marker away from the value. */
-static void draw_progress_endpoint_circle(int endpoint_x, int bar_y)
+/* Draw a 32px endpoint marker without a texture or shader allocation. Its X
+ * and Y centre are the exact endpoint of the two-pixel progress line. Screen
+ * clipping intentionally leaves a half-circle when that centre is at the
+ * physical top edge. */
+static void draw_progress_endpoint_circle(int endpoint_x, int endpoint_y)
 {
     static const unsigned char outer_widths[16] = {
         12, 18, 24, 26, 28, 30, 32, 32,
@@ -12018,9 +12060,7 @@ static void draw_progress_endpoint_circle(int endpoint_x, int bar_y)
     int base_y;
     int row;
 
-    if (bar_y < outer_radius * 2 - 1)
-        return;
-    base_y = bar_y - outer_radius * 2;
+    base_y = endpoint_y - outer_radius;
 
     glEnable(GL_SCISSOR_TEST);
     glClearColor(0.50f, 0.54f, 0.57f, 1.0f);
@@ -12133,9 +12173,9 @@ static void draw_browser_top_edge_marker(const app_state_t *state)
             0.0f, 0.0f, 0.0f, 1.0f);
 }
 
-/* Keep one native progress indicator visible both over the white navigation
- * cover and over the transparent page overlay. OpenGL coordinates are
- * bottom-origin, so the 32px marker hangs into content below the 2px line. */
+/* Keep one native progress indicator visible over the white navigation cover.
+ * Its endpoint centre is the centre of the 2px line; at the physical top edge
+ * Screen clips the upper half of the 32px circle by design. */
 static void draw_loading_cover_progress(const app_state_t *state)
 {
     int progress;
@@ -12167,7 +12207,7 @@ static void draw_loading_cover_progress(const app_state_t *state)
             0.88f, 0.94f, 0.97f, 1.0f);
     draw_solid_rect(0, y, width, 2,
             0.15f, 0.75f, 1.0f, 1.0f);
-    draw_progress_endpoint_circle(width, y);
+    draw_progress_endpoint_circle(width, y + 1);
 }
 
 static void render_status(const app_state_t *state)
@@ -14704,6 +14744,13 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             browser_dispatch_content_touch(state, type, position[0], position[1],
                     touch_id, handler_entry_ms);
         }
+        if (g_app_diagnostics_enabled && g_web_address_bar_enabled &&
+                position[1] >= 0 &&
+                position[1] <= BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
+            g_address_bar_probe_due_ms = now_ms() + 350;
+            app_log("GATE9_SITE_CHROME_PROBE scheduled=1 point=%d,%d delay_ms=350",
+                    position[0], position[1]);
+        }
         break;
     case SCREEN_EVENT_MTOUCH_MOVE:
         state->moves++;
@@ -15372,6 +15419,7 @@ int main(int argc, char *argv[])
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());
         if (!interaction_priority) {
+            browser_probe_address_chrome_if_due();
             browser_finish_telegram_cold_recovery(&g_state);
             browser_refresh_title(&g_state);
             browser_refresh_load_progress(&g_state);

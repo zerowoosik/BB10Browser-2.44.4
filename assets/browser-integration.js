@@ -155,10 +155,10 @@
         setTimeout(function () { markReady('20s-white-fallback'); }, 20000);
     }());
 
-    /* This is deliberately inside the WPE document, not the failed native
-     * Screen top-edge overlay. A shadow root isolates page CSS while remaining
-     * open so the existing all-frame input bridge can follow focus into the
-     * address input on ports where the native IME context is unavailable. */
+    /* This is deliberately inside the already-visible Site View. Both the
+     * second WPE Screen window and native post-load overlay accepted input but
+     * failed to present their color buffers on this backend. A shadow root
+     * isolates page CSS while keeping input and pixels on one WPE surface. */
     function installAddressBar() {
         if (window.top !== window || window.__bb10AddressBar)
             return;
@@ -178,7 +178,7 @@
             host.setAttribute('aria-label', 'Browser address bar');
             host.style.cssText =
                 'all:initial!important;position:fixed!important;left:0!important;' +
-                'top:0!important;width:100vw!important;height:24px!important;' +
+                'top:0!important;width:100vw!important;height:30px!important;' +
                 'z-index:2147483647!important;display:block!important;' +
                 'overflow:visible!important;background:transparent!important;' +
                 'pointer-events:auto!important;contain:layout style!important;';
@@ -189,8 +189,8 @@
                 ':host{all:initial}' +
                 '*{box-sizing:border-box;font-family:-apple-system,"Malgun Gothic",Arial,sans-serif}' +
                 '#bar{position:relative;width:100%;height:0;color:#eef6ff;background:transparent}' +
-                '#trigger{position:absolute;left:0;top:0;width:100%;height:24px;' +
-                'display:block;background:transparent;touch-action:pan-x pan-y}' +
+                '#trigger{position:absolute;left:0;top:0;width:100%;height:30px;' +
+                'display:block;background:transparent;touch-action:none}' +
                 '#summary{height:24px;line-height:23px;padding:0 9px;display:none;white-space:nowrap;' +
                 'overflow:hidden;text-overflow:ellipsis;font-size:12px;cursor:pointer;user-select:none}' +
                 '#summary:before{content:"BB10  ";color:#35c4ff;font-weight:bold}' +
@@ -202,9 +202,14 @@
                 '#bar.expanded{height:48px}#bar.expanded #trigger,#bar.expanded #summary{display:none}' +
                 '#bar.expanded #panel{display:flex}' +
                 '#loadTrack{position:fixed;left:0;top:0;width:100%;height:2px;display:none;' +
-                'overflow:hidden;pointer-events:none;background:rgba(22,38,54,.28);z-index:3}' +
+                'overflow:visible;pointer-events:none;background:rgba(22,38,54,.28);z-index:3}' +
                 '#loadFill{height:2px;width:0;background:#26bfff;box-shadow:0 0 3px rgba(38,191,255,.8);' +
                 '-webkit-transition:width 180ms linear;transition:width 180ms linear}' +
+                '#loadDot{position:absolute;left:0;top:1px;width:32px;height:32px;' +
+                'border:2px solid #7e8991;border-radius:50%;background:rgba(255,255,255,.88);' +
+                'box-shadow:0 0 4px rgba(255,255,255,.55);pointer-events:none;' +
+                'transform:translate(-50%,-50%);-webkit-transform:translate(-50%,-50%);' +
+                '-webkit-transition:left 180ms linear;transition:left 180ms linear}' +
                 '#bar.summary #loadTrack{top:24px}#bar.expanded #loadTrack{top:48px}' +
                 'button{height:36px;min-width:34px;padding:0 7px;border:1px solid #46566a;' +
                 'border-radius:5px;color:#fff;background:#243246;font-size:15px;line-height:34px;' +
@@ -226,7 +231,8 @@
                 '<form id="form"><input id="url" type="url" inputmode="url" ' +
                 'autocomplete="url" autocapitalize="off" spellcheck="false" ' +
                 'aria-label="웹 주소"><button id="go" type="submit">Go</button></form>' +
-                '</div><div id="loadTrack" aria-hidden="true"><div id="loadFill"></div></div></div>';
+                '</div><div id="loadTrack" aria-hidden="true"><div id="loadFill"></div>' +
+                '<div id="loadDot"></div></div></div>';
 
             var spacer = documentRef.createElement('div');
             spacer.id = '__bb10_browser_chrome_spacer';
@@ -245,7 +251,9 @@
             var go = root.querySelector('#go');
             var loadTrack = root.querySelector('#loadTrack');
             var loadFill = root.querySelector('#loadFill');
+            var loadDot = root.querySelector('#loadDot');
             var chromeState = 'hidden';
+            var topEdgeHeight = 30;
             var stateChangedMs = 0;
             var loadProgress = 0;
             var loadTimer = 0;
@@ -263,10 +271,11 @@
                 }
             }
             function paintLoadProgress() {
-                if (!loadTrack || !loadFill)
+                if (!loadTrack || !loadFill || !loadDot)
                     return;
                 loadTrack.style.setProperty('display', 'block', 'important');
                 loadFill.style.setProperty('width', loadProgress + '%', 'important');
+                loadDot.style.setProperty('left', loadProgress + '%', 'important');
             }
             function startLoadProgress(seed) {
                 clearLoadTimer();
@@ -336,13 +345,24 @@
                     spacer.style.setProperty('height', '24px', 'important');
                     spacer.style.setProperty('min-height', '24px', 'important');
                 } else {
-                    host.style.height = '24px';
+                    host.style.height = topEdgeHeight + 'px';
                     spacer.style.setProperty('display', 'none', 'important');
                     spacer.style.setProperty('height', '0', 'important');
                     spacer.style.setProperty('min-height', '0', 'important');
                     try { input.blur(); } catch (ignore) {}
                 }
                 window.__bb10AddressBarState = next;
+            }
+            function syncTopEdgeHeight() {
+                var viewportWidth = Number(window.innerWidth ||
+                    documentRef.documentElement.clientWidth || 720);
+                /* Page zoom changes CSS pixels but Screen input remains
+                 * physical. Convert the requested 30px Q20 strip. */
+                topEdgeHeight = Math.max(12, Math.min(30,
+                    Math.round(30 * viewportWidth / 720)));
+                trigger.style.height = topEdgeHeight + 'px';
+                if (chromeState === 'hidden')
+                    host.style.height = topEdgeHeight + 'px';
             }
             function showSummary() {
                 update();
@@ -430,7 +450,30 @@
                 }, false);
             }
 
-            bindFastTap(trigger, showSummary);
+            /* Capture the first contact at document level. This works even
+             * when a site installs a full-screen hit target above its body,
+             * and opens the summary before a pan recognizer can steal end. */
+            function openFromTopEdge(event) {
+                var point;
+                var clientY;
+                if (chromeState !== 'hidden')
+                    return;
+                point = event.touches && event.touches[0] ?
+                    event.touches[0] : event;
+                clientY = Number(point && point.clientY);
+                if (!isFinite(clientY) || clientY < 0 ||
+                        clientY > topEdgeHeight)
+                    return;
+                event.preventDefault();
+                if (event.stopImmediatePropagation)
+                    event.stopImmediatePropagation();
+                else
+                    event.stopPropagation();
+                showSummary();
+            }
+            documentRef.addEventListener('touchstart', openFromTopEdge, true);
+            documentRef.addEventListener('mousedown', openFromTopEdge, true);
+            window.addEventListener('resize', syncTopEdgeHeight, false);
             bindFastTap(summary, expand);
             bindFastTap(root.querySelector('#back'), function () {
                 startLoadProgress(5); setState('hidden'); history.back();
@@ -480,6 +523,7 @@
                     setState('hidden');
             }, false);
             update();
+            syncTopEdgeHeight();
             setState('hidden');
             window.__bb10BrowserChrome = {
                 setLoadProgress: setLoadProgress,

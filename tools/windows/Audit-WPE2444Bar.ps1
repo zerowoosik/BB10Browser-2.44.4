@@ -166,9 +166,14 @@ if ($integrationText -notmatch 'function\s+slackCaptchaProbeEnabled\s*\(' -or
     throw 'Packaged Slack CAPTCHA JavaScript must be inert unless its native diagnostic gate is explicitly enabled'
 }
 if ($integrationText -notmatch 'id="loadTrack"' -or
+        $integrationText -notmatch 'id="loadDot"' -or
+        $integrationText -notmatch 'width:32px' -or
+        $integrationText -notmatch 'border:2px solid' -or
         $integrationText -notmatch '__bb10BrowserChrome' -or
-        $integrationText -notmatch 'navigationPending') {
-    throw 'Packaged browser chrome must include progress and URL navigation acknowledgement'
+        $integrationText -notmatch 'navigationPending' -or
+        $integrationText -notmatch 'function openFromTopEdge' -or
+        $integrationText -notmatch "addEventListener\('touchstart', openFromTopEdge, true\)") {
+    throw 'Packaged Site View chrome must include the 32px progress endpoint, immediate top-edge capture, and URL navigation acknowledgement'
 }
 if ($chromeText -notmatch 'width:720px' -or
         $chromeText -notmatch 'height:50px' -or
@@ -188,7 +193,7 @@ if ($settingsText -notmatch '(?m)^trackpad-dispatch-ms=8\s*$') {
     throw 'Packaged settings must use the low-latency Q20 trackpad dispatch interval'
 }
 if ($settingsText -notmatch '(?m)^chrome-view-smoke=off\s*$') {
-    throw 'Packaged settings must disable the failed isolated WPE Chrome View and use native overlay fallback'
+    throw 'Packaged settings must disable the failed isolated WPE Chrome View and use Site View chrome fallback'
 }
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"
