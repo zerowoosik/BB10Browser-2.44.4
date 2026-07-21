@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b118-native-home-v1"
+#define APP_VERSION "b119-native-chrome-v2"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -212,18 +212,18 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_SLACK_UA "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 #define BROWSER_UA_LEN 512
 #define BROWSER_TOOLBAR_HEIGHT 80
-#define BROWSER_TOP_EDGE_TRIGGER_HEIGHT 30
-/* Preserve the old chrome's observed 36/72px bar heights, but keep its
- * controls at their original physical size. Page zoom must not scale native
- * browser chrome. */
+/* Preserve the compact 36px summary and the existing 72px editor panel.
+ * The old editor looked small because its actual controls were only 34x36;
+ * use real 48x50 touch targets while keeping page zoom independent. */
 #define BROWSER_TOP_TAB_HEIGHT 36
 #define BROWSER_URL_EDIT_HEIGHT 72
-#define BROWSER_CHROME_BUTTON_WIDTH 34
-#define BROWSER_CHROME_BUTTON_HEIGHT 36
+#define BROWSER_TOP_TAB_ANIMATION_MS 112
+#define BROWSER_CHROME_BUTTON_WIDTH 48
+#define BROWSER_CHROME_BUTTON_HEIGHT 50
 #define BROWSER_CHROME_BACK_X 4
-#define BROWSER_CHROME_FORWARD_X 41
-#define BROWSER_CHROME_RELOAD_X 78
-#define BROWSER_CHROME_URL_X 115
+#define BROWSER_CHROME_FORWARD_X 56
+#define BROWSER_CHROME_RELOAD_X 108
+#define BROWSER_CHROME_URL_X 160
 /* Leave the final 70px for the Shift/Alt and A/Han status badges. */
 #define BROWSER_CHROME_URL_RIGHT 650
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
@@ -580,12 +580,20 @@ typedef struct {
     bool browser_home_search_editing;
     bool browser_native_touch_captured;
     int browser_native_touch_id;
+    int browser_home_pressed_slot;
+    bool browser_home_press_inside;
+    int browser_home_press_touch_id;
     size_t browser_home_query_cursor;
     char browser_home_query[BROWSER_HOME_QUERY_LEN];
     bool url_editing;
     bool browser_url_select_all;
     size_t browser_url_cursor;
     bool browser_top_tab_visible;
+    int browser_top_tab_reveal_px;
+    int browser_top_tab_target_px;
+    int browser_top_tab_animation_from_px;
+    long long browser_top_tab_animation_started_ms;
+    bool browser_touch_chrome_direction_decided;
     int browser_profile;
     int browser_view_width;
     int browser_view_height;
@@ -615,6 +623,7 @@ typedef struct {
     bool browser_trackpad_scroll_active;
     long long browser_trackpad_last_motion_ms;
     long long browser_trackpad_last_log_ms;
+    int browser_trackpad_chrome_direction;
     int browser_touch_last_x;
     int browser_touch_last_y;
     long long browser_touch_start_ms;
@@ -834,6 +843,7 @@ static long long g_native_chrome_input_started_ms;
 static int g_startup_progress_pct = 8;
 static GLuint g_progress_circle_texture;
 static GLuint g_app_icon_texture;
+static GLuint g_chrome_icon_textures[3];
 static int g_app_icon_width;
 static int g_app_icon_height;
 static float g_app_icon_tex_x;
@@ -4358,6 +4368,15 @@ static void browser_load_config(app_state_t *state)
     state->browser_home_search_editing = false;
     state->browser_native_touch_captured = false;
     state->browser_native_touch_id = -1;
+    state->browser_home_pressed_slot = -1;
+    state->browser_home_press_inside = false;
+    state->browser_home_press_touch_id = -1;
+    state->browser_top_tab_reveal_px = 0;
+    state->browser_top_tab_target_px = 0;
+    state->browser_top_tab_animation_from_px = 0;
+    state->browser_top_tab_animation_started_ms = 0;
+    state->browser_touch_chrome_direction_decided = false;
+    state->browser_trackpad_chrome_direction = 0;
     state->browser_home_query_cursor = 0;
     state->browser_home_query[0] = '\0';
     state->browser_mode_configured = false;
@@ -4666,6 +4685,9 @@ static void browser_leave_native_home(app_state_t *state, const char *reason)
         return;
     state->browser_home_visible = false;
     state->browser_home_search_editing = false;
+    state->browser_home_pressed_slot = -1;
+    state->browser_home_press_inside = false;
+    state->browser_home_press_touch_id = -1;
     state->browser_home_query_cursor = strlen(state->browser_home_query);
     g_native_overlay_dirty = true;
     app_log("GATE9_NATIVE_HOME visible=0 reason=%s",
@@ -4711,29 +4733,149 @@ static void browser_build_google_search_url(const char *query, char *output,
     output[target] = '\0';
 }
 
-static void browser_show_top_tab(app_state_t *state)
+static void browser_show_small_top_tab(app_state_t *state, bool animate,
+        const char *reason)
 {
+    bool was_visible;
+
     if (g_web_address_bar_enabled)
         return;
     if (!browser_native_chrome_available(state))
         return;
+    if (state->url_editing)
+        return;
+    was_visible = state->browser_top_tab_visible;
     state->browser_top_tab_visible = true;
     state->browser_home_search_editing = false;
-    state->url_editing = false;
     state->browser_url_select_all = false;
-    if (state->browser_home_visible) {
-        state->browser_url[0] = '\0';
-    } else {
-        snprintf(state->browser_url, sizeof(state->browser_url), "%s",
-                state->browser_committed_url[0] ?
-                state->browser_committed_url : BROWSER_DEFAULT_URL);
+    if (!was_visible) {
+        if (state->browser_home_visible) {
+            state->browser_url[0] = '\0';
+        } else {
+            snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                    state->browser_committed_url[0] ?
+                    state->browser_committed_url : BROWSER_DEFAULT_URL);
+        }
+        state->browser_url_cursor = strlen(state->browser_url);
     }
-    state->browser_url_cursor = strlen(state->browser_url);
-    g_native_chrome_input_started_ms = now_ms();
-    browser_set_native_overlay_alpha(255, "top-tab-show");
+    state->browser_top_tab_target_px = BROWSER_TOP_TAB_HEIGHT;
+    if (!animate || state->browser_top_tab_reveal_px <= 0)
+        state->browser_top_tab_reveal_px = animate ? 0 :
+            BROWSER_TOP_TAB_HEIGHT;
+    state->browser_top_tab_animation_from_px =
+        state->browser_top_tab_reveal_px;
+    state->browser_top_tab_animation_started_ms = animate ? now_ms() : 0;
+    g_native_chrome_input_started_ms = state->browser_top_tab_reveal_px >=
+        BROWSER_TOP_TAB_HEIGHT ? 0 : now_ms();
+    browser_set_native_overlay_alpha(255,
+            reason ? reason : "small-address-show");
     g_native_overlay_dirty = true;
-    app_log("GATE9_TOP_TAB visible=1 editing=0 url=%s",
-            state->browser_url);
+    app_log("GATE9_TOP_TAB visible=1 editing=0 reveal=%d target=%d animate=%d reason=%s url=%s",
+            state->browser_top_tab_reveal_px,
+            state->browser_top_tab_target_px, animate ? 1 : 0,
+            reason ? reason : "unknown", state->browser_url);
+}
+
+static void browser_ensure_loading_small_tab(app_state_t *state,
+        const char *reason)
+{
+    if (!state || state->url_editing)
+        return;
+    if (!state->browser_top_tab_visible ||
+            state->browser_top_tab_reveal_px < BROWSER_TOP_TAB_HEIGHT ||
+            state->browser_top_tab_target_px < BROWSER_TOP_TAB_HEIGHT) {
+        browser_show_small_top_tab(state, false,
+                reason ? reason : "loading-small-address");
+    }
+}
+
+static void browser_collapse_large_to_small(app_state_t *state,
+        const char *reason)
+{
+    if (!state)
+        return;
+    if (state->url_editing) {
+        state->url_editing = false;
+        state->browser_url_select_all = false;
+        if (state->browser_home_visible) {
+            state->browser_url[0] = '\0';
+        } else {
+            snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                    state->browser_committed_url[0] ?
+                    state->browser_committed_url : BROWSER_DEFAULT_URL);
+        }
+        state->browser_url_cursor = strlen(state->browser_url);
+    }
+    browser_show_small_top_tab(state, false,
+            reason ? reason : "large-to-small");
+}
+
+static void browser_animate_small_top_tab(app_state_t *state, bool show,
+        const char *reason)
+{
+    if (!state || state->url_editing || state->browser_home_visible)
+        return;
+    if (!show && state->browser_load_in_progress) {
+        browser_ensure_loading_small_tab(state, "loading-hide-blocked");
+        return;
+    }
+    if (show) {
+        browser_show_small_top_tab(state, true,
+                reason ? reason : "scroll-toward-top");
+        return;
+    }
+    if (!state->browser_top_tab_visible)
+        return;
+    state->browser_top_tab_animation_from_px =
+        state->browser_top_tab_reveal_px;
+    state->browser_top_tab_target_px = 0;
+    state->browser_top_tab_animation_started_ms = now_ms();
+    g_native_overlay_dirty = true;
+    app_log("GATE9_TOP_TAB target=hidden reveal=%d animate=1 reason=%s",
+            state->browser_top_tab_reveal_px,
+            reason ? reason : "scroll-toward-bottom");
+}
+
+static void browser_step_top_tab_animation(app_state_t *state)
+{
+    long long now;
+    long long elapsed;
+    int distance;
+    int travelled;
+
+    if (!state || state->url_editing ||
+            state->browser_top_tab_reveal_px ==
+                state->browser_top_tab_target_px)
+        return;
+    now = now_ms();
+    if (state->browser_top_tab_animation_started_ms <= 0) {
+        state->browser_top_tab_animation_from_px =
+            state->browser_top_tab_reveal_px;
+        state->browser_top_tab_animation_started_ms = now;
+    }
+    elapsed = now - state->browser_top_tab_animation_started_ms;
+    if (elapsed <= 0)
+        return;
+    distance = state->browser_top_tab_target_px -
+        state->browser_top_tab_animation_from_px;
+    if (elapsed >= BROWSER_TOP_TAB_ANIMATION_MS) {
+        state->browser_top_tab_reveal_px =
+            state->browser_top_tab_target_px;
+    } else {
+        travelled = (int)((distance * elapsed) /
+                BROWSER_TOP_TAB_ANIMATION_MS);
+        state->browser_top_tab_reveal_px =
+            state->browser_top_tab_animation_from_px + travelled;
+    }
+    if (state->browser_top_tab_reveal_px == 0 &&
+            state->browser_top_tab_target_px == 0) {
+        state->browser_top_tab_visible = false;
+        g_native_chrome_input_started_ms = 0;
+    }
+    if (state->browser_top_tab_reveal_px ==
+            state->browser_top_tab_target_px)
+        state->browser_top_tab_animation_started_ms = 0;
+    g_native_overlay_dirty = true;
 }
 
 static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
@@ -4754,6 +4896,10 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
+    state->browser_top_tab_reveal_px = 0;
+    state->browser_top_tab_target_px = 0;
+    state->browser_top_tab_animation_from_px = 0;
+    state->browser_top_tab_animation_started_ms = 0;
     g_native_chrome_input_started_ms = 0;
     if (browser_native_chrome_available(state)) {
         /* Keep the source-over overlay enabled so it can remain transparent
@@ -4791,8 +4937,7 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
     app_log("GATE9_ADDRESS_BAR owner=%s native_top_edge=%d",
             g_chrome_view_active ? "external-chrome-view" :
             (g_web_address_bar_enabled ? "document" : "native"),
-            (g_chrome_view_active || g_web_address_bar_enabled) ? 0 :
-            BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
+            0);
     app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
             state->browser_view_width, state->browser_view_height,
             g_render_scale_pct, browser_webview_inset());
@@ -5577,7 +5722,6 @@ static void browser_load_url(app_state_t *state, const char *input)
     }
     browser_normalize_url(input, normalized, sizeof(normalized));
     browser_leave_native_home(state, "load-url");
-    browser_hide_top_tab(state, false, "load-url");
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url), "%s", normalized);
     browser_apply_site_mode_for_url(state, normalized);
@@ -5614,6 +5758,7 @@ static void browser_load_url(app_state_t *state, const char *input)
     state->browser_load_committed = false;
     state->browser_dom_probes = 0;
     state->browser_last_dom_probe_ms = 0;
+    browser_ensure_loading_small_tab(state, "load-url");
     set_browser_status(state, "Loading %s", normalized);
     app_log("GATE5_LOAD_URL url=%s load_count=%u", normalized, state->browser_loads);
     browser_chrome_sync();
@@ -5628,7 +5773,7 @@ static void browser_reload(app_state_t *state)
         state->browser_telegram_recovery_url[0] = '\0';
         app_log("GATE5_TELEGRAM_COLD_RECOVERY action=cancel reason=user-reload");
     }
-    browser_hide_top_tab(state, true, "reload");
+    browser_collapse_large_to_small(state, "reload-loading");
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
         browser_prepare_navigation_cover(state->browser_engine_parked ?
                 "reload-engine-restart" : "reload",
@@ -6071,7 +6216,7 @@ static void browser_probe_slack_captcha(app_state_t *state)
 
 static void browser_go_back(app_state_t *state)
 {
-    browser_hide_top_tab(state, true, "back");
+    browser_collapse_large_to_small(state, "back-loading");
     if (g_webkit_view && g_webkit_web_view_go_back_fn &&
             (!g_webkit_web_view_can_go_back_fn || g_webkit_web_view_can_go_back_fn(g_webkit_view))) {
         browser_prepare_navigation_cover("back", false);
@@ -6089,7 +6234,7 @@ static void browser_go_back(app_state_t *state)
 
 static void browser_go_forward(app_state_t *state)
 {
-    browser_hide_top_tab(state, true, "forward");
+    browser_collapse_large_to_small(state, "forward-loading");
     if (g_webkit_view && g_webkit_web_view_go_forward_fn &&
             (!g_webkit_web_view_can_go_forward_fn || g_webkit_web_view_can_go_forward_fn(g_webkit_view))) {
         browser_prepare_navigation_cover("forward", false);
@@ -6126,9 +6271,16 @@ static void browser_show_native_home(app_state_t *state)
     legacy_auto_remote = browser_auto_remote_load_enabled();
     state->browser_home_visible = true;
     state->browser_home_search_editing = false;
+    state->browser_home_pressed_slot = -1;
+    state->browser_home_press_inside = false;
+    state->browser_home_press_touch_id = -1;
     state->browser_home_query[0] = '\0';
     state->browser_home_query_cursor = 0;
     state->browser_top_tab_visible = false;
+    state->browser_top_tab_reveal_px = 0;
+    state->browser_top_tab_target_px = 0;
+    state->browser_top_tab_animation_from_px = 0;
+    state->browser_top_tab_animation_started_ms = 0;
     state->url_editing = false;
     state->browser_url_select_all = false;
     state->browser_url[0] = '\0';
@@ -8671,6 +8823,8 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
              * the first navigation timestamp and reported immediate 120s
              * timeouts on later clicks. */
             g_state.browser_load_started_ms = now_ms();
+            browser_ensure_loading_small_tab(&g_state,
+                    "main-frame-load-start");
             set_browser_status(&g_state, "Started %s",
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
             browser_chrome_sync();
@@ -9749,7 +9903,15 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_touch_axis_samples = 0;
+        state->browser_touch_chrome_direction_decided = false;
+        state->browser_touch_chrome_direction_decided = false;
+        state->browser_native_touch_captured = false;
+        state->browser_native_touch_id = -1;
+        state->browser_home_pressed_slot = -1;
+        state->browser_home_press_inside = false;
+        state->browser_home_press_touch_id = -1;
         state->browser_trackpad_scroll_active = false;
+        state->browser_trackpad_chrome_direction = 0;
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
         state->browser_pinch_active = false;
@@ -12306,38 +12468,124 @@ static void draw_rounded_bordered_rect(int x, int y, int width, int height,
     }
 }
 
-static void draw_chrome_chevron(int x, int y, bool right)
+static float point_segment_distance_squared(float px, float py,
+        float ax, float ay, float bx, float by)
 {
-    int row;
-    const float ink_r = 0.91f;
-    const float ink_g = 0.94f;
-    const float ink_b = 0.97f;
+    float vx = bx - ax;
+    float vy = by - ay;
+    float length_squared = vx * vx + vy * vy;
+    float t = length_squared > 0.0f ?
+        ((px - ax) * vx + (py - ay) * vy) / length_squared : 0.0f;
+    float dx;
+    float dy;
 
-    for (row = 0; row < 5; ++row) {
-        int dx = right ? row * 2 : (4 - row) * 2;
-        draw_solid_rect(x + dx, y + row * 2, 3, 3,
-                ink_r, ink_g, ink_b, 1.0f);
-        draw_solid_rect(x + dx, y + 16 - row * 2, 3, 3,
-                ink_r, ink_g, ink_b, 1.0f);
+    if (t < 0.0f)
+        t = 0.0f;
+    if (t > 1.0f)
+        t = 1.0f;
+    dx = px - (ax + t * vx);
+    dy = py - (ay + t * vy);
+    return dx * dx + dy * dy;
+}
+
+static bool chrome_icon_sample_covered(int icon, float px, float py)
+{
+    const float stroke_radius_squared = 7.0f;
+
+    if (icon == 0) {
+        return point_segment_distance_squared(px, py,
+                    40.0f, 13.0f, 21.0f, 32.0f) <=
+                stroke_radius_squared ||
+            point_segment_distance_squared(px, py,
+                    21.0f, 32.0f, 40.0f, 51.0f) <=
+                stroke_radius_squared;
+    }
+    if (icon == 1) {
+        return point_segment_distance_squared(px, py,
+                    24.0f, 13.0f, 43.0f, 32.0f) <=
+                stroke_radius_squared ||
+            point_segment_distance_squared(px, py,
+                    43.0f, 32.0f, 24.0f, 51.0f) <=
+                stroke_radius_squared;
+    }
+    {
+        float dx = px - 32.0f;
+        float dy = py - 32.0f;
+        float radius = sqrtf(dx * dx + dy * dy);
+        float angle = atan2f(dy, dx);
+        bool arc = fabsf(radius - 18.0f) <= 2.8f &&
+            !(angle > -0.72f && angle < 0.18f);
+        bool arrow = point_segment_distance_squared(px, py,
+                    45.0f, 19.5f, 50.5f, 34.0f) <=
+                stroke_radius_squared ||
+            point_segment_distance_squared(px, py,
+                    50.5f, 34.0f, 38.5f, 30.5f) <=
+                stroke_radius_squared;
+        return arc || arrow;
     }
 }
 
-static void draw_chrome_reload(int x, int y)
+static bool initialize_chrome_icon_texture(int icon)
 {
-    const float r = 0.91f;
-    const float g = 0.94f;
-    const float b = 0.97f;
+    enum { TEXTURE_SIZE = 64, SAMPLE_GRID = 4 };
+    unsigned char pixels[TEXTURE_SIZE * TEXTURE_SIZE * 4];
+    int x;
+    int y;
 
-    draw_solid_rect(x + 5, y + 17, 10, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 2, y + 14, 5, 3, r, g, b, 1.0f);
-    draw_solid_rect(x, y + 7, 3, 8, r, g, b, 1.0f);
-    draw_solid_rect(x + 2, y + 4, 4, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 5, y + 2, 10, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 14, y + 4, 3, 4, r, g, b, 1.0f);
-    draw_solid_rect(x + 13, y + 14, 7, 3, r, g, b, 1.0f);
-    draw_solid_rect(x + 17, y + 11, 3, 6, r, g, b, 1.0f);
-    draw_solid_rect(x + 16, y + 16, 3, 5, r, g, b, 1.0f);
-    draw_solid_rect(x + 19, y + 16, 3, 3, r, g, b, 1.0f);
+    if (icon < 0 || icon >= 3)
+        return false;
+    if (g_chrome_icon_textures[icon])
+        return true;
+    /* Do not attribute a stale error from an earlier UI draw to this upload. */
+    {
+        int stale_error_count = 0;
+        while (stale_error_count < 8 && glGetError() != GL_NO_ERROR)
+            stale_error_count++;
+    }
+    memset(pixels, 0, sizeof(pixels));
+    for (y = 0; y < TEXTURE_SIZE; ++y) {
+        for (x = 0; x < TEXTURE_SIZE; ++x) {
+            int covered = 0;
+            int sx;
+            int sy;
+            size_t offset = ((size_t)y * TEXTURE_SIZE + (size_t)x) * 4;
+            float coverage;
+
+            for (sy = 0; sy < SAMPLE_GRID; ++sy) {
+                for (sx = 0; sx < SAMPLE_GRID; ++sx) {
+                    float px = (float)x +
+                        ((float)sx + 0.5f) / SAMPLE_GRID;
+                    float py = (float)y +
+                        ((float)sy + 0.5f) / SAMPLE_GRID;
+                    if (chrome_icon_sample_covered(icon, px, py))
+                        covered++;
+                }
+            }
+            coverage = (float)covered /
+                (float)(SAMPLE_GRID * SAMPLE_GRID);
+            pixels[offset + 0] = (unsigned char)(242.0f * coverage + 0.5f);
+            pixels[offset + 1] = (unsigned char)(244.0f * coverage + 0.5f);
+            pixels[offset + 2] = (unsigned char)(247.0f * coverage + 0.5f);
+            pixels[offset + 3] = (unsigned char)(255.0f * coverage + 0.5f);
+        }
+    }
+    glGenTextures(1, &g_chrome_icon_textures[icon]);
+    if (!g_chrome_icon_textures[icon])
+        return false;
+    glBindTexture(GL_TEXTURE_2D, g_chrome_icon_textures[icon]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, TEXTURE_SIZE, TEXTURE_SIZE, 0,
+            GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (glGetError() != GL_NO_ERROR) {
+        glDeleteTextures(1, &g_chrome_icon_textures[icon]);
+        g_chrome_icon_textures[icon] = 0;
+        return false;
+    }
+    return true;
 }
 
 static bool initialize_progress_circle_texture(void)
@@ -12432,6 +12680,13 @@ static void initialize_native_ui_textures(void)
     char packaged_icon_path[512];
     const char *package_name;
     bool circle_ok = initialize_progress_circle_texture();
+    int chrome_icons_ok = 0;
+    int icon;
+
+    for (icon = 0; icon < 3; ++icon) {
+        if (initialize_chrome_icon_texture(icon))
+            chrome_icons_ok++;
+    }
 
     if (bbutil_load_texture(icon_name, &g_app_icon_width,
                 &g_app_icon_height, &g_app_icon_tex_x, &g_app_icon_tex_y,
@@ -12451,9 +12706,9 @@ static void initialize_native_ui_textures(void)
             g_app_icon_height = 0;
         }
     }
-    app_log("GATE0_NATIVE_TEXTURES circle=%d icon=%d icon_path=%s icon_size=%dx%d",
-            circle_ok ? 1 : 0, g_app_icon_texture ? 1 : 0, icon_path,
-            g_app_icon_width, g_app_icon_height);
+    app_log("GATE0_NATIVE_TEXTURES circle=%d app_icon=%d chrome_icons=%d/3 icon_path=%s icon_size=%dx%d",
+            circle_ok ? 1 : 0, g_app_icon_texture ? 1 : 0,
+            chrome_icons_ok, icon_path, g_app_icon_width, g_app_icon_height);
 }
 
 static void draw_text_centered(font_t *font, const char *text, int x, int y,
@@ -12469,6 +12724,21 @@ static void draw_text_centered(font_t *font, const char *text, int x, int y,
             (float)x + ((float)width - text_width) * 0.5f,
             (float)y + ((float)height - text_height) * 0.5f,
             r, g, b, 1.0f);
+}
+
+static void draw_chrome_icon(int icon, int x, int y, int size)
+{
+    static const char *fallbacks[3] = { "<", ">", "R" };
+
+    if (icon >= 0 && icon < 3 && g_chrome_icon_textures[icon] &&
+            bbutil_render_texture(g_chrome_icon_textures[icon], 1.0f, 1.0f,
+                (float)x, (float)y, (float)size, (float)size,
+                1.0f, 1.0f, 1.0f, 1.0f, 1) == EXIT_SUCCESS) {
+        return;
+    }
+    if (icon >= 0 && icon < 3)
+        draw_text_centered(g_font, fallbacks[icon], x, y, size, size,
+                0.95f, 0.96f, 0.97f);
 }
 
 static int native_y_from_top(const app_state_t *state, int top, int height)
@@ -12601,20 +12871,24 @@ static void draw_native_home(const app_state_t *state)
             (NATIVE_HOME_BUTTON_HEIGHT + NATIVE_HOME_BUTTON_ROW_GAP);
         int y = native_y_from_top(state, top, NATIVE_HOME_BUTTON_HEIGHT);
         const native_home_site_t *site = &g_native_home_sites[slot];
+        bool pressed = state->browser_home_pressed_slot == slot &&
+            state->browser_home_press_inside;
+        int content_y = y - (pressed ? 2 : 0);
 
         draw_rounded_bordered_rect(x, y, NATIVE_HOME_BUTTON_WIDTH,
                 NATIVE_HOME_BUTTON_HEIGHT,
-                site->url ? 0.76f : 0.85f,
-                site->url ? 0.80f : 0.87f,
-                site->url ? 0.85f : 0.90f,
-                site->url ? 1.0f : 0.94f,
-                site->url ? 1.0f : 0.95f,
-                site->url ? 1.0f : 0.97f);
+                pressed ? 0.54f : (site->url ? 0.76f : 0.85f),
+                pressed ? 0.59f : (site->url ? 0.80f : 0.87f),
+                pressed ? 0.66f : (site->url ? 0.85f : 0.90f),
+                pressed ? 0.84f : (site->url ? 1.0f : 0.94f),
+                pressed ? 0.87f : (site->url ? 1.0f : 0.95f),
+                pressed ? 0.91f : (site->url ? 1.0f : 0.97f));
         if (site->url) {
-            draw_native_home_logo(slot, x + 14, y + 13);
-            draw_line(site->name, x + 74, y + 25,
+            draw_native_home_logo(slot, x + 14, content_y + 13);
+            draw_line(site->name, x + 74, content_y + 25,
                     0.08f, 0.12f, 0.17f);
-            draw_solid_rect(x + NATIVE_HOME_BUTTON_WIDTH - 8, y + 8,
+            draw_solid_rect(x + NATIVE_HOME_BUTTON_WIDTH - 8,
+                    content_y + 8,
                     4, NATIVE_HOME_BUTTON_HEIGHT - 16,
                     site->accent_r, site->accent_g, site->accent_b, 1.0f);
         }
@@ -12811,6 +13085,7 @@ static void draw_browser_top_tab(const app_state_t *state)
 {
     char line[96];
     int height;
+    int visible_height;
     int tab_y;
     int control_y;
     int url_width;
@@ -12822,14 +13097,23 @@ static void draw_browser_top_tab(const app_state_t *state)
 
     height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
         BROWSER_TOP_TAB_HEIGHT;
-    tab_y = state->screen_height - height;
+    visible_height = state->url_editing ? height :
+        state->browser_top_tab_reveal_px;
+    if (visible_height <= 0)
+        return;
+    if (visible_height > height)
+        visible_height = height;
+    /* Small chrome slides down from above the 96px sibling surface. Drawing
+     * the full 36px panel at H-reveal lets Screen clip it naturally without
+     * resizing or relaying out the WPE page. */
+    tab_y = state->screen_height - visible_height;
     if (tab_y < 0)
         tab_y = 0;
 
     draw_solid_rect(0, tab_y, state->screen_width, height,
-            0.055f, 0.09f, 0.13f, 0.98f);
+            0.018f, 0.022f, 0.028f, 0.99f);
     draw_solid_rect(0, tab_y, state->screen_width, 2,
-            0.08f, 0.64f, 0.94f, 1.0f);
+            0.20f, 0.22f, 0.25f, 1.0f);
 
     if (state->url_editing) {
         control_y = tab_y +
@@ -12838,33 +13122,27 @@ static void draw_browser_top_tab(const app_state_t *state)
 
         draw_rounded_bordered_rect(BROWSER_CHROME_BACK_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.275f, 0.337f, 0.416f, 0.141f, 0.196f, 0.275f);
+                0.23f, 0.24f, 0.27f, 0.055f, 0.062f, 0.075f);
         draw_rounded_bordered_rect(BROWSER_CHROME_FORWARD_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.275f, 0.337f, 0.416f, 0.141f, 0.196f, 0.275f);
+                0.23f, 0.24f, 0.27f, 0.055f, 0.062f, 0.075f);
         draw_rounded_bordered_rect(BROWSER_CHROME_RELOAD_X, control_y,
                 BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.275f, 0.337f, 0.416f, 0.141f, 0.196f, 0.275f);
-        draw_chrome_chevron(BROWSER_CHROME_BACK_X + 11,
-                control_y + 8, false);
-        draw_chrome_chevron(BROWSER_CHROME_FORWARD_X + 11,
-                control_y + 8, true);
-        draw_chrome_reload(BROWSER_CHROME_RELOAD_X + 6,
-                control_y + 7);
+                0.23f, 0.24f, 0.27f, 0.055f, 0.062f, 0.075f);
+        draw_chrome_icon(0, BROWSER_CHROME_BACK_X + 7,
+                control_y + 8, 34);
+        draw_chrome_icon(1, BROWSER_CHROME_FORWARD_X + 7,
+                control_y + 8, 34);
+        draw_chrome_icon(2, BROWSER_CHROME_RELOAD_X + 7,
+                control_y + 8, 34);
 
         draw_rounded_bordered_rect(BROWSER_CHROME_URL_X, control_y, url_width,
                 BROWSER_CHROME_BUTTON_HEIGHT,
-                state->browser_url_select_all ? 0.125f : 0.424f,
-                state->browser_url_select_all ? 0.682f : 0.506f,
-                state->browser_url_select_all ? 0.914f : 0.60f,
-                state->browser_url_select_all ? 0.04f : 0.96f,
-                state->browser_url_select_all ? 0.43f : 0.97f,
-                state->browser_url_select_all ? 0.66f : 0.98f);
+                0.67f, 0.69f, 0.72f,
+                0.98f, 0.98f, 0.985f);
         format_native_url_editor(state, line, sizeof(line));
-        draw_line(line, BROWSER_CHROME_URL_X + 8, control_y + 9,
-                state->browser_url_select_all ? 0.97f : 0.05f,
-                state->browser_url_select_all ? 0.99f : 0.07f,
-                state->browser_url_select_all ? 1.0f : 0.09f);
+        draw_line(line, BROWSER_CHROME_URL_X + 10, control_y + 16,
+                0.045f, 0.05f, 0.06f);
     } else {
         if (state->browser_home_visible) {
             snprintf(line, sizeof(line), "BB10Browser Home");
@@ -12872,27 +13150,9 @@ static void draw_browser_top_tab(const app_state_t *state)
             format_native_url_summary(line, sizeof(line),
                     state->browser_committed_url, 58);
         }
-        draw_line("BB10", 13, tab_y + 10, 0.208f, 0.769f, 1.0f);
-        draw_line(line, 87, tab_y + 10, 0.88f, 0.92f, 0.95f);
+        draw_line("BB10", 13, tab_y + 10, 0.68f, 0.71f, 0.75f);
+        draw_line(line, 87, tab_y + 10, 0.92f, 0.93f, 0.95f);
     }
-}
-
-static void draw_browser_top_edge_marker(const app_state_t *state)
-{
-    int marker_y;
-
-    if (!browser_native_chrome_available(state) ||
-            state->browser_top_tab_visible || state->browser_home_visible) {
-        return;
-    }
-
-    /* Screen touch coordinates are top-origin while OpenGL is bottom-origin.
-     * This draws exactly one physical row at raw y=30. */
-    marker_y = state->screen_height - BROWSER_TOP_EDGE_TRIGGER_HEIGHT - 1;
-    if (marker_y < 0)
-        marker_y = 0;
-    draw_solid_rect(0, marker_y, state->screen_width, 1,
-            0.0f, 0.0f, 0.0f, 1.0f);
 }
 
 /* Keep one native progress indicator visible over the white navigation cover.
@@ -12920,7 +13180,7 @@ static void draw_loading_cover_progress(const app_state_t *state)
         width = 2;
     if (!g_web_address_bar_enabled && state->browser_top_tab_visible) {
         top_inset = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
-            BROWSER_TOP_TAB_HEIGHT;
+            state->browser_top_tab_reveal_px;
     }
     y = state->screen_height - top_inset - 2;
     if (y < 0)
@@ -12959,7 +13219,6 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    draw_browser_top_edge_marker(&chrome_state);
     draw_browser_top_tab(&chrome_state);
     draw_loading_cover_progress(&chrome_state);
     draw_keyboard_modifier_indicators(&chrome_state);
@@ -13036,7 +13295,6 @@ static void render_status(const app_state_t *state)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        draw_browser_top_edge_marker(state);
         draw_browser_top_tab(state);
         draw_loading_cover_progress(state);
 
@@ -14591,19 +14849,7 @@ static bool browser_handle_chrome_touch(int screen_event_type,
         return false;
     if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
         if (!g_chrome_toolbar_visible) {
-            if (screen_y < 0 ||
-                    screen_y > BROWSER_TOP_EDGE_TRIGGER_HEIGHT)
-                return false;
-            g_chrome_touch_captured = true;
-            g_chrome_touch_moved = false;
-            g_chrome_touch_opened_toolbar = true;
-            g_chrome_touch_id = effective_touch_id;
-            g_chrome_touch_start_x = screen_x;
-            g_chrome_touch_start_y = screen_y;
-            browser_set_chrome_toolbar_visible(true, "top-edge-touch");
-            app_log("GATE9_CHROME_TOP_EDGE_OPEN point=%d,%d trigger_height=%d",
-                    screen_x, screen_y, BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
-            return true;
+            return false;
         }
         if (screen_y < 0 || screen_y >= CHROME_VIEW_HEIGHT) {
             browser_set_chrome_toolbar_visible(false, "content-touch");
@@ -15075,8 +15321,6 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_touch_moved = true;
             browser_mark_interaction_move(state, now_ms());
             browser_touch_highlight_clear(0);
-            if (state->browser_top_tab_visible)
-                browser_hide_top_tab(state, true, "content-scroll");
             /* Experimental only: reserve the compositor for direct movement
              * as soon as the gesture is no longer a tap.  Direction and event
              * dispatch still wait for the existing axis lock, so horizontal
@@ -15142,6 +15386,19 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     state->browser_touch_axis_samples,
                     g_touch_axis_min_px,
                     g_touch_horizontal_axis_min_px);
+        }
+
+        if (axis_just_decided &&
+                state->browser_touch_axis == BROWSER_TOUCH_AXIS_VERTICAL &&
+                !state->browser_touch_chrome_direction_decided) {
+            state->browser_touch_chrome_direction_decided = true;
+            if (total_y > 0) {
+                browser_animate_small_top_tab(state, true,
+                        "touch-scroll-toward-top");
+            } else if (total_y < 0) {
+                browser_animate_small_top_tab(state, false,
+                        "touch-scroll-toward-bottom");
+            }
         }
 
         /* Horizontal mobile carousels consume Touch Events, not wheel-axis
@@ -15260,6 +15517,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_touch_moved = false;
             state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
             state->browser_touch_axis_samples = 0;
+            state->browser_touch_chrome_direction_decided = false;
             state->browser_horizontal_touch_dispatched = false;
             state->browser_scroll_pending_x = 0;
             state->browser_scroll_pending_y = 0;
@@ -15312,6 +15570,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
         state->browser_touch_axis_samples = 0;
+        state->browser_touch_chrome_direction_decided = false;
         state->browser_horizontal_touch_dispatched = false;
         state->browser_horizontal_motion_pending = false;
     } else {
@@ -15378,8 +15637,21 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         state->browser_scroll_pending_y = 0;
         state->browser_scroll_last_dispatch_ms = 0;
         state->browser_trackpad_scroll_active = true;
+        state->browser_trackpad_chrome_direction = 0;
         app_log("GATE9_TRACKPAD_SCROLL_START web=%d,%d scale=%d input=%s",
                 web_x, web_y, scale, joystick_input ? "joystick" : "relative");
+    }
+
+    /* Match the touch gesture chrome without changing trackpad dispatch or
+     * scroll scaling. Positive page-axis motion moves content toward the top
+     * (show); negative motion moves farther down the page (hide). Only a
+     * direction change retargets the 112ms native animation. */
+    if ((delta_y > 0 && state->browser_trackpad_chrome_direction <= 0) ||
+            (delta_y < 0 && state->browser_trackpad_chrome_direction >= 0)) {
+        state->browser_trackpad_chrome_direction = delta_y > 0 ? 1 : -1;
+        browser_animate_small_top_tab(state, delta_y > 0,
+                delta_y > 0 ? "trackpad-scroll-toward-top" :
+                "trackpad-scroll-toward-bottom");
     }
 
     state->browser_governor_interaction_grace_until_ms =
@@ -15426,57 +15698,17 @@ static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
 
     browser_flush_pending_scroll(state, true);
     state->browser_trackpad_scroll_active = false;
+    state->browser_trackpad_chrome_direction = 0;
     browser_publish_scroll_settle();
     browser_dispatch_scroll_settle_tick(state);
     app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld",
             now - state->browser_trackpad_last_motion_ms);
 }
 
-/* Screen coordinates are the only reliable definition of the physical Q20
- * top edge. Send an idempotent open request into the visible Site View before
- * forwarding the same contact to WPE. The page-side capture remains the fast
- * path; this native request also survives pages that have not created body or
- * that install an aggressive full-screen touch handler. */
-static void browser_request_site_chrome_summary(void)
-{
-    static const char *script =
-        "(function(){window.__bb10PendingAddressBarOpen=true;"
-        "var c=window.__bb10BrowserChrome;"
-        "if(c&&c.getState&&c.getState()==='hidden'&&c.showSummary){"
-        "window.__bb10PendingAddressBarOpen=false;c.showSummary();return 'shown';}"
-        "return c&&c.getState?String(c.getState()):'pending';})()";
-
-    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn)
-        return;
-    g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
-            NULL, NULL, NULL);
-    if (g_app_diagnostics_enabled)
-        app_log("GATE9_SITE_CHROME_OPEN_REQUEST source=physical-top-edge");
-}
-
-static bool browser_handle_native_home_touch(app_state_t *state, int x, int y)
+static int browser_native_home_button_at(int x, int y)
 {
     int slot;
 
-    if (!state || !state->browser_home_visible)
-        return false;
-    /* The startup splash intentionally has no controls. Consume the touch so
-     * an uninitialised Site View never receives it. */
-    if (!state->browser_ready)
-        return true;
-    if (x >= NATIVE_HOME_SEARCH_X &&
-            x < NATIVE_HOME_SEARCH_X + NATIVE_HOME_SEARCH_WIDTH &&
-            y >= NATIVE_HOME_SEARCH_TOP &&
-            y < NATIVE_HOME_SEARCH_TOP + NATIVE_HOME_SEARCH_HEIGHT) {
-        state->browser_home_search_editing = true;
-        state->browser_home_query_cursor = strlen(state->browser_home_query);
-        state->url_editing = false;
-        state->browser_top_tab_visible = false;
-        set_browser_status(state, "Editing home search");
-        app_log("GATE9_NATIVE_HOME action=search-focus length=%u",
-                (unsigned int)strlen(state->browser_home_query));
-        return true;
-    }
     for (slot = 0; slot < NATIVE_HOME_BUTTON_COUNT; ++slot) {
         int column = slot & 1;
         int row = slot / 2;
@@ -15485,20 +15717,94 @@ static bool browser_handle_native_home_touch(app_state_t *state, int x, int y)
         int button_y = NATIVE_HOME_BUTTON_TOP + row *
             (NATIVE_HOME_BUTTON_HEIGHT + NATIVE_HOME_BUTTON_ROW_GAP);
 
-        if (x < button_x || x >= button_x + NATIVE_HOME_BUTTON_WIDTH ||
-                y < button_y || y >= button_y + NATIVE_HOME_BUTTON_HEIGHT) {
-            continue;
+        if (x >= button_x && x < button_x + NATIVE_HOME_BUTTON_WIDTH &&
+                y >= button_y && y < button_y + NATIVE_HOME_BUTTON_HEIGHT)
+            return slot;
+    }
+    return -1;
+}
+
+static bool browser_handle_native_home_touch(app_state_t *state, int type,
+        int x, int y, int touch_id)
+{
+    int effective_touch_id = touch_id >= 0 ? touch_id : 0;
+    int slot;
+
+    if (!state || !state->browser_home_visible)
+        return false;
+    /* The startup splash intentionally has no controls. Consume the touch so
+     * an uninitialised Site View never receives it. */
+    if (!state->browser_ready)
+        return true;
+    if (type == SCREEN_EVENT_MTOUCH_MOVE) {
+        if (state->browser_home_pressed_slot >= 0 &&
+                state->browser_home_press_touch_id == effective_touch_id) {
+            bool inside = browser_native_home_button_at(x, y) ==
+                state->browser_home_pressed_slot;
+            if (inside != state->browser_home_press_inside) {
+                state->browser_home_press_inside = inside;
+                g_native_overlay_dirty = true;
+                present_native_overlay(state, false);
+            }
         }
-        state->browser_home_search_editing = false;
-        if (g_native_home_sites[slot].url) {
-            app_log("GATE9_NATIVE_HOME action=open slot=%d site=%s", slot + 1,
-                    g_native_home_sites[slot].name);
-            browser_load_url(state, g_native_home_sites[slot].url);
-        } else {
+        return true;
+    }
+    if (type == SCREEN_EVENT_MTOUCH_RELEASE) {
+        slot = state->browser_home_pressed_slot;
+        if (slot >= 0 &&
+                state->browser_home_press_touch_id == effective_touch_id) {
+            bool activate = state->browser_home_press_inside &&
+                browser_native_home_button_at(x, y) == slot;
+            state->browser_home_pressed_slot = -1;
+            state->browser_home_press_inside = false;
+            state->browser_home_press_touch_id = -1;
             g_native_overlay_dirty = true;
-            app_log("GATE9_NATIVE_HOME action=inactive slot=%d navigation=0",
-                    slot + 1);
+            if (activate && g_native_home_sites[slot].url) {
+                app_log("GATE9_NATIVE_HOME action=open slot=%d site=%s phase=release",
+                        slot + 1, g_native_home_sites[slot].name);
+                browser_load_url(state, g_native_home_sites[slot].url);
+            } else if (activate) {
+                app_log("GATE9_NATIVE_HOME action=inactive slot=%d navigation=0 phase=release",
+                        slot + 1);
+            } else {
+                app_log("GATE9_NATIVE_HOME action=press-cancel slot=%d",
+                        slot + 1);
+            }
         }
+        return true;
+    }
+    if (type != SCREEN_EVENT_MTOUCH_TOUCH)
+        return true;
+
+    state->browser_home_pressed_slot = -1;
+    state->browser_home_press_inside = false;
+    state->browser_home_press_touch_id = -1;
+    if (x >= NATIVE_HOME_SEARCH_X &&
+            x < NATIVE_HOME_SEARCH_X + NATIVE_HOME_SEARCH_WIDTH &&
+            y >= NATIVE_HOME_SEARCH_TOP &&
+            y < NATIVE_HOME_SEARCH_TOP + NATIVE_HOME_SEARCH_HEIGHT) {
+        state->browser_home_search_editing = true;
+        state->browser_home_query_cursor = strlen(state->browser_home_query);
+        state->url_editing = false;
+        browser_hide_top_tab(state, false, "home-search-focus");
+        set_browser_status(state, "Editing home search");
+        app_log("GATE9_NATIVE_HOME action=search-focus length=%u",
+                (unsigned int)strlen(state->browser_home_query));
+        return true;
+    }
+    slot = browser_native_home_button_at(x, y);
+    if (slot >= 0) {
+        state->browser_home_search_editing = false;
+        state->browser_home_pressed_slot = slot;
+        state->browser_home_press_inside = true;
+        state->browser_home_press_touch_id = effective_touch_id;
+        g_native_overlay_dirty = true;
+        /* Paint the pressed frame before a very short tap can queue its
+         * RELEASE in the same BPS batch. This is home-only, so it cannot add
+         * work to WebKit scrolling or page input. */
+        present_native_overlay(state, false);
+        app_log("GATE9_NATIVE_HOME action=press slot=%d active=%d phase=down",
+                slot + 1, g_native_home_sites[slot].url ? 1 : 0);
         return true;
     }
     if (state->browser_home_search_editing) {
@@ -15508,19 +15814,12 @@ static bool browser_handle_native_home_touch(app_state_t *state, int x, int y)
     return true;
 }
 
-static bool browser_handle_touch_command(app_state_t *state, int type, int x, int y)
+static bool browser_handle_touch_command(app_state_t *state, int type, int x,
+        int y, int touch_id)
 {
     int top_height;
 
     if (type != SCREEN_EVENT_MTOUCH_TOUCH) {
-        return false;
-    }
-
-    if (g_webview_fullscreen_active && g_web_address_bar_enabled &&
-            y >= 0 && y <= BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
-        browser_request_site_chrome_summary();
-        /* Keep forwarding the contact. When the summary or editor is already
-         * visible, its Shadow DOM controls must receive the second tap. */
         return false;
     }
 
@@ -15530,7 +15829,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
     if (browser_native_chrome_available(state)) {
         if (state->browser_top_tab_visible) {
             top_height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
-                BROWSER_TOP_TAB_HEIGHT;
+                state->browser_top_tab_reveal_px;
             if (y < top_height) {
                 browser_stop_kinetic_scroll(state, true);
                 if (state->url_editing) {
@@ -15572,8 +15871,12 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                 } else {
                     state->url_editing = true;
                     state->browser_home_search_editing = false;
-                    state->browser_url_select_all =
-                        !state->browser_home_visible;
+                    /* Enter the large address editor with an ordinary caret,
+                     * not a hidden select-all state. This keeps the white
+                     * field visually neutral and makes the first Backspace
+                     * remove one character, matching the requested editor
+                     * behavior. */
+                    state->browser_url_select_all = false;
                     if (state->browser_home_visible) {
                         state->browser_url[0] = '\0';
                     } else {
@@ -15589,26 +15892,27 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                 return true;
             }
 
-            /* A content touch dismisses the tab and remains the first event
-             * of that page gesture, so hiding the bar never costs a swipe. */
-            browser_hide_top_tab(state, true, "content-touch");
+            /* A page contact collapses the editor to the small address bar,
+             * but does not hide that bar before the gesture direction is
+             * known. The first decisive vertical MOVE owns show/hide. */
+            if (state->url_editing)
+                browser_collapse_large_to_small(state,
+                        "content-touch-collapse");
             if (state->browser_home_visible)
-                return browser_handle_native_home_touch(state, x, y);
+                return browser_handle_native_home_touch(state, type, x, y,
+                        touch_id);
             return false;
         }
 
-        if (y >= 0 && y <= BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
-            browser_stop_kinetic_scroll(state, true);
-            browser_show_top_tab(state);
-            return true;
-        }
         if (state->browser_home_visible)
-            return browser_handle_native_home_touch(state, x, y);
+            return browser_handle_native_home_touch(state, type, x, y,
+                    touch_id);
         return false;
     }
 
     if (state->browser_home_visible)
-        return browser_handle_native_home_touch(state, x, y);
+        return browser_handle_native_home_touch(state, type, x, y,
+                touch_id);
 
     if (y >= BROWSER_TOOLBAR_HEIGHT) {
         return false;
@@ -15696,6 +16000,11 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
+        /* A native control owns one contact until its release. Ignore an
+         * additional finger instead of replacing the capture and leaking the
+         * original MOVE/RELEASE into the page behind the overlay. */
+        if (state->browser_native_touch_captured)
+            break;
         state->browser_native_touch_captured = false;
         state->browser_native_touch_id = -1;
         touch_command_handled = browser_handle_chrome_touch(type,
@@ -15703,7 +16012,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 (uint32_t)(handler_entry_ms & 0xffffffffu));
         if (!touch_command_handled) {
             native_touch_handled = browser_handle_touch_command(state, type,
-                    position[0], position[1]);
+                    position[0], position[1], touch_id);
             touch_command_handled = native_touch_handled;
         }
         if (native_touch_handled) {
@@ -15714,13 +16023,6 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             browser_dispatch_content_touch(state, type, position[0], position[1],
                     touch_id, handler_entry_ms);
         }
-        if (g_app_diagnostics_enabled && g_web_address_bar_enabled &&
-                position[1] >= 0 &&
-                position[1] <= BROWSER_TOP_EDGE_TRIGGER_HEIGHT) {
-            g_address_bar_probe_due_ms = now_ms() + 350;
-            app_log("GATE9_SITE_CHROME_PROBE scheduled=1 point=%d,%d delay_ms=350",
-                    position[0], position[1]);
-        }
         break;
     case SCREEN_EVENT_MTOUCH_MOVE:
         state->moves++;
@@ -15730,9 +16032,15 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
-        if (state->browser_native_touch_captured &&
-                (state->browser_native_touch_id < 0 || touch_id < 0 ||
-                 state->browser_native_touch_id == touch_id)) {
+        if (state->browser_native_touch_captured) {
+            if (state->browser_native_touch_id < 0 || touch_id < 0 ||
+                    state->browser_native_touch_id == touch_id) {
+                if (state->browser_home_visible &&
+                        state->browser_home_pressed_slot >= 0) {
+                    browser_handle_native_home_touch(state, type, position[0],
+                            position[1], touch_id);
+                }
+            }
             break;
         }
         if (!browser_handle_chrome_touch(type, position[0], position[1],
@@ -15749,11 +16057,17 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
-        if (state->browser_native_touch_captured &&
-                (state->browser_native_touch_id < 0 || touch_id < 0 ||
-                 state->browser_native_touch_id == touch_id)) {
-            state->browser_native_touch_captured = false;
-            state->browser_native_touch_id = -1;
+        if (state->browser_native_touch_captured) {
+            if (state->browser_native_touch_id < 0 || touch_id < 0 ||
+                    state->browser_native_touch_id == touch_id) {
+                if (state->browser_home_visible &&
+                        state->browser_home_pressed_slot >= 0) {
+                    browser_handle_native_home_touch(state, type, position[0],
+                            position[1], touch_id);
+                }
+                state->browser_native_touch_captured = false;
+                state->browser_native_touch_id = -1;
+            }
             break;
         }
         if (!browser_handle_chrome_touch(type, position[0], position[1],
@@ -15893,6 +16207,15 @@ static int initialize_native_shell(app_state_t *state)
     state->browser_home_query[0] = '\0';
     state->browser_native_touch_captured = false;
     state->browser_native_touch_id = -1;
+    state->browser_home_pressed_slot = -1;
+    state->browser_home_press_inside = false;
+    state->browser_home_press_touch_id = -1;
+    state->browser_top_tab_reveal_px = 0;
+    state->browser_top_tab_target_px = 0;
+    state->browser_top_tab_animation_from_px = 0;
+    state->browser_top_tab_animation_started_ms = 0;
+    state->browser_touch_chrome_direction_decided = false;
+    state->browser_trackpad_chrome_direction = 0;
     state->gate = PORT_GATE_JSC;
     state->last_touch_id = -1;
     state->last_touch_type = -1;
@@ -16042,6 +16365,11 @@ static void shutdown_native_shell(void)
     if (g_app_icon_texture) {
         glDeleteTextures(1, &g_app_icon_texture);
         g_app_icon_texture = 0;
+    }
+    if (g_chrome_icon_textures[0] || g_chrome_icon_textures[1] ||
+            g_chrome_icon_textures[2]) {
+        glDeleteTextures(3, g_chrome_icon_textures);
+        memset(g_chrome_icon_textures, 0, sizeof(g_chrome_icon_textures));
     }
 
     if (g_font) {
@@ -16466,6 +16794,7 @@ int main(int argc, char *argv[])
             browser_update_idle_pacing(&g_state);
         }
         browser_finish_loading_cover_retire();
+        browser_step_top_tab_animation(&g_state);
         if (g_state.browser_vkb_resume_ms > 0 && now_ms() >= g_state.browser_vkb_resume_ms) {
             g_state.browser_vkb_resume_ms = 0;
             browser_governor_resume_page(&g_state, "drain-stopped");
