@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b116-native-screen-chrome-v9"
+#define APP_VERSION "b116-native-screen-chrome-v10"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -801,6 +801,7 @@ static unsigned long long g_native_loop_count;
 static unsigned long long g_native_overlay_swap_count;
 static unsigned long long g_native_overlay_skip_count;
 static long long g_native_overlay_last_stats_ms;
+static long long g_native_chrome_input_started_ms;
 static void *g_wpe_library_handle;
 static void *g_wpe_core_handle;
 static void *g_glib_handle;
@@ -4565,6 +4566,7 @@ static void browser_show_top_tab(app_state_t *state)
             state->browser_committed_url[0] ?
             state->browser_committed_url : BROWSER_DEFAULT_URL);
     state->browser_url_cursor = strlen(state->browser_url);
+    g_native_chrome_input_started_ms = now_ms();
     browser_set_native_overlay_alpha(255, "top-tab-show");
     g_native_overlay_dirty = true;
     app_log("GATE9_TOP_TAB visible=1 editing=0 url=%s",
@@ -4585,6 +4587,7 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
     state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
+    g_native_chrome_input_started_ms = 0;
     if (g_webview_fullscreen_active) {
         /* Keep the source-over overlay enabled so it can remain transparent
          * above the web surface. The legacy marker is drawn only when the
@@ -12221,6 +12224,8 @@ static void draw_loading_cover_progress(const app_state_t *state)
 static bool render_native_chrome_overlay(const app_state_t *state)
 {
     app_state_t chrome_state;
+    static int last_visible = -1;
+    static int last_editing = -1;
 
     if (g_web_address_bar_enabled || !state ||
             !bbutil_chrome_overlay_available()) {
@@ -12245,6 +12250,17 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     if (bbutil_present_chrome_overlay() != EXIT_SUCCESS) {
         app_log("GATE9_NATIVE_CHROME_RENDER present=0");
         return false;
+    }
+    if (last_visible != (state->browser_top_tab_visible ? 1 : 0) ||
+            last_editing != (state->url_editing ? 1 : 0)) {
+        long long presented_ms = now_ms();
+        long long latency_ms = g_native_chrome_input_started_ms > 0 ?
+            presented_ms - g_native_chrome_input_started_ms : -1;
+        last_visible = state->browser_top_tab_visible ? 1 : 0;
+        last_editing = state->url_editing ? 1 : 0;
+        app_log("GATE9_NATIVE_CHROME_PRESENT visible=%d editing=%d latency_ms=%lld",
+                last_visible, last_editing, latency_ms);
+        g_native_chrome_input_started_ms = 0;
     }
     return true;
 }
@@ -12283,6 +12299,15 @@ static void render_status(const app_state_t *state)
     }
 
     if (state->browser_ready) {
+        /* Once the Site View is visible the full-size application parent is
+         * completely behind WPE.  Swapping it before the native chrome child
+         * adds one needless vsync and a 720x720 clear to every toolbar input.
+         * Present only the 720x96 child so a top-edge tap costs one frame. */
+        if (!g_web_address_bar_enabled &&
+                bbutil_chrome_overlay_available()) {
+            render_native_chrome_overlay(state);
+            return;
+        }
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -14704,6 +14729,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x, in
                             state->browser_committed_url[0] ?
                             state->browser_committed_url : BROWSER_DEFAULT_URL);
                     state->browser_url_cursor = strlen(state->browser_url);
+                    g_native_chrome_input_started_ms = now_ms();
                     set_browser_status(state, "Editing URL");
                     app_log("GATE9_TOP_TAB_EDIT_ENTER trigger=second-tap y=%d", y);
                 }
