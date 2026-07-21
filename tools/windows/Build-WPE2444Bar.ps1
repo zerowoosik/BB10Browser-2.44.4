@@ -25,6 +25,11 @@ if ([string]::IsNullOrWhiteSpace($DepsVolume)) {
 }
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$diagnosticProfile = if ($BuildFlavor -eq 'Debug') {
+    'debug-on'
+} else {
+    'release-off'
+}
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
     $OutputBar = "BB10Browser44-WPE2444-$buildStamp-$BuildFlavor-Rooted.bar"
 }
@@ -155,6 +160,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "tls_runtime_root=$TlsRuntimeRoot"
     "tls_manifest_sha256=$tlsManifestHash"
     "build_flavor=$BuildFlavor"
+    "diagnostic_profile=$diagnosticProfile"
     "build_id_override=$BuildId"
     "require_webassembly=$requireWebAssemblyValue"
     "require_brotli=$requireBrotliValue"
@@ -247,6 +253,7 @@ $provenance = [pscustomobject]@{
     tls_manifest_sha256 = $tlsManifestHash
     staging_dir = $staging
     build_flavor = $BuildFlavor
+    diagnostic_profile = $diagnosticProfile
     require_webassembly = [bool]$RequireWebAssembly
     require_brotli = [bool]$RequireBrotli
     require_worker_runtime_r2 = [bool]$RequireWorkerRuntimeR2

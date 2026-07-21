@@ -85,6 +85,9 @@ if ($manifestText -notmatch 'native/BB10Browser44') {
 if ($manifestText -notmatch 'native/assets/browser-integration.js') {
     throw 'BAR browser integration script is missing from manifest'
 }
+if ($manifestText -notmatch 'native/assets/chrome-view.html') {
+    throw 'BAR local Chrome View asset is missing from manifest'
+}
 if ($manifestText -notmatch 'Application-Development-Mode:\s*false') {
     throw 'BAR must be packaged with development mode disabled'
 }
@@ -106,8 +109,13 @@ $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
 $integrationText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\browser-integration.js'))
+$chromeText = [IO.File]::ReadAllText(
+    (Join-Path $root 'assets\chrome-view.html'))
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
+}
+if ($backendText -notmatch 'BB10_BACKEND_MULTI_VIEW_CHROME_V1') {
+    throw 'Packaged BB10 WPE backend must retain independent Site and Chrome renderer clients'
 }
 if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
     throw 'Packaged settings must select the proven Telegram main-realm worker fallback'
@@ -162,11 +170,20 @@ if ($integrationText -notmatch 'id="loadTrack"' -or
         $integrationText -notmatch 'navigationPending') {
     throw 'Packaged browser chrome must include progress and URL navigation acknowledgement'
 }
+if ($chromeText -notmatch 'width:720px' -or
+        $chromeText -notmatch 'height:50px' -or
+        $chromeText -notmatch 'id="loadDot"' -or
+        $chromeText -notmatch 'border:1px solid') {
+    throw 'Local Chrome View must remain 720x50 with the bordered circular progress endpoint'
+}
 if ($settingsText -notmatch '(?m)^trackpad-scroll-scale=135\s*$') {
     throw 'Packaged settings must use the tuned Q20 trackpad response scale'
 }
 if ($settingsText -notmatch '(?m)^trackpad-dispatch-ms=8\s*$') {
     throw 'Packaged settings must use the low-latency Q20 trackpad dispatch interval'
+}
+if ($settingsText -notmatch '(?m)^chrome-view-smoke=on\s*$') {
+    throw 'Packaged settings must enable the isolated 720x50 local Chrome View smoke test'
 }
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
 "BAR_SHA256=$hash"

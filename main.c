@@ -45,8 +45,12 @@
 #include "bbutil.h"
 #include "hangul.h"
 
+#ifndef BB10_BUILD_DIAGNOSTICS
+#define BB10_BUILD_DIAGNOSTICS 0
+#endif
+
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b114-presented-frame-white-cover"
+#define APP_VERSION "b116-local-chrome-view"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -95,6 +99,11 @@
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 98304
+#define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
+#define CHROME_VIEW_HTML_MAX_BYTES 16384
+#define CHROME_VIEW_WIDTH 720
+#define CHROME_VIEW_HEIGHT 50
+#define CHROME_VIEW_ZORDER 150
 #define SLACK_CAPTCHA_PROBE_LOG_FILE "/dev/shmem/bb10browser44-slack-captcha.log"
 #define SLACK_CAPTCHA_PROBE_FAST_SAMPLES 10
 #define SLACK_CAPTCHA_PROBE_MAX_SAMPLES 120
@@ -797,6 +806,18 @@ static void *g_wpe_view_backend;
 static void *g_webkit_view_backend;
 static void *g_webkit_context;
 static void *g_webkit_view;
+static void *g_chrome_wpe_view_backend;
+static void *g_chrome_webkit_view_backend;
+static void *g_chrome_webkit_view;
+static bool g_chrome_view_smoke_enabled = true;
+static bool g_chrome_view_active;
+static bool g_chrome_view_ready;
+static screen_window_t g_chrome_screen_window;
+static bool g_chrome_touch_captured;
+static bool g_chrome_touch_moved;
+static int g_chrome_touch_id = -1;
+static int g_chrome_touch_start_x;
+static int g_chrome_touch_start_y;
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
 static WebKitWebContextGetWebsiteDataManagerFn
@@ -958,6 +979,11 @@ static wpe_html_smoke_state_t g_wpe_html_smoke = {
     0,
     0
 };
+static wpe_html_smoke_state_t g_chrome_html_smoke = {
+    -1,
+    CHROME_VIEW_WIDTH,
+    CHROME_VIEW_HEIGHT
+};
 
 static long long now_ms(void);
 static void app_log(const char *format, ...);
@@ -967,6 +993,7 @@ static void pump_glib_main_context(const char *reason, unsigned passes);
 static bool browser_interaction_priority_active(const app_state_t *state,
         long long now);
 static void browser_setup_native_input_context(void);
+static void browser_chrome_sync(void);
 
 static void copy_shared_debug_tail_to_path(const char *path)
 {
@@ -1509,6 +1536,45 @@ static bool packaged_settings_lookup(const char *key,
             output, output_size);
 }
 
+/* Build flavor owns diagnostic policy so a shared settings.conf left behind
+ * by the other installed flavor cannot accidentally make Release noisy or
+ * make Debug blind. These keys observe the normal product path; standalone
+ * experiments such as gl-repro, nettle-benchmark and startup-smoke are not
+ * forced because they deliberately replace or delay normal browsing. */
+static bool build_diagnostic_profile_lookup(const char *key,
+        char *output, size_t output_size, const char **source_path)
+{
+    static const char *const diagnostic_keys[] = {
+        "app-diagnostics",
+        "diagnostic-trace",
+        "dom-probe",
+        "interaction-metrics",
+        "jsc-compile-report",
+        "memory-pressure-trace",
+        "network-trace",
+        "performance-probe",
+        "slack-captcha-probe",
+        "startup-timing",
+        "webkit-ipc-trace"
+    };
+    size_t i;
+
+    if (!key || !key[0] || !output || output_size == 0)
+        return false;
+    for (i = 0; i < sizeof(diagnostic_keys) / sizeof(diagnostic_keys[0]); ++i) {
+        if (strcmp(key, diagnostic_keys[i]) != 0)
+            continue;
+        snprintf(output, output_size, "%s",
+                BB10_BUILD_DIAGNOSTICS ? "on" : "off");
+        if (source_path) {
+            *source_path = BB10_BUILD_DIAGNOSTICS ?
+                "build-debug-diagnostics" : "build-release-quiet";
+        }
+        return true;
+    }
+    return false;
+}
+
 static bool read_config_text(const char *shared_path,
         const char *sandbox_path,
         char *output,
@@ -1523,11 +1589,14 @@ static bool read_config_text(const char *shared_path,
     }
     key[0] = '\0';
 
+    config_key_from_path(shared_path ? shared_path : sandbox_path,
+            key, sizeof(key));
+    if (build_diagnostic_profile_lookup(key, output, output_size, source_path))
+        return true;
+
     refresh_consolidated_settings();
     if (g_consolidated_settings.present) {
-        if (config_key_from_path(shared_path ? shared_path : sandbox_path,
-                    key, sizeof(key)) &&
-                consolidated_settings_lookup(key, output, output_size)) {
+        if (key[0] && consolidated_settings_lookup(key, output, output_size)) {
             if (source_path)
                 *source_path = g_consolidated_settings.path;
             return true;
@@ -3224,6 +3293,23 @@ static void configure_wpe_child_environment(void)
                 fullscreen_source ? fullscreen_source : "default-on");
     }
     {
+        char chrome_buf[16];
+        const char *chrome_source = NULL;
+
+        g_chrome_view_smoke_enabled = true;
+        if (read_config_text(LOG_DIR "/chrome-view-smoke.txt",
+                    "data/chrome-view-smoke.txt", chrome_buf,
+                    sizeof(chrome_buf), &chrome_source)) {
+            g_chrome_view_smoke_enabled = browser_text_is_true(chrome_buf);
+        }
+        setenv("BB10_WPE_CHROME_SMOKE",
+                g_chrome_view_smoke_enabled ? "1" : "0", 1);
+        app_log("GATE9_CHROME_VIEW_CONFIG enabled=%d size=%dx%d source=%s",
+                g_chrome_view_smoke_enabled ? 1 : 0,
+                CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT,
+                chrome_source ? chrome_source : "default-on");
+    }
+    {
         /* b117: expose the native 1.0 comparison profile through libwpe's
          * dispatch API. Export it as well for child diagnostics and optional
          * backend code. */
@@ -4518,8 +4604,10 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
     browser_set_native_overlay_alpha(255, "load-finished-web-address-bar");
     g_native_overlay_dirty = true;
     app_log("GATE9_ADDRESS_BAR owner=%s native_top_edge=%d",
-            g_web_address_bar_enabled ? "document" : "native",
-            g_web_address_bar_enabled ? 0 : BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
+            g_chrome_view_active ? "external-chrome-view" :
+            (g_web_address_bar_enabled ? "document" : "native"),
+            (g_chrome_view_active || g_web_address_bar_enabled) ? 0 :
+            BROWSER_TOP_EDGE_TRIGGER_HEIGHT);
     app_log("GATE9_FULLSCREEN_APPLIED physical=720x720 internal=%dx%d render_pct=%d webview_inset=%d resize=0",
             state->browser_view_width, state->browser_view_height,
             g_render_scale_pct, browser_webview_inset());
@@ -5342,6 +5430,7 @@ static void browser_load_url(app_state_t *state, const char *input)
     state->browser_last_dom_probe_ms = 0;
     set_browser_status(state, "Loading %s", normalized);
     app_log("GATE5_LOAD_URL url=%s load_count=%u", normalized, state->browser_loads);
+    browser_chrome_sync();
     g_webkit_web_view_load_uri_fn(g_webkit_view, normalized);
 }
 
@@ -6364,6 +6453,66 @@ static bool browser_refresh_title(app_state_t *state)
     return true;
 }
 
+static void browser_escape_javascript_string(const char *input,
+        char *output, size_t output_size)
+{
+    size_t in_offset = 0;
+    size_t out_offset = 0;
+
+    if (!output || output_size == 0)
+        return;
+    output[0] = '\0';
+    if (!input)
+        return;
+    while (input[in_offset] && out_offset + 1 < output_size) {
+        unsigned char ch = (unsigned char)input[in_offset++];
+        if (ch == '\\' || ch == '\'') {
+            if (out_offset + 2 >= output_size)
+                break;
+            output[out_offset++] = '\\';
+            output[out_offset++] = (char)ch;
+        } else if (ch < 0x20) {
+            int written;
+            if (out_offset + 6 >= output_size)
+                break;
+            written = snprintf(output + out_offset, output_size - out_offset,
+                    "\\u%04x", (unsigned int)ch);
+            if (written <= 0 || (size_t)written >= output_size - out_offset)
+                break;
+            out_offset += (size_t)written;
+        } else {
+            output[out_offset++] = (char)ch;
+        }
+    }
+    output[out_offset] = '\0';
+}
+
+static void browser_chrome_sync(void)
+{
+    char escaped_url[BROWSER_URL_LEN * 2];
+    char script[BROWSER_URL_LEN * 2 + 160];
+    const char *url;
+    int progress;
+
+    if (!g_chrome_view_active || !g_chrome_view_ready ||
+            !g_chrome_webkit_view || !g_webkit_web_view_run_javascript_fn)
+        return;
+    url = g_state.browser_committed_url[0] ?
+        g_state.browser_committed_url : BROWSER_DEFAULT_URL;
+    progress = g_state.browser_load_progress_pct;
+    if (progress < 0)
+        progress = 0;
+    if (progress > 100)
+        progress = 100;
+    browser_escape_javascript_string(url, escaped_url, sizeof(escaped_url));
+    snprintf(script, sizeof(script),
+            "window.__bb10Chrome&&window.__bb10Chrome.setState('%s',%d,%s)",
+            escaped_url, progress,
+            g_state.browser_load_in_progress ? "true" : "false");
+    g_webkit_web_view_run_javascript_fn(g_chrome_webkit_view,
+            script, NULL, NULL, NULL);
+}
+
 static bool browser_refresh_uri(app_state_t *state, void *view)
 {
     const char *uri;
@@ -6387,6 +6536,7 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     g_native_overlay_dirty = true;
     app_log("GATE5_URI_CHANGED uri=%s editing=%d",
             state->browser_committed_url, state->url_editing ? 1 : 0);
+    browser_chrome_sync();
     return true;
 }
 
@@ -6433,6 +6583,7 @@ static void browser_refresh_load_progress(app_state_t *state)
         app_log("GATE5_LOAD_PROGRESS pct=%d source=%s",
                 progress,
                 g_webkit_web_view_get_estimated_load_progress_fn ? "webkit" : "event-fallback");
+        browser_chrome_sync();
     }
 }
 
@@ -7693,6 +7844,20 @@ static void browser_install_document_start_policy(void)
         return;
     }
 
+    if (g_chrome_view_active && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        static const char *external_chrome_script =
+            "(function(){window.__bb10ExternalChromeView=true;})();";
+        content = g_webkit_user_script_new_fn(external_chrome_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE9_EXTERNAL_CHROME_SITE_GATE installed=%d frames=top",
+                content ? 1 : 0);
+    }
+
     browser_install_content_filters(manager);
 
     if (g_webkit_user_style_sheet_new_fn && g_webkit_user_style_sheet_unref_fn) {
@@ -7962,9 +8127,10 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=all bytes=%u path=%s features=progressive-white,dom-address,slack-probe,youtube-list",
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=all bytes=%u path=%s features=progressive-white,%s,slack-probe,youtube-list",
                 content ? 1 : 0, (unsigned int)integration_script_length,
-                integration_script_path_used);
+                integration_script_path_used,
+                g_chrome_view_active ? "external-chrome" : "dom-address");
     } else {
         app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d path=%s",
                 errno, integration_script_path_used);
@@ -8161,6 +8327,19 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
     (void)user_data;
     app_log("webkit load-changed view=%p event=%d", web_view, load_event);
 
+    if (web_view == g_chrome_webkit_view) {
+        if (load_event == 0) {
+            g_chrome_view_ready = false;
+        } else if (load_event == 3) {
+            g_chrome_view_ready = true;
+            app_log("GATE9_CHROME_VIEW_READY view=%p size=%dx%d zorder=%d",
+                    web_view, CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT,
+                    CHROME_VIEW_ZORDER);
+            browser_chrome_sync();
+        }
+        return;
+    }
+
     if (g_state.browser_ready && web_view == g_webkit_view) {
         browser_refresh_uri(&g_state, web_view);
         browser_refresh_title(&g_state);
@@ -8202,6 +8381,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_load_started_ms = now_ms();
             set_browser_status(&g_state, "Started %s",
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
+            browser_chrome_sync();
         } else if (load_event == 2) {
             g_state.browser_load_committed = true;
             /* COMMITTED can be an uninitialised black Screen buffer.  Keep
@@ -8233,6 +8413,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             }
             browser_apply_fast_page_policy("committed");
             browser_arm_slack_captcha_probe(&g_state);
+            browser_chrome_sync();
             if (g_app_diagnostics_enabled) {
                 browser_probe_dom("committed");
                 app_log("GATE8_COMMIT_AFTER_PROBE url=%s title=%s freemem_mb=%lld",
@@ -8292,6 +8473,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             }
             browser_probe_startup_timing();
             browser_enter_fullscreen_after_load(&g_state);
+            browser_chrome_sync();
             if (!g_state.browser_telegram_retry_attempted &&
                     browser_url_is_telegram_web(
                         g_state.browser_committed_url)) {
@@ -8331,6 +8513,13 @@ static int webkit_load_failed_cb(void *web_view,
             error ? error->domain : 0,
             error ? error->code : 0,
             (error && error->message) ? error->message : "(null)");
+    if (web_view == g_chrome_webkit_view) {
+        g_chrome_view_ready = false;
+        app_log("GATE9_CHROME_VIEW_FAILED uri=%s message=%s",
+                failing_uri ? failing_uri : "(null)",
+                (error && error->message) ? error->message : "(null)");
+        return 0;
+    }
     if (cancelled) {
         /* A superseded navigation emits load-failed before the replacement
          * starts. It must not retire the replacement's opaque cover. */
@@ -8495,6 +8684,13 @@ static void webkit_web_process_terminated_cb(void *web_view, int reason, void *u
     startup_timing_log("event=WEB_PROCESS_TERMINATED generation=%u reason=%d name=%s free_mb=%lld",
             g_browser_navigation_generation, reason, reason_name,
             device_free_memory_mb());
+
+    if (web_view == g_chrome_webkit_view) {
+        g_chrome_view_ready = false;
+        app_log("GATE9_CHROME_VIEW_TERMINATED reason=%d name=%s site_preserved=1",
+                reason, reason_name);
+        return;
+    }
 
     if (g_state.browser_ready && web_view == g_webkit_view) {
         browser_recover_after_web_process_death(reason_name);
@@ -9098,6 +9294,35 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
             state->browser_web_window_count);
 }
 
+static void browser_restore_chrome_window(const char *reason)
+{
+    int position[2] = { 0, 0 };
+    int size[2] = { CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT };
+    int zorder = CHROME_VIEW_ZORDER;
+    int visible = 1;
+    int sensitivity = SCREEN_SENSITIVITY_NEVER;
+    int rc_position;
+    int rc_size;
+    int rc_zorder;
+    int rc_visible;
+
+    if (!g_chrome_view_active || !g_chrome_screen_window)
+        return;
+    rc_position = screen_set_window_property_iv(g_chrome_screen_window,
+            SCREEN_PROPERTY_POSITION, position);
+    rc_size = screen_set_window_property_iv(g_chrome_screen_window,
+            SCREEN_PROPERTY_SIZE, size);
+    rc_zorder = screen_set_window_property_iv(g_chrome_screen_window,
+            SCREEN_PROPERTY_ZORDER, &zorder);
+    rc_visible = screen_set_window_property_iv(g_chrome_screen_window,
+            SCREEN_PROPERTY_VISIBLE, &visible);
+    screen_set_window_property_iv(g_chrome_screen_window,
+            SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
+    app_log("GATE9_CHROME_WINDOW_RESTORE reason=%s window=%p rc=%d/%d/%d/%d",
+            reason ? reason : "unknown", (void *)g_chrome_screen_window,
+            rc_position, rc_size, rc_zorder, rc_visible);
+}
+
 static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
 {
     uint32_t foreground_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
@@ -9125,12 +9350,22 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_scroll_pending_y = 0;
         state->browser_pinch_active = false;
         state->browser_pinch_block_until_release = false;
+        g_chrome_touch_captured = false;
+        g_chrome_touch_moved = false;
+        g_chrome_touch_id = -1;
         memset(state->browser_touch_slot_down, 0,
                 sizeof(state->browser_touch_slot_down));
         browser_stop_kinetic_scroll(state, true);
         if (g_wpe_view_backend &&
                 g_wpe_view_backend_remove_activity_state_fn) {
             g_wpe_view_backend_remove_activity_state_fn(g_wpe_view_backend,
+                    WPE_VIEW_ACTIVITY_STATE_VISIBLE |
+                    WPE_VIEW_ACTIVITY_STATE_FOCUSED);
+        }
+        if (g_chrome_wpe_view_backend &&
+                g_wpe_view_backend_remove_activity_state_fn) {
+            g_wpe_view_backend_remove_activity_state_fn(
+                    g_chrome_wpe_view_backend,
                     WPE_VIEW_ACTIVITY_STATE_VISIBLE |
                     WPE_VIEW_ACTIVITY_STATE_FOCUSED);
         }
@@ -9162,6 +9397,14 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
                 g_wpe_view_backend_add_activity_state_fn) {
             g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
                     foreground_flags);
+        }
+        if (g_chrome_wpe_view_backend &&
+                g_wpe_view_backend_add_activity_state_fn) {
+            g_wpe_view_backend_add_activity_state_fn(
+                    g_chrome_wpe_view_backend,
+                    WPE_VIEW_ACTIVITY_STATE_VISIBLE |
+                    WPE_VIEW_ACTIVITY_STATE_FOCUSED |
+                    WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
         }
         /* Reassert both the native window idle policy and the renderer pacing
          * before the delayed repaint passes. A stopped process must not wait
@@ -9217,7 +9460,21 @@ static void browser_run_navigator_restore(app_state_t *state)
                 (uint32_t)state->browser_view_width,
                 (uint32_t)state->browser_view_height);
     }
+    if (g_chrome_wpe_view_backend &&
+            g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
+        g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
+                g_chrome_wpe_view_backend, 1.0f);
+    }
+    if (g_chrome_wpe_view_backend &&
+            g_wpe_view_backend_dispatch_set_size_fn) {
+        g_wpe_view_backend_dispatch_set_size_fn(
+                g_chrome_wpe_view_backend,
+                CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
+    }
     browser_restore_web_windows(state,
+            state->browser_navigator_restore_pass == 1 ?
+            "foreground-pass-1" : "foreground-pass-2");
+    browser_restore_chrome_window(
             state->browser_navigator_restore_pass == 1 ?
             "foreground-pass-1" : "foreground-pass-2");
     browser_force_repaint(state->browser_navigator_restore_pass == 1 ?
@@ -9900,8 +10157,7 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
     char compat_uri[BROWSER_URL_LEN];
 
     (void)user_data;
-    if (web_view != g_webkit_view || !decision ||
-            (decision_type != 0 && decision_type != 1))
+    if (!decision || (decision_type != 0 && decision_type != 1))
         return 0;
     if (g_webkit_navigation_policy_decision_get_navigation_action_fn) {
         navigation_action =
@@ -9911,27 +10167,43 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
             g_webkit_uri_request_get_uri_fn) {
         request = g_webkit_navigation_action_get_request_fn(navigation_action);
         uri = request ? g_webkit_uri_request_get_uri_fn(request) : NULL;
-        if (uri && uri[0]) {
-            snprintf(compat_uri, sizeof(compat_uri), "%s", uri);
-            if (browser_apply_telegram_worker_compat(compat_uri,
-                        sizeof(compat_uri), "decide-policy") &&
-                    strcmp(compat_uri, uri) != 0) {
-                if (g_webkit_policy_decision_ignore_fn)
-                    g_webkit_policy_decision_ignore_fn(decision);
-                app_log("GATE5_TELEGRAM_WORKER redirected=1 from=%s to=%s",
-                        uri, compat_uri);
-                browser_load_url(&g_state, compat_uri);
-                return 1;
-            }
-            browser_apply_indexeddb_policy_for_url(uri, "decide-policy", false);
-            /* A policy callback may represent a subframe. Promote Slack's UA
-             * before its top-level request, but never restore the base UA for
-             * Google/about:srcdoc CAPTCHA children here. Top-level
-             * notify::uri performs the authoritative restore. */
-            if (browser_url_is_slack_web(uri))
-                browser_apply_user_agent_policy_for_url(uri,
-                        "decide-policy-slack");
+    }
+    if (web_view == g_chrome_webkit_view) {
+        if (!uri || !uri[0] || strncmp(uri, "bb10chrome:", 11) != 0)
+            return 0;
+        if (g_webkit_policy_decision_ignore_fn)
+            g_webkit_policy_decision_ignore_fn(decision);
+        if (strcmp(uri + 11, "back") == 0)
+            browser_go_back(&g_state);
+        else if (strcmp(uri + 11, "forward") == 0)
+            browser_go_forward(&g_state);
+        else if (strcmp(uri + 11, "reload") == 0)
+            browser_reload(&g_state);
+        app_log("GATE9_CHROME_COMMAND uri=%s", uri);
+        return 1;
+    }
+    if (web_view != g_webkit_view)
+        return 0;
+    if (uri && uri[0]) {
+        snprintf(compat_uri, sizeof(compat_uri), "%s", uri);
+        if (browser_apply_telegram_worker_compat(compat_uri,
+                    sizeof(compat_uri), "decide-policy") &&
+                strcmp(compat_uri, uri) != 0) {
+            if (g_webkit_policy_decision_ignore_fn)
+                g_webkit_policy_decision_ignore_fn(decision);
+            app_log("GATE5_TELEGRAM_WORKER redirected=1 from=%s to=%s",
+                    uri, compat_uri);
+            browser_load_url(&g_state, compat_uri);
+            return 1;
         }
+        browser_apply_indexeddb_policy_for_url(uri, "decide-policy", false);
+        /* A policy callback may represent a subframe. Promote Slack's UA
+         * before its top-level request, but never restore the base UA for
+         * Google/about:srcdoc CAPTCHA children here. Top-level
+         * notify::uri performs the authoritative restore. */
+        if (browser_url_is_slack_web(uri))
+            browser_apply_user_agent_policy_for_url(uri,
+                    "decide-policy-slack");
     }
     if (decision_type != 1)
         return 0;
@@ -10163,6 +10435,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     char reset_title[128];
     char http_title[128];
     char https_title[128];
+    char chrome_title[128];
+    char chrome_html_path[768];
+    char *chrome_html = NULL;
+    size_t chrome_html_length = 0;
     char error[256];
     unsigned wait_pass = 0;
     uint32_t activity_state = WPE_VIEW_ACTIVITY_STATE_VISIBLE |
@@ -10874,6 +11150,104 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     }
     app_log("wpe html view=%p", g_webkit_view);
     browser_setup_native_input_context();
+
+    /* Clean-room two-view smoke: the local 720x50 browser chrome is a
+     * separate WPE WebView/renderer target, while the remote Site View stays
+     * 720x720 underneath it. Creation failure leaves the existing injected
+     * document chrome as the automatic fallback. */
+    g_chrome_view_active = false;
+    g_chrome_view_ready = false;
+    if (g_chrome_view_smoke_enabled) {
+        chrome_html = read_text_file_allocated(CHROME_VIEW_HTML_FILE,
+                CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
+        if (!chrome_html) {
+            const char *package_name = package_name_from_home(getenv("HOME"));
+            if (package_name && package_name[0]) {
+                snprintf(chrome_html_path, sizeof(chrome_html_path),
+                        "/apps/%s/native/%s", package_name,
+                        CHROME_VIEW_HTML_FILE);
+                chrome_html = read_text_file_allocated(chrome_html_path,
+                        CHROME_VIEW_HTML_MAX_BYTES, &chrome_html_length);
+            }
+        }
+        if (!chrome_html) {
+            app_log("GATE9_CHROME_VIEW_CREATE enabled=0 reason=asset-read errno=%d path=%s",
+                    errno, CHROME_VIEW_HTML_FILE);
+        } else {
+            g_chrome_html_smoke.renderer_fd = -1;
+            g_chrome_html_smoke.width = CHROME_VIEW_WIDTH;
+            g_chrome_html_smoke.height = CHROME_VIEW_HEIGHT;
+            g_chrome_wpe_view_backend =
+                wpe_view_backend_create_with_backend_interface_fn(
+                    &g_bb10_wpe_view_backend_interface,
+                    &g_chrome_html_smoke);
+            if (g_chrome_wpe_view_backend) {
+                wpe_view_backend_dispatch_set_device_scale_factor_fn(
+                        g_chrome_wpe_view_backend, 1.0f);
+                wpe_view_backend_dispatch_set_size_fn(g_chrome_wpe_view_backend,
+                        CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
+                wpe_view_backend_add_activity_state_fn(g_chrome_wpe_view_backend,
+                        activity_state);
+                g_chrome_webkit_view_backend = webkit_web_view_backend_new_fn(
+                        g_chrome_wpe_view_backend, NULL, NULL);
+            }
+            if (g_chrome_webkit_view_backend) {
+                if (webkit_web_view_new_with_context_fn) {
+                    g_chrome_webkit_view = webkit_web_view_new_with_context_fn(
+                            g_chrome_webkit_view_backend, g_webkit_context);
+                } else if (webkit_web_view_get_type_fn && gobject_new_fn) {
+                    g_chrome_webkit_view = gobject_new_fn(
+                            webkit_web_view_get_type_fn(),
+                            "backend", g_chrome_webkit_view_backend,
+                            "web-context", g_webkit_context,
+                            NULL);
+                } else {
+                    g_chrome_webkit_view = webkit_web_view_new_fn(
+                            g_chrome_webkit_view_backend);
+                }
+            }
+            if (g_chrome_webkit_view) {
+                g_chrome_view_active = true;
+                if (g_webkit_web_view_set_zoom_level_fn)
+                    g_webkit_web_view_set_zoom_level_fn(
+                            g_chrome_webkit_view, 1.0);
+                connect_webkit_load_diagnostics(g_chrome_webkit_view);
+                webkit_web_view_load_html_fn(g_chrome_webkit_view,
+                        chrome_html, "about:blank");
+                if (wait_for_webkit_title_contains(
+                            webkit_web_view_get_title_fn,
+                            g_chrome_webkit_view,
+                            "BB10Browser Chrome",
+                            "chrome-view-smoke", 300,
+                            chrome_title, sizeof(chrome_title), &wait_pass)) {
+                    g_chrome_view_ready = true;
+                    browser_chrome_sync();
+                    app_log("GATE9_CHROME_VIEW_CREATE enabled=1 ready=1 view=%p backend=%p bytes=%u size=%dx%d zorder=%d",
+                            g_chrome_webkit_view,
+                            g_chrome_wpe_view_backend,
+                            (unsigned int)chrome_html_length,
+                            CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT,
+                            CHROME_VIEW_ZORDER);
+                } else {
+                    app_log("GATE9_CHROME_VIEW_CREATE enabled=1 ready=0 pending=1 view=%p title=%s",
+                            g_chrome_webkit_view,
+                            chrome_title[0] ? chrome_title : "(null)");
+                }
+            } else {
+                app_log("GATE9_CHROME_VIEW_CREATE enabled=0 reason=view-create wpe_backend=%p webkit_backend=%p",
+                        g_chrome_wpe_view_backend,
+                        g_chrome_webkit_view_backend);
+                if (g_chrome_wpe_view_backend)
+                    wpe_view_backend_destroy_fn(g_chrome_wpe_view_backend);
+                g_chrome_wpe_view_backend = NULL;
+                g_chrome_webkit_view_backend = NULL;
+            }
+        }
+        free(chrome_html);
+        chrome_html = NULL;
+    } else {
+        app_log("GATE9_CHROME_VIEW_CREATE enabled=0 reason=config-off");
+    }
     browser_install_document_start_policy();
     browser_apply_mobile_user_agent();
     connect_webkit_load_diagnostics(g_webkit_view);
@@ -12940,6 +13314,7 @@ static void browser_register_web_window(app_state_t *state, screen_window_t wind
     int source_rc;
     int position_rc;
     bool matches;
+    bool chrome_matches;
     int i;
 
     if (!state || !window)
@@ -12955,11 +13330,21 @@ static void browser_register_web_window(app_state_t *state, screen_window_t wind
             size[1] == state->browser_view_height) ||
         (buffer_rc == 0 && buffer_size[0] == state->browser_view_width &&
          buffer_size[1] == state->browser_view_height);
-    app_log("GATE9_FOREIGN_WINDOW_GEOMETRY window=%p match=%d pos=%d,%d size=%d,%d buffer=%d,%d source=%d,%d rc=%d/%d/%d/%d",
-            (void *)window, matches ? 1 : 0,
+    chrome_matches = g_chrome_view_active &&
+        (((size_rc == 0 && size[0] == CHROME_VIEW_WIDTH &&
+           size[1] == CHROME_VIEW_HEIGHT) ||
+          (buffer_rc == 0 && buffer_size[0] == CHROME_VIEW_WIDTH &&
+           buffer_size[1] == CHROME_VIEW_HEIGHT)));
+    app_log("GATE9_FOREIGN_WINDOW_GEOMETRY window=%p match=%d chrome=%d pos=%d,%d size=%d,%d buffer=%d,%d source=%d,%d rc=%d/%d/%d/%d",
+            (void *)window, matches ? 1 : 0, chrome_matches ? 1 : 0,
             position[0], position[1], size[0], size[1],
             buffer_size[0], buffer_size[1], source_size[0], source_size[1],
             position_rc, size_rc, buffer_rc, source_rc);
+    if (chrome_matches) {
+        g_chrome_screen_window = window;
+        browser_restore_chrome_window("window-create");
+        return;
+    }
     if (!matches)
         return;
     for (i = 0; i < state->browser_web_window_count; ++i) {
@@ -13118,9 +13503,13 @@ static bool browser_handle_pinch(app_state_t *state, int screen_event_type,
     return false;
 }
 
-static void browser_dispatch_click(int web_x, int web_y, uint32_t event_time)
+static void browser_dispatch_click_to_backend(void *backend,
+        int web_x, int web_y, uint32_t event_time)
 {
     struct wpe_input_pointer_event pointer_event;
+
+    if (!backend || !g_wpe_view_backend_dispatch_pointer_event_fn)
+        return;
 
     /* Move the pointer to the tap position first so hover/hit state matches. */
     memset(&pointer_event, 0, sizeof(pointer_event));
@@ -13128,17 +13517,73 @@ static void browser_dispatch_click(int web_x, int web_y, uint32_t event_time)
     pointer_event.time = event_time;
     pointer_event.x = web_x;
     pointer_event.y = web_y;
-    g_wpe_view_backend_dispatch_pointer_event_fn(g_wpe_view_backend, &pointer_event);
+    g_wpe_view_backend_dispatch_pointer_event_fn(backend, &pointer_event);
 
     pointer_event.type = WPE_INPUT_POINTER_EVENT_TYPE_BUTTON;
     pointer_event.button = 1;
     pointer_event.state = 1;
     pointer_event.modifiers = WPE_INPUT_POINTER_MODIFIER_BUTTON1;
-    g_wpe_view_backend_dispatch_pointer_event_fn(g_wpe_view_backend, &pointer_event);
+    g_wpe_view_backend_dispatch_pointer_event_fn(backend, &pointer_event);
 
     pointer_event.state = 0;
     pointer_event.modifiers = 0;
-    g_wpe_view_backend_dispatch_pointer_event_fn(g_wpe_view_backend, &pointer_event);
+    g_wpe_view_backend_dispatch_pointer_event_fn(backend, &pointer_event);
+}
+
+static void browser_dispatch_click(int web_x, int web_y, uint32_t event_time)
+{
+    browser_dispatch_click_to_backend(g_wpe_view_backend,
+            web_x, web_y, event_time);
+}
+
+static bool browser_handle_chrome_touch(int screen_event_type,
+        int screen_x, int screen_y, int touch_id, uint32_t event_time)
+{
+    int effective_touch_id = touch_id >= 0 ? touch_id : 0;
+
+    if (!g_chrome_view_active || !g_chrome_view_ready ||
+            !g_chrome_wpe_view_backend)
+        return false;
+    if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
+        if (screen_y < 0 || screen_y >= CHROME_VIEW_HEIGHT)
+            return false;
+        g_chrome_touch_captured = true;
+        g_chrome_touch_moved = false;
+        g_chrome_touch_id = effective_touch_id;
+        g_chrome_touch_start_x = screen_x;
+        g_chrome_touch_start_y = screen_y;
+        return true;
+    }
+    if (!g_chrome_touch_captured ||
+            g_chrome_touch_id != effective_touch_id)
+        return false;
+    if (screen_event_type == SCREEN_EVENT_MTOUCH_MOVE) {
+        int dx = screen_x - g_chrome_touch_start_x;
+        int dy = screen_y - g_chrome_touch_start_y;
+        if (dx * dx + dy * dy > 64)
+            g_chrome_touch_moved = true;
+        return true;
+    }
+    if (screen_event_type == SCREEN_EVENT_MTOUCH_RELEASE) {
+        if (!g_chrome_touch_moved && screen_y >= 0 &&
+                screen_y < CHROME_VIEW_HEIGHT) {
+            int chrome_x = screen_x;
+            int chrome_y = screen_y;
+            if (chrome_x < 0)
+                chrome_x = 0;
+            if (chrome_x >= CHROME_VIEW_WIDTH)
+                chrome_x = CHROME_VIEW_WIDTH - 1;
+            browser_dispatch_click_to_backend(g_chrome_wpe_view_backend,
+                    chrome_x, chrome_y, event_time);
+            app_log("GATE9_CHROME_TOUCH_CLICK point=%d,%d",
+                    chrome_x, chrome_y);
+        }
+        g_chrome_touch_captured = false;
+        g_chrome_touch_moved = false;
+        g_chrome_touch_id = -1;
+        return true;
+    }
+    return false;
 }
 
 static bool browser_dispatch_wpe_touch(enum wpe_input_touch_event_type type,
@@ -14052,7 +14497,12 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
-        touch_command_handled = browser_handle_touch_command(state, type, position[0], position[1]);
+        touch_command_handled = browser_handle_chrome_touch(type,
+                position[0], position[1], touch_id,
+                (uint32_t)(handler_entry_ms & 0xffffffffu));
+        if (!touch_command_handled)
+            touch_command_handled = browser_handle_touch_command(state, type,
+                    position[0], position[1]);
         if (!touch_command_handled) {
             browser_dispatch_content_touch(state, type, position[0], position[1],
                     touch_id, handler_entry_ms);
@@ -14066,8 +14516,11 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
-        browser_dispatch_content_touch(state, type, position[0], position[1],
-                touch_id, handler_entry_ms);
+        if (!browser_handle_chrome_touch(type, position[0], position[1],
+                    touch_id, (uint32_t)(handler_entry_ms & 0xffffffffu))) {
+            browser_dispatch_content_touch(state, type, position[0], position[1],
+                    touch_id, handler_entry_ms);
+        }
         break;
     case SCREEN_EVENT_MTOUCH_RELEASE:
         state->releases++;
@@ -14077,8 +14530,11 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         state->last_touch_id = touch_id;
         state->last_touch_type = touch_type;
         state->last_pressure = pressure;
-        browser_dispatch_content_touch(state, type, position[0], position[1],
-                touch_id, handler_entry_ms);
+        if (!browser_handle_chrome_touch(type, position[0], position[1],
+                    touch_id, (uint32_t)(handler_entry_ms & 0xffffffffu))) {
+            browser_dispatch_content_touch(state, type, position[0], position[1],
+                    touch_id, handler_entry_ms);
+        }
         break;
     case SCREEN_EVENT_GESTURE:
         displacement_rc = screen_get_event_property_iv(screen_event,
@@ -14320,6 +14776,11 @@ static void shutdown_native_shell(void)
         close(g_wpe_html_smoke.renderer_fd);
         g_wpe_html_smoke.renderer_fd = -1;
     }
+    if (g_chrome_html_smoke.renderer_fd >= 0) {
+        close(g_chrome_html_smoke.renderer_fd);
+        g_chrome_html_smoke.renderer_fd = -1;
+    }
+    g_chrome_screen_window = NULL;
 
     if (g_font) {
         bbutil_destroy_font(g_font);

@@ -498,7 +498,12 @@
         }
     }
 
-    installAddressBar();
+    /* A separate privileged-style local Chrome View owns browser controls
+     * when the native shell successfully creates it. Keep this document
+     * implementation as the automatic fallback for single-view devices. */
+    if (!window.__bb10ExternalChromeView) {
+        installAddressBar();
+    }
 
     /* Telegram Web K scrolls chat lists and conversations inside nested,
      * virtualized overflow elements. The native compositor indicator follows

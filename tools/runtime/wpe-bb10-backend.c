@@ -40,10 +40,13 @@
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
 #define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
+#define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V1"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
+#define BB10_RENDERER_HOST_CLIENT_MAX 16
 
 typedef struct {
-    int host_fd;
+    int host_fds[BB10_RENDERER_HOST_CLIENT_MAX];
+    unsigned int host_fd_count;
 } BB10RendererHost;
 
 typedef struct {
@@ -96,6 +99,7 @@ typedef struct {
     int64_t direct_scroll_total_interval_ms;
     int64_t direct_scroll_max_gap_ms;
     uint64_t direct_scroll_fence_skips;
+    int is_chrome;
 } BB10RendererTargetEGL;
 
 static void bb10_log(const char* format, ...)
@@ -582,21 +586,26 @@ typedef EGLBoolean (*bb10_egl_swap_interval_fn)(EGLDisplay, EGLint);
 static void* bb10_renderer_host_create(void)
 {
     BB10RendererHost* host = (BB10RendererHost*)calloc(1, sizeof(BB10RendererHost));
+    unsigned int i;
     if (!host)
         return 0;
 
-    host->host_fd = -1;
+    for (i = 0; i < BB10_RENDERER_HOST_CLIENT_MAX; ++i)
+        host->host_fds[i] = -1;
     return host;
 }
 
 static void bb10_renderer_host_destroy(void* data)
 {
     BB10RendererHost* host = (BB10RendererHost*)data;
+    unsigned int i;
     if (!host)
         return;
 
-    if (host->host_fd >= 0)
-        close(host->host_fd);
+    for (i = 0; i < host->host_fd_count; ++i) {
+        if (host->host_fds[i] >= 0)
+            close(host->host_fds[i]);
+    }
     free(host);
 }
 
@@ -611,9 +620,20 @@ static int bb10_renderer_host_create_client(void* data)
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
         return -1;
 
-    if (host->host_fd >= 0)
-        close(host->host_fd);
-    host->host_fd = fds[0];
+    /* A second WebView needs a second live renderer-host socket. Closing the
+     * previous server endpoint here disconnected the Site View as soon as the
+     * 720x50 Chrome View requested its client. Keep a bounded set; only an
+     * abnormal sequence of more than 16 WebProcess reconnects evicts oldest. */
+    if (host->host_fd_count >= BB10_RENDERER_HOST_CLIENT_MAX) {
+        if (host->host_fds[0] >= 0)
+            close(host->host_fds[0]);
+        memmove(&host->host_fds[0], &host->host_fds[1],
+                sizeof(host->host_fds[0]) * (BB10_RENDERER_HOST_CLIENT_MAX - 1));
+        host->host_fd_count = BB10_RENDERER_HOST_CLIENT_MAX - 1;
+    }
+    host->host_fds[host->host_fd_count++] = fds[0];
+    bb10_trace("renderer host client created count=%u marker=%s",
+            host->host_fd_count, BB10_BACKEND_MULTI_VIEW_CHROME_MARKER);
 
     return fds[1];
 }
@@ -749,11 +769,12 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     if (egl_target->min_frame_interval_ms > 600)
         egl_target->min_frame_interval_ms = 600;
 
-    bb10_trace("renderer target created markers=%s,%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s surface_ack=%s",
+    bb10_trace("renderer target created markers=%s,%s,%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s surface_ack=%s",
             BB10_BACKEND_RAM_PACING_MARKER,
             BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
             BB10_BACKEND_SCROLL_STATE_V8_MARKER,
-            BB10_BACKEND_SURFACE_ACK_V4_MARKER, host_fd, (void*)target,
+            BB10_BACKEND_SURFACE_ACK_V4_MARKER,
+            BB10_BACKEND_MULTI_VIEW_CHROME_MARKER, host_fd, (void*)target,
             egl_target->min_frame_interval_ms, egl_target->pacing_file,
             egl_target->surface_ack_file[0] ?
                 egl_target->surface_ack_file : "none");
@@ -805,16 +826,28 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     char group_id[96];
     const char* requested_group = getenv("BB10_WPE_WINDOW_GROUP");
     const char* fallback_group = NULL;
-    const char window_id[] = "BB10Browser44-WPEView";
+    const char* window_id = "BB10Browser44-WPEView";
     const char* fail_step = NULL;
 
     if (!target || !backend || !backend->screen_context)
         return;
 
-    target->x = bb10_env_int("BB10_WPE_WEB_X", 0);
-    target->y = bb10_env_int("BB10_WPE_WEB_Y", 80);
-    width = (uint32_t)bb10_env_int("BB10_WPE_WEB_WIDTH", width ? (int)width : 720);
-    height = (uint32_t)bb10_env_int("BB10_WPE_WEB_HEIGHT", height ? (int)height : 640);
+    target->is_chrome = bb10_env_int("BB10_WPE_CHROME_SMOKE", 0) &&
+        width == 720 && height == 50;
+    if (target->is_chrome) {
+        target->x = 0;
+        target->y = 0;
+        target->defer_visibility = 0;
+        target->visibility_state_file[0] = '\0';
+        target->surface_ack_file[0] = '\0';
+        zorder = 150;
+        window_id = "BB10Browser44-ChromeView";
+    } else {
+        target->x = bb10_env_int("BB10_WPE_WEB_X", 0);
+        target->y = bb10_env_int("BB10_WPE_WEB_Y", 80);
+        width = (uint32_t)bb10_env_int("BB10_WPE_WEB_WIDTH", width ? (int)width : 720);
+        height = (uint32_t)bb10_env_int("BB10_WPE_WEB_HEIGHT", height ? (int)height : 640);
+    }
     if (width == 0)
         width = 720;
     if (height == 0)
@@ -829,9 +862,12 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
         int initial_load_ready = 0;
         target->initial_surface_ready = 0;
         target->initial_load_generation = 0;
-        bb10_read_load_state(target, &initial_load_ready,
-                &target->initial_surface_ready,
-                &target->initial_load_generation);
+        if (target->is_chrome)
+            target->initial_surface_ready = 1;
+        else
+            bb10_read_load_state(target, &initial_load_ready,
+                    &target->initial_surface_ready,
+                    &target->initial_load_generation);
     }
     target->saw_surface_not_ready = !target->initial_surface_ready;
     clock_gettime(CLOCK_MONOTONIC, &target->visibility_started);
@@ -902,7 +938,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
      * view), so the BUFFER stays at view size; only the DISPLAYED rect
      * scales up. */
     {
-        int scale_pct = bb10_env_int("BB10_WPE_RENDER_SCALE_PCT", 100);
+        int scale_pct = target->is_chrome ? 100 :
+            bb10_env_int("BB10_WPE_RENDER_SCALE_PCT", 100);
         int display_size[2];
         if (scale_pct < 100)
             scale_pct = 100;
@@ -910,10 +947,12 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
             scale_pct = 400;
         size[0] = (int)width;
         size[1] = (int)height;
-        display_size[0] = bb10_env_int("BB10_WPE_DISPLAY_WIDTH",
-                (int)width * scale_pct / 100);
-        display_size[1] = bb10_env_int("BB10_WPE_DISPLAY_HEIGHT",
-                (int)height * scale_pct / 100);
+        display_size[0] = target->is_chrome ? (int)width :
+            bb10_env_int("BB10_WPE_DISPLAY_WIDTH",
+                    (int)width * scale_pct / 100);
+        display_size[1] = target->is_chrome ? (int)height :
+            bb10_env_int("BB10_WPE_DISPLAY_HEIGHT",
+                    (int)height * scale_pct / 100);
         if (display_size[0] <= 0)
             display_size[0] = (int)width * scale_pct / 100;
         if (display_size[1] <= 0)
@@ -969,7 +1008,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     }
 
     target->native_window = (EGLNativeWindowType)target->screen_window;
-    bb10_trace("GATE6_WEBVIEW_GEOMETRY position=%d,%d buffer=%dx%d source=%dx%d window=%dx%d group=%s",
+    bb10_trace("GATE6_WEBVIEW_GEOMETRY role=%s position=%d,%d buffer=%dx%d source=%dx%d window=%dx%d group=%s",
+            target->is_chrome ? "chrome" : "site",
             position[0], position[1], size[0], size[1],
             source_size[0], source_size[1], size[0], size[1], fallback_group);
     bb10_trace("GATE6_WINDOW_VISIBLE visible=%d zorder=%d window=%p native_window=%p",
@@ -997,8 +1037,15 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
     if (!target)
         return;
 
-    target->x = bb10_env_int("BB10_WPE_WEB_X", target->x);
-    target->y = bb10_env_int("BB10_WPE_WEB_Y", target->y);
+    if (target->is_chrome) {
+        target->x = 0;
+        target->y = 0;
+        width = 720;
+        height = 50;
+    } else {
+        target->x = bb10_env_int("BB10_WPE_WEB_X", target->x);
+        target->y = bb10_env_int("BB10_WPE_WEB_Y", target->y);
+    }
     width = width ? width : target->width;
     height = height ? height : target->height;
     if (width == 0)
@@ -1009,7 +1056,8 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
     target->width = width;
     target->height = height;
     if (target->screen_window) {
-        int scale_pct = bb10_env_int("BB10_WPE_RENDER_SCALE_PCT", 100);
+        int scale_pct = target->is_chrome ? 100 :
+            bb10_env_int("BB10_WPE_RENDER_SCALE_PCT", 100);
         int size[2] = { (int)width, (int)height };
         int display_size[2];
         int source_size[2] = { (int)width, (int)height };
@@ -1018,10 +1066,12 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
             scale_pct = 100;
         if (scale_pct > 400)
             scale_pct = 400;
-        display_size[0] = bb10_env_int("BB10_WPE_DISPLAY_WIDTH",
-                (int)width * scale_pct / 100);
-        display_size[1] = bb10_env_int("BB10_WPE_DISPLAY_HEIGHT",
-                (int)height * scale_pct / 100);
+        display_size[0] = target->is_chrome ? (int)width :
+            bb10_env_int("BB10_WPE_DISPLAY_WIDTH",
+                    (int)width * scale_pct / 100);
+        display_size[1] = target->is_chrome ? (int)height :
+            bb10_env_int("BB10_WPE_DISPLAY_HEIGHT",
+                    (int)height * scale_pct / 100);
         if (display_size[0] <= 0)
             display_size[0] = (int)width * scale_pct / 100;
         if (display_size[1] <= 0)

@@ -161,9 +161,9 @@ common_flags=(
 )
 app_build_flags=(-O2 -Wall -Wextra -Werror)
 if [[ "$build_flavor" == Release ]]; then
-    app_build_flags+=(-DNDEBUG)
+    app_build_flags+=(-DNDEBUG -DBB10_BUILD_DIAGNOSTICS=0)
 else
-    app_build_flags+=(-g)
+    app_build_flags+=(-g -DBB10_BUILD_DIAGNOSTICS=1)
 fi
 link_paths=(
     -L"$deps/lib"
@@ -190,6 +190,8 @@ grep -aFq 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V4' \
 grep -aFq 'BB10_BACKEND_SCROLL_STATE_V8' \
     "$runtime/lib/libWPEBackend-bb10.so"
 grep -aFq 'BB10_BACKEND_SURFACE_ACK_V4' \
+    "$runtime/lib/libWPEBackend-bb10.so"
+grep -aFq 'BB10_BACKEND_MULTI_VIEW_CHROME_V1' \
     "$runtime/lib/libWPEBackend-bb10.so"
 
 "$cc" -std=gnu11 "${app_build_flags[@]}" "${common_flags[@]}" \
