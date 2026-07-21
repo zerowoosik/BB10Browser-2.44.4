@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b121-loading-chrome-inset"
+#define APP_VERSION "b122-scroll-priority-v9"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -555,6 +555,16 @@ typedef enum {
     BROWSER_TOUCH_AXIS_HORIZONTAL
 } browser_touch_axis_t;
 
+/* V9 publishes the actual input transport independently of optional
+ * interaction diagnostics. Only smooth-axis motion may activate the
+ * compositor's scroll-first/raster-quiescence path; raw TouchEvents must
+ * remain fully renderable for JS carousels such as Naver's horizontal tabs. */
+typedef enum {
+    BROWSER_SCROLL_TRANSPORT_NONE = 0,
+    BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS = 1,
+    BROWSER_SCROLL_TRANSPORT_RAW_TOUCH = 2
+} browser_scroll_transport_t;
+
 typedef struct {
     int touches;
     int moves;
@@ -632,6 +642,7 @@ typedef struct {
     long long browser_trackpad_last_motion_ms;
     long long browser_trackpad_last_log_ms;
     int browser_trackpad_chrome_direction;
+    double browser_trackpad_fraction_y;
     int browser_touch_last_x;
     int browser_touch_last_y;
     long long browser_touch_start_ms;
@@ -641,9 +652,12 @@ typedef struct {
     int browser_touch_start_screen_y;
     int browser_scroll_pending_x;
     int browser_scroll_pending_y;
+    uint32_t browser_scroll_pending_time;
     int browser_scroll_dispatch_x;
     int browser_scroll_dispatch_y;
     long long browser_scroll_last_dispatch_ms;
+    browser_scroll_transport_t browser_scroll_transport;
+    bool browser_smooth_axis_sequence_active;
     double browser_scroll_velocity_x;
     double browser_scroll_velocity_y;
     long long browser_scroll_velocity_sample_ms;
@@ -753,6 +767,7 @@ typedef struct {
     bool browser_load_committed;
     int browser_last_web_x;
     int browser_last_web_y;
+    bool browser_last_web_point_valid;
     unsigned int browser_dom_probes;
     long long browser_last_dom_probe_ms;
     long long browser_last_heartbeat_ms;
@@ -2443,6 +2458,15 @@ static void browser_reset_screen_magnifier(app_state_t *state, const char *reaso
 static void browser_publish_scroll_motion(long long motion_ms);
 static void browser_publish_scroll_metadata(void);
 static void browser_stop_kinetic_scroll(app_state_t *state, bool publish_idle);
+static void browser_flush_pending_scroll(app_state_t *state, bool force);
+static bool browser_flush_pending_horizontal_touch(app_state_t *state,
+        bool force);
+static bool browser_end_raw_touch_sequence(app_state_t *state, int web_x,
+        int web_y, uint32_t event_time);
+static void browser_end_input_streams(app_state_t *state, bool settle,
+        const char *reason);
+static void browser_abandon_input_streams(app_state_t *state,
+        const char *reason);
 
 #define NETTLE_BENCHMARK_BLOCK_BYTES (1024u * 1024u)
 #define NETTLE_BENCHMARK_ROUNDS 64u
@@ -3702,7 +3726,7 @@ static void configure_wpe_child_environment(void)
         const char *interaction_scheduling_source = NULL;
         const char *interaction_metrics_source = NULL;
         const char initial_state[] =
-            "V8 1 0 0 0 0 0 0 0 0 0 0 1\n";
+            "V9 1 0 0 0 0 0 0 0 0 0 0 0 1\n";
         const char scrollbar_initial_state[] =
             "V8 1 0 0 0 0 0 0 0 0 0 0 0 0 1\n";
 
@@ -3972,6 +3996,46 @@ static void configure_wpe_child_environment(void)
             app_log("GATE9_LAYER_ONLY_SCROLL enabled=%d source=%s",
                     (layer_only && g_smooth_first_enabled) ? 1 : 0,
                     lo_source ? lo_source : "default-on");
+        }
+        /* B122 engine knobs are independent rollback points. PhaseBegan fixes
+         * wheel latching, raster quiescence keeps CPU paint off the direct
+         * gesture path, and clip culling avoids issuing GL draws for retained
+         * tiles that are nowhere near the current screen. */
+        {
+            char value_buf[16];
+            const char *phase_source = NULL;
+            const char *raster_source = NULL;
+            const char *cull_source = NULL;
+            bool phase_began = true;
+            bool raster_quiescence = true;
+            bool cull_offscreen = true;
+
+            if (read_config_text(LOG_DIR "/smooth-axis-phase-began.txt",
+                        "data/smooth-axis-phase-began.txt", value_buf,
+                        sizeof(value_buf), &phase_source))
+                phase_began = browser_text_is_true(value_buf);
+            if (read_config_text(LOG_DIR "/scroll-first-raster.txt",
+                        "data/scroll-first-raster.txt", value_buf,
+                        sizeof(value_buf), &raster_source))
+                raster_quiescence = browser_text_is_true(value_buf);
+            if (read_config_text(LOG_DIR "/cull-offscreen-tiles.txt",
+                        "data/cull-offscreen-tiles.txt", value_buf,
+                        sizeof(value_buf), &cull_source))
+                cull_offscreen = browser_text_is_true(value_buf);
+            setenv("BB10_WPE_SMOOTH_AXIS_PHASE_BEGAN",
+                    phase_began ? "1" : "0", 1);
+            setenv("BB10_WPE_SCROLL_FIRST_RASTER",
+                    (raster_quiescence && g_smooth_first_enabled) ? "1" : "0", 1);
+            setenv("BB10_WPE_CULL_OFFSCREEN_TILES",
+                    cull_offscreen ? "1" : "0", 1);
+            setenv("BB10_WPE_TILE_CULL_MARGIN_PX", "2", 1);
+            app_log("GATE9_SCROLL_PRIORITY_V9 phase_began=%d phase_source=%s raster=%d raster_source=%s cull=%d cull_source=%s cull_margin_px=2",
+                    phase_began ? 1 : 0,
+                    phase_source ? phase_source : "default-on",
+                    (raster_quiescence && g_smooth_first_enabled) ? 1 : 0,
+                    raster_source ? raster_source : "default-on",
+                    cull_offscreen ? 1 : 0,
+                    cull_source ? cull_source : "default-on");
         }
         app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s settle_ms=%d settle_source=%s",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
@@ -4362,7 +4426,8 @@ static bool browser_webview_geometry_deferred(const app_state_t *state)
     return state && (state->browser_touch_active ||
         state->browser_trackpad_scroll_active || state->browser_pinch_active ||
         state->browser_pinch_block_until_release ||
-        state->browser_scroll_kinetic_active);
+        state->browser_scroll_kinetic_active ||
+        state->browser_scroll_settle_until_ms > now_ms());
 }
 
 static void browser_compact_web_windows(app_state_t *state)
@@ -4910,6 +4975,8 @@ static void browser_apply_profile(app_state_t *state, int profile)
     state->browser_screen_source_y = 0;
     state->browser_screen_source_width = width;
     state->browser_screen_source_height = height;
+    state->browser_trackpad_fraction_y = 0.0;
+    state->browser_last_web_point_valid = false;
 
     if (g_wpe_view_backend && g_wpe_view_backend_dispatch_set_size_fn) {
         g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
@@ -9119,6 +9186,20 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_uri(&g_state, web_view);
         browser_refresh_title(&g_state);
         if (load_event == 0) {
+            browser_end_input_streams(&g_state, false, "navigation-start");
+            g_state.browser_touch_active = false;
+            g_state.browser_touch_moved = false;
+            g_state.browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+            g_state.browser_touch_axis_samples = 0;
+            g_state.browser_touch_chrome_direction_decided = false;
+            g_state.browser_trackpad_scroll_active = false;
+            g_state.browser_trackpad_fraction_y = 0.0;
+            g_state.browser_pinch_active = false;
+            g_state.browser_pinch_block_until_release = false;
+            memset(g_state.browser_touch_slot_down, 0,
+                    sizeof(g_state.browser_touch_slot_down));
+            browser_stop_kinetic_scroll(&g_state, false);
+            g_state.browser_last_web_point_valid = false;
             g_browser_navigation_generation++;
             browser_reset_slack_captcha_probe(&g_state, "navigation-start");
             g_state.browser_telegram_retry_due_ms = 0;
@@ -9318,6 +9399,7 @@ static int webkit_load_failed_cb(void *web_view,
         /* A real failure has no valid replacement surface. Keep the native
          * white cover and its status text above the child rather than
          * revealing the backend's black clear color. */
+        browser_end_input_streams(&g_state, false, "load-failed");
         g_idle_prepaint_ready = false;
         g_loading_surface_ready = false;
         browser_reset_loading_cover_retire();
@@ -9393,6 +9475,9 @@ static void browser_recover_after_web_process_death(const char *cause)
         state->browser_committed_url : BROWSER_DEFAULT_URL;
     long long now = now_ms();
 
+    /* The renderer is already dead: clear local phase/touch ownership without
+     * dispatching an End/UP into a stale backend. */
+    browser_abandon_input_streams(state, "web-process-death");
     state->browser_load_in_progress = false;
     state->browser_load_committed = false;
     state->browser_page_suspended = false;
@@ -9403,7 +9488,6 @@ static void browser_recover_after_web_process_death(const char *cause)
     browser_reset_loading_cover_retire();
     g_loading_cover_started_ms = 0;
     g_loading_paint_probe_pending = false;
-    browser_publish_scroll_motion(0);
     g_native_overlay_dirty = true;
 
     /* Loading the crash page relaunches the WebProcess; if that relaunch also
@@ -9554,6 +9638,8 @@ static void browser_governor_suspend_page(app_state_t *state, long long free_mb)
         return;
     }
 
+    browser_end_input_streams(state, false, "governor-suspend");
+    browser_stop_kinetic_scroll(state, false);
     g_wpe_view_backend_remove_activity_state_fn(g_wpe_view_backend,
             WPE_VIEW_ACTIVITY_STATE_VISIBLE);
     state->browser_page_suspended = true;
@@ -10248,6 +10334,11 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
     case NAVIGATOR_WINDOW_INACTIVE:
     case NAVIGATOR_WINDOW_COVER_ENTER:
         lifecycle_now = now_ms();
+        /* End while the navigator/backend still belongs to the foreground.
+         * Raw touch termination deliberately refuses to send UP after the
+         * navigator becomes inactive, because that could target a replacement
+         * page. */
+        browser_end_input_streams(state, false, "navigator-background");
         state->browser_navigator_active = false;
         state->browser_background_entered_ms = lifecycle_now;
         state->browser_foreground_resume_grace_until_ms = 0;
@@ -10255,6 +10346,9 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_navigator_restore_pass = 0;
         state->browser_webview_reassert_due_ms = 0;
         state->browser_webview_reassert_pass = 0;
+        /* Finish both precise-wheel and raw-touch streams while the backend
+         * and activity state are still live. Clearing flags first loses the
+         * zero-delta End/Touch UP and makes the next gesture start as Changed. */
         state->browser_touch_active = false;
         state->browser_touch_moved = false;
         state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
@@ -10267,8 +10361,16 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_home_press_touch_id = -1;
         state->browser_trackpad_scroll_active = false;
         state->browser_trackpad_chrome_direction = 0;
+        state->browser_trackpad_fraction_y = 0.0;
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
+        state->browser_scroll_pending_time = 0;
+        state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
+        state->browser_smooth_axis_sequence_active = false;
+        state->browser_horizontal_touch_dispatched = false;
+        state->browser_horizontal_motion_pending = false;
+        state->browser_horizontal_pending_time = 0;
+        state->browser_last_web_point_valid = false;
         state->browser_pinch_active = false;
         state->browser_pinch_block_until_release = false;
         g_chrome_touch_captured = false;
@@ -10278,7 +10380,7 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         browser_set_chrome_toolbar_visible(false, "navigator-background");
         memset(state->browser_touch_slot_down, 0,
                 sizeof(state->browser_touch_slot_down));
-        browser_stop_kinetic_scroll(state, true);
+        browser_stop_kinetic_scroll(state, false);
         if (g_wpe_view_backend &&
                 g_wpe_view_backend_remove_activity_state_fn) {
             g_wpe_view_backend_remove_activity_state_fn(g_wpe_view_backend,
@@ -15000,6 +15102,8 @@ static bool browser_apply_screen_magnifier(app_state_t *state, int magnify_pct,
     state->browser_screen_source_y = source_position[1];
     state->browser_screen_source_width = source_size[0];
     state->browser_screen_source_height = source_size[1];
+    state->browser_trackpad_fraction_y = 0.0;
+    state->browser_last_web_point_valid = false;
     return true;
 }
 
@@ -15118,6 +15222,7 @@ static bool browser_handle_pinch(app_state_t *state, int screen_event_type,
                 if (!browser_screen_to_web_point(state, midpoint_x, midpoint_y,
                             &anchor_x, &anchor_y))
                     return false;
+                browser_end_input_streams(state, false, "pinch-start");
                 state->browser_pinch_active = true;
                 state->browser_pinch_block_until_release = true;
                 state->browser_pinch_start_distance = distance;
@@ -15342,8 +15447,90 @@ static bool browser_dispatch_wpe_touch(enum wpe_input_touch_event_type type,
     return true;
 }
 
-static void browser_dispatch_scroll(int web_x, int web_y, int delta_x, int delta_y,
-        uint32_t event_time)
+static bool browser_flush_pending_horizontal_touch(app_state_t *state,
+        bool force)
+{
+    long long now;
+    int web_x;
+    int web_y;
+    uint32_t event_time;
+
+    if (!state || !state->browser_horizontal_touch_dispatched ||
+            !state->browser_horizontal_motion_pending)
+        return false;
+    now = now_ms();
+    if (!force && state->browser_horizontal_last_dispatch_ms > 0 &&
+            now - state->browser_horizontal_last_dispatch_ms <
+                g_touch_dispatch_ms)
+        return false;
+
+    web_x = state->browser_horizontal_pending_x;
+    web_y = state->browser_horizontal_pending_y;
+    event_time = state->browser_horizontal_pending_time;
+    /* Consume before dispatch. WebKit callbacks are synchronous and may
+     * start a navigation or background the app; re-entry must not send this
+     * MOVE a second time. */
+    state->browser_horizontal_motion_pending = false;
+    state->browser_horizontal_pending_time = 0;
+    state->browser_horizontal_last_dispatch_ms = now;
+    state->browser_horizontal_moves_dispatched++;
+    browser_mark_interaction_dispatch(state, now);
+    browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
+            state->browser_horizontal_touch_id,
+            web_x, web_y, event_time);
+    browser_mark_interaction_dispatch_return(state, now_ms());
+    return true;
+}
+
+static bool browser_end_raw_touch_sequence(app_state_t *state, int web_x,
+        int web_y, uint32_t event_time)
+{
+    void *backend;
+    unsigned int navigation_generation;
+    int touch_id;
+    int pending_x;
+    int pending_y;
+    uint32_t pending_time;
+    bool had_pending;
+
+    if (!state || !state->browser_horizontal_touch_dispatched)
+        return false;
+    backend = g_wpe_view_backend;
+    navigation_generation = g_browser_navigation_generation;
+    touch_id = state->browser_horizontal_touch_id;
+    pending_x = state->browser_horizontal_pending_x;
+    pending_y = state->browser_horizontal_pending_y;
+    pending_time = state->browser_horizontal_pending_time;
+    had_pending = state->browser_horizontal_motion_pending;
+    /* Consume the complete sequence before either callback. A pending MOVE
+     * can synchronously navigate, background, or kill the WebProcess; nested
+     * cleanup must then see no raw owner and the outer call must not deliver
+     * a second UP to a replacement page/backend. */
+    state->browser_horizontal_touch_dispatched = false;
+    state->browser_horizontal_motion_pending = false;
+    state->browser_horizontal_pending_time = 0;
+    if (had_pending) {
+        state->browser_horizontal_last_dispatch_ms = now_ms();
+        state->browser_horizontal_moves_dispatched++;
+        browser_mark_interaction_dispatch(state,
+                state->browser_horizontal_last_dispatch_ms);
+        browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
+                touch_id, pending_x, pending_y,
+                pending_time ? pending_time : event_time);
+        browser_mark_interaction_dispatch_return(state, now_ms());
+    }
+    if (backend != g_wpe_view_backend ||
+            navigation_generation != g_browser_navigation_generation ||
+            !state->browser_navigator_active || state->browser_engine_parked ||
+            state->browser_page_suspended)
+        return true;
+    browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP, touch_id,
+            web_x, web_y, event_time);
+    return true;
+}
+
+static bool browser_dispatch_scroll(app_state_t *state, int web_x, int web_y,
+        int delta_x, int delta_y, uint32_t event_time)
 {
     struct wpe_input_axis_2d_event axis_event;
     int direction = browser_scroll_direction();
@@ -15351,9 +15538,10 @@ static void browser_dispatch_scroll(int web_x, int web_y, int delta_x, int delta
     double scaled_y = (double)(delta_y * scale) / 100.0;
     double scaled_x = (double)(delta_x * scale) / 100.0;
 
-    if (scaled_x == 0.0 && scaled_y == 0.0) {
-        return;
-    }
+    if (!state || !g_wpe_view_backend ||
+            !g_wpe_view_backend_dispatch_axis_event_fn ||
+            (scaled_x == 0.0 && scaled_y == 0.0))
+        return false;
 
     /* b57: 2D smooth axis event — deltas are PIXELS, so the page moves
      * exactly as far as the finger did (scroll-scale.txt=100 is 1:1). */
@@ -15365,7 +15553,11 @@ static void browser_dispatch_scroll(int web_x, int web_y, int delta_x, int delta
     axis_event.base.y = web_y;
     axis_event.x_axis = direction * scaled_x;
     axis_event.y_axis = direction * scaled_y;
+    /* Latch before dispatch; native callbacks may synchronously terminate the
+     * stream. Setting this afterwards could resurrect an already-ended phase. */
+    state->browser_smooth_axis_sequence_active = true;
     g_wpe_view_backend_dispatch_axis_event_fn(g_wpe_view_backend, &axis_event.base);
+    return true;
 }
 
 static void browser_dispatch_scroll_settle_tick(app_state_t *state)
@@ -15373,8 +15565,12 @@ static void browser_dispatch_scroll_settle_tick(app_state_t *state)
     struct wpe_input_axis_2d_event axis_event;
     long long now;
 
-    if (!state || !g_wpe_view_backend ||
-            !g_wpe_view_backend_dispatch_axis_event_fn)
+    if (!state || !state->browser_smooth_axis_sequence_active)
+        return;
+    /* Consume before dispatch for exact-once End semantics, including the
+     * local state when the backend has already disappeared. */
+    state->browser_smooth_axis_sequence_active = false;
+    if (!g_wpe_view_backend || !g_wpe_view_backend_dispatch_axis_event_fn)
         return;
     now = now_ms();
     memset(&axis_event, 0, sizeof(axis_event));
@@ -15402,7 +15598,7 @@ static void browser_publish_scroll_state(long long motion_ms,
         g_wpe_scroll_state_publication = publication;
     }
     length = snprintf(buffer, sizeof(buffer),
-            "V8 %u %lld %lld %d %u %d %u %lld %lld %lld %d %u\n",
+            "V9 %u %lld %lld %d %u %d %u %lld %lld %lld %d %d %u\n",
             publication, motion_ms, settle_until_ms,
             g_idle_prepaint_ready ? 1 : 0,
             g_browser_navigation_generation,
@@ -15411,7 +15607,8 @@ static void browser_publish_scroll_state(long long motion_ms,
             g_state.browser_interaction_input_down_ms,
             g_state.browser_interaction_first_move_ms,
             g_state.browser_interaction_first_dispatch_ms,
-            g_state.browser_interaction_kind, publication);
+            g_state.browser_interaction_kind,
+            (int)g_state.browser_scroll_transport, publication);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
     if (pwrite(g_wpe_scroll_state_fd, buffer, (size_t)length, 0) != length ||
@@ -15488,6 +15685,7 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
     int delta_x;
     int delta_y;
     int dispatch_interval_ms;
+    uint32_t event_time;
 
     if (!state || (!state->browser_scroll_pending_x &&
                 !state->browser_scroll_pending_y))
@@ -15502,8 +15700,13 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
 
     delta_x = state->browser_scroll_pending_x;
     delta_y = state->browser_scroll_pending_y;
+    event_time = state->browser_scroll_pending_time;
     state->browser_scroll_pending_x = 0;
     state->browser_scroll_pending_y = 0;
+    state->browser_scroll_pending_time = 0;
+    if (state->browser_scroll_transport !=
+            BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS)
+        return;
     state->browser_scroll_last_dispatch_ms = now;
     state->browser_interaction_present_expected = true;
     browser_mark_interaction_dispatch(state, now);
@@ -15511,10 +15714,173 @@ static void browser_flush_pending_scroll(app_state_t *state, bool force)
      * immediately, so its very first scene commit must already see the
      * direct-motion zero-upload budget. */
     browser_publish_scroll_motion(now);
-    browser_dispatch_scroll(state->browser_scroll_dispatch_x,
+    browser_dispatch_scroll(state, state->browser_scroll_dispatch_x,
             state->browser_scroll_dispatch_y, delta_x, delta_y,
-            (uint32_t)(now & 0xffffffffu));
+            event_time ? event_time : (uint32_t)(now & 0xffffffffu));
     browser_mark_interaction_dispatch_return(state, now_ms());
+}
+
+static void browser_end_input_streams(app_state_t *state, bool settle,
+        const char *reason)
+{
+    bool had_smooth_axis;
+    bool had_raw_touch;
+    uint32_t event_time;
+
+    if (!state)
+        return;
+    if (state->browser_scroll_transport ==
+            BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS)
+        browser_flush_pending_scroll(state, true);
+    /* Re-read ownership after dispatch. A synchronous navigation/background
+     * callback may already have ended the stream; never resurrect its V9
+     * transport or settling window from the pre-dispatch snapshot. */
+    had_smooth_axis = state->browser_smooth_axis_sequence_active;
+    had_raw_touch = state->browser_horizontal_touch_dispatched;
+    if (had_raw_touch) {
+        event_time = (uint32_t)(now_ms() & 0xffffffffu);
+        browser_end_raw_touch_sequence(state,
+                state->browser_touch_last_x,
+                state->browser_touch_last_y, event_time);
+    }
+
+    if (had_smooth_axis) {
+        if (settle) {
+            state->browser_scroll_transport =
+                BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS;
+            browser_publish_scroll_settle();
+            browser_dispatch_scroll_settle_tick(state);
+        } else {
+            state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
+            browser_publish_scroll_motion(0);
+            browser_dispatch_scroll_settle_tick(state);
+        }
+    } else if (had_raw_touch ||
+            state->browser_scroll_transport != BROWSER_SCROLL_TRANSPORT_NONE ||
+            state->browser_scroll_settle_until_ms > 0) {
+        state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
+        browser_publish_scroll_motion(0);
+    }
+
+    state->browser_scroll_pending_x = 0;
+    state->browser_scroll_pending_y = 0;
+    state->browser_scroll_pending_time = 0;
+    state->browser_horizontal_motion_pending = false;
+    state->browser_horizontal_pending_time = 0;
+    state->browser_horizontal_touch_dispatched = false;
+    if (!settle) {
+        state->browser_scroll_settle_until_ms = 0;
+        state->browser_touch_active = false;
+        state->browser_touch_moved = false;
+        state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+        state->browser_touch_axis_samples = 0;
+        state->browser_touch_chrome_direction_decided = false;
+        state->browser_trackpad_scroll_active = false;
+        state->browser_trackpad_chrome_direction = 0;
+        state->browser_trackpad_fraction_y = 0.0;
+        browser_stop_kinetic_scroll(state, false);
+    }
+    if (had_smooth_axis || had_raw_touch) {
+        app_log("GATE9_INPUT_STREAM_END reason=%s smooth=%d raw=%d settle=%d",
+                reason ? reason : "unknown", had_smooth_axis ? 1 : 0,
+                had_raw_touch ? 1 : 0, settle ? 1 : 0);
+    }
+}
+
+static void browser_abandon_input_streams(app_state_t *state,
+        const char *reason)
+{
+    bool had_input;
+
+    if (!state)
+        return;
+    had_input = state->browser_smooth_axis_sequence_active ||
+        state->browser_horizontal_touch_dispatched ||
+        state->browser_scroll_pending_x || state->browser_scroll_pending_y ||
+        state->browser_touch_active || state->browser_trackpad_scroll_active ||
+        state->browser_scroll_kinetic_active;
+    state->browser_smooth_axis_sequence_active = false;
+    state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
+    state->browser_scroll_pending_x = 0;
+    state->browser_scroll_pending_y = 0;
+    state->browser_scroll_pending_time = 0;
+    state->browser_horizontal_touch_dispatched = false;
+    state->browser_horizontal_motion_pending = false;
+    state->browser_horizontal_pending_time = 0;
+    state->browser_horizontal_last_dispatch_ms = 0;
+    state->browser_touch_active = false;
+    state->browser_touch_moved = false;
+    state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
+    state->browser_touch_axis_samples = 0;
+    state->browser_touch_chrome_direction_decided = false;
+    state->browser_trackpad_scroll_active = false;
+    state->browser_trackpad_chrome_direction = 0;
+    state->browser_trackpad_fraction_y = 0.0;
+    state->browser_pinch_active = false;
+    state->browser_pinch_block_until_release = false;
+    state->browser_last_web_point_valid = false;
+    memset(state->browser_touch_slot_down, 0,
+            sizeof(state->browser_touch_slot_down));
+    browser_stop_kinetic_scroll(state, false);
+    browser_publish_scroll_motion(0);
+    if (had_input)
+        app_log("GATE9_INPUT_STREAM_ABANDON reason=%s",
+                reason ? reason : "unknown");
+}
+
+static void browser_finish_scroll_settle_if_idle(app_state_t *state)
+{
+    long long now;
+
+    if (!state || state->browser_scroll_transport !=
+            BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS ||
+            state->browser_smooth_axis_sequence_active ||
+            state->browser_touch_active || state->browser_trackpad_scroll_active ||
+            state->browser_scroll_kinetic_active)
+        return;
+    now = now_ms();
+    if (state->browser_scroll_settle_until_ms <= 0 ||
+            now < state->browser_scroll_settle_until_ms)
+        return;
+    state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
+    browser_publish_scroll_motion(0);
+}
+
+static int browser_pending_input_wait_ms(const app_state_t *state,
+        int maximum_wait_ms)
+{
+    long long now;
+    long long due;
+    long long remaining;
+    int wait_ms;
+
+    if (!state || maximum_wait_ms <= 0)
+        return 0;
+    now = now_ms();
+    wait_ms = maximum_wait_ms;
+    if (state->browser_scroll_pending_x || state->browser_scroll_pending_y) {
+        int interval = state->browser_trackpad_scroll_active ?
+            browser_trackpad_dispatch_interval_ms() : g_touch_dispatch_ms;
+        due = state->browser_scroll_last_dispatch_ms > 0 ?
+            state->browser_scroll_last_dispatch_ms + interval : now;
+        remaining = due - now;
+        if (remaining <= 0)
+            return 0;
+        if (remaining < wait_ms)
+            wait_ms = (int)remaining;
+    }
+    if (state->browser_horizontal_touch_dispatched &&
+            state->browser_horizontal_motion_pending) {
+        due = state->browser_horizontal_last_dispatch_ms > 0 ?
+            state->browser_horizontal_last_dispatch_ms +
+                g_touch_dispatch_ms : now;
+        remaining = due - now;
+        if (remaining <= 0)
+            return 0;
+        if (remaining < wait_ms)
+            wait_ms = (int)remaining;
+    }
+    return clamp_int(wait_ms, 0, maximum_wait_ms);
 }
 
 static void browser_start_kinetic_scroll(app_state_t *state)
@@ -15584,7 +15950,7 @@ static void browser_step_kinetic_scroll(app_state_t *state)
     state->browser_scroll_fraction_y = total_y - delta_y;
     state->browser_scroll_kinetic_last_ms = now;
     if (delta_x || delta_y) {
-        browser_dispatch_scroll(state->browser_scroll_dispatch_x,
+        browser_dispatch_scroll(state, state->browser_scroll_dispatch_x,
                 state->browser_scroll_dispatch_y, delta_x, delta_y,
                 (uint32_t)(now & 0xffffffffu));
         browser_publish_scroll_motion(now);
@@ -15632,6 +15998,12 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         return true;
 
     if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
+        /* A lifecycle-loss or an optical-trackpad burst may have left a live
+         * precise-wheel phase. Close it before this new finger gesture so the
+         * first resolved vertical delta becomes a real PhaseBegan. */
+        browser_end_input_streams(state, false, "touch-down-replace");
+        state->browser_trackpad_scroll_active = false;
+        state->browser_trackpad_fraction_y = 0.0;
         browser_stop_kinetic_scroll(state, false);
         if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y)) {
             state->browser_touch_active = false;
@@ -15648,6 +16020,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         browser_begin_interaction_metrics(state, 1,
                 state->browser_touch_start_ms);
         state->browser_touch_active = true;
+        state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
         /* Publish direct priority before IME flush, governor wake and pacing
          * I/O. A first MOVE must never wait behind work triggered by DOWN. */
         browser_publish_scroll_motion(state->browser_touch_start_ms);
@@ -15697,12 +16070,16 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_last_y = web_y;
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
+        state->browser_scroll_pending_time = 0;
         state->browser_scroll_dispatch_x = web_x;
         state->browser_scroll_dispatch_y = web_y;
         state->browser_scroll_last_dispatch_ms = 0;
         state->browser_scroll_velocity_x = 0.0;
         state->browser_scroll_velocity_y = 0.0;
         state->browser_scroll_velocity_sample_ms = state->browser_touch_start_ms;
+        state->browser_last_web_x = web_x;
+        state->browser_last_web_y = web_y;
+        state->browser_last_web_point_valid = true;
         browser_touch_highlight_show(web_x, web_y);
         app_log("GATE9_TOUCH_DOWN web=%d,%d id=%d", web_x, web_y, effective_touch_id);
     } else if (screen_event_type == SCREEN_EVENT_MTOUCH_MOVE) {
@@ -15721,6 +16098,9 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         }
         if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y))
             return false;
+        state->browser_last_web_x = web_x;
+        state->browser_last_web_y = web_y;
+        state->browser_last_web_point_valid = true;
         delta_x = web_x - state->browser_touch_last_x;
         delta_y = web_y - state->browser_touch_last_y;
         total_x = screen_x - state->browser_touch_start_screen_x;
@@ -15827,13 +16207,34 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         if (state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL &&
                 g_wpe_view_backend_dispatch_touch_event_fn) {
             if (!state->browser_horizontal_touch_dispatched) {
-                browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_DOWN,
+                state->browser_scroll_transport =
+                    BROWSER_SCROLL_TRANSPORT_RAW_TOUCH;
+                /* Cancel any old smooth-first deadline before handing the
+                 * gesture to page JavaScript. Raw carousel TouchEvents must
+                 * never inherit CPU-raster or upload suppression. */
+                browser_publish_scroll_motion(0);
+                state->browser_horizontal_touch_dispatched = true;
+                if (!browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_DOWN,
                         state->browser_horizontal_touch_id,
                         state->browser_touch_start_x,
-                        state->browser_touch_start_y, event_time);
-                state->browser_horizontal_touch_dispatched = true;
+                        state->browser_touch_start_y, event_time)) {
+                    state->browser_horizontal_touch_dispatched = false;
+                    state->browser_scroll_transport =
+                        BROWSER_SCROLL_TRANSPORT_NONE;
+                    browser_publish_scroll_motion(0);
+                    return false;
+                }
+                /* DOWN may synchronously trigger lifecycle cleanup. Do not
+                 * queue an orphan MOVE for a sequence that no longer owns
+                 * the backend. */
+                if (!state->browser_horizontal_touch_dispatched ||
+                        !state->browser_touch_active ||
+                        state->browser_scroll_transport !=
+                            BROWSER_SCROLL_TRANSPORT_RAW_TOUCH)
+                    return true;
                 state->browser_scroll_pending_x = 0;
                 state->browser_scroll_pending_y = 0;
+                state->browser_scroll_pending_time = 0;
                 app_log("GATE9_HORIZONTAL_TOUCH_BEGIN id=%d origin=%d,%d",
                         state->browser_horizontal_touch_id,
                         state->browser_touch_start_x,
@@ -15848,23 +16249,10 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_horizontal_pending_x = web_x;
             state->browser_horizontal_pending_y = web_y;
             state->browser_horizontal_pending_time = event_time;
-            state->browser_horizontal_motion_pending = true;
-            if (state->browser_horizontal_last_dispatch_ms <= 0 ||
-                    motion_ms - state->browser_horizontal_last_dispatch_ms >=
-                        g_touch_dispatch_ms) {
-                browser_mark_interaction_dispatch(state, motion_ms);
-                browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
-                        state->browser_horizontal_touch_id,
-                        state->browser_horizontal_pending_x,
-                        state->browser_horizontal_pending_y,
-                        state->browser_horizontal_pending_time);
-                browser_mark_interaction_dispatch_return(state, now_ms());
-                state->browser_horizontal_motion_pending = false;
-                state->browser_horizontal_last_dispatch_ms = motion_ms;
-                state->browser_horizontal_moves_dispatched++;
-            } else {
+            if (state->browser_horizontal_motion_pending)
                 state->browser_horizontal_moves_coalesced++;
-            }
+            state->browser_horizontal_motion_pending = true;
+            browser_flush_pending_horizontal_touch(state, false);
             state->browser_touch_last_x = web_x;
             state->browser_touch_last_y = web_y;
             state->browser_scroll_dispatch_x = web_x;
@@ -15900,8 +16288,11 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_last_y = web_y;
         state->browser_scroll_dispatch_x = web_x;
         state->browser_scroll_dispatch_y = web_y;
+        state->browser_scroll_transport =
+            BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS;
         state->browser_scroll_pending_x += delta_x;
         state->browser_scroll_pending_y += delta_y;
+        state->browser_scroll_pending_time = event_time;
         /* Keep one WebKit path and publish at most one axis event per 16ms.
          * The compositor can move uploaded tiles while input floods are
          * coalesced into the most recent physical position. */
@@ -15915,20 +16306,9 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             web_y = state->browser_touch_last_y;
         }
         if (state->browser_horizontal_touch_dispatched) {
-            if (state->browser_horizontal_motion_pending) {
-                browser_mark_interaction_dispatch(state, now_ms());
-                browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
-                        state->browser_horizontal_touch_id,
-                        state->browser_horizontal_pending_x,
-                        state->browser_horizontal_pending_y,
-                        state->browser_horizontal_pending_time);
-                browser_mark_interaction_dispatch_return(state, now_ms());
-                state->browser_horizontal_moves_dispatched++;
-                state->browser_horizontal_motion_pending = false;
-            }
-            browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
-                    state->browser_horizontal_touch_id, web_x, web_y, event_time);
+            browser_end_raw_touch_sequence(state, web_x, web_y, event_time);
             browser_touch_highlight_clear(0);
+            state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
             browser_publish_scroll_motion(0);
             if (state->browser_interaction_metrics_active)
                 state->browser_interaction_report_due_ms = now_ms() + 50;
@@ -15937,9 +16317,9 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_touch_axis = BROWSER_TOUCH_AXIS_UNDECIDED;
             state->browser_touch_axis_samples = 0;
             state->browser_touch_chrome_direction_decided = false;
-            state->browser_horizontal_touch_dispatched = false;
             state->browser_scroll_pending_x = 0;
             state->browser_scroll_pending_y = 0;
+            state->browser_scroll_pending_time = 0;
             state->browser_last_web_x = web_x;
             state->browser_last_web_y = web_y;
             app_log("GATE9_HORIZONTAL_TOUCH_END id=%d web=%d,%d moves_dispatched=%u moves_coalesced=%u interval_ms=%d",
@@ -15948,13 +16328,32 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     state->browser_horizontal_moves_coalesced,
                     g_touch_dispatch_ms);
             state->browser_horizontal_last_dispatch_ms = 0;
+            state->browser_horizontal_pending_time = 0;
             state->browser_horizontal_moves_dispatched = 0;
             state->browser_horizontal_moves_coalesced = 0;
             return true;
         }
         state->browser_scroll_dispatch_x = web_x;
         state->browser_scroll_dispatch_y = web_y;
-        browser_flush_pending_scroll(state, true);
+        {
+            bool touch_moved_before_flush = state->browser_touch_moved;
+            unsigned int navigation_generation_before_flush =
+                g_browser_navigation_generation;
+
+            browser_flush_pending_scroll(state, true);
+            if (navigation_generation_before_flush !=
+                        g_browser_navigation_generation ||
+                    !state->browser_touch_active ||
+                    !state->browser_navigator_active ||
+                    state->browser_engine_parked ||
+                    state->browser_page_suspended) {
+                browser_touch_highlight_clear(0);
+                browser_abandon_input_streams(state,
+                        "touch-release-reentered");
+                return true;
+            }
+            state->browser_touch_moved = touch_moved_before_flush;
+        }
         if (!state->browser_touch_moved &&
                 now_ms() - state->browser_touch_start_ms <= BROWSER_TOUCH_TAP_MAX_MS) {
             browser_dispatch_click(state->browser_touch_start_x,
@@ -15973,15 +16372,10 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_active = false;
         if (state->browser_touch_moved) {
             browser_start_kinetic_scroll(state);
-            if (!state->browser_scroll_kinetic_active) {
-                /* The zero-delta event ends the precise wheel gesture and
-                 * starts WebCore's own kinetic animation. Keep tile uploads
-                 * globally bounded while that scrolling-thread animation
-                 * moves the already uploaded scene. */
-                browser_publish_scroll_settle();
-                browser_dispatch_scroll_settle_tick(state);
-            }
+            if (!state->browser_scroll_kinetic_active)
+                browser_end_input_streams(state, true, "touch-release");
         } else {
+            state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
             browser_publish_scroll_motion(0);
             if (state->browser_interaction_metrics_active)
                 state->browser_interaction_report_due_ms = now_ms() + 50;
@@ -15992,6 +16386,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_touch_chrome_direction_decided = false;
         state->browser_horizontal_touch_dispatched = false;
         state->browser_horizontal_motion_pending = false;
+        state->browser_horizontal_pending_time = 0;
     } else {
         return false;
     }
@@ -16011,6 +16406,7 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     int scale;
     int web_x;
     int web_y;
+    double scaled_delta;
 
     if (!state || !browser_trackpad_scroll_enabled() ||
             !state->browser_ready || state->browser_touch_active ||
@@ -16025,48 +16421,68 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     if (!raw_y)
         return false;
 
+    motion_ms = handler_entry_ms > 0 ? handler_entry_ms : now_ms();
+    if (state->browser_trackpad_last_motion_ms <= 0 ||
+            motion_ms - state->browser_trackpad_last_motion_ms >=
+                BROWSER_TRACKPAD_SETTLE_IDLE_MS)
+        state->browser_trackpad_fraction_y = 0.0;
     scale = browser_trackpad_scroll_scale_percent();
-    delta_y = raw_y * scale / 100;
-    if (!delta_y)
-        delta_y = raw_y > 0 ? 1 : -1;
+    scaled_delta = (double)raw_y * scale / 100.0;
     if (state->browser_webview_destination_height > 0) {
         int source_height = state->browser_screen_source_height > 0 ?
             state->browser_screen_source_height : state->browser_view_height;
-        int scaled_delta = (int)((long long)delta_y *
-                source_height /
-                state->browser_webview_destination_height);
-        if (scaled_delta)
-            delta_y = scaled_delta;
+        scaled_delta *= (double)source_height /
+            state->browser_webview_destination_height;
     }
-    delta_y = clamp_int(delta_y, -240, 240);
+    scaled_delta += state->browser_trackpad_fraction_y;
+    delta_y = (int)scaled_delta;
+    state->browser_trackpad_fraction_y = scaled_delta - delta_y;
+    if (delta_y > 240 || delta_y < -240) {
+        delta_y = clamp_int(delta_y, -240, 240);
+        state->browser_trackpad_fraction_y = 0.0;
+    }
+    state->browser_trackpad_last_motion_ms = motion_ms;
+    if (!delta_y)
+        return true;
 
     web_x = state->browser_last_web_x;
     web_y = state->browser_last_web_y;
-    if (position_rc == 0 && position &&
+    if (!joystick_input && position_rc == 0 && position &&
             browser_screen_to_web_point(state, position[0], position[1],
                 &web_x, &web_y)) {
         state->browser_last_web_x = web_x;
         state->browser_last_web_y = web_y;
+        state->browser_last_web_point_valid = true;
     } else {
-        if (web_x < 0 || web_x >= state->browser_view_width)
-            web_x = state->browser_view_width / 2;
-        if (web_y < 0 || web_y >= state->browser_view_height)
-            web_y = state->browser_view_height / 2;
+        if (!state->browser_last_web_point_valid || web_x < 0 ||
+                web_x >= state->browser_view_width || web_y < 0 ||
+                web_y >= state->browser_view_height) {
+            int source_width = state->browser_screen_source_width > 0 ?
+                state->browser_screen_source_width : state->browser_view_width;
+            int source_height = state->browser_screen_source_height > 0 ?
+                state->browser_screen_source_height : state->browser_view_height;
+            web_x = clamp_int(state->browser_screen_source_x + source_width / 2,
+                    0, state->browser_view_width - 1);
+            web_y = clamp_int(state->browser_screen_source_y + source_height / 2,
+                    0, state->browser_view_height - 1);
+        }
     }
 
-    motion_ms = handler_entry_ms > 0 ? handler_entry_ms : now_ms();
     if (!state->browser_trackpad_scroll_active) {
         /* Do not publish a brief idle/settled state between the old kinetic
          * burst and the first trackpad axis event. That gap let held scene and
          * tile work run ahead of direct input on the WebProcess. */
         browser_stop_kinetic_scroll(state, false);
-        browser_publish_scroll_motion(motion_ms);
         browser_begin_interaction_metrics(state, 2, motion_ms);
+        state->browser_scroll_transport =
+            BROWSER_SCROLL_TRANSPORT_SMOOTH_AXIS;
+        browser_publish_scroll_motion(motion_ms);
         state->browser_interaction_present_expected = true;
         browser_mark_interaction_move(state, motion_ms);
         browser_mark_interaction_axis(state, motion_ms);
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
+        state->browser_scroll_pending_time = 0;
         state->browser_scroll_last_dispatch_ms = 0;
         state->browser_trackpad_scroll_active = true;
         state->browser_trackpad_chrome_direction = 0;
@@ -16102,10 +16518,11 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         }
     }
 
-    state->browser_trackpad_last_motion_ms = motion_ms;
     state->browser_scroll_dispatch_x = web_x;
     state->browser_scroll_dispatch_y = web_y;
     state->browser_scroll_pending_y += delta_y;
+    state->browser_scroll_pending_time =
+        (uint32_t)(motion_ms & 0xffffffffu);
     browser_flush_pending_scroll(state, false);
 
     if (state->browser_trackpad_last_log_ms <= 0 ||
@@ -16131,8 +16548,8 @@ static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
     browser_flush_pending_scroll(state, true);
     state->browser_trackpad_scroll_active = false;
     state->browser_trackpad_chrome_direction = 0;
-    browser_publish_scroll_settle();
-    browser_dispatch_scroll_settle_tick(state);
+    state->browser_trackpad_fraction_y = 0.0;
+    browser_end_input_streams(state, true, "trackpad-idle");
     app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld",
             now - state->browser_trackpad_last_motion_ms);
 }
@@ -16263,7 +16680,9 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
             top_height = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
                 state->browser_top_tab_reveal_px;
             if (y < top_height) {
-                browser_stop_kinetic_scroll(state, true);
+                browser_end_input_streams(state, false,
+                        "native-chrome-touch");
+                browser_stop_kinetic_scroll(state, false);
                 if (state->url_editing) {
                     if (x >= BROWSER_CHROME_BACK_X &&
                             x < BROWSER_CHROME_BACK_X +
@@ -16350,7 +16769,8 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
         return false;
     }
 
-    browser_stop_kinetic_scroll(state, true);
+    browser_end_input_streams(state, false, "legacy-toolbar-touch");
+    browser_stop_kinetic_scroll(state, false);
 
     if (x < 72) {
         browser_go_back(state);
@@ -16530,7 +16950,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 &mouse_buttons);
         if (displacement_rc == 0)
             browser_handle_trackpad_scroll(state, displacement, 0,
-                    position, position_rc, true, handler_entry_ms);
+                    NULL, -1, true, handler_entry_ms);
         break;
     case SCREEN_EVENT_POINTER:
         displacement_rc = screen_get_event_property_iv(screen_event,
@@ -16749,6 +17169,8 @@ static int initialize_native_shell(app_state_t *state)
 static void shutdown_native_shell(void)
 {
     app_log("shutdown start");
+    browser_end_input_streams(&g_state, false, "shutdown");
+    browser_stop_kinetic_scroll(&g_state, false);
     browser_finish_interaction_metrics(&g_state, "shutdown", now_ms());
     if (g_interaction_metrics_fd >= 0) {
         close(g_interaction_metrics_fd);
@@ -17140,7 +17562,8 @@ int main(int argc, char *argv[])
         g_native_loop_count++;
 
         for (;;) {
-            int wait_ms = events_processed == 0 ? 16 : 0;
+            int wait_ms = events_processed == 0 ?
+                browser_pending_input_wait_ms(&g_state, 16) : 0;
 
             if (bps_get_event(&event, wait_ms) != BPS_SUCCESS) {
                 app_log("bps_get_event failed");
@@ -17178,6 +17601,9 @@ int main(int argc, char *argv[])
                     app_log("GATE9_FILE_CHOOSER_EVENT handled=1");
                 } else if (code == NAVIGATOR_EXIT) {
                     app_log("NAVIGATOR_EXIT_RECEIVED");
+                    browser_end_input_streams(&g_state, false,
+                            "navigator-exit");
+                    browser_stop_kinetic_scroll(&g_state, false);
                     g_state.exit_requested = true;
                 }
             }
@@ -17202,11 +17628,13 @@ int main(int argc, char *argv[])
          * optional diagnostics. Run it even if the user touches immediately
          * after unlock; the former interaction-priority gate could postpone
          * both restore passes until the gesture had already felt broken. */
-        browser_refresh_chrome_window_tracking(&g_state);
-        browser_run_navigator_restore(&g_state);
+        browser_flush_pending_horizontal_touch(&g_state, false);
         browser_flush_pending_scroll(&g_state, false);
         browser_finish_trackpad_scroll_if_idle(&g_state);
         browser_step_kinetic_scroll(&g_state);
+        browser_finish_scroll_settle_if_idle(&g_state);
+        browser_refresh_chrome_window_tracking(&g_state);
+        browser_run_navigator_restore(&g_state);
         pump_glib_main_context("main-loop", 2);
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());
@@ -17264,6 +17692,8 @@ int main(int argc, char *argv[])
      * Unlike the removed b54 unref-teardown this uses only the suspend path
      * that has run safely hundreds of times. */
     if (g_state.browser_ready) {
+        browser_end_input_streams(&g_state, false, "main-exit");
+        browser_stop_kinetic_scroll(&g_state, false);
         browser_governor_suspend_page(&g_state, device_free_memory_mb());
         {
             long long quiesce_start = now_ms();

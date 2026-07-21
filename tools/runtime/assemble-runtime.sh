@@ -187,7 +187,7 @@ cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
     "${link_paths[@]}" -lwpe-1.0 -lscreen -lEGL -lsocket
 grep -aFq 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V4' \
     "$runtime/lib/libWPEBackend-bb10.so"
-grep -aFq 'BB10_BACKEND_SCROLL_STATE_V8' \
+grep -aFq 'BB10_BACKEND_SCROLL_STATE_V9' \
     "$runtime/lib/libWPEBackend-bb10.so"
 grep -aFq 'BB10_BACKEND_SURFACE_ACK_V4' \
     "$runtime/lib/libWPEBackend-bb10.so"

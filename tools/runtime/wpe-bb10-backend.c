@@ -38,7 +38,7 @@
 
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
-#define BB10_BACKEND_SCROLL_STATE_V8_MARKER "BB10_BACKEND_SCROLL_STATE_V8"
+#define BB10_BACKEND_SCROLL_STATE_V9_MARKER "BB10_BACKEND_SCROLL_STATE_V9"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
 #define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
@@ -173,8 +173,10 @@ typedef struct {
     long long move_ms;
     long long dispatch_ms;
     int interaction_kind;
+    int scroll_transport;
     int fields;
     int is_v8;
+    int is_v9;
 } BB10ScrollState;
 
 static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
@@ -187,6 +189,47 @@ static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
     if (!buffer || !state)
         return 0;
     memset(state, 0, sizeof(*state));
+
+    if (!strncmp(buffer, "V9 ", 3)) {
+        static unsigned int rejected_log_count;
+        static int accepted_logged;
+
+        fields = sscanf(buffer,
+                "V9 %u %lld %lld %d %u %d %u %lld %lld %lld %d %d %u %c",
+                &publication_begin, &state->motion_ms,
+                &state->settle_until_ms, &state->load_ready,
+                &state->generation, &state->surface_ready,
+                &state->interaction_sequence, &state->input_ms,
+                &state->move_ms, &state->dispatch_ms,
+                &state->interaction_kind, &state->scroll_transport,
+                &publication_end, &trailing);
+        if (fields != 13 || !publication_begin ||
+                publication_begin != publication_end ||
+                state->motion_ms < 0 || state->settle_until_ms < 0 ||
+                state->input_ms < 0 || state->move_ms < 0 ||
+                state->dispatch_ms < 0 || state->scroll_transport < 0 ||
+                state->scroll_transport > 2 ||
+                (state->load_ready != 0 && state->load_ready != 1) ||
+                (state->surface_ready != 0 && state->surface_ready != 1)) {
+            if (bb10_diagnostic_trace_enabled() && rejected_log_count < 8) {
+                rejected_log_count++;
+                bb10_trace("scroll-state-v9 rejected fields=%d begin=%u end=%u transport=%d raw=%s",
+                        fields, publication_begin, publication_end,
+                        state->scroll_transport, buffer);
+            }
+            return 0;
+        }
+        if (bb10_diagnostic_trace_enabled() && !accepted_logged) {
+            accepted_logged = 1;
+            bb10_trace("scroll-state-v9 accepted publication=%u generation=%u load=%d surface=%d transport=%d",
+                    publication_begin, state->generation, state->load_ready,
+                    state->surface_ready, state->scroll_transport);
+        }
+        state->fields = fields;
+        state->is_v8 = 1;
+        state->is_v9 = 1;
+        return 1;
+    }
 
     if (!strncmp(buffer, "V8 ", 3)) {
         static unsigned int rejected_log_count;
@@ -230,6 +273,9 @@ static int bb10_parse_scroll_state(const char* buffer, BB10ScrollState* state)
         }
         state->fields = fields;
         state->is_v8 = 1;
+        /* V8 has no transport handshake. Fail open instead of treating an
+         * old raw horizontal TouchEvent as a smooth-axis direct scroll. */
+        state->scroll_transport = 0;
         return 1;
     }
 
@@ -447,6 +493,7 @@ static int bb10_direct_scroll_active(void)
     static int state_fd = -2;
     static int cached_active;
     static long long cached_motion_ms;
+    static int cached_scroll_transport;
     static int64_t last_check_ms;
     static int64_t next_open_ms;
     struct timespec timestamp;
@@ -482,12 +529,15 @@ static int bb10_direct_scroll_active(void)
          * reads. Keep the last raw timestamp for that transient frame, but
          * always recompute freshness so a broken writer cannot pin direct
          * mode indefinitely. */
-        cached_active = cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
+        cached_active = cached_scroll_transport == 1 &&
+            cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
             now_ms - cached_motion_ms <= 100;
         return cached_active;
     }
     cached_motion_ms = state.motion_ms;
-    cached_active = cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
+    cached_scroll_transport = state.scroll_transport;
+    cached_active = cached_scroll_transport == 1 &&
+        cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
         now_ms - cached_motion_ms <= 100;
     return cached_active;
 }
@@ -772,7 +822,7 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     bb10_trace("renderer target created markers=%s,%s,%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s surface_ack=%s",
             BB10_BACKEND_RAM_PACING_MARKER,
             BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
-            BB10_BACKEND_SCROLL_STATE_V8_MARKER,
+            BB10_BACKEND_SCROLL_STATE_V9_MARKER,
             BB10_BACKEND_SURFACE_ACK_V4_MARKER,
             BB10_BACKEND_MULTI_VIEW_CHROME_MARKER, host_fd, (void*)target,
             egl_target->min_frame_interval_ms, egl_target->pacing_file,
@@ -1161,7 +1211,8 @@ static void bb10_renderer_target_egl_frame_will_render(void* data)
      * can outlive the 100ms motion freshness window. Latch direct state at
      * frame start so its completion does not accidentally re-enable glFinish
      * after the zero-upload direct-scroll path has already been selected. */
-    target->frame_started_direct = bb10_direct_scroll_active();
+    target->frame_started_direct = target->is_chrome ? 0 :
+        bb10_direct_scroll_active();
     {
         int load_ready = 0;
         int surface_ready = 0;
@@ -1226,8 +1277,8 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
     if (!target || !target->target)
         return;
 
-    direct_scroll_active = target->frame_started_direct ||
-        bb10_direct_scroll_active();
+    direct_scroll_active = !target->is_chrome &&
+        (target->frame_started_direct || bb10_direct_scroll_active());
     target->frame_started_direct = 0;
 
     /* b50: completion-based backpressure. The 2012 driver's hang is
