@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b120-native-chrome-inset"
+#define APP_VERSION "b121-loading-chrome-inset"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4564,7 +4564,7 @@ static void browser_step_webview_destination_reassert(app_state_t *state)
         return;
     }
     applied = browser_sync_webview_destination(state, true,
-            "navigator-bounded-reassert");
+            "bounded-reassert");
     state->browser_webview_reassert_pass++;
     if (state->browser_webview_reassert_pass <
             (int)(sizeof(retry_delays_ms) / sizeof(retry_delays_ms[0]))) {
@@ -4576,6 +4576,23 @@ static void browser_step_webview_destination_reassert(app_state_t *state)
     }
     if (!applied)
         state->browser_webview_destination_dirty = true;
+}
+
+static void browser_reserve_loading_chrome_inset(app_state_t *state,
+        const char *reason)
+{
+    if (!state)
+        return;
+
+    /* A new WPE renderer target can asynchronously restore the Site child to
+     * 720x720 at y=0. Apply the compact chrome inset before dispatching the
+     * navigation, then repeat it at bounded intervals so that a late Screen
+     * write cannot leave the first page underneath the address bar. */
+    state->browser_webview_destination_dirty = true;
+    browser_sync_webview_destination(state, true,
+            reason ? reason : "loading-chrome-inset");
+    state->browser_webview_reassert_due_ms = now_ms() + 16;
+    state->browser_webview_reassert_pass = 0;
 }
 
 static const char *browser_mode_name(browser_mode_t mode)
@@ -5035,6 +5052,10 @@ static void browser_show_small_top_tab(app_state_t *state, bool animate,
         BROWSER_TOP_TAB_HEIGHT ? 0 : now_ms();
     browser_set_native_overlay_alpha(255,
             reason ? reason : "small-address-show");
+    /* The actual Site child may no longer match the cached destination after
+     * WPE creates or reattaches a renderer target. Do not let the normal
+     * destination fast path trust that stale cache after chrome changes. */
+    state->browser_webview_destination_dirty = true;
     g_native_overlay_dirty = true;
     app_log("GATE9_TOP_TAB visible=1 editing=0 reveal=%d target=%d animate=%d reason=%s url=%s",
             state->browser_top_tab_reveal_px,
@@ -6059,6 +6080,7 @@ static void browser_load_url(app_state_t *state, const char *input)
     state->browser_dom_probes = 0;
     state->browser_last_dom_probe_ms = 0;
     browser_ensure_loading_small_tab(state, "load-url");
+    browser_reserve_loading_chrome_inset(state, "load-url-small-tab");
     set_browser_status(state, "Loading %s", normalized);
     app_log("GATE5_LOAD_URL url=%s load_count=%u", normalized, state->browser_loads);
     browser_chrome_sync();
@@ -9126,11 +9148,15 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_load_started_ms = now_ms();
             browser_ensure_loading_small_tab(&g_state,
                     "main-frame-load-start");
+            browser_reserve_loading_chrome_inset(&g_state,
+                    "main-frame-load-start");
             set_browser_status(&g_state, "Started %s",
                     g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
             browser_chrome_sync();
         } else if (load_event == 2) {
             g_state.browser_load_committed = true;
+            browser_reserve_loading_chrome_inset(&g_state,
+                    "main-frame-load-committed");
             /* COMMITTED can be an uninitialised black Screen buffer.  Keep
              * surface_ready false until the document-start visual-content
              * gate (or load-finished) has survived two animation frames. */
