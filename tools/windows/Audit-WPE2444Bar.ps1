@@ -247,10 +247,12 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-scroll-priority-v15-r2',
+        'b124-input-resume-r3',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
-        'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d')
+        'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
+        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld resampler=velocity-decay',
+        'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -703,15 +705,18 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v15-r2',
+    'app_version=b124-input-resume-r3',
     'scroll_state_publication=fixed-slot-223-v10',
-    'idle_animation_frame_ms_default=33',
+    'trackpad_resampler=velocity-decay-16ms-r1',
+    'compact_chrome_geometry=translate-crop-native-r1',
+    'foreground_wake=activity-same-size-no-zoom-r1',
+    'idle_animation_frame_ms_default=16',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
     'qnx_interactive_fifo_default=on',
     'kinetic_capture_ms_default=96',
     'kinetic_velocity_gain_default=1.75',
-    'kinetic_friction_default=3.20',
+    'kinetic_friction_default=2.40',
     'kinetic_max_velocity_default=4200',
     'kinetic_max_duration_ms_default=4000',
     'kinetic_stale_timeout_ms_default=5000',
@@ -721,11 +726,11 @@ foreach ($v12PackageSetting in @(
     'scroll_raster_slow_interval_ms_default=32',
     'scroll_direct_tiles=0',
     'scroll_kinetic_visible_tiles=1',
-    'scroll_raster_idle_tiles_default=2',
-    'scroll_raster_idle_tiles_max=2',
-    'scroll_raster_recovery_interval_ms_default=32',
-    'idle_upload_tiles_default=2',
-    'idle_upload_tiles_max=2',
+    'scroll_raster_idle_tiles_default=3',
+    'scroll_raster_idle_tiles_max=4',
+    'scroll_raster_recovery_interval_ms_default=16',
+    'idle_upload_tiles_default=3',
+    'idle_upload_tiles_max=4',
     'idle_prepaint_viewports_default=6',
     'idle_prepaint_viewports_mid=10',
     'idle_prepaint_viewports_max=20'
@@ -827,14 +832,14 @@ if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
 if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
     throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
 }
-if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=33\s*$') {
-    throw 'Packaged settings must pace only loaded and input-idle page animations at 33ms'
+if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=16\s*$') {
+    throw 'Packaged settings must keep loaded and input-idle page animations at 60fps'
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
 }
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=60\s*$') {
+        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=360\s*$') {
     throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad release delay'
 }
 if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
@@ -842,7 +847,7 @@ if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
 }
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=96\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or
-        $settingsText -notmatch '(?m)^kinetic-friction=3\.20\s*$' -or
+        $settingsText -notmatch '(?m)^kinetic-friction=2\.40\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-max-velocity=4200\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-max-duration-ms=4000\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-stale-timeout-ms=5000\s*$') {
@@ -852,17 +857,17 @@ if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
-    throw 'Packaged settings must use the B124 V15R2 128MB/2-thread/cap-2/160MB resource profile'
+    throw 'Packaged settings must use the B124 InputR3 engine-max-128MB/2-thread/cap-2/160MB resource profile'
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-slow-interval-ms=32\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-active-tiles=1\s*$' -or
-        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles=2\s*$' -or
-        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles-max=2\s*$' -or
-        $settingsText -notmatch '(?m)^scroll-raster-recovery-interval-ms=32\s*$' -or
-        $settingsText -notmatch '(?m)^idle-upload-tiles=2\s*$' -or
-        $settingsText -notmatch '(?m)^idle-upload-tiles-max=2\s*$') {
+        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles=3\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles-max=4\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-recovery-interval-ms=16\s*$' -or
+        $settingsText -notmatch '(?m)^idle-upload-tiles=3\s*$' -or
+        $settingsText -notmatch '(?m)^idle-upload-tiles-max=4\s*$') {
     throw 'Packaged settings must include the bounded V12 raster/recovery/upload profile'
 }
 if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=6\s*$' -or

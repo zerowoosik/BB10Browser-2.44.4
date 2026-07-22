@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v15-r2"
+#define APP_VERSION "b124-input-resume-r3"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -649,9 +649,12 @@ typedef struct {
     unsigned int browser_horizontal_moves_coalesced;
     bool browser_trackpad_scroll_active;
     long long browser_trackpad_last_motion_ms;
+    long long browser_trackpad_last_step_ms;
     long long browser_trackpad_last_log_ms;
     int browser_trackpad_chrome_direction;
+    int browser_trackpad_chrome_accum_y;
     double browser_trackpad_fraction_y;
+    double browser_trackpad_velocity_y;
     int browser_touch_last_x;
     int browser_touch_last_y;
     long long browser_touch_start_ms;
@@ -1679,7 +1682,10 @@ static bool build_diagnostic_profile_lookup(const char *key,
     static const char *const diagnostic_keys[] = {
         "app-diagnostics",
         "diagnostic-trace",
-        "dom-probe",
+        /* Full DOM serialization and outerHTML dumping are intentionally not
+         * implied by the Debug flavor.  They can block the WebProcess main
+         * thread for hundreds of milliseconds and therefore invalidate an
+         * input-latency run.  Keep the explicit dom-probe knob available. */
         "interaction-metrics",
         "jsc-compile-report",
         "memory-pressure-trace",
@@ -4896,9 +4902,15 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
     }
 
     destination_y = browser_desired_webview_inset(state);
-    destination_height = state->screen_height - destination_y;
+    /* SCREEN_PROPERTY_SIZE is the destination rectangle.  Shrinking it from
+     * 720 to 684 while the WPE buffer/source remains 720 high scales every
+     * page pixel and creates the visible stretch/squash during chrome reveal.
+     * Keep the Site surface at its native 720x720 and translate it instead;
+     * the display naturally clips the bottom by the same inset. */
+    destination_height = state->browser_view_height > 0 ?
+        state->browser_view_height : state->screen_height;
     if (destination_height <= 0)
-        destination_height = 1;
+        destination_height = BROWSER_DEFAULT_VIEW_WIDTH;
     if (!force && state->browser_webview_destination_retry_after_ms > now_ms())
         return false;
     if (!force && !state->browser_webview_destination_dirty &&
@@ -4954,8 +4966,8 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
 
     /* Keep the target even before the Site child is discovered; registration
      * will apply it to the new window. Do not change BUFFER_SIZE, SOURCE_SIZE,
-     * or the WPE backend size here, so no WebKit relayout/tile invalidation is
-     * introduced by showing the compact chrome. */
+     * WPE backend size, or native destination size here. Only POSITION moves,
+     * so chrome never causes WebKit relayout or Screen resampling. */
     if (applied > 0 && bbutil_screen_context() &&
             screen_flush_context(bbutil_screen_context(), 0) != 0) {
         flush_ok = false;
@@ -5126,9 +5138,11 @@ static void browser_load_config(app_state_t *state)
     state->browser_touch_chrome_direction_decided = false;
     state->browser_webview_destination_y =
         g_fullscreen_after_load_enabled ? 0 : BROWSER_TOOLBAR_HEIGHT;
-    state->browser_webview_destination_height = state->screen_height >
-        state->browser_webview_destination_y ?
-        state->screen_height - state->browser_webview_destination_y :
+    /* The compact bar crops a translated native-size Site surface.  Do not
+     * initialise this to screen-height-inset: input mapping would briefly
+     * inherit the same vertical scale distortion fixed by destination sync. */
+    state->browser_webview_destination_height =
+        state->browser_view_height > 0 ? state->browser_view_height :
         (g_fullscreen_after_load_enabled ? BROWSER_DEFAULT_VIEW_WIDTH :
          BROWSER_DEFAULT_VIEW_HEIGHT);
     state->browser_webview_destination_dirty = true;
@@ -5136,6 +5150,9 @@ static void browser_load_config(app_state_t *state)
     state->browser_webview_reassert_due_ms = 0;
     state->browser_webview_reassert_pass = 0;
     state->browser_trackpad_chrome_direction = 0;
+    state->browser_trackpad_chrome_accum_y = 0;
+    state->browser_trackpad_velocity_y = 0.0;
+    state->browser_trackpad_last_step_ms = 0;
     state->browser_home_query_cursor = 0;
     state->browser_home_query[0] = '\0';
     state->browser_mode_configured = false;
@@ -5381,6 +5398,9 @@ static void browser_apply_profile(app_state_t *state, int profile)
     state->browser_screen_source_width = width;
     state->browser_screen_source_height = height;
     state->browser_trackpad_fraction_y = 0.0;
+    state->browser_trackpad_velocity_y = 0.0;
+    state->browser_trackpad_last_step_ms = 0;
+    state->browser_trackpad_chrome_accum_y = 0;
     state->browser_last_web_point_valid = false;
 
     if (g_wpe_view_backend && g_wpe_view_backend_dispatch_set_size_fn) {
@@ -9666,6 +9686,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_touch_chrome_direction_decided = false;
             g_state.browser_trackpad_scroll_active = false;
             g_state.browser_trackpad_fraction_y = 0.0;
+            g_state.browser_trackpad_velocity_y = 0.0;
+            g_state.browser_trackpad_last_step_ms = 0;
+            g_state.browser_trackpad_chrome_accum_y = 0;
             g_state.browser_pinch_active = false;
             g_state.browser_pinch_block_until_release = false;
             memset(g_state.browser_touch_slot_down, 0,
@@ -10595,14 +10618,51 @@ static int browser_idle_frame_ms(void)
 
 static void browser_force_repaint(const char *reason)
 {
-    if (!g_webkit_view || !g_webkit_web_view_set_zoom_level_fn) {
+    uint32_t activity_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
+        WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
+    int flush_rc = 0;
+
+    if (!g_wpe_view_backend) {
         return;
     }
-    g_webkit_web_view_set_zoom_level_fn(g_webkit_view,
-            (double)g_browser_zoom_pct / 100.0 + 0.001);
-    g_webkit_web_view_set_zoom_level_fn(g_webkit_view,
-            (double)g_browser_zoom_pct / 100.0);
-    app_log("GATE9_FORCE_REPAINT reason=%s zoom_pct=%d", reason, g_browser_zoom_pct);
+    if (g_state.browser_navigator_active &&
+            !g_state.browser_page_suspended)
+        activity_flags |= WPE_VIEW_ACTIVITY_STATE_VISIBLE;
+    if (g_wpe_view_backend_add_activity_state_fn)
+        g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
+                activity_flags);
+    if (g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
+        g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
+                g_wpe_view_backend, g_device_scale_factor);
+    }
+    if (g_wpe_view_backend_dispatch_set_size_fn &&
+            g_state.browser_view_width > 0 &&
+            g_state.browser_view_height > 0) {
+        g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
+                (uint32_t)g_state.browser_view_width,
+                (uint32_t)g_state.browser_view_height);
+    }
+
+    /* A zoom nudge used to wake the compositor here.  On a 150%-zoomed long
+     * page that invalidates layout and every retained tile, so foregrounding
+     * after a long screen-off can look frozen while the entire page is
+     * rebuilt.  Reassert only activity and the unchanged backend geometry;
+     * the compositor can present its retained frame without page relayout. */
+    g_state.browser_webview_destination_dirty = true;
+    if (g_state.browser_navigator_active &&
+            g_state.browser_webview_reassert_due_ms <= 0) {
+        g_state.browser_webview_reassert_due_ms = now_ms() + 16;
+        g_state.browser_webview_reassert_pass = 0;
+    }
+    g_native_overlay_dirty = true;
+    g_native_surface_check_pending = true;
+    browser_publish_scroll_metadata();
+    if (bbutil_screen_context())
+        flush_rc = screen_flush_context(bbutil_screen_context(), 0);
+    app_log("GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d",
+            reason ? reason : "unknown", activity_flags,
+            g_state.browser_view_width, g_state.browser_view_height,
+            flush_rc);
 }
 
 /* b36: Navigator can leave the WebKit child window alive but detached from
@@ -10872,7 +10932,10 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         state->browser_home_press_touch_id = -1;
         state->browser_trackpad_scroll_active = false;
         state->browser_trackpad_chrome_direction = 0;
+        state->browser_trackpad_chrome_accum_y = 0;
         state->browser_trackpad_fraction_y = 0.0;
+        state->browser_trackpad_velocity_y = 0.0;
+        state->browser_trackpad_last_step_ms = 0;
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
         state->browser_scroll_pending_time = 0;
@@ -10969,10 +11032,12 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
 
 static void browser_run_navigator_restore(app_state_t *state)
 {
+    static const int retry_delays_ms[] = { 32, 96, 256 };
     long long now;
     uint32_t activity_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
         WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
     int active_frame_ms;
+    char restore_reason[48];
 
     if (!state || !state->browser_navigator_active ||
             state->browser_navigator_restore_due_ms <= 0)
@@ -11008,15 +11073,11 @@ static void browser_run_navigator_restore(app_state_t *state)
                 g_chrome_wpe_view_backend,
                 CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
     }
-    browser_restore_web_windows(state,
-            state->browser_navigator_restore_pass == 1 ?
-            "foreground-pass-1" : "foreground-pass-2");
-    browser_restore_chrome_window(
-            state->browser_navigator_restore_pass == 1 ?
-            "foreground-pass-1" : "foreground-pass-2");
-    browser_force_repaint(state->browser_navigator_restore_pass == 1 ?
-            "navigator-foreground-pass-1" :
-            "navigator-foreground-pass-2");
+    snprintf(restore_reason, sizeof(restore_reason), "foreground-pass-%d",
+            state->browser_navigator_restore_pass);
+    browser_restore_web_windows(state, restore_reason);
+    browser_restore_chrome_window(restore_reason);
+    browser_force_repaint(restore_reason);
 
     active_frame_ms = browser_active_frame_ms();
     if (state->browser_pacing_ms != active_frame_ms) {
@@ -11031,10 +11092,13 @@ static void browser_run_navigator_restore(app_state_t *state)
             state->browser_navigator_restore_pass, activity_flags,
             state->browser_view_width, state->browser_view_height);
 
-    if (state->browser_navigator_restore_pass < 2)
-        state->browser_navigator_restore_due_ms = now + 250;
-    else
+    if (state->browser_navigator_restore_pass <=
+            (int)(sizeof(retry_delays_ms) / sizeof(retry_delays_ms[0]))) {
+        state->browser_navigator_restore_due_ms = now +
+            retry_delays_ms[state->browser_navigator_restore_pass - 1];
+    } else {
         state->browser_navigator_restore_due_ms = 0;
+    }
 }
 
 static void browser_update_idle_pacing(app_state_t *state)
@@ -15241,7 +15305,13 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
 /* Tap classification uses physical Screen coordinates. Eight pixels filters
  * finger jitter without the old 20px dead zone and its first-frame jump. */
 #define BROWSER_TOUCH_TAP_MAX_MS 700
-#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 60
+#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 360
+#define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
+#define BROWSER_TRACKPAD_IMPULSE_FRACTION 0.14
+#define BROWSER_TRACKPAD_DECAY_PER_FRAME 0.86
+#define BROWSER_TRACKPAD_STOP_PX_PER_MS 0.015
+#define BROWSER_TRACKPAD_MAX_PX_PER_MS 3.5
+#define BROWSER_TRACKPAD_CHROME_THRESHOLD_PX 48
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
 #define BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS 0.15
 #define BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS 0.035
@@ -15410,12 +15480,15 @@ static int browser_trackpad_kinetic_idle_ms(void)
                 &source_path)) {
         char *end = NULL;
         long parsed = strtol(buffer, &end, 10);
-        if (end != buffer && *end == '\0' && parsed >= 32 && parsed <= 150)
+        /* Q20 optical-trackpad joystick packets commonly arrive 240-350ms
+         * apart.  The old 60ms range ended every packet as its own gesture,
+         * repeatedly starting/stopping WebCore kinetic scrolling. */
+        if (end != buffer && *end == '\0' && parsed >= 120 && parsed <= 600)
             g_trackpad_kinetic_idle_ms = (int)parsed;
     }
     app_log("GATE9_TRACKPAD_KINETIC idle_ms=%d engine=webcore-native elastic=off source=%s",
             g_trackpad_kinetic_idle_ms,
-            source_path ? source_path : "default-60");
+            source_path ? source_path : "default-360");
     return g_trackpad_kinetic_idle_ms;
 }
 
@@ -15647,6 +15720,8 @@ static bool browser_apply_screen_magnifier(app_state_t *state, int magnify_pct,
     state->browser_screen_source_width = source_size[0];
     state->browser_screen_source_height = source_size[1];
     state->browser_trackpad_fraction_y = 0.0;
+    state->browser_trackpad_velocity_y = 0.0;
+    state->browser_trackpad_last_step_ms = 0;
     state->browser_last_web_point_valid = false;
     return true;
 }
@@ -16322,7 +16397,10 @@ static void browser_end_input_streams(app_state_t *state, bool settle,
         state->browser_touch_chrome_direction_decided = false;
         state->browser_trackpad_scroll_active = false;
         state->browser_trackpad_chrome_direction = 0;
+        state->browser_trackpad_chrome_accum_y = 0;
         state->browser_trackpad_fraction_y = 0.0;
+        state->browser_trackpad_velocity_y = 0.0;
+        state->browser_trackpad_last_step_ms = 0;
         browser_stop_kinetic_scroll(state, false);
     }
     if (had_smooth_axis || had_raw_touch) {
@@ -16360,7 +16438,10 @@ static void browser_abandon_input_streams(app_state_t *state,
     state->browser_touch_chrome_direction_decided = false;
     state->browser_trackpad_scroll_active = false;
     state->browser_trackpad_chrome_direction = 0;
+    state->browser_trackpad_chrome_accum_y = 0;
     state->browser_trackpad_fraction_y = 0.0;
+    state->browser_trackpad_velocity_y = 0.0;
+    state->browser_trackpad_last_step_ms = 0;
     state->browser_pinch_active = false;
     state->browser_pinch_block_until_release = false;
     state->browser_last_web_point_valid = false;
@@ -16403,6 +16484,16 @@ static int browser_pending_input_wait_ms(const app_state_t *state,
         return 0;
     now = now_ms();
     wait_ms = maximum_wait_ms;
+    if (state->browser_trackpad_scroll_active) {
+        due = state->browser_trackpad_last_step_ms > 0 ?
+            state->browser_trackpad_last_step_ms +
+                BROWSER_TRACKPAD_RESAMPLE_FRAME_MS : now;
+        remaining = due - now;
+        if (remaining <= 0)
+            return 0;
+        if (remaining < wait_ms)
+            wait_ms = (int)remaining;
+    }
     if (state->browser_scroll_pending_x || state->browser_scroll_pending_y) {
         int interval = state->browser_trackpad_scroll_active ?
             browser_trackpad_dispatch_interval_ms() : g_touch_dispatch_ms;
@@ -16549,6 +16640,9 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         browser_end_input_streams(state, false, "touch-down-replace");
         state->browser_trackpad_scroll_active = false;
         state->browser_trackpad_fraction_y = 0.0;
+        state->browser_trackpad_velocity_y = 0.0;
+        state->browser_trackpad_last_step_ms = 0;
+        state->browser_trackpad_chrome_accum_y = 0;
         browser_stop_kinetic_scroll(state, false);
         if (!browser_screen_to_web_point(state, screen_x, screen_y, &web_x, &web_y)) {
             state->browser_touch_active = false;
@@ -16952,6 +17046,7 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     int web_x;
     int web_y;
     double scaled_delta;
+    double impulse;
 
     if (!state || !browser_trackpad_scroll_enabled() ||
             !state->browser_ready || state->browser_touch_active ||
@@ -16967,10 +17062,15 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         return false;
 
     motion_ms = handler_entry_ms > 0 ? handler_entry_ms : now_ms();
-    if (state->browser_trackpad_last_motion_ms <= 0 ||
-            motion_ms - state->browser_trackpad_last_motion_ms >=
-                browser_trackpad_kinetic_idle_ms())
+    if (!state->browser_trackpad_scroll_active &&
+            (state->browser_trackpad_last_motion_ms <= 0 ||
+             motion_ms - state->browser_trackpad_last_motion_ms >=
+                browser_trackpad_kinetic_idle_ms())) {
         state->browser_trackpad_fraction_y = 0.0;
+        state->browser_trackpad_velocity_y = 0.0;
+        state->browser_trackpad_last_step_ms = 0;
+        state->browser_trackpad_chrome_accum_y = 0;
+    }
     scale = browser_trackpad_scroll_scale_percent();
     scaled_delta = (double)raw_y * scale / 100.0;
     if (state->browser_webview_destination_height > 0) {
@@ -16979,15 +17079,14 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         scaled_delta *= (double)source_height /
             state->browser_webview_destination_height;
     }
-    scaled_delta += state->browser_trackpad_fraction_y;
-    delta_y = (int)scaled_delta;
-    state->browser_trackpad_fraction_y = scaled_delta - delta_y;
-    if (delta_y > 240 || delta_y < -240) {
-        delta_y = clamp_int(delta_y, -240, 240);
-        state->browser_trackpad_fraction_y = 0.0;
-    }
+    if (scaled_delta > 240.0)
+        scaled_delta = 240.0;
+    else if (scaled_delta < -240.0)
+        scaled_delta = -240.0;
+    delta_y = (int)(scaled_delta > 0.0 ? scaled_delta + 0.5 :
+        scaled_delta - 0.5);
     state->browser_trackpad_last_motion_ms = motion_ms;
-    if (!delta_y)
+    if (!delta_y && fabs(scaled_delta) < 0.01)
         return true;
 
     web_x = state->browser_last_web_x;
@@ -17030,21 +17129,32 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         state->browser_scroll_pending_time = 0;
         state->browser_scroll_last_dispatch_ms = 0;
         state->browser_trackpad_scroll_active = true;
-        state->browser_trackpad_chrome_direction = 0;
+        /* Give the first resample pass an 8ms head start.  It remains below
+         * one display period but avoids waiting a full extra frame. */
+        state->browser_trackpad_last_step_ms = motion_ms - 8;
         app_log("GATE9_TRACKPAD_SCROLL_START web=%d,%d scale=%d input=%s",
                 web_x, web_y, scale, joystick_input ? "joystick" : "relative");
     }
 
-    /* Match the touch gesture chrome without changing trackpad dispatch or
-     * scroll scaling. Positive page-axis motion moves content toward the top
-     * (show); negative motion moves farther down the page (hide). Only a
-     * direction change retargets the 112ms native animation. */
-    if ((delta_y > 0 && state->browser_trackpad_chrome_direction <= 0) ||
-            (delta_y < 0 && state->browser_trackpad_chrome_direction >= 0)) {
-        state->browser_trackpad_chrome_direction = delta_y > 0 ? 1 : -1;
-        browser_animate_small_top_tab(state, delta_y > 0,
-                delta_y > 0 ? "trackpad-scroll-toward-top" :
-                "trackpad-scroll-toward-bottom");
+    /* Optical-trackpad packets contain small sign reversals.  Accumulate a
+     * deliberate 48px direction before moving browser chrome, otherwise one
+     * physical stroke can retarget the address bar several times. */
+    state->browser_trackpad_chrome_accum_y = clamp_int(
+            state->browser_trackpad_chrome_accum_y + delta_y,
+            -BROWSER_TRACKPAD_CHROME_THRESHOLD_PX * 4,
+            BROWSER_TRACKPAD_CHROME_THRESHOLD_PX * 4);
+    if (abs(state->browser_trackpad_chrome_accum_y) >=
+            BROWSER_TRACKPAD_CHROME_THRESHOLD_PX) {
+        int direction = state->browser_trackpad_chrome_accum_y > 0 ? 1 : -1;
+        if (direction != state->browser_trackpad_chrome_direction ||
+                (direction > 0 && state->browser_top_tab_target_px == 0) ||
+                (direction < 0 && state->browser_top_tab_target_px > 0)) {
+            state->browser_trackpad_chrome_direction = direction;
+            browser_animate_small_top_tab(state, direction > 0,
+                    direction > 0 ? "trackpad-scroll-toward-top" :
+                    "trackpad-scroll-toward-bottom");
+        }
+        state->browser_trackpad_chrome_accum_y = 0;
     }
 
     state->browser_governor_interaction_grace_until_ms =
@@ -17065,38 +17175,87 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
 
     state->browser_scroll_dispatch_x = web_x;
     state->browser_scroll_dispatch_y = web_y;
-    state->browser_scroll_pending_y += delta_y;
-    state->browser_scroll_pending_time =
-        (uint32_t)(motion_ms & 0xffffffffu);
-    browser_flush_pending_scroll(state, false);
+    /* Convert each sparse joystick packet to a velocity impulse.  The main
+     * loop resamples that velocity at display cadence and decays it between
+     * packets, so rendering stalls cannot turn several packets into one
+     * giant jump and a quick stroke keeps coasting naturally. */
+    impulse = scaled_delta * BROWSER_TRACKPAD_IMPULSE_FRACTION /
+        BROWSER_TRACKPAD_RESAMPLE_FRAME_MS;
+    if (state->browser_trackpad_velocity_y * impulse < 0.0)
+        state->browser_trackpad_velocity_y *= 0.35;
+    state->browser_trackpad_velocity_y = fmax(-BROWSER_TRACKPAD_MAX_PX_PER_MS,
+        fmin(BROWSER_TRACKPAD_MAX_PX_PER_MS,
+            state->browser_trackpad_velocity_y + impulse));
 
     if (state->browser_trackpad_last_log_ms <= 0 ||
             motion_ms - state->browser_trackpad_last_log_ms >= 1000) {
         state->browser_trackpad_last_log_ms = motion_ms;
-        app_log("GATE9_TRACKPAD_SCROLL motion raw_y=%d delta_y=%d wheel=%d pending_y=%d",
-                raw_y, delta_y, wheel, state->browser_scroll_pending_y);
+        app_log("GATE9_TRACKPAD_SCROLL motion raw_y=%d impulse_y=%d wheel=%d velocity=%.3f",
+                raw_y, delta_y, wheel, state->browser_trackpad_velocity_y);
     }
     return true;
 }
 
-static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
+static void browser_step_trackpad_scroll(app_state_t *state)
 {
     long long now;
+    long long elapsed;
+    long long idle_ms;
+    double total_y;
+    double decay;
+    int delta_y;
 
     if (!state || !state->browser_trackpad_scroll_active)
         return;
     now = now_ms();
-    if (now - state->browser_trackpad_last_motion_ms <
-            browser_trackpad_kinetic_idle_ms())
+    if (state->browser_trackpad_last_step_ms <= 0)
+        state->browser_trackpad_last_step_ms = now -
+            BROWSER_TRACKPAD_RESAMPLE_FRAME_MS;
+    elapsed = now - state->browser_trackpad_last_step_ms;
+    if (elapsed < BROWSER_TRACKPAD_RESAMPLE_FRAME_MS)
+        return;
+    /* Never catch up a blocked shell with one huge displacement.  Preserve
+     * velocity and extend the coast instead, which keeps visible movement
+     * bounded even when WebKit was busy for hundreds of milliseconds. */
+    if (elapsed > 48)
+        elapsed = 48;
+
+    total_y = state->browser_trackpad_velocity_y * elapsed +
+        state->browser_trackpad_fraction_y;
+    delta_y = (int)total_y;
+    state->browser_trackpad_fraction_y = total_y - delta_y;
+    state->browser_trackpad_last_step_ms = now;
+    if (delta_y) {
+        state->browser_scroll_pending_y += delta_y;
+        state->browser_scroll_pending_time =
+            (uint32_t)(now & 0xffffffffu);
+        browser_flush_pending_scroll(state, false);
+    }
+    decay = pow(BROWSER_TRACKPAD_DECAY_PER_FRAME,
+            (double)elapsed / BROWSER_TRACKPAD_RESAMPLE_FRAME_MS);
+    state->browser_trackpad_velocity_y *= decay;
+
+    idle_ms = now - state->browser_trackpad_last_motion_ms;
+    if (idle_ms < browser_trackpad_kinetic_idle_ms() ||
+            fabs(state->browser_trackpad_velocity_y) >=
+                BROWSER_TRACKPAD_STOP_PX_PER_MS)
         return;
 
+    if (state->browser_trackpad_fraction_y >= 0.5)
+        state->browser_scroll_pending_y++;
+    else if (state->browser_trackpad_fraction_y <= -0.5)
+        state->browser_scroll_pending_y--;
+    state->browser_scroll_pending_time =
+        (uint32_t)(now & 0xffffffffu);
     browser_flush_pending_scroll(state, true);
     state->browser_trackpad_scroll_active = false;
-    state->browser_trackpad_chrome_direction = 0;
+    state->browser_trackpad_chrome_accum_y = 0;
     state->browser_trackpad_fraction_y = 0.0;
-    browser_end_input_streams(state, true, "trackpad-idle");
-    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld",
-            now - state->browser_trackpad_last_motion_ms);
+    state->browser_trackpad_velocity_y = 0.0;
+    state->browser_trackpad_last_step_ms = 0;
+    browser_end_input_streams(state, true, "trackpad-resample-end");
+    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld resampler=velocity-decay",
+            idle_ms);
 }
 
 static int browser_native_home_button_at(int x, int y)
@@ -17620,6 +17779,9 @@ static int initialize_native_shell(app_state_t *state)
     state->browser_webview_reassert_due_ms = 0;
     state->browser_webview_reassert_pass = 0;
     state->browser_trackpad_chrome_direction = 0;
+    state->browser_trackpad_chrome_accum_y = 0;
+    state->browser_trackpad_velocity_y = 0.0;
+    state->browser_trackpad_last_step_ms = 0;
     state->gate = PORT_GATE_JSC;
     state->last_touch_id = -1;
     state->last_touch_type = -1;
@@ -18175,7 +18337,7 @@ int main(int argc, char *argv[])
          * both restore passes until the gesture had already felt broken. */
         browser_flush_pending_horizontal_touch(&g_state, false);
         browser_flush_pending_scroll(&g_state, false);
-        browser_finish_trackpad_scroll_if_idle(&g_state);
+        browser_step_trackpad_scroll(&g_state);
         browser_step_kinetic_scroll(&g_state);
         browser_finish_scroll_settle_if_idle(&g_state);
         browser_refresh_chrome_window_tracking(&g_state);
