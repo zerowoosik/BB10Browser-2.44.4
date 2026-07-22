@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v12-r2"
+#define APP_VERSION "b124-scroll-priority-v12-r3"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3734,11 +3734,19 @@ static void configure_wpe_child_environment(void)
     {
         char smooth_buf[16];
         char kinetic_buf[16];
+        char kinetic_capture_buf[16] = "96";
+        char kinetic_gain_buf[16] = "1.75";
+        char kinetic_friction_buf[16] = "3.20";
+        char kinetic_max_velocity_buf[16] = "4200";
         char touch_buf[32];
         char interaction_buf[16];
         char scroll_indicator_buf[24];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
+        const char *kinetic_capture_source = NULL;
+        const char *kinetic_gain_source = NULL;
+        const char *kinetic_friction_source = NULL;
+        const char *kinetic_max_velocity_source = NULL;
         const char *touch_priority_source = NULL;
         const char *tap_slop_source = NULL;
         const char *axis_decision_source = NULL;
@@ -3771,6 +3779,44 @@ static void configure_wpe_child_environment(void)
             g_kinetic_scroll_enabled = strcasecmp(kinetic_buf, "native") != 0
                 && browser_text_is_true(kinetic_buf);
         }
+        if (read_config_text(LOG_DIR "/kinetic-capture-ms.txt",
+                    "data/kinetic-capture-ms.txt", kinetic_capture_buf,
+                    sizeof(kinetic_capture_buf), &kinetic_capture_source)) {
+            char *end = NULL;
+            long parsed = strtol(kinetic_capture_buf, &end, 10);
+            if (end == kinetic_capture_buf || *end || parsed < 40 || parsed > 200)
+                snprintf(kinetic_capture_buf, sizeof(kinetic_capture_buf), "96");
+        }
+        if (read_config_text(LOG_DIR "/kinetic-velocity-gain.txt",
+                    "data/kinetic-velocity-gain.txt", kinetic_gain_buf,
+                    sizeof(kinetic_gain_buf), &kinetic_gain_source)) {
+            char *end = NULL;
+            double parsed = strtod(kinetic_gain_buf, &end);
+            if (end == kinetic_gain_buf || *end || parsed < 0.5 || parsed > 3.0)
+                snprintf(kinetic_gain_buf, sizeof(kinetic_gain_buf), "1.75");
+        }
+        if (read_config_text(LOG_DIR "/kinetic-friction.txt",
+                    "data/kinetic-friction.txt", kinetic_friction_buf,
+                    sizeof(kinetic_friction_buf), &kinetic_friction_source)) {
+            char *end = NULL;
+            double parsed = strtod(kinetic_friction_buf, &end);
+            if (end == kinetic_friction_buf || *end || parsed < 1.5 || parsed > 8.0)
+                snprintf(kinetic_friction_buf, sizeof(kinetic_friction_buf), "3.20");
+        }
+        if (read_config_text(LOG_DIR "/kinetic-max-velocity.txt",
+                    "data/kinetic-max-velocity.txt", kinetic_max_velocity_buf,
+                    sizeof(kinetic_max_velocity_buf), &kinetic_max_velocity_source)) {
+            char *end = NULL;
+            long parsed = strtol(kinetic_max_velocity_buf, &end, 10);
+            if (end == kinetic_max_velocity_buf || *end || parsed < 1000 || parsed > 8000)
+                snprintf(kinetic_max_velocity_buf,
+                        sizeof(kinetic_max_velocity_buf), "4200");
+        }
+        setenv("BB10_WPE_KINETIC_CAPTURE_MS", kinetic_capture_buf, 1);
+        setenv("BB10_WPE_KINETIC_VELOCITY_GAIN", kinetic_gain_buf, 1);
+        setenv("BB10_WPE_KINETIC_FRICTION", kinetic_friction_buf, 1);
+        setenv("BB10_WPE_KINETIC_MAX_VELOCITY",
+                kinetic_max_velocity_buf, 1);
         if (read_config_text(LOG_DIR "/touch-early-scroll-priority.txt",
                     "data/touch-early-scroll-priority.txt", touch_buf,
                     sizeof(touch_buf), &touch_priority_source)) {
@@ -4254,6 +4300,14 @@ static void configure_wpe_child_environment(void)
                 dispatch_source ? dispatch_source : "default-16",
                 g_scroll_smooth_settle_ms,
                 settle_source ? settle_source : "default-350");
+        app_log("GATE9_NATIVE_KINETIC owner=webcore capture_ms=%s gain=%s friction=%s max_velocity=%s sources=%s,%s,%s,%s",
+                kinetic_capture_buf, kinetic_gain_buf, kinetic_friction_buf,
+                kinetic_max_velocity_buf,
+                kinetic_capture_source ? kinetic_capture_source : "default-96",
+                kinetic_gain_source ? kinetic_gain_source : "default-1.75",
+                kinetic_friction_source ? kinetic_friction_source : "default-3.20",
+                kinetic_max_velocity_source ? kinetic_max_velocity_source :
+                    "default-4200");
         app_log("GATE9_TOUCH_AXIS_MIN px=%d source=%s",
                 g_touch_axis_min_px,
                 axis_min_source ? axis_min_source : "default-6");

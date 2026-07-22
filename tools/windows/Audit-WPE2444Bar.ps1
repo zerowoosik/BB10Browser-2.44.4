@@ -234,7 +234,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 }
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
-    -Patterns @('b124-scroll-priority-v12-r2')
+    -Patterns @('b124-scroll-priority-v12-r3')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -355,9 +355,10 @@ if ($activeScrollVersion -eq '11') {
 } else {
     foreach ($v12ManifestGate in @(
         'parent=bb10browser-2444-scroll-priority-v11-r2',
-        'source_marker_count=13',
+        'source_marker_count=14',
         'direct_raster=hard-zero',
         'native_kinetic_state=explicit-atomic-v1',
+        'native_kinetic_tuning=runtime-capture-gain-friction-clamp',
         'kinetic_raster=visible-only-1-tile-slow32-fast64',
         'painting_outstanding=bounded-default-worker-count',
         'idle_raster=default-2-configurable-2..4',
@@ -461,7 +462,11 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v12-r2',
+    'app_version=b124-scroll-priority-v12-r3',
+    'kinetic_capture_ms_default=96',
+    'kinetic_velocity_gain_default=1.75',
+    'kinetic_friction_default=3.20',
+    'kinetic_max_velocity_default=4200',
     'nicosia_painting_threads_default=2',
     'painting_outstanding_cap_default=2',
     'scroll_raster_fast_interval_ms_default=64',
@@ -490,6 +495,10 @@ $activeEnginePatterns = @(
 if ($activeScrollVersion -eq '12') {
     $activeEnginePatterns += @(
         'BB10_WPE2444_SCROLL_PRIORITY_V12',
+        'BB10_WPE_KINETIC_CAPTURE_MS',
+        'BB10_WPE_KINETIC_VELOCITY_GAIN',
+        'BB10_WPE_KINETIC_FRICTION',
+        'BB10_WPE_KINETIC_MAX_VELOCITY',
         'BB10_WPE_SCROLL_RASTER_FAST_INTERVAL_MS',
         'BB10_WPE_SCROLL_RASTER_SLOW_INTERVAL_MS',
         'BB10_WPE_SCROLL_RASTER_IDLE_TILES_MAX',
@@ -547,6 +556,12 @@ if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
         $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=60\s*$') {
     throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad release delay'
+}
+if ($settingsText -notmatch '(?m)^kinetic-capture-ms=96\s*$' -or
+        $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or
+        $settingsText -notmatch '(?m)^kinetic-friction=3\.20\s*$' -or
+        $settingsText -notmatch '(?m)^kinetic-max-velocity=4200\s*$') {
+    throw 'Packaged settings must include the bounded single-owner native kinetic profile'
 }
 if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=96\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or

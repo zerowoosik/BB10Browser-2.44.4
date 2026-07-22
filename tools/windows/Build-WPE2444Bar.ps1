@@ -248,9 +248,10 @@ if ($activeScrollVersion -eq '11') {
 } else {
     foreach ($v12ManifestGate in @(
         'parent=bb10browser-2444-scroll-priority-v11-r2',
-        'source_marker_count=13',
+        'source_marker_count=14',
         'direct_raster=hard-zero',
         'native_kinetic_state=explicit-atomic-v1',
+        'native_kinetic_tuning=runtime-capture-gain-friction-clamp',
         'kinetic_raster=visible-only-1-tile-slow32-fast64',
         'painting_outstanding=bounded-default-worker-count',
         'idle_raster=default-2-configurable-2..4',
@@ -329,7 +330,7 @@ $activeScrollStagedHashManifestSha256 = `
         $activeScrollStagedHashManifestFile).Hash.ToLowerInvariant()
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-priority-v12-r2"
+    "app_version=b124-scroll-priority-v12-r3"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -360,6 +361,10 @@ $activeScrollStagedHashManifestSha256 = `
     "loading_cover_surface_ack=v4"
     "async_scroll_overlay_default=on"
     "kinetic_scroll_default=native"
+    "kinetic_capture_ms_default=96"
+    "kinetic_velocity_gain_default=1.75"
+    "kinetic_friction_default=3.20"
+    "kinetic_max_velocity_default=4200"
     "trackpad_kinetic_idle_ms_default=60"
     "memory_resource_cache_mb_default=96"
     "nicosia_painting_threads_default=2"
@@ -458,7 +463,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-priority-v12-r2'
+    app_version = 'b124-scroll-priority-v12-r3'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -489,6 +494,10 @@ $provenance = [pscustomobject]@{
     loading_cover_surface_ack = 'v4'
     async_scroll_overlay_default = 'on'
     kinetic_scroll_default = 'native'
+    kinetic_capture_ms_default = 96
+    kinetic_velocity_gain_default = 1.75
+    kinetic_friction_default = 3.20
+    kinetic_max_velocity_default = 4200
     trackpad_kinetic_idle_ms_default = 60
     memory_resource_cache_mb_default = 96
     nicosia_painting_threads_default = 2
