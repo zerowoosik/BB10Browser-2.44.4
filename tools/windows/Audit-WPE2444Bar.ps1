@@ -392,6 +392,9 @@ if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'
 }
+if ($settingsText -notmatch '(?m)^memory-cache-clear-mb=620\s*$') {
+    throw 'Packaged settings must defer routine memory-cache clearing to the resource-heavy 620MB profile'
+}
 if ($settingsText -notmatch '(?m)^memory-soft-suspend-mb=560\s*$' -or
         $settingsText -notmatch '(?m)^memory-soft-resume-mb=620\s*$') {
     throw 'Packaged settings must use the unlock-safe soft memory governor band'

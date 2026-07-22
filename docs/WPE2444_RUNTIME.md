@@ -57,8 +57,16 @@ logging. It defaults to `off`.
   size, z-order and repaint in two passes. These passes run even when touch or
   trackpad interaction starts immediately after unlock.
 - `foreground-resume-grace-ms` defaults to `30000`. During this grace period
-  the memory cache may still be trimmed, but the soft governor cannot hide a
-  page that has just returned from the QNX APS stop partition.
+  routine memory-cache clearing is deferred and the soft governor cannot hide
+  a page that has just returned from the QNX APS stop partition. An urgent
+  memory-cache clear remains available below the soft-suspend floor.
+- `memory-cache-clear-mb` defaults to `620`. Above that threshold the 96MB RAM
+  resource cache is retained. Below it an idle page may clear only the WebKit
+  memory cache; loading, recent input, post-load, editor, and foreground grace
+  defer routine clearing. Below the `560MB` soft-suspend floor an urgent clear
+  may run after direct/kinetic interaction settles. At the `300MB` emergency
+  floor cache clearing is skipped so the independent WebProcess hard guard can
+  act first.
 - `memory-soft-suspend-mb` / `memory-soft-resume-mb` default to `560` / `620`.
   Background windows are already inactive and are never marked soft-suspended
   during the ten-second interval before APS stops the process. The independent

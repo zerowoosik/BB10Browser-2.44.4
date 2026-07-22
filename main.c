@@ -240,7 +240,7 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_MEM_GUARD_DEFAULT_MB 300
 /* Staged memory governor: keep usage inside a healthy band instead of letting
  * the page run until a hard cap kills it. */
-#define BROWSER_GOV_CACHE_CLEAR_MB 800
+#define BROWSER_GOV_CACHE_CLEAR_DEFAULT_MB 620
 #define BROWSER_GOV_SUSPEND_DEFAULT_MB 560
 #define BROWSER_GOV_RESUME_DEFAULT_MB 620
 #define BROWSER_GOV_FOREGROUND_GRACE_DEFAULT_MS 30000
@@ -9775,6 +9775,29 @@ static int browser_governor_resume_mb(void)
     return cached;
 }
 
+static int browser_governor_cache_clear_mb(void)
+{
+    static int cached = BROWSER_GOV_CACHE_CLEAR_DEFAULT_MB;
+    static long long last_read_ms;
+    int suspend_mb = browser_governor_suspend_mb();
+
+    if (now_ms() - last_read_ms >= 5000) {
+        char buf[24];
+        const char *src = NULL;
+        last_read_ms = now_ms();
+        if (read_config_text(LOG_DIR "/memory-cache-clear-mb.txt",
+                    "data/memory-cache-clear-mb.txt", buf, sizeof(buf), &src)) {
+            char *end = NULL;
+            long parsed = strtol(buf, &end, 10);
+            if (end != buf && parsed >= 420 && parsed <= 1024)
+                cached = (int)parsed;
+        }
+    }
+    if (cached < suspend_mb + 20)
+        return suspend_mb + 20;
+    return cached;
+}
+
 static int browser_foreground_resume_grace_ms(void)
 {
     static int cached = BROWSER_GOV_FOREGROUND_GRACE_DEFAULT_MS;
@@ -9853,8 +9876,10 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
     bool post_load_grace;
     bool editor_grace;
     bool foreground_resume_grace;
+    bool cache_clear_busy;
     int suspend_mb;
     int resume_mb;
+    int cache_clear_mb;
 
     if (state->browser_engine_parked) {
         return;
@@ -9868,7 +9893,21 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
         state->browser_foreground_resume_grace_until_ms > now;
     suspend_mb = browser_governor_suspend_mb();
     resume_mb = browser_governor_resume_mb();
-    if (free_mb < BROWSER_GOV_CACHE_CLEAR_MB && g_webkit_context &&
+    cache_clear_mb = browser_governor_cache_clear_mb();
+    {
+        static int logged_cache_clear_mb = -1;
+        if (logged_cache_clear_mb != cache_clear_mb) {
+            logged_cache_clear_mb = cache_clear_mb;
+            app_log("GATE9_GOVERNOR_CACHE_POLICY clear_mb=%d suspend_mb=%d resume_mb=%d busy_defer=1 urgent_below_suspend=1",
+                    cache_clear_mb, suspend_mb, resume_mb);
+        }
+    }
+    cache_clear_busy = state->browser_load_in_progress || post_load_grace ||
+        editor_grace || foreground_resume_grace ||
+        now < state->browser_governor_interaction_grace_until_ms;
+    if (free_mb >= BROWSER_MEM_GUARD_EMERGENCY_MB &&
+            free_mb < cache_clear_mb && g_webkit_context &&
+            (!cache_clear_busy || free_mb < suspend_mb) &&
             (state->browser_last_cache_clear_ms <= 0 ||
              now - state->browser_last_cache_clear_ms >= BROWSER_GOV_CACHE_CLEAR_INTERVAL_MS)) {
         const char *clear_path = NULL;
@@ -9902,8 +9941,9 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
         }
         if (clear_path) {
             state->browser_last_cache_clear_ms = now;
-            app_log("GATE9_GOVERNOR_CLEAR_CACHE freemem_mb=%lld path=%s durable_data_preserved=1",
-                    free_mb, clear_path);
+            app_log("GATE9_GOVERNOR_CLEAR_CACHE freemem_mb=%lld threshold_mb=%d urgent=%d path=%s durable_data_preserved=1",
+                    free_mb, cache_clear_mb,
+                    free_mb < suspend_mb ? 1 : 0, clear_path);
         }
     }
 
@@ -9926,7 +9966,7 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
             free_mb < suspend_mb &&
             now >= state->browser_governor_interaction_grace_until_ms) {
         browser_governor_suspend_page(state, free_mb);
-    } else if (state->browser_page_suspended && free_mb > resume_mb) {
+    } else if (state->browser_page_suspended && free_mb >= resume_mb) {
         browser_governor_resume_page(state, "memory-recovered");
     }
 }
@@ -9956,7 +9996,7 @@ static void browser_run_drain_watchdog(app_state_t *state, long long free_mb, lo
      * as the historical "fatal drains", so rate detection during the load
      * phase only kills healthy loads (b44 crash loop). While loading (and a
      * settle window after), stand down entirely; the governor's absolute
-     * floors (<800 cache clear, <720 suspend, <400 hard guard) still
+     * floors (configurable cache clear, <560 suspend, <300 hard guard) still
      * protect the phone from a load that truly runs away. Idle drains stay
      * covered. */
     if (state->browser_load_in_progress ||
@@ -10068,7 +10108,7 @@ static void browser_run_drain_watchdog(app_state_t *state, long long free_mb, lo
             state->browser_drain_anchor_free_mb = 0;
             /* b52: escalate to termination only when the operator opted into
              * active policies; observe-only never touches a healthy session.
-             * The 400MB hard guard still covers real OOM. */
+             * The 300MB hard guard still covers real OOM. */
             if (state->browser_drain_policy_suspend || state->browser_drain_policy_terminate) {
                 state->browser_drain_hold_until_ms = now + 120000;
                 if (g_webkit_view && g_webkit_web_view_terminate_web_process_fn) {
@@ -10576,8 +10616,9 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         }
         state->browser_last_touch_ms = lifecycle_now;
         /* Undo a stale soft-suspend before calculating the foreground
-         * activity flags. The memory cache clear still runs below 800MB;
-         * only the destructive visible-state latch is deferred. */
+         * activity flags. Routine cache clearing is also deferred through
+         * the foreground grace; the emergency path remains available below
+         * the soft-suspend floor. */
         browser_governor_resume_page(state, "navigator-foreground");
         state->browser_navigator_restore_pass = 0;
         state->browser_navigator_restore_due_ms = lifecycle_now;
@@ -10968,8 +11009,13 @@ static void browser_check_memory_guard(app_state_t *state)
                 state->browser_committed_url[0] ? state->browser_committed_url : "(none)");
     }
 
-    browser_run_memory_governor(state, free_mb, now);
-    browser_run_drain_watchdog(state, free_mb, now);
+    /* The hard emergency path must win without first hiding the page,
+     * cancelling kinetic input, or enqueueing cache work. Those governor and
+     * drain actions are useful only while enough RAM remains to recover. */
+    if (free_mb >= BROWSER_MEM_GUARD_EMERGENCY_MB) {
+        browser_run_memory_governor(state, free_mb, now);
+        browser_run_drain_watchdog(state, free_mb, now);
+    }
 
     busy_grace = state->browser_load_in_progress || state->browser_editor_active ||
         (state->browser_last_load_finish_ms > 0 &&
@@ -11921,7 +11967,8 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
             "webkit_web_context_get_website_data_manager");
     /* b59: 2.44 API 2.0 moved the data manager to the network session. The
      * legacy web-context getter above resolves to nothing on this engine, so
-     * without this symbol the 800MB governor cache clear was dead code. */
+     * without this symbol the former 800MB governor cache clear was dead
+     * code. */
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_network_session_get_website_data_manager_fn,
             WebKitNetworkSessionGetWebsiteDataManagerFn,
             "webkit_network_session_get_website_data_manager");
