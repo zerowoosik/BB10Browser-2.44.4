@@ -18,7 +18,8 @@ param(
     # mapping on it. Omission must not silently package an older engine.
     [switch]$RequireScrollPriorityV12 = $true,
     [switch]$RequireQnxInteractiveQoSV13 = $true,
-    [switch]$RequireKineticRecoveryV14 = $true
+    [switch]$RequireKineticRecoveryV14 = $true,
+    [switch]$RequireIdleCompositorV15 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,9 @@ if ($RequireQnxInteractiveQoSV13 -and -not $RequireScrollPriorityV12) {
 }
 if ($RequireKineticRecoveryV14 -and -not $RequireQnxInteractiveQoSV13) {
     throw 'Kinetic recovery V14 requires -RequireQnxInteractiveQoSV13.'
+}
+if ($RequireIdleCompositorV15 -and -not $RequireKineticRecoveryV14) {
+    throw 'Idle compositor V15 requires -RequireKineticRecoveryV14.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -110,6 +114,7 @@ $requireWorkerRuntimeR2Value = if ($RequireWorkerRuntimeR2) { '1' } else { '0' }
 $requireScrollPriorityV12Value = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requireQnxInteractiveQoSV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requireKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
+$requireIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -119,6 +124,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_SCROLL_PRIORITY_V12=$requireScrollPriorityV12Value" `
     --env "BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13=$requireQnxInteractiveQoSV13Value" `
     --env "BB10_REQUIRE_KINETIC_RECOVERY_V14=$requireKineticRecoveryV14Value" `
+    --env "BB10_REQUIRE_IDLE_COMPOSITOR_V15=$requireIdleCompositorV15Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -472,9 +478,76 @@ if ($RequireKineticRecoveryV14) {
     $kineticRecoveryV14ManifestSha256 = ''
     $kineticRecoveryV14HashSha256 = ''
 }
+$idleCompositorV15ManifestName = 'SCROLL_PRIORITY_V15_BUILD_MANIFEST.txt'
+$idleCompositorV15HashName = 'scroll-priority-v15-sha256.txt'
+$idleCompositorV15Manifest = Join-Path $staging `
+    "lib\build-provenance\$idleCompositorV15ManifestName"
+$idleCompositorV15Hash = Join-Path $staging `
+    "lib\build-provenance\$idleCompositorV15HashName"
+if ($RequireIdleCompositorV15) {
+    foreach ($requiredV15Evidence in @(
+        $idleCompositorV15Manifest,
+        $idleCompositorV15Hash
+    )) {
+        if (-not (Test-Path $requiredV15Evidence)) {
+            throw "Required idle compositor V15 evidence is missing: $requiredV15Evidence"
+        }
+    }
+    $idleCompositorV15ManifestText = `
+        [IO.File]::ReadAllText($idleCompositorV15Manifest)
+    foreach ($v15Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v15',
+        'parent=bb10browser-2444-scroll-priority-v14-r1',
+        'source_marker_count=9',
+        'pending_upload_progress=immediate-next-pass',
+        'pending_upload_completion=event-driven-scene-wake-v2',
+        'pending_upload_watchdog=single-1000ms-no-rearm-while-stalled',
+        'idle_animation=default-33ms-runtime-0-or-16..100',
+        'loading_direct_kinetic=unthrottled-16ms-path',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($idleCompositorV15ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v15Gate))\s*$") {
+            throw "Required idle compositor V15 gate is missing: $v15Gate"
+        }
+    }
+    $idleCompositorV15HashLines = @(Get-Content $idleCompositorV15Hash)
+    if ($idleCompositorV15HashLines.Count -ne 10 -or
+            @($idleCompositorV15HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Idle compositor V15 source SHA256 manifest is malformed'
+    }
+    $idleCompositorV15EngineRows = @($idleCompositorV15HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($idleCompositorV15EngineRows.Count -ne 1) {
+        throw 'Idle compositor V15 SHA256 manifest must identify one engine DSO'
+    }
+    $idleCompositorV15EngineSha256 = ([regex]::Match(
+        $idleCompositorV15EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($idleCompositorV15EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $idleCompositorV15EngineSha256 -cne $kineticRecoveryV14EngineSha256) {
+        throw 'V15, V14 and active scroll provenance identify different engine DSOs'
+    }
+    $idleCompositorV15ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $idleCompositorV15Manifest).Hash.ToLowerInvariant()
+    $idleCompositorV15HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $idleCompositorV15Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $idleCompositorV15Manifest) -or
+            (Test-Path $idleCompositorV15Hash)) {
+        throw 'Idle compositor V15 evidence requires the explicit build switch'
+    }
+    $idleCompositorV15EngineSha256 = ''
+    $idleCompositorV15ManifestSha256 = ''
+    $idleCompositorV15HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-priority-v14-r2"
+    "app_version=b124-scroll-priority-v15-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -489,6 +562,7 @@ if ($RequireKineticRecoveryV14) {
     "require_scroll_priority_v12=$requireScrollPriorityV12Value"
     "require_qnx_interactive_qos_v13=$requireQnxInteractiveQoSV13Value"
     "require_kinetic_recovery_v14=$requireKineticRecoveryV14Value"
+    "require_idle_compositor_v15=$requireIdleCompositorV15Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -502,8 +576,14 @@ if ($RequireKineticRecoveryV14) {
     "kinetic_recovery_v14_source_hash_manifest=$kineticRecoveryV14HashName"
     "kinetic_recovery_v14_source_hash_manifest_sha256=$kineticRecoveryV14HashSha256"
     "kinetic_recovery_v14_source_engine_sha256=$kineticRecoveryV14EngineSha256"
+    "idle_compositor_v15_manifest=$idleCompositorV15ManifestName"
+    "idle_compositor_v15_manifest_sha256=$idleCompositorV15ManifestSha256"
+    "idle_compositor_v15_source_hash_manifest=$idleCompositorV15HashName"
+    "idle_compositor_v15_source_hash_manifest_sha256=$idleCompositorV15HashSha256"
+    "idle_compositor_v15_source_engine_sha256=$idleCompositorV15EngineSha256"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=16"
+    "idle_animation_frame_ms_default=33"
     "memory_cache_clear_mb_default=620"
     "memory_soft_suspend_mb_default=560"
     "memory_soft_resume_mb_default=620"
@@ -614,7 +694,8 @@ try {
         -ExpectedBuildId $effectiveBuildId -ExpectedFlavor $BuildFlavor `
         -RequireScrollPriorityV12:$RequireScrollPriorityV12 `
         -RequireQnxInteractiveQoSV13:$RequireQnxInteractiveQoSV13 `
-        -RequireKineticRecoveryV14:$RequireKineticRecoveryV14
+        -RequireKineticRecoveryV14:$RequireKineticRecoveryV14 `
+        -RequireIdleCompositorV15:$RequireIdleCompositorV15
 }
 finally {
     Pop-Location
@@ -626,7 +707,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-priority-v14-r2'
+    app_version = 'b124-scroll-priority-v15-r1'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -642,6 +723,7 @@ $provenance = [pscustomobject]@{
     require_scroll_priority_v12 = [bool]$RequireScrollPriorityV12
     require_qnx_interactive_qos_v13 = [bool]$RequireQnxInteractiveQoSV13
     require_kinetic_recovery_v14 = [bool]$RequireKineticRecoveryV14
+    require_idle_compositor_v15 = [bool]$RequireIdleCompositorV15
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -657,7 +739,14 @@ $provenance = [pscustomobject]@{
     kinetic_recovery_v14_source_hash_manifest_sha256 = `
         $kineticRecoveryV14HashSha256
     kinetic_recovery_v14_source_engine_sha256 = $kineticRecoveryV14EngineSha256
+    idle_compositor_v15_manifest = $idleCompositorV15ManifestName
+    idle_compositor_v15_manifest_sha256 = $idleCompositorV15ManifestSha256
+    idle_compositor_v15_source_hash_manifest = $idleCompositorV15HashName
+    idle_compositor_v15_source_hash_manifest_sha256 = `
+        $idleCompositorV15HashSha256
+    idle_compositor_v15_source_engine_sha256 = $idleCompositorV15EngineSha256
     idle_frame_ms_default = 16
+    idle_animation_frame_ms_default = 33
     memory_cache_clear_mb_default = 620
     memory_soft_suspend_mb_default = 560
     memory_soft_resume_mb_default = 620

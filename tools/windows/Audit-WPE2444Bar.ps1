@@ -7,7 +7,8 @@ param(
     [string]$ExpectedFlavor = '',
     [switch]$RequireScrollPriorityV12,
     [switch]$RequireQnxInteractiveQoSV13,
-    [switch]$RequireKineticRecoveryV14
+    [switch]$RequireKineticRecoveryV14,
+    [switch]$RequireIdleCompositorV15
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,9 @@ if ($RequireQnxInteractiveQoSV13 -and -not $RequireScrollPriorityV12) {
 }
 if ($RequireKineticRecoveryV14 -and -not $RequireQnxInteractiveQoSV13) {
     throw 'Kinetic recovery V14 requires -RequireQnxInteractiveQoSV13.'
+}
+if ($RequireIdleCompositorV15 -and -not $RequireKineticRecoveryV14) {
+    throw 'Idle compositor V15 requires -RequireKineticRecoveryV14.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -243,7 +247,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-scroll-priority-v14-r2',
+        'b124-scroll-priority-v15-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
@@ -585,9 +589,83 @@ if ($RequireKineticRecoveryV14) {
     $kineticRecoveryV14ManifestSha256 = ''
     $kineticRecoveryV14HashSha256 = ''
 }
+$idleCompositorV15ManifestName = 'SCROLL_PRIORITY_V15_BUILD_MANIFEST.txt'
+$idleCompositorV15HashName = 'scroll-priority-v15-sha256.txt'
+$idleCompositorV15Manifest = Join-Path $staging `
+    "lib\build-provenance\$idleCompositorV15ManifestName"
+$idleCompositorV15Hash = Join-Path $staging `
+    "lib\build-provenance\$idleCompositorV15HashName"
+if ($RequireIdleCompositorV15) {
+    foreach ($requiredV15Evidence in @(
+        $idleCompositorV15Manifest,
+        $idleCompositorV15Hash
+    )) {
+        if (-not (Test-Path $requiredV15Evidence)) {
+            throw "Required idle compositor V15 evidence is missing: $requiredV15Evidence"
+        }
+        $requiredV15EvidenceName = Split-Path $requiredV15Evidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredV15EvidenceName))") {
+            throw "BAR idle compositor V15 evidence is missing: $requiredV15EvidenceName"
+        }
+    }
+    $idleCompositorV15ManifestText = `
+        [IO.File]::ReadAllText($idleCompositorV15Manifest)
+    foreach ($v15Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v15',
+        'parent=bb10browser-2444-scroll-priority-v14-r1',
+        'source_marker_count=9',
+        'pending_upload_progress=immediate-next-pass',
+        'pending_upload_completion=event-driven-scene-wake-v2',
+        'pending_upload_watchdog=single-1000ms-no-rearm-while-stalled',
+        'idle_animation=default-33ms-runtime-0-or-16..100',
+        'loading_direct_kinetic=unthrottled-16ms-path',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($idleCompositorV15ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v15Gate))\s*$") {
+            throw "Required idle compositor V15 gate is missing: $v15Gate"
+        }
+    }
+    $idleCompositorV15HashLines = @(Get-Content $idleCompositorV15Hash)
+    if ($idleCompositorV15HashLines.Count -ne 10 -or
+            @($idleCompositorV15HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Idle compositor V15 source SHA256 manifest is malformed'
+    }
+    $idleCompositorV15EngineRows = @($idleCompositorV15HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($idleCompositorV15EngineRows.Count -ne 1) {
+        throw 'Idle compositor V15 SHA256 manifest must identify one engine DSO'
+    }
+    $idleCompositorV15EngineSha256 = ([regex]::Match(
+        $idleCompositorV15EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($idleCompositorV15EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $idleCompositorV15EngineSha256 -cne $kineticRecoveryV14EngineSha256 -or
+            $idleCompositorV15EngineSha256 -cne $actualStagedWebKitSha256) {
+        throw 'V15, V14, active V12 and staged runtime identify different engine DSOs'
+    }
+    $idleCompositorV15ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $idleCompositorV15Manifest).Hash.ToLowerInvariant()
+    $idleCompositorV15HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $idleCompositorV15Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $idleCompositorV15Manifest) -or
+            (Test-Path $idleCompositorV15Hash)) {
+        throw 'Idle compositor V15 evidence requires the explicit audit switch'
+    }
+    $idleCompositorV15EngineSha256 = ''
+    $idleCompositorV15ManifestSha256 = ''
+    $idleCompositorV15HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
+$requiredIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -612,6 +690,12 @@ foreach ($activePackageInput in @(
     "kinetic_recovery_v14_source_hash_manifest=$kineticRecoveryV14HashName"
     "kinetic_recovery_v14_source_hash_manifest_sha256=$kineticRecoveryV14HashSha256"
     "kinetic_recovery_v14_source_engine_sha256=$kineticRecoveryV14EngineSha256"
+    "require_idle_compositor_v15=$requiredIdleCompositorV15Value"
+    "idle_compositor_v15_manifest=$idleCompositorV15ManifestName"
+    "idle_compositor_v15_manifest_sha256=$idleCompositorV15ManifestSha256"
+    "idle_compositor_v15_source_hash_manifest=$idleCompositorV15HashName"
+    "idle_compositor_v15_source_hash_manifest_sha256=$idleCompositorV15HashSha256"
+    "idle_compositor_v15_source_engine_sha256=$idleCompositorV15EngineSha256"
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $activePackageInput -Quiet)) {
@@ -619,7 +703,8 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v14-r2',
+    'app_version=b124-scroll-priority-v15-r1',
+    'idle_animation_frame_ms_default=33',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
     'qnx_interactive_fifo_default=on',
@@ -686,6 +771,15 @@ if ($RequireKineticRecoveryV14) {
         'BB10_WPE_KINETIC_STALE_TIMEOUT_MS'
     )
 }
+if ($RequireIdleCompositorV15) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_PRIORITY_V15',
+        'BB10_WPE_IDLE_ANIMATION_FRAME_MS',
+        'pending-upload=await-completion-v2',
+        'pending-upload=completion-watchdog-fired-v2',
+        'idle-animation=throttled-v1'
+    )
+}
 Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
     -Patterns $activeEnginePatterns
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
@@ -731,6 +825,9 @@ if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
 }
 if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
     throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
+}
+if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=33\s*$') {
+    throw 'Packaged settings must pace only loaded and input-idle page animations at 33ms'
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'

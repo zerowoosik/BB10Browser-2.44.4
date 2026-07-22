@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v14-r2"
+#define APP_VERSION "b124-scroll-priority-v15-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4419,6 +4419,31 @@ static void configure_wpe_child_environment(void)
         write_wpe_pacing_file(atoi(min_frame_ms), "startup");
         app_log("GATE9_FRAME_CAP min_frame_ms=%s pacing_file=%s",
                 min_frame_ms, g_wpe_pacing_file);
+    }
+    /* V15 keeps loading and direct/kinetic interaction on the immediate
+     * compositor path. Only a loaded, input-idle page-owned animation uses
+     * this interval; 0 is the explicit V14-style 60fps rollback. */
+    {
+        char animation_buf[16];
+        const char *animation_source = NULL;
+        long animation_frame_ms = 33;
+        static char animation_env[16];
+
+        if (read_config_text(LOG_DIR "/idle-animation-frame-ms.txt",
+                    "data/idle-animation-frame-ms.txt", animation_buf,
+                    sizeof(animation_buf), &animation_source)) {
+            char *end = NULL;
+            long parsed = strtol(animation_buf, &end, 10);
+            if (end != animation_buf && *end == '\0' &&
+                    (parsed == 0 || (parsed >= 16 && parsed <= 100)))
+                animation_frame_ms = parsed;
+        }
+        snprintf(animation_env, sizeof(animation_env), "%ld",
+                animation_frame_ms);
+        setenv("BB10_WPE_IDLE_ANIMATION_FRAME_MS", animation_env, 1);
+        app_log("GATE15_IDLE_ANIMATION frame_ms=%ld source=%s interaction_path=unthrottled",
+                animation_frame_ms,
+                animation_source ? animation_source : "default-33");
     }
     /* GPU completion fence (glFinish before selected frame-complete acks).
      * gpu-fence.txt=0 disables; N waits every Nth frame. */
