@@ -547,9 +547,10 @@ if ($RequireIdleCompositorV15) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b124-input-resume-r3"
+    "app_version=b124-input-resume-r4"
     "scroll_state_publication=fixed-slot-223-v10"
-    "trackpad_resampler=velocity-decay-16ms-r1"
+    "trackpad_resampler=velocity-decay-16ms-r2"
+    "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r1"
     "foreground_wake=activity-same-size-no-zoom-r1"
     "artifact_volume=$ArtifactVolume"
@@ -711,9 +712,10 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-input-resume-r3'
+    app_version = 'b124-input-resume-r4'
     scroll_state_publication = 'fixed-slot-223-v10'
-    trackpad_resampler = 'velocity-decay-16ms-r1'
+    trackpad_resampler = 'velocity-decay-16ms-r2'
+    input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r1'
     foreground_wake = 'activity-same-size-no-zoom-r1'
     build_id = $effectiveBuildId

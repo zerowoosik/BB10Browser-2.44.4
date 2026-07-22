@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-input-resume-r3"
+#define APP_VERSION "b124-input-resume-r4"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -188,11 +188,10 @@ static int g_touch_dispatch_ms = 16;
  * touch. Keep its coalescing interval independent so it does not inherit a
  * full display-frame of avoidable latency. */
 static int g_trackpad_dispatch_ms = 8;
-/* A 90ms synthetic-wheel tail diluted WebCore's native kinetic velocity and
- * made optical-trackpad flicks feel as if they stopped before coasting. Keep
- * the burst detector independent and runtime-tunable; 60ms still spans the
- * Q20 packet gaps while handing PhaseEnded to WebCore sooner. */
-static int g_trackpad_kinetic_idle_ms = 60;
+/* The Q20 optical trackpad reports sparse joystick packets, commonly about
+ * 240-350ms apart. Keep one smooth-axis stream across those gaps and hand its
+ * final velocity to WebCore's sole native-kinetic owner. */
+static int g_trackpad_kinetic_idle_ms = 360;
 /* Layer-only V6 holds the newest scene/tile work until this quiet interval.
  * 350ms is long enough to cover the final async-wheel callbacks without the
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
@@ -208,6 +207,10 @@ static char g_interaction_metrics_file[INTERACTION_METRICS_PATH_LEN];
 static int g_interaction_metrics_fd = -1;
 static long long g_last_glib_pump_duration_ms;
 static unsigned g_last_glib_pump_events;
+/* A busy GLib/WebKit queue must not hide newly arriving BPS input behind a
+ * large callback batch. When a main-loop slice reaches its wall-clock budget,
+ * poll BPS again immediately before continuing the GLib backlog. */
+static bool g_glib_main_loop_backlog;
 static bool g_idle_prepaint_ready = false;
 static unsigned int g_browser_navigation_generation;
 #define CWD_LOG_DIR "logs"
@@ -261,6 +264,7 @@ static unsigned int g_browser_navigation_generation;
 #define TOUCH_LOG_BUFFER_BYTES 8192
 #define RUNTIME_LOG_FLUSH_INTERVAL_MS 5000
 #define GLIB_ACTIVITY_LOG_INTERVAL_MS 5000
+#define BROWSER_MAIN_LOOP_GLIB_BUDGET_DEFAULT_MS 6
 /* b43: 1024 disabled WebKit's own trims entirely — the phone dies at the
  * system level long before a footprint reading approaches 1GB. 256MB puts
  * the conservative/strict trim thresholds where the runaway actually runs
@@ -2483,6 +2487,12 @@ static void browser_end_input_streams(app_state_t *state, bool settle,
         const char *reason);
 static void browser_abandon_input_streams(app_state_t *state,
         const char *reason);
+static bool browser_trackpad_scroll_enabled(void);
+static int browser_trackpad_scroll_scale_percent(void);
+static int browser_trackpad_dispatch_interval_ms(void);
+static int browser_trackpad_kinetic_idle_ms(void);
+static double browser_trackpad_resample_decay(void);
+static int browser_trackpad_joystick_direction(void);
 
 #define NETTLE_BENCHMARK_BLOCK_BYTES (1024u * 1024u)
 #define NETTLE_BENCHMARK_ROUNDS 64u
@@ -5245,6 +5255,16 @@ static void browser_load_config(app_state_t *state)
         state->browser_auto_recover = strcasecmp(buffer, "on") == 0;
     }
     app_log("GATE9_AUTO_RECOVER enabled=%d", state->browser_auto_recover ? 1 : 0);
+
+    /* These helpers cache their settings on first use. Resolve them during
+     * startup instead of making the first optical-trackpad packet perform six
+     * filesystem reads and diagnostic writes on the input-critical path. */
+    (void)browser_trackpad_scroll_enabled();
+    (void)browser_trackpad_scroll_scale_percent();
+    (void)browser_trackpad_dispatch_interval_ms();
+    (void)browser_trackpad_kinetic_idle_ms();
+    (void)browser_trackpad_resample_decay();
+    (void)browser_trackpad_joystick_direction();
 }
 
 static void browser_set_bool_setting(void *settings,
@@ -7583,32 +7603,69 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
     static long long last_activity_log_ms;
     static unsigned summary_calls;
     static unsigned long long summary_events;
+    static unsigned summary_capped;
+    static bool budget_initialized;
+    static int normal_budget_ms = BROWSER_MAIN_LOOP_GLIB_BUDGET_DEFAULT_MS;
     long long pump_started_ms = now_ms();
+    bool main_loop_pump = reason && !strcmp(reason, "main-loop");
     bool interaction_limited = g_interaction_scheduling_enabled &&
-        reason && !strcmp(reason, "main-loop") &&
+        main_loop_pump &&
         browser_interaction_priority_active(&g_state, pump_started_ms);
+    int time_budget_ms;
     unsigned event_budget = interaction_limited ? 8 : passes * 64;
     unsigned i;
     unsigned pumped = 0;
+    bool capped = false;
 
     if (!g_main_context_iteration_fn) {
         return;
     }
+
+    if (!budget_initialized) {
+        char budget_buf[24];
+        const char *budget_source = NULL;
+        budget_initialized = true;
+        if (read_config_text(LOG_DIR "/main-loop-glib-budget-ms.txt",
+                    "data/main-loop-glib-budget-ms.txt", budget_buf,
+                    sizeof(budget_buf), &budget_source)) {
+            char *end = NULL;
+            long parsed = strtol(budget_buf, &end, 10);
+            if (end != budget_buf && *end == '\0' && parsed >= 3 &&
+                    parsed <= 12)
+                normal_budget_ms = (int)parsed;
+        }
+        app_log("GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s",
+                normal_budget_ms,
+                budget_source ? budget_source : "default-6");
+    }
+    time_budget_ms = interaction_limited ? 2 : normal_budget_ms;
+    if (main_loop_pump)
+        g_glib_main_loop_backlog = false;
 
     for (i = 0; i < passes; i++) {
         unsigned guard = 0;
         while (pumped < event_budget && g_main_context_iteration_fn(NULL, 0)) {
             pumped++;
             guard++;
-            if (guard >= 64 || (interaction_limited &&
-                    now_ms() - pump_started_ms >= 2)) {
+            if (main_loop_pump &&
+                    now_ms() - pump_started_ms >= time_budget_ms)
+                capped = true;
+            if (guard >= 64 || capped) {
                 break;
             }
         }
-        if (pumped >= event_budget || (interaction_limited &&
-                now_ms() - pump_started_ms >= 2))
+        if (pumped >= event_budget)
+            capped = true;
+        if (pumped >= event_budget || capped)
             break;
     }
+
+    /* A capped slice may still have pending GLib work. Avoid the ordinary
+     * 16ms BPS wait on the next pass: poll input with zero timeout, then
+     * resume another bounded slice. This retains loading throughput while
+     * placing a finite upper bound on first-input queueing. */
+    if (main_loop_pump && capped)
+        g_glib_main_loop_backlog = true;
 
     g_last_glib_pump_duration_ms = now_ms() - pump_started_ms;
     g_last_glib_pump_events = pumped;
@@ -7617,13 +7674,17 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
         long long now = now_ms();
         summary_calls++;
         summary_events += pumped;
+        if (capped)
+            summary_capped++;
         if (last_activity_log_ms <= 0 ||
                 now - last_activity_log_ms >= GLIB_ACTIVITY_LOG_INTERVAL_MS) {
-            app_log("glib main context activity reason=%s calls=%u events=%llu",
-                    reason ? reason : "unknown", summary_calls, summary_events);
+            app_log("glib main context activity reason=%s calls=%u events=%llu capped=%u budget_ms=%d",
+                    reason ? reason : "unknown", summary_calls, summary_events,
+                    summary_capped, main_loop_pump ? time_budget_ms : 0);
             last_activity_log_ms = now;
             summary_calls = 0;
             summary_events = 0;
+            summary_capped = 0;
         }
     }
 }
@@ -15307,9 +15368,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
 #define BROWSER_TOUCH_TAP_MAX_MS 700
 #define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 360
 #define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
-#define BROWSER_TRACKPAD_IMPULSE_FRACTION 0.14
-#define BROWSER_TRACKPAD_DECAY_PER_FRAME 0.86
-#define BROWSER_TRACKPAD_STOP_PX_PER_MS 0.015
+#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.93
 #define BROWSER_TRACKPAD_MAX_PX_PER_MS 3.5
 #define BROWSER_TRACKPAD_CHROME_THRESHOLD_PX 48
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
@@ -15490,6 +15549,31 @@ static int browser_trackpad_kinetic_idle_ms(void)
             g_trackpad_kinetic_idle_ms,
             source_path ? source_path : "default-360");
     return g_trackpad_kinetic_idle_ms;
+}
+
+static double browser_trackpad_resample_decay(void)
+{
+    static bool initialized;
+    static double decay = BROWSER_TRACKPAD_DECAY_DEFAULT;
+    char buffer[32];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return decay;
+    initialized = true;
+    if (read_config_text(LOG_DIR "/trackpad-resample-decay.txt",
+                "data/trackpad-resample-decay.txt", buffer, sizeof(buffer),
+                &source_path)) {
+        char *end = NULL;
+        double parsed = strtod(buffer, &end);
+        if (end != buffer && *end == '\0' && parsed >= 0.85 &&
+                parsed <= 0.98)
+            decay = parsed;
+    }
+    app_log("GATE9_TRACKPAD_RESAMPLE decay=%.3f impulse_fraction=%.3f frame_ms=%d source=%s",
+            decay, 1.0 - decay, BROWSER_TRACKPAD_RESAMPLE_FRAME_MS,
+            source_path ? source_path : "default-0.93");
+    return decay;
 }
 
 static int browser_trackpad_joystick_direction(void)
@@ -16482,6 +16566,8 @@ static int browser_pending_input_wait_ms(const app_state_t *state,
 
     if (!state || maximum_wait_ms <= 0)
         return 0;
+    if (g_glib_main_loop_backlog)
+        return 0;
     now = now_ms();
     wait_ms = maximum_wait_ms;
     if (state->browser_trackpad_scroll_active) {
@@ -17046,6 +17132,7 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     int web_x;
     int web_y;
     double scaled_delta;
+    double decay;
     double impulse;
 
     if (!state || !browser_trackpad_scroll_enabled() ||
@@ -17179,7 +17266,10 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
      * loop resamples that velocity at display cadence and decays it between
      * packets, so rendering stalls cannot turn several packets into one
      * giant jump and a quick stroke keeps coasting naturally. */
-    impulse = scaled_delta * BROWSER_TRACKPAD_IMPULSE_FRACTION /
+    decay = browser_trackpad_resample_decay();
+    /* Match the impulse to (1-decay), so an isolated packet keeps the same
+     * total displacement while spreading it across more display frames. */
+    impulse = scaled_delta * (1.0 - decay) /
         BROWSER_TRACKPAD_RESAMPLE_FRAME_MS;
     if (state->browser_trackpad_velocity_y * impulse < 0.0)
         state->browser_trackpad_velocity_y *= 0.35;
@@ -17203,6 +17293,7 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     long long idle_ms;
     double total_y;
     double decay;
+    double handoff_velocity;
     int delta_y;
 
     if (!state || !state->browser_trackpad_scroll_active)
@@ -17231,16 +17322,19 @@ static void browser_step_trackpad_scroll(app_state_t *state)
             (uint32_t)(now & 0xffffffffu);
         browser_flush_pending_scroll(state, false);
     }
-    decay = pow(BROWSER_TRACKPAD_DECAY_PER_FRAME,
+    decay = pow(browser_trackpad_resample_decay(),
             (double)elapsed / BROWSER_TRACKPAD_RESAMPLE_FRAME_MS);
     state->browser_trackpad_velocity_y *= decay;
 
     idle_ms = now - state->browser_trackpad_last_motion_ms;
-    if (idle_ms < browser_trackpad_kinetic_idle_ms() ||
-            fabs(state->browser_trackpad_velocity_y) >=
-                BROWSER_TRACKPAD_STOP_PX_PER_MS)
+    if (idle_ms < browser_trackpad_kinetic_idle_ms())
         return;
 
+    /* End at the packet-group boundary even when some resampler velocity
+     * remains. The recent 16ms axis samples then hand that velocity to the
+     * single WebCore-native kinetic owner; waiting for near-zero here erased
+     * the flick before PhaseEnded reached WebCore. */
+    handoff_velocity = state->browser_trackpad_velocity_y;
     if (state->browser_trackpad_fraction_y >= 0.5)
         state->browser_scroll_pending_y++;
     else if (state->browser_trackpad_fraction_y <= -0.5)
@@ -17254,8 +17348,8 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     state->browser_trackpad_velocity_y = 0.0;
     state->browser_trackpad_last_step_ms = 0;
     browser_end_input_streams(state, true, "trackpad-resample-end");
-    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld resampler=velocity-decay",
-            idle_ms);
+    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f resampler=velocity-decay-r2",
+            idle_ms, handoff_velocity);
 }
 
 static int browser_native_home_button_at(int x, int y)

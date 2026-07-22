@@ -247,11 +247,12 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-input-resume-r3',
+        'b124-input-resume-r4',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
-        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld resampler=velocity-decay',
+        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f resampler=velocity-decay-r2',
+        'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
@@ -705,9 +706,10 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-input-resume-r3',
+    'app_version=b124-input-resume-r4',
     'scroll_state_publication=fixed-slot-223-v10',
-    'trackpad_resampler=velocity-decay-16ms-r1',
+    'trackpad_resampler=velocity-decay-16ms-r2',
+    'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r1',
     'foreground_wake=activity-same-size-no-zoom-r1',
     'idle_animation_frame_ms_default=16',
@@ -839,8 +841,13 @@ if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
 }
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=360\s*$') {
-    throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad release delay'
+        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=360\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.93\s*$') {
+    throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad resampler'
+}
+if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
+        $settingsText -notmatch '(?m)^main-loop-glib-budget-ms=6\s*$') {
+    throw 'Packaged settings must bound GLib batches while preserving immediate backlog service'
 }
 if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
     throw 'Packaged product settings must keep diagnostic URL autostart disabled'
@@ -857,7 +864,7 @@ if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
-    throw 'Packaged settings must use the B124 InputR3 engine-max-128MB/2-thread/cap-2/160MB resource profile'
+    throw 'Packaged settings must use the B124 InputR4 engine-max-128MB/2-thread/cap-2/160MB resource profile'
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or
