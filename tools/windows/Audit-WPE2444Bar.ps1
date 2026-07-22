@@ -234,7 +234,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 }
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
-    -Patterns @('b124-scroll-priority-v12')
+    -Patterns @('b124-scroll-priority-v12-r2')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -360,9 +360,12 @@ if ($activeScrollVersion -eq '11') {
         'native_kinetic_state=explicit-atomic-v1',
         'kinetic_raster=visible-only-1-tile-slow32-fast64',
         'painting_outstanding=bounded-default-worker-count',
-        'idle_raster=adaptive-2..4',
-        'idle_upload=adaptive-2..4',
-        'idle_prepaint=surface-ready-6-load-ready-10-20',
+        'idle_raster=default-2-configurable-2..4',
+        'idle_upload=default-2-configurable-2..4',
+        'idle_prepaint=load-ready-6-10-20',
+        'offscreen_tile_creation=one-per-store-per-50ms',
+        'paint_rejection_retry_ms=50',
+        'prepaint_tiers_ms=2000-6000',
         'unrendered_pixels=white',
         'undefined_atomic=forbidden',
         'needed_contract=must-match-parent',
@@ -458,7 +461,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v12',
+    'app_version=b124-scroll-priority-v12-r2',
     'nicosia_painting_threads_default=2',
     'painting_outstanding_cap_default=2',
     'scroll_raster_fast_interval_ms_default=64',
@@ -466,10 +469,10 @@ foreach ($v12PackageSetting in @(
     'scroll_direct_tiles=0',
     'scroll_kinetic_visible_tiles=1',
     'scroll_raster_idle_tiles_default=2',
-    'scroll_raster_idle_tiles_max=4',
+    'scroll_raster_idle_tiles_max=2',
     'scroll_raster_recovery_interval_ms_default=32',
     'idle_upload_tiles_default=2',
-    'idle_upload_tiles_max=4',
+    'idle_upload_tiles_max=2',
     'idle_prepaint_viewports_default=6',
     'idle_prepaint_viewports_mid=10',
     'idle_prepaint_viewports_max=20'
@@ -556,10 +559,10 @@ if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-slow-interval-ms=32\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-active-tiles=1\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-idle-tiles=2\s*$' -or
-        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles-max=4\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles-max=2\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-recovery-interval-ms=32\s*$' -or
         $settingsText -notmatch '(?m)^idle-upload-tiles=2\s*$' -or
-        $settingsText -notmatch '(?m)^idle-upload-tiles-max=4\s*$') {
+        $settingsText -notmatch '(?m)^idle-upload-tiles-max=2\s*$') {
     throw 'Packaged settings must include the bounded V12 raster/recovery/upload profile'
 }
 if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=6\s*$' -or

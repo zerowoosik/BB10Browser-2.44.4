@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v12"
+#define APP_VERSION "b124-scroll-priority-v12-r2"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4111,10 +4111,10 @@ static void configure_wpe_child_environment(void)
             long slow_interval_ms = 32;
             long active_tiles = 1;
             long idle_tiles = 2;
-            long idle_tiles_max = 4;
+            long idle_tiles_max = 2;
             long recovery_interval_ms = 32;
             long idle_upload_tiles = 2;
-            long idle_upload_tiles_max = 4;
+            long idle_upload_tiles_max = 2;
 
             if (read_config_text(LOG_DIR "/scroll-raster-fast-threshold.txt",
                         "data/scroll-raster-fast-threshold.txt", value_buf,
@@ -4386,7 +4386,7 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS", prepaint_env, 1);
         setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MID", prepaint_mid_env, 1);
         setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MAX", prepaint_max_env, 1);
-        app_log("GATE9_IDLE_PREPAINT viewports=%ld/%ld/%ld interval_ms=50-fixed sources=%s,%s,%s policy=adaptive-tier",
+        app_log("GATE9_IDLE_PREPAINT viewports=%ld/%ld/%ld interval_ms=50-fixed sources=%s,%s,%s policy=post-load-adaptive-extent-bounded-work",
                 prepaint_viewports, prepaint_viewports_mid,
                 prepaint_viewports_max,
                 prepaint_source ? prepaint_source : "default-6",
