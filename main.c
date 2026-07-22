@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v15-r1"
+#define APP_VERSION "b124-scroll-priority-v15-r2"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -148,15 +148,17 @@ static char g_child_log_dir[128] = "/dev/shmem";
 #define WPE_PACING_PATH_LEN 128
 static char g_wpe_pacing_file[WPE_PACING_PATH_LEN];
 #define WPE_SCROLL_STATE_PATH_LEN 128
+#define WPE_SCROLL_STATE_RECORD_SIZE 223
 static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static char g_wpe_scrollbar_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
 #define WPE_SURFACE_ACK_PATH_LEN 128
 static char g_wpe_surface_ack_file[WPE_SURFACE_ACK_PATH_LEN];
 static int g_wpe_surface_ack_fd = -1;
-/* V8 RAM-state records carry this value at both ends. Readers reject a
- * record observed while pwrite() is replacing it, instead of correlating a
- * new touch timestamp with an older scroll sequence. */
+/* V9 RAM-state records carry this value at both ends and always occupy one
+ * fixed 223-byte slot. The old variable-length pwrite()+ftruncate sequence
+ * briefly exposed the previous record's suffix when a new record was
+ * shorter, making valid direct-scroll publications fail their tail check. */
 static unsigned int g_wpe_scroll_state_publication = 1;
 static bool g_smooth_first_enabled = true;
 static bool g_kinetic_scroll_enabled = false;
@@ -3803,7 +3805,7 @@ static void configure_wpe_child_environment(void)
         const char *settle_source = NULL;
         const char *interaction_scheduling_source = NULL;
         const char *interaction_metrics_source = NULL;
-        const char initial_state[] =
+        const char initial_state[WPE_SCROLL_STATE_RECORD_SIZE] =
             "V9 1 0 0 0 0 0 0 0 0 0 0 0 1\n";
         const char scrollbar_initial_state[] =
             "V8 1 0 0 0 0 0 0 0 0 0 0 0 0 1\n";
@@ -3996,8 +3998,8 @@ static void configure_wpe_child_environment(void)
         if (g_wpe_scroll_state_fd >= 0) {
             fcntl(g_wpe_scroll_state_fd, F_SETFD, FD_CLOEXEC);
             if (write(g_wpe_scroll_state_fd, initial_state,
-                        sizeof(initial_state) - 1) !=
-                    (ssize_t)(sizeof(initial_state) - 1)) {
+                        sizeof(initial_state)) !=
+                    (ssize_t)sizeof(initial_state)) {
                 app_log("GATE9_SMOOTH_FIRST_STATE_INIT_FAIL path=%s errno=%d %s",
                         g_wpe_scroll_state_file, errno, strerror(errno));
                 close(g_wpe_scroll_state_fd);
@@ -4013,6 +4015,8 @@ static void configure_wpe_child_environment(void)
         setenv("BB10_WPE_SMOOTH_FIRST", g_smooth_first_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_DEFER_WINDOW_VISIBILITY",
                 g_wpe_scroll_state_fd >= 0 ? "1" : "0", 1);
+        app_log("GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d",
+                WPE_SCROLL_STATE_RECORD_SIZE);
         {
             static const char initial_ack[] = "V1 0 0 0\n";
             int ack_seed_fd;
@@ -16125,7 +16129,7 @@ static void browser_dispatch_scroll_settle_tick(app_state_t *state)
 static void browser_publish_scroll_state(long long motion_ms,
         long long settle_until_ms)
 {
-    char buffer[224];
+    char buffer[WPE_SCROLL_STATE_RECORD_SIZE];
     unsigned int publication;
     int length;
 
@@ -16137,6 +16141,7 @@ static void browser_publish_scroll_state(long long motion_ms,
         publication = 1;
         g_wpe_scroll_state_publication = publication;
     }
+    memset(buffer, 0, sizeof(buffer));
     length = snprintf(buffer, sizeof(buffer),
             "V9 %u %lld %lld %d %u %d %u %lld %lld %lld %d %d %u\n",
             publication, motion_ms, settle_until_ms,
@@ -16151,8 +16156,8 @@ static void browser_publish_scroll_state(long long motion_ms,
             (int)g_state.browser_scroll_transport, publication);
     if (length <= 0 || length >= (int)sizeof(buffer))
         return;
-    if (pwrite(g_wpe_scroll_state_fd, buffer, (size_t)length, 0) != length ||
-            ftruncate(g_wpe_scroll_state_fd, (off_t)length) != 0) {
+    if (pwrite(g_wpe_scroll_state_fd, buffer, sizeof(buffer), 0) !=
+            (ssize_t)sizeof(buffer)) {
         app_log("GATE9_SMOOTH_FIRST_STATE_WRITE_FAIL errno=%d %s",
                 errno, strerror(errno));
         close(g_wpe_scroll_state_fd);

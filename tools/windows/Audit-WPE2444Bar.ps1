@@ -247,9 +247,10 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-scroll-priority-v15-r1',
+        'b124-scroll-priority-v15-r2',
         'app/native/data/settings.conf',
-        'GATE5_TEST_AUTOSTART action=load url=%s')
+        'GATE5_TEST_AUTOSTART action=load url=%s',
+        'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -614,10 +615,10 @@ if ($RequireIdleCompositorV15) {
     foreach ($v15Gate in @(
         'profile=bb10browser-2444-scroll-priority-v15',
         'parent=bb10browser-2444-scroll-priority-v14-r1',
-        'source_marker_count=9',
+        'source_marker_count=6',
         'pending_upload_progress=immediate-next-pass',
-        'pending_upload_completion=event-driven-scene-wake-v2',
-        'pending_upload_watchdog=single-1000ms-no-rearm-while-stalled',
+        'pending_upload_completion=queue-front-buffer-to-compositor-schedule-v3',
+        'pending_upload_watchdog=single-1000ms-per-stall-epoch',
         'idle_animation=default-33ms-runtime-0-or-16..100',
         'loading_direct_kinetic=unthrottled-16ms-path',
         'needed_contract=must-match-parent',
@@ -629,7 +630,7 @@ if ($RequireIdleCompositorV15) {
         }
     }
     $idleCompositorV15HashLines = @(Get-Content $idleCompositorV15Hash)
-    if ($idleCompositorV15HashLines.Count -ne 10 -or
+    if ($idleCompositorV15HashLines.Count -ne 7 -or
             @($idleCompositorV15HashLines | Where-Object {
                 $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
             }).Count -gt 0) {
@@ -702,7 +703,8 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v15-r1',
+    'app_version=b124-scroll-priority-v15-r2',
+    'scroll_state_publication=fixed-slot-223-v10',
     'idle_animation_frame_ms_default=33',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
@@ -774,8 +776,8 @@ if ($RequireIdleCompositorV15) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_SCROLL_PRIORITY_V15',
         'BB10_WPE_IDLE_ANIMATION_FRAME_MS',
-        'pending-upload=await-completion-v2',
-        'pending-upload=completion-watchdog-fired-v2',
+        'pending-upload=await-completion-direct-v3',
+        'pending-upload=completion-watchdog-fired-v3',
         'idle-animation=throttled-v1'
     )
 }
@@ -846,11 +848,11 @@ if ($settingsText -notmatch '(?m)^kinetic-capture-ms=96\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-stale-timeout-ms=5000\s*$') {
     throw 'Packaged settings must include the bounded single-owner native kinetic profile'
 }
-if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=96\s*$' -or
+if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
-    throw 'Packaged settings must use the B124 V12 96MB/2-thread/cap-2/160MB resource profile'
+    throw 'Packaged settings must use the B124 V15R2 128MB/2-thread/cap-2/160MB resource profile'
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or

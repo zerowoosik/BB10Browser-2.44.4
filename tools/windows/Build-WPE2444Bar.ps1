@@ -498,10 +498,10 @@ if ($RequireIdleCompositorV15) {
     foreach ($v15Gate in @(
         'profile=bb10browser-2444-scroll-priority-v15',
         'parent=bb10browser-2444-scroll-priority-v14-r1',
-        'source_marker_count=9',
+        'source_marker_count=6',
         'pending_upload_progress=immediate-next-pass',
-        'pending_upload_completion=event-driven-scene-wake-v2',
-        'pending_upload_watchdog=single-1000ms-no-rearm-while-stalled',
+        'pending_upload_completion=queue-front-buffer-to-compositor-schedule-v3',
+        'pending_upload_watchdog=single-1000ms-per-stall-epoch',
         'idle_animation=default-33ms-runtime-0-or-16..100',
         'loading_direct_kinetic=unthrottled-16ms-path',
         'needed_contract=must-match-parent',
@@ -513,7 +513,7 @@ if ($RequireIdleCompositorV15) {
         }
     }
     $idleCompositorV15HashLines = @(Get-Content $idleCompositorV15Hash)
-    if ($idleCompositorV15HashLines.Count -ne 10 -or
+    if ($idleCompositorV15HashLines.Count -ne 7 -or
             @($idleCompositorV15HashLines | Where-Object {
                 $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
             }).Count -gt 0) {
@@ -547,7 +547,8 @@ if ($RequireIdleCompositorV15) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-priority-v15-r1"
+    "app_version=b124-scroll-priority-v15-r2"
+    "scroll_state_publication=fixed-slot-223-v10"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -607,7 +608,7 @@ if ($RequireIdleCompositorV15) {
     "kinetic_max_duration_ms_default=4000"
     "kinetic_stale_timeout_ms_default=5000"
     "trackpad_kinetic_idle_ms_default=60"
-    "memory_resource_cache_mb_default=96"
+    "memory_resource_cache_mb_default=128"
     "nicosia_painting_threads_default=2"
     "painting_outstanding_cap_default=2"
     "texture_budget_mb_default=160"
@@ -707,7 +708,8 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-priority-v15-r1'
+    app_version = 'b124-scroll-priority-v15-r2'
+    scroll_state_publication = 'fixed-slot-223-v10'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -770,7 +772,7 @@ $provenance = [pscustomobject]@{
     kinetic_max_duration_ms_default = 4000
     kinetic_stale_timeout_ms_default = 5000
     trackpad_kinetic_idle_ms_default = 60
-    memory_resource_cache_mb_default = 96
+    memory_resource_cache_mb_default = 128
     nicosia_painting_threads_default = 2
     painting_outstanding_cap_default = 2
     texture_budget_mb_default = 160

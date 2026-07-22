@@ -525,10 +525,10 @@ static int bb10_direct_scroll_active(void)
     }
 
     if (!bb10_read_scroll_state_fd(state_fd, &state)) {
-        /* A pwrite/ftruncate publication can be caught between the paired
-         * reads. Keep the last raw timestamp for that transient frame, but
-         * always recompute freshness so a broken writer cannot pin direct
-         * mode indefinitely. */
+        /* A concurrent fixed-slot publication can still be caught between
+         * the paired reads. Keep the last raw timestamp for that transient
+         * frame, but always recompute freshness so a broken writer cannot
+         * pin direct mode indefinitely. */
         cached_active = cached_scroll_transport == 1 &&
             cached_motion_ms > 0 && now_ms >= cached_motion_ms &&
             now_ms - cached_motion_ms <= 100;

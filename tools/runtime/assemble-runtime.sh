@@ -276,9 +276,9 @@ if [[ "$require_idle_compositor_v15" == 1 ]]; then
         || { echo "Required idle compositor V15 SHA256 manifest is missing" >&2; exit 55; }
     grep -Fxq 'profile=bb10browser-2444-scroll-priority-v15' "$v15_manifest"
     grep -Fxq 'parent=bb10browser-2444-scroll-priority-v14-r1' "$v15_manifest"
-    grep -Fxq 'source_marker_count=9' "$v15_manifest"
-    grep -Fxq 'pending_upload_completion=event-driven-scene-wake-v2' "$v15_manifest"
-    grep -Fxq 'pending_upload_watchdog=single-1000ms-no-rearm-while-stalled' "$v15_manifest"
+    grep -Fxq 'source_marker_count=6' "$v15_manifest"
+    grep -Fxq 'pending_upload_completion=queue-front-buffer-to-compositor-schedule-v3' "$v15_manifest"
+    grep -Fxq 'pending_upload_watchdog=single-1000ms-per-stall-epoch' "$v15_manifest"
     grep -Fxq 'idle_animation=default-33ms-runtime-0-or-16..100' "$v15_manifest"
     mapfile -t v15_engine_hashes < <(
         awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
