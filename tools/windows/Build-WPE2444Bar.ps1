@@ -14,9 +14,10 @@ param(
     [switch]$RequireWebAssembly,
     [switch]$RequireBrotli,
     [switch]$RequireWorkerRuntimeR2,
-    # B124 is a V12-labelled app. Omission must not silently package a V11
-    # engine; an explicit :$false remains available only for rollback work.
-    [switch]$RequireScrollPriorityV12 = $true
+    # B124 keeps the V12 raster lineage and layers the stock-style QNX V13 QoS
+    # mapping on it. Omission must not silently package an older engine.
+    [switch]$RequireScrollPriorityV12 = $true,
+    [switch]$RequireQnxInteractiveQoSV13 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -100,6 +101,7 @@ $requireWebAssemblyValue = if ($RequireWebAssembly) { '1' } else { '0' }
 $requireBrotliValue = if ($RequireBrotli) { '1' } else { '0' }
 $requireWorkerRuntimeR2Value = if ($RequireWorkerRuntimeR2) { '1' } else { '0' }
 $requireScrollPriorityV12Value = if ($RequireScrollPriorityV12) { '1' } else { '0' }
+$requireQnxInteractiveQoSV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -107,6 +109,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_BROTLI=$requireBrotliValue" `
     --env "BB10_REQUIRE_WORKER_RUNTIME_R2=$requireWorkerRuntimeR2Value" `
     --env "BB10_REQUIRE_SCROLL_PRIORITY_V12=$requireScrollPriorityV12Value" `
+    --env "BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13=$requireQnxInteractiveQoSV13Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -328,9 +331,75 @@ if ($actualStagedEngineSha256 -cne $activeScrollStagedEngineSha256) {
 $activeScrollStagedHashManifestSha256 = `
     (Get-FileHash -Algorithm SHA256 `
         $activeScrollStagedHashManifestFile).Hash.ToLowerInvariant()
+$qnxInteractiveV13ManifestName = 'SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt'
+$qnxInteractiveV13HashName = 'scroll-priority-v13-sha256.txt'
+$qnxInteractiveV13Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxInteractiveV13ManifestName"
+$qnxInteractiveV13Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxInteractiveV13HashName"
+if ($RequireQnxInteractiveQoSV13) {
+    foreach ($requiredV13Evidence in @(
+        $qnxInteractiveV13Manifest,
+        $qnxInteractiveV13Hash
+    )) {
+        if (-not (Test-Path $requiredV13Evidence)) {
+            throw "Required QNX interactive QoS V13 evidence is missing: $requiredV13Evidence"
+        }
+    }
+    $qnxInteractiveV13ManifestText = `
+        [IO.File]::ReadAllText($qnxInteractiveV13Manifest)
+    foreach ($v13Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v13',
+        'parent=bb10browser-2444-scroll-priority-v12-r3',
+        'source_marker_count=2',
+        'qnx_userinteractive=priority-11-fifo-default',
+        'event_dispatcher=userinteractive',
+        'scrolling_thread=userinteractive',
+        'threaded_compositor=userinteractive-qnx',
+        'painting_threads=normal-priority',
+        'failure_mode=nonfatal-inherited-policy',
+        'runtime_rollback=BB10_WPE_QNX_INTERACTIVE_QOS-0'
+    )) {
+        if ($qnxInteractiveV13ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v13Gate))\s*$") {
+            throw "Required QNX interactive QoS V13 gate is missing: $v13Gate"
+        }
+    }
+    $qnxInteractiveV13HashLines = @(Get-Content $qnxInteractiveV13Hash)
+    if ($qnxInteractiveV13HashLines.Count -ne 3 -or
+            @($qnxInteractiveV13HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX interactive QoS V13 source SHA256 manifest is malformed'
+    }
+    $qnxInteractiveV13EngineRows = @($qnxInteractiveV13HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxInteractiveV13EngineRows.Count -ne 1) {
+        throw 'QNX interactive QoS V13 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxInteractiveV13EngineSha256 = ([regex]::Match(
+        $qnxInteractiveV13EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($qnxInteractiveV13EngineSha256 -cne $activeScrollSourceEngineSha256) {
+        throw 'QNX interactive QoS V13 and active V12 provenance identify different engine DSOs'
+    }
+    $qnxInteractiveV13ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $qnxInteractiveV13Manifest).Hash.ToLowerInvariant()
+    $qnxInteractiveV13HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $qnxInteractiveV13Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxInteractiveV13Manifest) -or
+            (Test-Path $qnxInteractiveV13Hash)) {
+        throw 'QNX interactive QoS V13 evidence requires the explicit build switch'
+    }
+    $qnxInteractiveV13EngineSha256 = ''
+    $qnxInteractiveV13ManifestSha256 = ''
+    $qnxInteractiveV13HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-priority-v12-r3"
+    "app_version=b124-scroll-priority-v13-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -343,6 +412,15 @@ $activeScrollStagedHashManifestSha256 = `
     "require_brotli=$requireBrotliValue"
     "require_worker_runtime_r2=$requireWorkerRuntimeR2Value"
     "require_scroll_priority_v12=$requireScrollPriorityV12Value"
+    "require_qnx_interactive_qos_v13=$requireQnxInteractiveQoSV13Value"
+    "qnx_interactive_qos_default=on"
+    "qnx_interactive_priority_default=11"
+    "qnx_interactive_fifo_default=on"
+    "qnx_interactive_v13_manifest=$qnxInteractiveV13ManifestName"
+    "qnx_interactive_v13_manifest_sha256=$qnxInteractiveV13ManifestSha256"
+    "qnx_interactive_v13_source_hash_manifest=$qnxInteractiveV13HashName"
+    "qnx_interactive_v13_source_hash_manifest_sha256=$qnxInteractiveV13HashSha256"
+    "qnx_interactive_v13_source_engine_sha256=$qnxInteractiveV13EngineSha256"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=16"
     "memory_cache_clear_mb_default=620"
@@ -451,7 +529,8 @@ try {
     & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') `
         -BarRel $OutputBar -StagingDir $staging `
         -ExpectedBuildId $effectiveBuildId -ExpectedFlavor $BuildFlavor `
-        -RequireScrollPriorityV12:$RequireScrollPriorityV12
+        -RequireScrollPriorityV12:$RequireScrollPriorityV12 `
+        -RequireQnxInteractiveQoSV13:$RequireQnxInteractiveQoSV13
 }
 finally {
     Pop-Location
@@ -463,7 +542,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-priority-v12-r3'
+    app_version = 'b124-scroll-priority-v13-r1'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -477,6 +556,16 @@ $provenance = [pscustomobject]@{
     require_brotli = [bool]$RequireBrotli
     require_worker_runtime_r2 = [bool]$RequireWorkerRuntimeR2
     require_scroll_priority_v12 = [bool]$RequireScrollPriorityV12
+    require_qnx_interactive_qos_v13 = [bool]$RequireQnxInteractiveQoSV13
+    qnx_interactive_qos_default = 'on'
+    qnx_interactive_priority_default = 11
+    qnx_interactive_fifo_default = 'on'
+    qnx_interactive_v13_manifest = $qnxInteractiveV13ManifestName
+    qnx_interactive_v13_manifest_sha256 = $qnxInteractiveV13ManifestSha256
+    qnx_interactive_v13_source_hash_manifest = $qnxInteractiveV13HashName
+    qnx_interactive_v13_source_hash_manifest_sha256 = `
+        $qnxInteractiveV13HashSha256
+    qnx_interactive_v13_source_engine_sha256 = $qnxInteractiveV13EngineSha256
     idle_frame_ms_default = 16
     memory_cache_clear_mb_default = 620
     memory_soft_suspend_mb_default = 560

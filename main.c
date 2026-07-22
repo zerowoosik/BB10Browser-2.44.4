@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v12-r3"
+#define APP_VERSION "b124-scroll-priority-v13-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3065,9 +3065,48 @@ static void configure_wpe_child_environment(void)
          * knob. RAM-only interaction metrics remain independent and do not
          * turn per-frame stderr logging back on. */
         setenv("BB10_WPE_SCROLL_TRACE", trace_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_QNX_INTERACTIVE_QOS_TRACE",
+                trace_enabled ? "1" : "0", 1);
         app_log("GATE9_WPE_DIAGNOSTIC_TRACE enabled=%d source=%s",
                 trace_enabled ? 1 : 0,
                 trace_source ? trace_source : "default-off");
+    }
+    {
+        char enabled_buf[16] = "on";
+        char priority_buf[16] = "11";
+        char fifo_buf[16] = "on";
+        const char *enabled_source = NULL;
+        const char *priority_source = NULL;
+        const char *fifo_source = NULL;
+        bool enabled = true;
+        bool prefer_fifo = true;
+
+        if (read_config_text(LOG_DIR "/qnx-interactive-qos.txt",
+                    "data/qnx-interactive-qos.txt", enabled_buf,
+                    sizeof(enabled_buf), &enabled_source))
+            enabled = browser_text_is_true(enabled_buf);
+        if (read_config_text(LOG_DIR "/qnx-interactive-priority.txt",
+                    "data/qnx-interactive-priority.txt", priority_buf,
+                    sizeof(priority_buf), &priority_source)) {
+            char *end = NULL;
+            long parsed = strtol(priority_buf, &end, 10);
+            if (end == priority_buf || *end || parsed < 10 || parsed > 63)
+                snprintf(priority_buf, sizeof(priority_buf), "11");
+        }
+        if (read_config_text(LOG_DIR "/qnx-interactive-fifo.txt",
+                    "data/qnx-interactive-fifo.txt", fifo_buf,
+                    sizeof(fifo_buf), &fifo_source))
+            prefer_fifo = browser_text_is_true(fifo_buf);
+
+        setenv("BB10_WPE_QNX_INTERACTIVE_QOS", enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_QNX_INTERACTIVE_PRIORITY", priority_buf, 1);
+        setenv("BB10_WPE_QNX_INTERACTIVE_FIFO",
+                prefer_fifo ? "1" : "0", 1);
+        app_log("GATE12_QNX_INTERACTIVE_QOS enabled=%d priority=%s fifo=%d sources=%s,%s,%s",
+                enabled ? 1 : 0, priority_buf, prefer_fifo ? 1 : 0,
+                enabled_source ? enabled_source : "default-on",
+                priority_source ? priority_source : "default-11",
+                fifo_source ? fifo_source : "default-on");
     }
     /* The integrated 2.44.4 engine contains the ARM baseline and DFG tiers,
      * QNX icache invalidation, and the ARM OfflineASM path. Keep the proven

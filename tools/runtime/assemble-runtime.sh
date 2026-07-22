@@ -16,6 +16,7 @@ require_wasm_llint=${BB10_REQUIRE_WASM_LLINT:-0}
 require_brotli=${BB10_REQUIRE_BROTLI:-0}
 require_worker_runtime_r2=${BB10_REQUIRE_WORKER_RUNTIME_R2:-0}
 require_scroll_priority_v12=${BB10_REQUIRE_SCROLL_PRIORITY_V12:-0}
+require_qnx_interactive_qos_v13=${BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -29,6 +30,15 @@ case "$require_scroll_priority_v12" in
     0|1) ;;
     *) echo "Scroll-priority V12 requirement must be 0 or 1" >&2; exit 43 ;;
 esac
+case "$require_qnx_interactive_qos_v13" in
+    0|1) ;;
+    *) echo "QNX interactive QoS V13 requirement must be 0 or 1" >&2; exit 46 ;;
+esac
+if [[ "$require_qnx_interactive_qos_v13" == 1 \
+    && "$require_scroll_priority_v12" != 1 ]]; then
+    echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
+    exit 46
+fi
 
 export QNX_HOST="$qnx_host"
 export QNX_TARGET="$qnx_target"
@@ -100,8 +110,10 @@ for manifest in \
     SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
+    scroll-priority-v13-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -171,6 +183,34 @@ if [[ -n "$active_scroll_priority_version" ]]; then
         echo "Active V$active_scroll_priority_version artifact engine does not match its source SHA256 manifest" >&2
         exit 42
     fi
+fi
+
+v13_manifest="$runtime/lib/build-provenance/SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt"
+v13_source_hash="$runtime/lib/build-provenance/scroll-priority-v13-sha256.txt"
+if [[ "$require_qnx_interactive_qos_v13" == 1 ]]; then
+    test -f "$v13_manifest" \
+        || { echo "Required QNX interactive QoS V13 manifest is missing" >&2; exit 47; }
+    test -f "$v13_source_hash" \
+        || { echo "Required QNX interactive QoS V13 SHA256 manifest is missing" >&2; exit 47; }
+    grep -Fxq 'profile=bb10browser-2444-scroll-priority-v13' "$v13_manifest"
+    grep -Fxq 'parent=bb10browser-2444-scroll-priority-v12-r3' "$v13_manifest"
+    grep -Fxq 'qnx_userinteractive=priority-11-fifo-default' "$v13_manifest"
+    mapfile -t v13_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v13_source_hash"
+    )
+    if [[ ${#v13_engine_hashes[@]} -ne 1 ]]; then
+        echo "QNX interactive QoS V13 source SHA256 has no unique engine DSO" >&2
+        exit 48
+    fi
+    if [[ ! ${v13_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${v13_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "QNX interactive QoS V13 source SHA256 does not identify the active engine" >&2
+        exit 48
+    fi
+elif [[ -f "$v13_manifest" || -f "$v13_source_hash" ]]; then
+    echo "QNX interactive QoS V13 provenance is present without an explicit requirement" >&2
+    exit 49
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

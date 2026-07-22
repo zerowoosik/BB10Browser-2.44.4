@@ -5,7 +5,8 @@ param(
     [int]$ExpectedBuildId = -1,
     [ValidateSet('', 'Debug', 'Release')]
     [string]$ExpectedFlavor = '',
-    [switch]$RequireScrollPriorityV12
+    [switch]$RequireScrollPriorityV12,
+    [switch]$RequireQnxInteractiveQoSV13
 )
 
 $ErrorActionPreference = 'Stop'
@@ -234,7 +235,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 }
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
-    -Patterns @('b124-scroll-priority-v12-r3')
+    -Patterns @('b124-scroll-priority-v13-r1')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -442,7 +443,74 @@ if ($actualStagedWebKitSha256 -cne $recordedStagedWebKitSha256) {
 $activeScrollStagedHashManifestSha256 = `
     (Get-FileHash -Algorithm SHA256 `
         $activeScrollStagedHashManifest).Hash.ToLowerInvariant()
+$qnxInteractiveV13ManifestName = 'SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt'
+$qnxInteractiveV13HashName = 'scroll-priority-v13-sha256.txt'
+$qnxInteractiveV13Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxInteractiveV13ManifestName"
+$qnxInteractiveV13Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxInteractiveV13HashName"
+if ($RequireQnxInteractiveQoSV13) {
+    foreach ($requiredV13Evidence in @(
+        $qnxInteractiveV13Manifest,
+        $qnxInteractiveV13Hash
+    )) {
+        if (-not (Test-Path $requiredV13Evidence)) {
+            throw "Required QNX interactive QoS V13 evidence is missing: $requiredV13Evidence"
+        }
+    }
+    $qnxInteractiveV13ManifestText = `
+        [IO.File]::ReadAllText($qnxInteractiveV13Manifest)
+    foreach ($v13Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v13',
+        'parent=bb10browser-2444-scroll-priority-v12-r3',
+        'source_marker_count=2',
+        'qnx_userinteractive=priority-11-fifo-default',
+        'event_dispatcher=userinteractive',
+        'scrolling_thread=userinteractive',
+        'threaded_compositor=userinteractive-qnx',
+        'painting_threads=normal-priority',
+        'failure_mode=nonfatal-inherited-policy',
+        'runtime_rollback=BB10_WPE_QNX_INTERACTIVE_QOS-0'
+    )) {
+        if ($qnxInteractiveV13ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v13Gate))\s*$") {
+            throw "Required QNX interactive QoS V13 gate is missing: $v13Gate"
+        }
+    }
+    $qnxInteractiveV13HashLines = @(Get-Content $qnxInteractiveV13Hash)
+    if ($qnxInteractiveV13HashLines.Count -ne 3 -or
+            @($qnxInteractiveV13HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX interactive QoS V13 source SHA256 manifest is malformed'
+    }
+    $qnxInteractiveV13EngineRows = @($qnxInteractiveV13HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxInteractiveV13EngineRows.Count -ne 1) {
+        throw 'QNX interactive QoS V13 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxInteractiveV13EngineSha256 = ([regex]::Match(
+        $qnxInteractiveV13EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($qnxInteractiveV13EngineSha256 -cne $activeScrollSourceEngineSha256) {
+        throw 'QNX interactive QoS V13 and active V12 provenance identify different engine DSOs'
+    }
+    $qnxInteractiveV13ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $qnxInteractiveV13Manifest).Hash.ToLowerInvariant()
+    $qnxInteractiveV13HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $qnxInteractiveV13Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxInteractiveV13Manifest) -or
+            (Test-Path $qnxInteractiveV13Hash)) {
+        throw 'QNX interactive QoS V13 evidence requires the explicit audit switch'
+    }
+    $qnxInteractiveV13EngineSha256 = ''
+    $qnxInteractiveV13ManifestSha256 = ''
+    $qnxInteractiveV13HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
+$requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -455,6 +523,12 @@ foreach ($activePackageInput in @(
     "scroll_priority_active_staged_hash_manifest=$activeScrollStagedHashManifestName",
     "scroll_priority_active_staged_hash_manifest_sha256=$activeScrollStagedHashManifestSha256",
     "scroll_priority_active_staged_engine_sha256=$recordedStagedWebKitSha256"
+    "require_qnx_interactive_qos_v13=$requiredQnxInteractiveV13Value"
+    "qnx_interactive_v13_manifest=$qnxInteractiveV13ManifestName"
+    "qnx_interactive_v13_manifest_sha256=$qnxInteractiveV13ManifestSha256"
+    "qnx_interactive_v13_source_hash_manifest=$qnxInteractiveV13HashName"
+    "qnx_interactive_v13_source_hash_manifest_sha256=$qnxInteractiveV13HashSha256"
+    "qnx_interactive_v13_source_engine_sha256=$qnxInteractiveV13EngineSha256"
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $activePackageInput -Quiet)) {
@@ -462,7 +536,10 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v12-r3',
+    'app_version=b124-scroll-priority-v13-r1',
+    'qnx_interactive_qos_default=on',
+    'qnx_interactive_priority_default=11',
+    'qnx_interactive_fifo_default=on',
     'kinetic_capture_ms_default=96',
     'kinetic_velocity_gain_default=1.75',
     'kinetic_friction_default=3.20',
@@ -509,6 +586,14 @@ if ($activeScrollVersion -eq '12') {
         'BB10_WPE_PAINTING_OUTSTANDING_CAP'
     )
 }
+if ($RequireQnxInteractiveQoSV13) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_PRIORITY_V13',
+        'BB10_WPE_QNX_INTERACTIVE_QOS',
+        'BB10_WPE_QNX_INTERACTIVE_PRIORITY',
+        'BB10_WPE_QNX_INTERACTIVE_FIFO'
+    )
+}
 Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
     -Patterns $activeEnginePatterns
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
@@ -546,6 +631,11 @@ if ($settingsText -notmatch '(?m)^recaptcha-handshake-timeout-ms=60000\s*$') {
 }
 if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
     throw 'Packaged settings must expose committed documents on a white progressive surface'
+}
+if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
+        $settingsText -notmatch '(?m)^qnx-interactive-priority=11\s*$' -or
+        $settingsText -notmatch '(?m)^qnx-interactive-fifo=on\s*$') {
+    throw 'Packaged settings must enable the stock-style QNX interactive QoS profile'
 }
 if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
     throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
