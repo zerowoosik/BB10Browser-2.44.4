@@ -93,6 +93,7 @@ for manifest in \
     QNX_WORKER_STACK_BUILD_MANIFEST.txt \
     QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
