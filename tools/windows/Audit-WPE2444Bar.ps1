@@ -242,7 +242,10 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 }
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
-    -Patterns @('b124-scroll-priority-v13-r1')
+    -Patterns @(
+        'b124-scroll-priority-v14-r2',
+        'app/native/data/settings.conf',
+        'GATE5_TEST_AUTOSTART action=load url=%s')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -616,7 +619,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v14-r1',
+    'app_version=b124-scroll-priority-v14-r2',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
     'qnx_interactive_fifo_default=on',
@@ -735,6 +738,9 @@ if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
         $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=60\s*$') {
     throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad release delay'
+}
+if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
+    throw 'Packaged product settings must keep diagnostic URL autostart disabled'
 }
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=96\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or

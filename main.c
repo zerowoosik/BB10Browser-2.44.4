@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-priority-v13-r1"
+#define APP_VERSION "b124-scroll-priority-v14-r2"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -59,7 +59,7 @@
 #define BROWSER_TITLE_LEN 160
 #define LOG_DIR "/accounts/1000/shared/misc/BB10Browser44"
 #define SHARED_SETTINGS_FILE LOG_DIR "/settings.conf"
-#define SANDBOX_SETTINGS_FILE "data/settings.conf"
+#define SANDBOX_SETTINGS_FILE "app/native/data/settings.conf"
 #define SETTINGS_MAX_BYTES (64 * 1024)
 #define DEBUG_LOG_FILE LOG_DIR "/debug.log"
 #define STDERR_LOG_FILE LOG_DIR "/stderr.log"
@@ -92,6 +92,8 @@
 #define SANDBOX_TILE_COALESCE_FILE "data/tile-coalesce.txt"
 #define SANDBOX_ALLOW_HEAVY_JS_FILE "data/allow-heavy-js.txt"
 #define SANDBOX_MEM_GUARD_FILE "data/mem-guard.txt"
+#define TEST_AUTO_START_URL_FILE LOG_DIR "/test-auto-start-url.txt"
+#define SANDBOX_TEST_AUTO_START_URL_FILE "data/test-auto-start-url.txt"
 #define SHARED_CA_CERT_FILE LOG_DIR "/cacert.pem"
 #define SANDBOX_LOG_DIR "data/logs"
 #define SANDBOX_DEBUG_LOG_FILE SANDBOX_LOG_DIR "/debug.log"
@@ -6283,6 +6285,28 @@ static bool browser_auto_remote_load_enabled(void)
     return browser_text_is_true(buffer);
 }
 
+/* Normal product startup always owns the native home screen. Remote test
+ * runners need a deterministic WebProcess without a physical home-button
+ * tap, so expose a separate opt-in that can only be enabled through the
+ * normal settings stack. Keeping this distinct from the legacy auto-remote
+ * key prevents an old user setting from bypassing the home UI. */
+static bool browser_test_auto_start_url_enabled(void)
+{
+    char buffer[24];
+    const char *source_path = NULL;
+    bool enabled = false;
+
+    if (read_config_text(TEST_AUTO_START_URL_FILE,
+                SANDBOX_TEST_AUTO_START_URL_FILE,
+                buffer, sizeof(buffer), &source_path)) {
+        enabled = browser_text_is_true(buffer);
+    }
+    app_log("GATE5_TEST_AUTOSTART source=%s enabled=%d",
+            source_path ? source_path : "default-off",
+            enabled ? 1 : 0);
+    return enabled;
+}
+
 static bool browser_remote_dom_probe_enabled(void)
 {
     char buffer[64];
@@ -7081,6 +7105,8 @@ static void browser_show_native_home(app_state_t *state)
 
 static void browser_start_gate5(app_state_t *state)
 {
+    char test_start_url[BROWSER_URL_LEN];
+
     if (!state->wpe_smoke_ok || !g_webkit_view || !g_webkit_web_view_load_uri_fn) {
         app_log("GATE5_NOT_READY wpe_ok=%d view=%p load_uri=%p",
                 state->wpe_smoke_ok ? 1 : 0,
@@ -7127,6 +7153,13 @@ static void browser_start_gate5(app_state_t *state)
             state->browser_view_height,
             g_browser_cache_model,
             browser_cache_model_name(g_browser_cache_model));
+    if (browser_test_auto_start_url_enabled()) {
+        browser_start_url(test_start_url, sizeof(test_start_url));
+        app_log("GATE5_TEST_AUTOSTART action=load url=%s",
+                test_start_url[0] ? test_start_url : "(empty)");
+        browser_load_url(state, test_start_url);
+        return;
+    }
     browser_show_native_home(state);
 }
 

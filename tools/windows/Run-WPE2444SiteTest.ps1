@@ -164,6 +164,7 @@ try {
 
     $testSettings = @{
         'start-url' = $StartUrl
+        'test-auto-start-url' = 'on'
         'mode' = $Mode
         'ua' = $effectiveUa
         'app-diagnostics' = 'on'

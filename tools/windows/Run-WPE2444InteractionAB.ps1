@@ -556,6 +556,7 @@ function Set-CommonMeasurementProfile {
         'interaction-scheduling' = 'on'
         'interaction-metrics' = $interactionMetricsValue
         'startup-timing' = 'on'
+        'test-auto-start-url' = 'on'
         'child-log-dir' = '/dev/shmem'
         'keep-awake' = 'on'
         'app-diagnostics' = 'off'

@@ -474,7 +474,7 @@ if ($RequireKineticRecoveryV14) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-priority-v14-r1"
+    "app_version=b124-scroll-priority-v14-r2"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -626,7 +626,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-priority-v14-r1'
+    app_version = 'b124-scroll-priority-v14-r2'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
