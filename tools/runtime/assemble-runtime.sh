@@ -17,6 +17,7 @@ require_brotli=${BB10_REQUIRE_BROTLI:-0}
 require_worker_runtime_r2=${BB10_REQUIRE_WORKER_RUNTIME_R2:-0}
 require_scroll_priority_v12=${BB10_REQUIRE_SCROLL_PRIORITY_V12:-0}
 require_qnx_interactive_qos_v13=${BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13:-0}
+require_kinetic_recovery_v14=${BB10_REQUIRE_KINETIC_RECOVERY_V14:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -34,10 +35,19 @@ case "$require_qnx_interactive_qos_v13" in
     0|1) ;;
     *) echo "QNX interactive QoS V13 requirement must be 0 or 1" >&2; exit 46 ;;
 esac
+case "$require_kinetic_recovery_v14" in
+    0|1) ;;
+    *) echo "Kinetic recovery V14 requirement must be 0 or 1" >&2; exit 50 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
     exit 46
+fi
+if [[ "$require_kinetic_recovery_v14" == 1 \
+    && "$require_qnx_interactive_qos_v13" != 1 ]]; then
+    echo "Kinetic recovery V14 requires the V13 QNX interactive lineage" >&2
+    exit 50
 fi
 
 export QNX_HOST="$qnx_host"
@@ -111,9 +121,11 @@ for manifest in \
     SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
+    scroll-priority-v14-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -211,6 +223,36 @@ if [[ "$require_qnx_interactive_qos_v13" == 1 ]]; then
 elif [[ -f "$v13_manifest" || -f "$v13_source_hash" ]]; then
     echo "QNX interactive QoS V13 provenance is present without an explicit requirement" >&2
     exit 49
+fi
+
+v14_manifest="$runtime/lib/build-provenance/SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt"
+v14_source_hash="$runtime/lib/build-provenance/scroll-priority-v14-sha256.txt"
+if [[ "$require_kinetic_recovery_v14" == 1 ]]; then
+    test -f "$v14_manifest" \
+        || { echo "Required kinetic recovery V14 manifest is missing" >&2; exit 51; }
+    test -f "$v14_source_hash" \
+        || { echo "Required kinetic recovery V14 SHA256 manifest is missing" >&2; exit 51; }
+    grep -Fxq 'profile=bb10browser-2444-scroll-priority-v14' "$v14_manifest"
+    grep -Fxq 'parent=bb10browser-2444-scroll-priority-v13-r1' "$v14_manifest"
+    grep -Fxq 'native_kinetic_watchdog=default-4000ms-runtime-2000..12000' "$v14_manifest"
+    grep -Fxq 'native_kinetic_lease=default-5000ms-runtime-2500..15000' "$v14_manifest"
+    grep -Fxq 'qnx_display_refresh=active-animation-single-display-fallback' "$v14_manifest"
+    mapfile -t v14_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v14_source_hash"
+    )
+    if [[ ${#v14_engine_hashes[@]} -ne 1 ]]; then
+        echo "Kinetic recovery V14 source SHA256 has no unique engine DSO" >&2
+        exit 52
+    fi
+    if [[ ! ${v14_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${v14_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Kinetic recovery V14 source SHA256 does not identify the active engine" >&2
+        exit 52
+    fi
+elif [[ -f "$v14_manifest" || -f "$v14_source_hash" ]]; then
+    echo "Kinetic recovery V14 provenance is present without an explicit requirement" >&2
+    exit 53
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

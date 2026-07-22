@@ -3778,6 +3778,8 @@ static void configure_wpe_child_environment(void)
         char kinetic_gain_buf[16] = "1.75";
         char kinetic_friction_buf[16] = "3.20";
         char kinetic_max_velocity_buf[16] = "4200";
+        char kinetic_max_duration_buf[16] = "4000";
+        char kinetic_stale_timeout_buf[16] = "5000";
         char touch_buf[32];
         char interaction_buf[16];
         char scroll_indicator_buf[24];
@@ -3787,6 +3789,8 @@ static void configure_wpe_child_environment(void)
         const char *kinetic_gain_source = NULL;
         const char *kinetic_friction_source = NULL;
         const char *kinetic_max_velocity_source = NULL;
+        const char *kinetic_max_duration_source = NULL;
+        const char *kinetic_stale_timeout_source = NULL;
         const char *touch_priority_source = NULL;
         const char *tap_slop_source = NULL;
         const char *axis_decision_source = NULL;
@@ -3852,11 +3856,45 @@ static void configure_wpe_child_environment(void)
                 snprintf(kinetic_max_velocity_buf,
                         sizeof(kinetic_max_velocity_buf), "4200");
         }
+        if (read_config_text(LOG_DIR "/kinetic-max-duration-ms.txt",
+                    "data/kinetic-max-duration-ms.txt",
+                    kinetic_max_duration_buf,
+                    sizeof(kinetic_max_duration_buf),
+                    &kinetic_max_duration_source)) {
+            char *end = NULL;
+            long parsed = strtol(kinetic_max_duration_buf, &end, 10);
+            if (end == kinetic_max_duration_buf || *end ||
+                    parsed < 2000 || parsed > 12000)
+                snprintf(kinetic_max_duration_buf,
+                        sizeof(kinetic_max_duration_buf), "4000");
+        }
+        if (read_config_text(LOG_DIR "/kinetic-stale-timeout-ms.txt",
+                    "data/kinetic-stale-timeout-ms.txt",
+                    kinetic_stale_timeout_buf,
+                    sizeof(kinetic_stale_timeout_buf),
+                    &kinetic_stale_timeout_source)) {
+            char *end = NULL;
+            long parsed = strtol(kinetic_stale_timeout_buf, &end, 10);
+            if (end == kinetic_stale_timeout_buf || *end ||
+                    parsed < 2500 || parsed > 15000)
+                snprintf(kinetic_stale_timeout_buf,
+                        sizeof(kinetic_stale_timeout_buf), "5000");
+        }
         setenv("BB10_WPE_KINETIC_CAPTURE_MS", kinetic_capture_buf, 1);
         setenv("BB10_WPE_KINETIC_VELOCITY_GAIN", kinetic_gain_buf, 1);
         setenv("BB10_WPE_KINETIC_FRICTION", kinetic_friction_buf, 1);
         setenv("BB10_WPE_KINETIC_MAX_VELOCITY",
                 kinetic_max_velocity_buf, 1);
+        setenv("BB10_WPE_KINETIC_MAX_DURATION_MS",
+                kinetic_max_duration_buf, 1);
+        setenv("BB10_WPE_KINETIC_STALE_TIMEOUT_MS",
+                kinetic_stale_timeout_buf, 1);
+        app_log("GATE14_KINETIC_RECOVERY max_duration_ms=%s stale_timeout_ms=%s sources=%s,%s",
+                kinetic_max_duration_buf, kinetic_stale_timeout_buf,
+                kinetic_max_duration_source ? kinetic_max_duration_source :
+                    "default-4000",
+                kinetic_stale_timeout_source ? kinetic_stale_timeout_source :
+                    "default-5000");
         if (read_config_text(LOG_DIR "/touch-early-scroll-priority.txt",
                     "data/touch-early-scroll-priority.txt", touch_buf,
                     sizeof(touch_buf), &touch_priority_source)) {

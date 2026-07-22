@@ -6,10 +6,17 @@ param(
     [ValidateSet('', 'Debug', 'Release')]
     [string]$ExpectedFlavor = '',
     [switch]$RequireScrollPriorityV12,
-    [switch]$RequireQnxInteractiveQoSV13
+    [switch]$RequireQnxInteractiveQoSV13,
+    [switch]$RequireKineticRecoveryV14
 )
 
 $ErrorActionPreference = 'Stop'
+if ($RequireQnxInteractiveQoSV13 -and -not $RequireScrollPriorityV12) {
+    throw 'QNX interactive QoS V13 requires -RequireScrollPriorityV12.'
+}
+if ($RequireKineticRecoveryV14 -and -not $RequireQnxInteractiveQoSV13) {
+    throw 'Kinetic recovery V14 requires -RequireQnxInteractiveQoSV13.'
+}
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
 # line-oriented cmdlet can transiently allocate a similarly large string.
@@ -509,8 +516,75 @@ if ($RequireQnxInteractiveQoSV13) {
     $qnxInteractiveV13ManifestSha256 = ''
     $qnxInteractiveV13HashSha256 = ''
 }
+$kineticRecoveryV14ManifestName = 'SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt'
+$kineticRecoveryV14HashName = 'scroll-priority-v14-sha256.txt'
+$kineticRecoveryV14Manifest = Join-Path $staging `
+    "lib\build-provenance\$kineticRecoveryV14ManifestName"
+$kineticRecoveryV14Hash = Join-Path $staging `
+    "lib\build-provenance\$kineticRecoveryV14HashName"
+if ($RequireKineticRecoveryV14) {
+    foreach ($requiredV14Evidence in @(
+        $kineticRecoveryV14Manifest,
+        $kineticRecoveryV14Hash
+    )) {
+        if (-not (Test-Path $requiredV14Evidence)) {
+            throw "Required kinetic recovery V14 evidence is missing: $requiredV14Evidence"
+        }
+    }
+    $kineticRecoveryV14ManifestText = `
+        [IO.File]::ReadAllText($kineticRecoveryV14Manifest)
+    foreach ($v14Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v14',
+        'parent=bb10browser-2444-scroll-priority-v13-r1',
+        'source_marker_count=3',
+        'native_kinetic_watchdog=default-4000ms-runtime-2000..12000',
+        'native_kinetic_lease=default-5000ms-runtime-2500..15000',
+        'qnx_display_refresh=active-animation-single-display-fallback',
+        'normal_kinetic_curve=unchanged',
+        'undefined_atomic=forbidden-32bit-only',
+        'public_abi=must-match-parent'
+    )) {
+        if ($kineticRecoveryV14ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v14Gate))\s*$") {
+            throw "Required kinetic recovery V14 gate is missing: $v14Gate"
+        }
+    }
+    $kineticRecoveryV14HashLines = @(Get-Content $kineticRecoveryV14Hash)
+    if ($kineticRecoveryV14HashLines.Count -ne 4 -or
+            @($kineticRecoveryV14HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Kinetic recovery V14 source SHA256 manifest is malformed'
+    }
+    $kineticRecoveryV14EngineRows = @($kineticRecoveryV14HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($kineticRecoveryV14EngineRows.Count -ne 1) {
+        throw 'Kinetic recovery V14 SHA256 manifest must identify one engine DSO'
+    }
+    $kineticRecoveryV14EngineSha256 = ([regex]::Match(
+        $kineticRecoveryV14EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($kineticRecoveryV14EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $kineticRecoveryV14EngineSha256 -cne $qnxInteractiveV13EngineSha256) {
+        throw 'V14, V13 and active V12 provenance identify different engine DSOs'
+    }
+    $kineticRecoveryV14ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticRecoveryV14Manifest).Hash.ToLowerInvariant()
+    $kineticRecoveryV14HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticRecoveryV14Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $kineticRecoveryV14Manifest) -or
+            (Test-Path $kineticRecoveryV14Hash)) {
+        throw 'Kinetic recovery V14 evidence requires the explicit audit switch'
+    }
+    $kineticRecoveryV14EngineSha256 = ''
+    $kineticRecoveryV14ManifestSha256 = ''
+    $kineticRecoveryV14HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
+$requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -529,6 +603,12 @@ foreach ($activePackageInput in @(
     "qnx_interactive_v13_source_hash_manifest=$qnxInteractiveV13HashName"
     "qnx_interactive_v13_source_hash_manifest_sha256=$qnxInteractiveV13HashSha256"
     "qnx_interactive_v13_source_engine_sha256=$qnxInteractiveV13EngineSha256"
+    "require_kinetic_recovery_v14=$requiredKineticRecoveryV14Value"
+    "kinetic_recovery_v14_manifest=$kineticRecoveryV14ManifestName"
+    "kinetic_recovery_v14_manifest_sha256=$kineticRecoveryV14ManifestSha256"
+    "kinetic_recovery_v14_source_hash_manifest=$kineticRecoveryV14HashName"
+    "kinetic_recovery_v14_source_hash_manifest_sha256=$kineticRecoveryV14HashSha256"
+    "kinetic_recovery_v14_source_engine_sha256=$kineticRecoveryV14EngineSha256"
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $activePackageInput -Quiet)) {
@@ -536,7 +616,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-scroll-priority-v13-r1',
+    'app_version=b124-scroll-priority-v14-r1',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
     'qnx_interactive_fifo_default=on',
@@ -544,6 +624,8 @@ foreach ($v12PackageSetting in @(
     'kinetic_velocity_gain_default=1.75',
     'kinetic_friction_default=3.20',
     'kinetic_max_velocity_default=4200',
+    'kinetic_max_duration_ms_default=4000',
+    'kinetic_stale_timeout_ms_default=5000',
     'nicosia_painting_threads_default=2',
     'painting_outstanding_cap_default=2',
     'scroll_raster_fast_interval_ms_default=64',
@@ -592,6 +674,13 @@ if ($RequireQnxInteractiveQoSV13) {
         'BB10_WPE_QNX_INTERACTIVE_QOS',
         'BB10_WPE_QNX_INTERACTIVE_PRIORITY',
         'BB10_WPE_QNX_INTERACTIVE_FIFO'
+    )
+}
+if ($RequireKineticRecoveryV14) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_PRIORITY_V14',
+        'BB10_WPE_KINETIC_MAX_DURATION_MS',
+        'BB10_WPE_KINETIC_STALE_TIMEOUT_MS'
     )
 }
 Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
@@ -650,7 +739,9 @@ if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=96\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-friction=3\.20\s*$' -or
-        $settingsText -notmatch '(?m)^kinetic-max-velocity=4200\s*$') {
+        $settingsText -notmatch '(?m)^kinetic-max-velocity=4200\s*$' -or
+        $settingsText -notmatch '(?m)^kinetic-max-duration-ms=4000\s*$' -or
+        $settingsText -notmatch '(?m)^kinetic-stale-timeout-ms=5000\s*$') {
     throw 'Packaged settings must include the bounded single-owner native kinetic profile'
 }
 if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=96\s*$' -or

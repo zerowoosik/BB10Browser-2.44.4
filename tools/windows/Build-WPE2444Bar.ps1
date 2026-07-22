@@ -17,10 +17,17 @@ param(
     # B124 keeps the V12 raster lineage and layers the stock-style QNX V13 QoS
     # mapping on it. Omission must not silently package an older engine.
     [switch]$RequireScrollPriorityV12 = $true,
-    [switch]$RequireQnxInteractiveQoSV13 = $true
+    [switch]$RequireQnxInteractiveQoSV13 = $true,
+    [switch]$RequireKineticRecoveryV14 = $true
 )
 
 $ErrorActionPreference = 'Stop'
+if ($RequireQnxInteractiveQoSV13 -and -not $RequireScrollPriorityV12) {
+    throw 'QNX interactive QoS V13 requires -RequireScrollPriorityV12.'
+}
+if ($RequireKineticRecoveryV14 -and -not $RequireQnxInteractiveQoSV13) {
+    throw 'Kinetic recovery V14 requires -RequireQnxInteractiveQoSV13.'
+}
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
 }
@@ -102,6 +109,7 @@ $requireBrotliValue = if ($RequireBrotli) { '1' } else { '0' }
 $requireWorkerRuntimeR2Value = if ($RequireWorkerRuntimeR2) { '1' } else { '0' }
 $requireScrollPriorityV12Value = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requireQnxInteractiveQoSV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
+$requireKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -110,6 +118,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_WORKER_RUNTIME_R2=$requireWorkerRuntimeR2Value" `
     --env "BB10_REQUIRE_SCROLL_PRIORITY_V12=$requireScrollPriorityV12Value" `
     --env "BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13=$requireQnxInteractiveQoSV13Value" `
+    --env "BB10_REQUIRE_KINETIC_RECOVERY_V14=$requireKineticRecoveryV14Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -397,9 +406,75 @@ if ($RequireQnxInteractiveQoSV13) {
     $qnxInteractiveV13ManifestSha256 = ''
     $qnxInteractiveV13HashSha256 = ''
 }
+$kineticRecoveryV14ManifestName = 'SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt'
+$kineticRecoveryV14HashName = 'scroll-priority-v14-sha256.txt'
+$kineticRecoveryV14Manifest = Join-Path $staging `
+    "lib\build-provenance\$kineticRecoveryV14ManifestName"
+$kineticRecoveryV14Hash = Join-Path $staging `
+    "lib\build-provenance\$kineticRecoveryV14HashName"
+if ($RequireKineticRecoveryV14) {
+    foreach ($requiredV14Evidence in @(
+        $kineticRecoveryV14Manifest,
+        $kineticRecoveryV14Hash
+    )) {
+        if (-not (Test-Path $requiredV14Evidence)) {
+            throw "Required kinetic recovery V14 evidence is missing: $requiredV14Evidence"
+        }
+    }
+    $kineticRecoveryV14ManifestText = `
+        [IO.File]::ReadAllText($kineticRecoveryV14Manifest)
+    foreach ($v14Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v14',
+        'parent=bb10browser-2444-scroll-priority-v13-r1',
+        'source_marker_count=3',
+        'native_kinetic_watchdog=default-4000ms-runtime-2000..12000',
+        'native_kinetic_lease=default-5000ms-runtime-2500..15000',
+        'qnx_display_refresh=active-animation-single-display-fallback',
+        'normal_kinetic_curve=unchanged',
+        'undefined_atomic=forbidden-32bit-only',
+        'public_abi=must-match-parent'
+    )) {
+        if ($kineticRecoveryV14ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v14Gate))\s*$") {
+            throw "Required kinetic recovery V14 gate is missing: $v14Gate"
+        }
+    }
+    $kineticRecoveryV14HashLines = @(Get-Content $kineticRecoveryV14Hash)
+    if ($kineticRecoveryV14HashLines.Count -ne 4 -or
+            @($kineticRecoveryV14HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Kinetic recovery V14 source SHA256 manifest is malformed'
+    }
+    $kineticRecoveryV14EngineRows = @($kineticRecoveryV14HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($kineticRecoveryV14EngineRows.Count -ne 1) {
+        throw 'Kinetic recovery V14 SHA256 manifest must identify one engine DSO'
+    }
+    $kineticRecoveryV14EngineSha256 = ([regex]::Match(
+        $kineticRecoveryV14EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($kineticRecoveryV14EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $kineticRecoveryV14EngineSha256 -cne $qnxInteractiveV13EngineSha256) {
+        throw 'V14, V13 and active V12 provenance identify different engine DSOs'
+    }
+    $kineticRecoveryV14ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticRecoveryV14Manifest).Hash.ToLowerInvariant()
+    $kineticRecoveryV14HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticRecoveryV14Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $kineticRecoveryV14Manifest) -or
+            (Test-Path $kineticRecoveryV14Hash)) {
+        throw 'Kinetic recovery V14 evidence requires the explicit build switch'
+    }
+    $kineticRecoveryV14EngineSha256 = ''
+    $kineticRecoveryV14ManifestSha256 = ''
+    $kineticRecoveryV14HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-priority-v13-r1"
+    "app_version=b124-scroll-priority-v14-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -413,6 +488,7 @@ if ($RequireQnxInteractiveQoSV13) {
     "require_worker_runtime_r2=$requireWorkerRuntimeR2Value"
     "require_scroll_priority_v12=$requireScrollPriorityV12Value"
     "require_qnx_interactive_qos_v13=$requireQnxInteractiveQoSV13Value"
+    "require_kinetic_recovery_v14=$requireKineticRecoveryV14Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -421,6 +497,11 @@ if ($RequireQnxInteractiveQoSV13) {
     "qnx_interactive_v13_source_hash_manifest=$qnxInteractiveV13HashName"
     "qnx_interactive_v13_source_hash_manifest_sha256=$qnxInteractiveV13HashSha256"
     "qnx_interactive_v13_source_engine_sha256=$qnxInteractiveV13EngineSha256"
+    "kinetic_recovery_v14_manifest=$kineticRecoveryV14ManifestName"
+    "kinetic_recovery_v14_manifest_sha256=$kineticRecoveryV14ManifestSha256"
+    "kinetic_recovery_v14_source_hash_manifest=$kineticRecoveryV14HashName"
+    "kinetic_recovery_v14_source_hash_manifest_sha256=$kineticRecoveryV14HashSha256"
+    "kinetic_recovery_v14_source_engine_sha256=$kineticRecoveryV14EngineSha256"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=16"
     "memory_cache_clear_mb_default=620"
@@ -443,6 +524,8 @@ if ($RequireQnxInteractiveQoSV13) {
     "kinetic_velocity_gain_default=1.75"
     "kinetic_friction_default=3.20"
     "kinetic_max_velocity_default=4200"
+    "kinetic_max_duration_ms_default=4000"
+    "kinetic_stale_timeout_ms_default=5000"
     "trackpad_kinetic_idle_ms_default=60"
     "memory_resource_cache_mb_default=96"
     "nicosia_painting_threads_default=2"
@@ -530,7 +613,8 @@ try {
         -BarRel $OutputBar -StagingDir $staging `
         -ExpectedBuildId $effectiveBuildId -ExpectedFlavor $BuildFlavor `
         -RequireScrollPriorityV12:$RequireScrollPriorityV12 `
-        -RequireQnxInteractiveQoSV13:$RequireQnxInteractiveQoSV13
+        -RequireQnxInteractiveQoSV13:$RequireQnxInteractiveQoSV13 `
+        -RequireKineticRecoveryV14:$RequireKineticRecoveryV14
 }
 finally {
     Pop-Location
@@ -542,7 +626,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-priority-v13-r1'
+    app_version = 'b124-scroll-priority-v14-r1'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -557,6 +641,7 @@ $provenance = [pscustomobject]@{
     require_worker_runtime_r2 = [bool]$RequireWorkerRuntimeR2
     require_scroll_priority_v12 = [bool]$RequireScrollPriorityV12
     require_qnx_interactive_qos_v13 = [bool]$RequireQnxInteractiveQoSV13
+    require_kinetic_recovery_v14 = [bool]$RequireKineticRecoveryV14
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -566,6 +651,12 @@ $provenance = [pscustomobject]@{
     qnx_interactive_v13_source_hash_manifest_sha256 = `
         $qnxInteractiveV13HashSha256
     qnx_interactive_v13_source_engine_sha256 = $qnxInteractiveV13EngineSha256
+    kinetic_recovery_v14_manifest = $kineticRecoveryV14ManifestName
+    kinetic_recovery_v14_manifest_sha256 = $kineticRecoveryV14ManifestSha256
+    kinetic_recovery_v14_source_hash_manifest = $kineticRecoveryV14HashName
+    kinetic_recovery_v14_source_hash_manifest_sha256 = `
+        $kineticRecoveryV14HashSha256
+    kinetic_recovery_v14_source_engine_sha256 = $kineticRecoveryV14EngineSha256
     idle_frame_ms_default = 16
     memory_cache_clear_mb_default = 620
     memory_soft_suspend_mb_default = 560
@@ -587,6 +678,8 @@ $provenance = [pscustomobject]@{
     kinetic_velocity_gain_default = 1.75
     kinetic_friction_default = 3.20
     kinetic_max_velocity_default = 4200
+    kinetic_max_duration_ms_default = 4000
+    kinetic_stale_timeout_ms_default = 5000
     trackpad_kinetic_idle_ms_default = 60
     memory_resource_cache_mb_default = 96
     nicosia_painting_threads_default = 2
