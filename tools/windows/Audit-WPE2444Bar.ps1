@@ -120,6 +120,15 @@ if (-not (Select-String -Path $scrollV10Manifest -SimpleMatch `
         'scroll_commit=position-and-bounds-origin-overlay-only' -Quiet)) {
     throw 'Packaged scroll-priority V10 manifest is invalid'
 }
+$scrollV11Manifest = Join-Path $staging `
+    'lib\build-provenance\SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt'
+if (-not (Test-Path $scrollV11Manifest)) {
+    throw 'Packaged runtime must include the scroll-priority V11 provenance manifest'
+}
+if (-not (Select-String -Path $scrollV11Manifest -SimpleMatch `
+        'motion_source=scrolling-thread-offset-timestamp' -Quiet)) {
+    throw 'Packaged scroll-priority V11 manifest is invalid'
+}
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
@@ -161,6 +170,23 @@ if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
+}
+if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=60\s*$') {
+    throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad release delay'
+}
+if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=96\s*$' -or
+        $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
+        $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
+    throw 'Packaged settings must use the B124 96MB/2-thread/160MB resource profile'
+}
+if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=32\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-slow-interval-ms=16\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-active-tiles=1\s*$' -or
+        $settingsText -notmatch '(?m)^scroll-raster-idle-tiles=2\s*$' -or
+        $settingsText -notmatch '(?m)^idle-upload-tiles=2\s*$') {
+    throw 'Packaged settings must include the velocity-tiered V11 raster/upload profile'
 }
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'

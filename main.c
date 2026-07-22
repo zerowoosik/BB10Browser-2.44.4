@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b123-scroll-priority-v10"
+#define APP_VERSION "b124-scroll-velocity-v11"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -184,6 +184,11 @@ static int g_touch_dispatch_ms = 16;
  * touch. Keep its coalescing interval independent so it does not inherit a
  * full display-frame of avoidable latency. */
 static int g_trackpad_dispatch_ms = 8;
+/* A 90ms synthetic-wheel tail diluted WebCore's native kinetic velocity and
+ * made optical-trackpad flicks feel as if they stopped before coasting. Keep
+ * the burst detector independent and runtime-tunable; 60ms still spans the
+ * Q20 packet gaps while handing PhaseEnded to WebCore sooner. */
+static int g_trackpad_kinetic_idle_ms = 60;
 /* Layer-only V6 holds the newest scene/tile work until this quiet interval.
  * 350ms is long enough to cover the final async-wheel callbacks without the
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
@@ -3734,7 +3739,9 @@ static void configure_wpe_child_environment(void)
         /* Precise WPE wheel events already feed WebCore's kinetic controller
          * when the zero-delta PhaseEnded event is dispatched. App-side
          * momentum kept that gesture open for another 0.5-0.7s and then made
-         * WebCore start a second kinetic pass, so keep it rollback-only. */
+         * WebCore start a second kinetic pass. "native" therefore means the
+         * desired WebCore inertia for both touch and trackpad, while an
+         * explicit true/on remains the rollback-only app implementation. */
         g_kinetic_scroll_enabled = false;
         if (read_config_text(LOG_DIR "/smooth-first.txt", "data/smooth-first.txt",
                     smooth_buf, sizeof(smooth_buf), &smooth_source)) {
@@ -3742,7 +3749,8 @@ static void configure_wpe_child_environment(void)
         }
         if (read_config_text(LOG_DIR "/kinetic-scroll.txt", "data/kinetic-scroll.txt",
                     kinetic_buf, sizeof(kinetic_buf), &kinetic_source)) {
-            g_kinetic_scroll_enabled = browser_text_is_true(kinetic_buf);
+            g_kinetic_scroll_enabled = strcasecmp(kinetic_buf, "native") != 0
+                && browser_text_is_true(kinetic_buf);
         }
         if (read_config_text(LOG_DIR "/touch-early-scroll-priority.txt",
                     "data/touch-early-scroll-priority.txt", touch_buf,
@@ -4054,6 +4062,110 @@ static void configure_wpe_child_environment(void)
                     raster_source ? raster_source : "default-on",
                     cull_offscreen ? 1 : 0,
                     cull_source ? cull_source : "default-on");
+        }
+        /* V11 turns V9's binary raster stop into a velocity-tiered producer
+         * budget. WebCore reads the scrolling-thread offset publication, so
+         * native kinetic frames remain classified even after physical input
+         * has ended. All values are restart-scoped knobs for device A/B. */
+        {
+            char value_buf[24];
+            const char *threshold_source = NULL;
+            const char *fast_source = NULL;
+            const char *slow_source = NULL;
+            const char *active_source = NULL;
+            const char *idle_source = NULL;
+            const char *upload_source = NULL;
+            static char threshold_env[24];
+            static char fast_env[16];
+            static char slow_env[16];
+            static char active_env[16];
+            static char idle_env[16];
+            static char upload_env[16];
+            double fast_threshold = 0.70;
+            long fast_interval_ms = 32;
+            long slow_interval_ms = 16;
+            long active_tiles = 1;
+            long idle_tiles = 2;
+            long idle_upload_tiles = 2;
+
+            if (read_config_text(LOG_DIR "/scroll-raster-fast-threshold.txt",
+                        "data/scroll-raster-fast-threshold.txt", value_buf,
+                        sizeof(value_buf), &threshold_source)) {
+                char *end = NULL;
+                double parsed = strtod(value_buf, &end);
+                if (end != value_buf && *end == '\0' && parsed >= 0.10 &&
+                        parsed <= 4.0)
+                    fast_threshold = parsed;
+            }
+            if (read_config_text(LOG_DIR "/scroll-raster-fast-interval-ms.txt",
+                        "data/scroll-raster-fast-interval-ms.txt", value_buf,
+                        sizeof(value_buf), &fast_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 8 &&
+                        parsed <= 64)
+                    fast_interval_ms = parsed;
+            }
+            if (read_config_text(LOG_DIR "/scroll-raster-slow-interval-ms.txt",
+                        "data/scroll-raster-slow-interval-ms.txt", value_buf,
+                        sizeof(value_buf), &slow_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 8 &&
+                        parsed <= 64)
+                    slow_interval_ms = parsed;
+            }
+            if (fast_interval_ms < slow_interval_ms)
+                fast_interval_ms = slow_interval_ms;
+            if (read_config_text(LOG_DIR "/scroll-raster-active-tiles.txt",
+                        "data/scroll-raster-active-tiles.txt", value_buf,
+                        sizeof(value_buf), &active_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 1 &&
+                        parsed <= 2)
+                    active_tiles = parsed;
+            }
+            if (read_config_text(LOG_DIR "/scroll-raster-idle-tiles.txt",
+                        "data/scroll-raster-idle-tiles.txt", value_buf,
+                        sizeof(value_buf), &idle_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 1 &&
+                        parsed <= 4)
+                    idle_tiles = parsed;
+            }
+            if (read_config_text(LOG_DIR "/idle-upload-tiles.txt",
+                        "data/idle-upload-tiles.txt", value_buf,
+                        sizeof(value_buf), &upload_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 1 &&
+                        parsed <= 4)
+                    idle_upload_tiles = parsed;
+            }
+            snprintf(threshold_env, sizeof(threshold_env), "%.2f",
+                    fast_threshold);
+            snprintf(fast_env, sizeof(fast_env), "%ld", fast_interval_ms);
+            snprintf(slow_env, sizeof(slow_env), "%ld", slow_interval_ms);
+            snprintf(active_env, sizeof(active_env), "%ld", active_tiles);
+            snprintf(idle_env, sizeof(idle_env), "%ld", idle_tiles);
+            snprintf(upload_env, sizeof(upload_env), "%ld", idle_upload_tiles);
+            setenv("BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD", threshold_env, 1);
+            setenv("BB10_WPE_SCROLL_RASTER_FAST_INTERVAL_MS", fast_env, 1);
+            setenv("BB10_WPE_SCROLL_RASTER_SLOW_INTERVAL_MS", slow_env, 1);
+            setenv("BB10_WPE_SCROLL_RASTER_ACTIVE_TILES", active_env, 1);
+            setenv("BB10_WPE_SCROLL_RASTER_IDLE_TILES", idle_env, 1);
+            setenv("BB10_WPE_IDLE_UPLOAD_TILES", upload_env, 1);
+            app_log("GATE9_SCROLL_PRIORITY_V11 fast_threshold=%s fast_ms=%s slow_ms=%s active_tiles=%s idle_tiles=%s idle_upload_tiles=%s sources=%s,%s,%s,%s,%s,%s",
+                    threshold_env, fast_env, slow_env, active_env, idle_env,
+                    upload_env,
+                    threshold_source ? threshold_source : "default-0.70",
+                    fast_source ? fast_source : "default-32",
+                    slow_source ? slow_source : "default-16",
+                    active_source ? active_source : "default-1",
+                    idle_source ? idle_source : "default-2",
+                    upload_source ? upload_source : "default-2");
         }
         app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s settle_ms=%d settle_source=%s",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
@@ -14776,7 +14888,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
 /* Tap classification uses physical Screen coordinates. Eight pixels filters
  * finger jitter without the old 20px dead zone and its first-frame jump. */
 #define BROWSER_TOUCH_TAP_MAX_MS 700
-#define BROWSER_TRACKPAD_SETTLE_IDLE_MS 90
+#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 60
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
 #define BROWSER_SCROLL_KINETIC_MIN_PX_PER_MS 0.15
 #define BROWSER_SCROLL_KINETIC_STOP_PX_PER_MS 0.035
@@ -14928,6 +15040,30 @@ static int browser_trackpad_dispatch_interval_ms(void)
             g_trackpad_dispatch_ms,
             source_path ? source_path : "default-8");
     return g_trackpad_dispatch_ms;
+}
+
+static int browser_trackpad_kinetic_idle_ms(void)
+{
+    static bool initialized;
+    char buffer[24];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return g_trackpad_kinetic_idle_ms;
+    initialized = true;
+    g_trackpad_kinetic_idle_ms = BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS;
+    if (read_config_text(LOG_DIR "/trackpad-kinetic-idle-ms.txt",
+                "data/trackpad-kinetic-idle-ms.txt", buffer, sizeof(buffer),
+                &source_path)) {
+        char *end = NULL;
+        long parsed = strtol(buffer, &end, 10);
+        if (end != buffer && *end == '\0' && parsed >= 32 && parsed <= 150)
+            g_trackpad_kinetic_idle_ms = (int)parsed;
+    }
+    app_log("GATE9_TRACKPAD_KINETIC idle_ms=%d engine=webcore-native elastic=off source=%s",
+            g_trackpad_kinetic_idle_ms,
+            source_path ? source_path : "default-60");
+    return g_trackpad_kinetic_idle_ms;
 }
 
 static int browser_trackpad_joystick_direction(void)
@@ -16479,7 +16615,7 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
     motion_ms = handler_entry_ms > 0 ? handler_entry_ms : now_ms();
     if (state->browser_trackpad_last_motion_ms <= 0 ||
             motion_ms - state->browser_trackpad_last_motion_ms >=
-                BROWSER_TRACKPAD_SETTLE_IDLE_MS)
+                browser_trackpad_kinetic_idle_ms())
         state->browser_trackpad_fraction_y = 0.0;
     scale = browser_trackpad_scroll_scale_percent();
     scaled_delta = (double)raw_y * scale / 100.0;
@@ -16597,7 +16733,7 @@ static void browser_finish_trackpad_scroll_if_idle(app_state_t *state)
         return;
     now = now_ms();
     if (now - state->browser_trackpad_last_motion_ms <
-            BROWSER_TRACKPAD_SETTLE_IDLE_MS)
+            browser_trackpad_kinetic_idle_ms())
         return;
 
     browser_flush_pending_scroll(state, true);
