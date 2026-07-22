@@ -1,9 +1,69 @@
 param(
     [string]$BarRel = 'BB10Browser44-WPE2444-Rooted.bar',
-    [string]$StagingDir = ''
+    [string]$StagingDir = '',
+    [ValidateRange(-1, 65535)]
+    [int]$ExpectedBuildId = -1,
+    [ValidateSet('', 'Debug', 'Release')]
+    [string]$ExpectedFlavor = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
+# line-oriented cmdlet can transiently allocate a similarly large string.
+# Search all required ASCII gates in one bounded streaming pass instead.
+function Assert-FileContainsAsciiPatternsLowMemory {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Patterns
+    )
+
+    $pending = New-Object 'System.Collections.Generic.HashSet[string]' `
+        ([System.StringComparer]::Ordinal)
+    $maxPatternLength = 0
+    foreach ($pattern in $Patterns) {
+        if ([string]::IsNullOrEmpty($pattern)) {
+            throw 'Binary audit pattern must not be empty'
+        }
+        [void]$pending.Add($pattern)
+        if ($pattern.Length -gt $maxPatternLength) {
+            $maxPatternLength = $pattern.Length
+        }
+    }
+
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $buffer = New-Object byte[] (1024 * 1024)
+        $carry = ''
+        while ($pending.Count -gt 0) {
+            $count = $stream.Read($buffer, 0, $buffer.Length)
+            if ($count -le 0) { break }
+            $chunk = $carry + [Text.Encoding]::ASCII.GetString($buffer, 0, $count)
+            foreach ($pattern in @($pending)) {
+                if ($chunk.IndexOf($pattern,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    [void]$pending.Remove($pattern)
+                }
+            }
+            $carryLength = [Math]::Min($maxPatternLength - 1, $chunk.Length)
+            $carry = if ($carryLength -gt 0) {
+                $chunk.Substring($chunk.Length - $carryLength)
+            } else {
+                ''
+            }
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
+
+    if ($pending.Count -gt 0) {
+        throw "Binary gate missing from $Path`: $(@($pending) -join ', ')"
+    }
+}
+
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $staging = if ([string]::IsNullOrWhiteSpace($StagingDir)) {
     Join-Path $root 'staging'
@@ -88,11 +148,32 @@ if ($manifestText -notmatch 'native/assets/browser-integration.js') {
 if ($manifestText -notmatch 'native/assets/chrome-view.html') {
     throw 'BAR local Chrome View asset is missing from manifest'
 }
+if ($manifestText -notmatch 'native/lib/build-provenance/SCROLL_PRIORITY_V11_BUILD_MANIFEST\.txt' -or
+        $manifestText -notmatch 'native/lib/build-provenance/scroll-priority-v11-sha256\.txt' -or
+        $manifestText -notmatch 'native/lib/build-provenance/scroll-priority-v11-staged-sha256\.txt') {
+    throw 'BAR scroll-priority V11 manifest, source SHA256, or staged SHA256 provenance is missing'
+}
 if ($manifestText -notmatch 'Application-Development-Mode:\s*false') {
     throw 'BAR must be packaged with development mode disabled'
 }
 if ($manifestText -notmatch 'Package-Id:\s*testRel_') {
     throw 'BAR must use a release package id, not a devmode package id'
+}
+if ($ExpectedBuildId -ge 0) {
+    $escapedBuildId = [regex]::Escape("$ExpectedBuildId")
+    if ($manifestText -notmatch "(?m)^(?:Application|Package)-Version:\s*\d+\.\d+\.\d+\.$escapedBuildId\s*$") {
+        throw "BAR manifest build id mismatch: expected=$ExpectedBuildId"
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
+    $expectedApplicationName = if ($ExpectedFlavor -eq 'Debug') {
+        'BB10Browser44 Debug'
+    } else {
+        'BB10Browser44'
+    }
+    if ($manifestText -notmatch "(?m)^Application-Name:\s*$([regex]::Escape($expectedApplicationName))\s*$") {
+        throw "BAR manifest flavor mismatch: expected=$ExpectedFlavor application=$expectedApplicationName"
+    }
 }
 foreach ($forbidden in @('native/launcher', 'native/berrybrowser-wpe')) {
     if ($manifestText -match [regex]::Escape($forbidden)) {
@@ -104,6 +185,53 @@ $hash = (Get-FileHash -Algorithm SHA256 $bar).Hash
 $engineHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'lib\libWPEWebKit-2.0.so.1')).Hash
 $settingsHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'data\settings.conf')).Hash
 $entryHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'BB10Browser44')).Hash
+$packageInputs = Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt'
+if (-not (Test-Path $packageInputs)) {
+    throw 'Packaged runtime must include PACKAGE_INPUTS provenance'
+}
+if ($ExpectedBuildId -ge 0 -and
+        -not (Select-String -Path $packageInputs -SimpleMatch `
+            "build_id_override=$ExpectedBuildId" -Quiet)) {
+    throw "Packaged provenance build id mismatch: expected=$ExpectedBuildId"
+}
+if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
+    $expectedDiagnosticProfile = if ($ExpectedFlavor -eq 'Debug') {
+        'debug-on'
+    } else {
+        'release-off'
+    }
+    if (-not (Select-String -Path $packageInputs -SimpleMatch `
+            "build_flavor=$ExpectedFlavor" -Quiet) -or
+            -not (Select-String -Path $packageInputs -SimpleMatch `
+                "diagnostic_profile=$expectedDiagnosticProfile" -Quiet)) {
+        throw "Packaged provenance flavor mismatch: expected=$ExpectedFlavor profile=$expectedDiagnosticProfile"
+    }
+    $expectedDiagnosticBinaryGate = if ($ExpectedFlavor -eq 'Debug') {
+        'build-debug-diagnostics'
+    } else {
+        'build-release-quiet'
+    }
+    $forbiddenDiagnosticBinaryGate = if ($ExpectedFlavor -eq 'Debug') {
+        'build-release-quiet'
+    } else {
+        'build-debug-diagnostics'
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @($expectedDiagnosticBinaryGate)
+    $entryContainsForbiddenGate = $true
+    try {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @($forbiddenDiagnosticBinaryGate)
+    }
+    catch {
+        $entryContainsForbiddenGate = $false
+    }
+    if ($entryContainsForbiddenGate) {
+        throw "App binary contains the opposite diagnostic compile gate: $forbiddenDiagnosticBinaryGate"
+    }
+}
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -126,9 +254,82 @@ if (-not (Test-Path $scrollV11Manifest)) {
     throw 'Packaged runtime must include the scroll-priority V11 provenance manifest'
 }
 if (-not (Select-String -Path $scrollV11Manifest -SimpleMatch `
-        'motion_source=scrolling-thread-offset-timestamp' -Quiet)) {
+        'motion_source=eligible-scrolling-thread-overlay-timestamp' -Quiet) -or
+        -not (Select-String -Path $scrollV11Manifest -SimpleMatch `
+            'texture_budget_range_mb=64..256' -Quiet)) {
     throw 'Packaged scroll-priority V11 manifest is invalid'
 }
+$scrollV11HashManifest = Join-Path $staging `
+    'lib\build-provenance\scroll-priority-v11-sha256.txt'
+if (-not (Test-Path $scrollV11HashManifest)) {
+    throw 'Packaged runtime must include the scroll-priority V11 SHA256 manifest'
+}
+$scrollV11HashLines = @(Get-Content -Path $scrollV11HashManifest)
+$scrollV11InvalidHashLines = @($scrollV11HashLines | Where-Object {
+    $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+})
+if ($scrollV11HashLines.Count -lt 7 -or
+        $scrollV11InvalidHashLines.Count -gt 0) {
+    throw 'Packaged scroll-priority V11 SHA256 manifest is incomplete or malformed'
+}
+$scrollV11EngineHashLine = @($scrollV11HashLines | Where-Object {
+    $_ -match '^[0-9a-fA-F]{64}\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+})
+if ($scrollV11EngineHashLine.Count -ne 1) {
+    throw 'Packaged scroll-priority V11 SHA256 manifest must identify exactly one source engine DSO'
+}
+$scrollV11SourceEngineSha256 = `
+    ([regex]::Match($scrollV11EngineHashLine[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+$scrollV11ManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 $scrollV11Manifest).Hash.ToLowerInvariant()
+$scrollV11HashManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 $scrollV11HashManifest).Hash.ToLowerInvariant()
+$scrollV11StagedHashManifest = Join-Path $staging `
+    'lib\build-provenance\scroll-priority-v11-staged-sha256.txt'
+if (-not (Test-Path $scrollV11StagedHashManifest)) {
+    throw 'Packaged runtime must include the scroll-priority V11 staged SHA256 manifest'
+}
+$scrollV11StagedHashLines = @(Get-Content -Path $scrollV11StagedHashManifest)
+$scrollV11StagedHashMatch = if ($scrollV11StagedHashLines.Count -eq 1) {
+    [regex]::Match($scrollV11StagedHashLines[0],
+        '^([0-9a-fA-F]{64})\s+lib/libWPEWebKit-2\.0\.so\.1\s*$')
+} else {
+    $null
+}
+if (-not $scrollV11StagedHashMatch -or
+        -not $scrollV11StagedHashMatch.Success) {
+    throw 'Packaged scroll-priority V11 staged SHA256 manifest is malformed'
+}
+$recordedStagedWebKitSha256 = `
+    $scrollV11StagedHashMatch.Groups[1].Value.ToLowerInvariant()
+$stagedWebKit = Join-Path $staging 'lib\libWPEWebKit-2.0.so.1'
+$actualStagedWebKitSha256 = `
+    (Get-FileHash -Algorithm SHA256 $stagedWebKit).Hash.ToLowerInvariant()
+if ($actualStagedWebKitSha256 -cne $recordedStagedWebKitSha256) {
+    throw "Staged WebKit SHA256 mismatch: actual=$actualStagedWebKitSha256 recorded=$recordedStagedWebKitSha256"
+}
+$scrollV11StagedHashManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 `
+        $scrollV11StagedHashManifest).Hash.ToLowerInvariant()
+foreach ($v11PackageInput in @(
+    'texture_budget_range_mb=64..256',
+    "scroll_priority_v11_manifest_sha256=$scrollV11ManifestSha256",
+    "scroll_priority_v11_hash_manifest_sha256=$scrollV11HashManifestSha256",
+    "scroll_priority_v11_source_engine_sha256=$scrollV11SourceEngineSha256",
+    "scroll_priority_v11_staged_hash_manifest_sha256=$scrollV11StagedHashManifestSha256",
+    "scroll_priority_v11_staged_engine_sha256=$recordedStagedWebKitSha256"
+)) {
+    if (-not (Select-String -Path $packageInputs -SimpleMatch `
+            $v11PackageInput -Quiet)) {
+        throw "Packaged PACKAGE_INPUTS lacks V11 evidence: $v11PackageInput"
+    }
+}
+Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit -Patterns @(
+    'BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD',
+    'BB10_WPE_IDLE_UPLOAD_TILES',
+    'staged-range=64..256'
+)
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }

@@ -152,6 +152,51 @@ $tlsManifestHash = (Get-FileHash -Algorithm SHA256 $tlsManifestPath).Hash.ToLowe
 Copy-Item $tlsManifestPath (Join-Path $staging 'lib\build-provenance\TLS_INPUT_SHA256SUMS.txt')
 $appCommit = (git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
+$scrollV11ManifestFile = Join-Path $staging `
+    'lib\build-provenance\SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt'
+$scrollV11HashManifestFile = Join-Path $staging `
+    'lib\build-provenance\scroll-priority-v11-sha256.txt'
+$scrollV11StagedHashManifestFile = Join-Path $staging `
+    'lib\build-provenance\scroll-priority-v11-staged-sha256.txt'
+foreach ($requiredV11Provenance in @(
+    $scrollV11ManifestFile,
+    $scrollV11HashManifestFile,
+    $scrollV11StagedHashManifestFile
+)) {
+    if (-not (Test-Path $requiredV11Provenance)) {
+        throw "Required V11 package provenance is missing: $requiredV11Provenance"
+    }
+}
+$scrollV11EngineHashLines = @(Get-Content $scrollV11HashManifestFile |
+    Where-Object {
+        $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+    })
+if ($scrollV11EngineHashLines.Count -ne 1) {
+    throw 'V11 SHA256 manifest must identify exactly one source engine DSO'
+}
+$scrollV11SourceEngineSha256 = `
+    ([regex]::Match($scrollV11EngineHashLines[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+$scrollV11ManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 $scrollV11ManifestFile).Hash.ToLowerInvariant()
+$scrollV11HashManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 $scrollV11HashManifestFile).Hash.ToLowerInvariant()
+$scrollV11StagedHashLines = @(Get-Content $scrollV11StagedHashManifestFile)
+$scrollV11StagedHashMatch = if ($scrollV11StagedHashLines.Count -eq 1) {
+    [regex]::Match($scrollV11StagedHashLines[0],
+        '^([0-9a-fA-F]{64})\s+lib/libWPEWebKit-2\.0\.so\.1\s*$')
+} else {
+    $null
+}
+if (-not $scrollV11StagedHashMatch -or
+        -not $scrollV11StagedHashMatch.Success) {
+    throw 'V11 staged SHA256 manifest is malformed'
+}
+$scrollV11StagedEngineSha256 = `
+    $scrollV11StagedHashMatch.Groups[1].Value.ToLowerInvariant()
+$scrollV11StagedHashManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 `
+        $scrollV11StagedHashManifestFile).Hash.ToLowerInvariant()
 @(
     "app_commit=$appCommit"
     "artifact_volume=$ArtifactVolume"
@@ -186,6 +231,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
     "memory_resource_cache_mb_default=96"
     "nicosia_painting_threads_default=2"
     "texture_budget_mb_default=160"
+    "texture_budget_range_mb=64..256"
+    "scroll_priority_v11_manifest_sha256=$scrollV11ManifestSha256"
+    "scroll_priority_v11_hash_manifest_sha256=$scrollV11HashManifestSha256"
+    "scroll_priority_v11_source_engine_sha256=$scrollV11SourceEngineSha256"
+    "scroll_priority_v11_staged_hash_manifest_sha256=$scrollV11StagedHashManifestSha256"
+    "scroll_priority_v11_staged_engine_sha256=$scrollV11StagedEngineSha256"
     "scroll_raster_fast_threshold_default=0.70"
     "scroll_raster_fast_interval_ms_default=32"
     "scroll_raster_slow_interval_ms_default=16"
@@ -246,7 +297,8 @@ try {
     & blackberry-nativepackager @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
     & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') `
-        -BarRel $OutputBar -StagingDir $staging
+        -BarRel $OutputBar -StagingDir $staging `
+        -ExpectedBuildId $effectiveBuildId -ExpectedFlavor $BuildFlavor
 }
 finally {
     Pop-Location
@@ -290,6 +342,13 @@ $provenance = [pscustomobject]@{
     memory_resource_cache_mb_default = 96
     nicosia_painting_threads_default = 2
     texture_budget_mb_default = 160
+    texture_budget_range_mb = '64..256'
+    scroll_priority_v11_manifest_sha256 = $scrollV11ManifestSha256
+    scroll_priority_v11_hash_manifest_sha256 = $scrollV11HashManifestSha256
+    scroll_priority_v11_source_engine_sha256 = $scrollV11SourceEngineSha256
+    scroll_priority_v11_staged_hash_manifest_sha256 = `
+        $scrollV11StagedHashManifestSha256
+    scroll_priority_v11_staged_engine_sha256 = $scrollV11StagedEngineSha256
     scroll_raster_fast_threshold_default = 0.70
     scroll_raster_fast_interval_ms_default = 32
     scroll_raster_slow_interval_ms_default = 16

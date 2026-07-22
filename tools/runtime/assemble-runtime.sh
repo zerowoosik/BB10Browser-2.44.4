@@ -94,6 +94,7 @@ for manifest in \
     QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt \
+    scroll-priority-v11-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -104,6 +105,31 @@ for manifest in \
             "$runtime/lib/build-provenance/$manifest"
     fi
 done
+
+# The V11 source manifest hashes the unstripped artifact DSO. Prove that the
+# artifact paired with this manifest is exact before the staging copy is
+# stripped; the stripped runtime gets its own hash gate below.
+v11_source_hash_manifest="$runtime/lib/build-provenance/scroll-priority-v11-sha256.txt"
+if [[ -f "$v11_source_hash_manifest" ]]; then
+    mapfile -t v11_source_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v11_source_hash_manifest"
+    )
+    if [[ ${#v11_source_engine_hashes[@]} -ne 1 ]]; then
+        echo "V11 source SHA256 manifest has no unique engine DSO hash" >&2
+        exit 41
+    fi
+    if [[ ! ${v11_source_engine_hashes[0]} =~ ^[0-9a-f]{64}$ ]]; then
+        echo "V11 source SHA256 manifest has no unique engine DSO hash" >&2
+        exit 41
+    fi
+    v11_artifact_engine_hash=$(sha256sum \
+        "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" | awk '{ print tolower($1) }')
+    if [[ "$v11_artifact_engine_hash" != "${v11_source_engine_hashes[0]}" ]]; then
+        echo "V11 artifact engine does not match its source SHA256 manifest" >&2
+        exit 42
+    fi
+fi
 
 if [[ "$require_worker_runtime_r2" == 1 \
     && ! -f "$runtime/lib/build-provenance/QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt" ]]; then
@@ -143,6 +169,9 @@ if (( webkit_size_after >= webkit_size_before )); then
     exit 35
 fi
 "$readelf" -d "$webkit_runtime" | grep -Fq 'Library soname: [libWPEWebKit-2.0.so.1]'
+webkit_staged_hash=$(sha256sum "$webkit_runtime" | awk '{ print tolower($1) }')
+printf '%s  %s\n' "$webkit_staged_hash" 'lib/libWPEWebKit-2.0.so.1' \
+    > "$runtime/lib/build-provenance/scroll-priority-v11-staged-sha256.txt"
 echo "WPE2444_RUNTIME_STRIP_OK before=$webkit_size_before after=$webkit_size_after file=$webkit_runtime"
 
 cp -L "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" \
