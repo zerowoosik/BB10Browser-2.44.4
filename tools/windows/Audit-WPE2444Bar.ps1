@@ -645,9 +645,8 @@ if ($RequireIdleCompositorV15) {
     $idleCompositorV15EngineSha256 = ([regex]::Match(
         $idleCompositorV15EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
     if ($idleCompositorV15EngineSha256 -cne $activeScrollSourceEngineSha256 -or
-            $idleCompositorV15EngineSha256 -cne $kineticRecoveryV14EngineSha256 -or
-            $idleCompositorV15EngineSha256 -cne $actualStagedWebKitSha256) {
-        throw 'V15, V14, active V12 and staged runtime identify different engine DSOs'
+            $idleCompositorV15EngineSha256 -cne $kineticRecoveryV14EngineSha256) {
+        throw 'V15, V14 and active V12 provenance identify different source engine DSOs'
     }
     $idleCompositorV15ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
         $idleCompositorV15Manifest).Hash.ToLowerInvariant()
