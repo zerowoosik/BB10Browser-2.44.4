@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-velocity-v11"
+#define APP_VERSION "b124-scroll-priority-v12"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -2417,9 +2417,10 @@ static float g_device_scale_factor = 1.0f;
  * WebKit surface. */
 static bool g_fullscreen_after_load_enabled = true;
 static bool g_webview_fullscreen_active = false;
-/* One worker uses the second Krait core without Berry's fully serialized
- * painting or an unbounded automatic thread count. */
-static int g_nicosia_painting_threads = 1;
+/* V12 uses both Krait cores, while a separate admission cap prevents the
+ * threaded painting FIFO from growing without bound. */
+static int g_nicosia_painting_threads = 2;
+static int g_nicosia_painting_outstanding_cap = 2;
 /* b62: DOM probe/dump is debug-only now; off unless dom-probe.txt=on. */
 static bool g_browser_dom_debug_enabled = false;
 /* b76: production startup skips the standalone diagnostics that duplicate
@@ -3475,30 +3476,48 @@ static void configure_wpe_child_environment(void)
                 dsf_source ? dsf_source : "default");
     }
     {
-        /* Berry serializes Nicosia painting on this dual-core device. Keep
-         * it runtime-tunable so the old and Berry-like profiles need no WPE
-         * rebuild. */
+        /* V12 keeps both Krait cores available, but independently caps the
+         * total running-plus-queued Nicosia painting work. */
         char thread_buf[16];
+        char cap_buf[16];
         const char *thread_source = NULL;
+        const char *cap_source = NULL;
         static char thread_env[16];
+        static char cap_env[16];
 
         if (read_config_text(LOG_DIR "/nicosia-painting-threads.txt",
                     "data/nicosia-painting-threads.txt",
                     thread_buf, sizeof(thread_buf), &thread_source)) {
             char *end = NULL;
             long parsed = strtol(thread_buf, &end, 10);
-            if (end != thread_buf && *end == '\0' && parsed >= 0 && parsed <= 8) {
+            if (end != thread_buf && *end == '\0' && parsed >= 1 && parsed <= 8) {
                 g_nicosia_painting_threads = (int)parsed;
             }
         }
+        if (read_config_text(LOG_DIR "/painting-outstanding-cap.txt",
+                    "data/painting-outstanding-cap.txt",
+                    cap_buf, sizeof(cap_buf), &cap_source)) {
+            char *end = NULL;
+            long parsed = strtol(cap_buf, &end, 10);
+            if (end != cap_buf && *end == '\0' && parsed >= 1 && parsed <= 8) {
+                g_nicosia_painting_outstanding_cap = (int)parsed;
+            }
+        }
         snprintf(thread_env, sizeof(thread_env), "%d", g_nicosia_painting_threads);
+        snprintf(cap_env, sizeof(cap_env), "%d",
+                g_nicosia_painting_outstanding_cap);
         setenv("WEBKIT_NICOSIA_PAINTING_THREADS", thread_env, 1);
-        app_log("GATE9_NICOSIA_PAINTING_THREADS count=%d source=%s",
+        setenv("BB10_WPE_PAINTING_OUTSTANDING_CAP", cap_env, 1);
+        app_log("GATE9_NICOSIA_PAINTING_THREADS count=%d outstanding_cap=%d sources=%s,%s",
                 g_nicosia_painting_threads,
-                thread_source ? thread_source : "default");
-        startup_timing_log("event=NICOSIA_THREADS count=%d source=%s",
+                g_nicosia_painting_outstanding_cap,
+                thread_source ? thread_source : "default-2",
+                cap_source ? cap_source : "default-2");
+        startup_timing_log("event=NICOSIA_THREADS count=%d outstanding_cap=%d sources=%s,%s",
                 g_nicosia_painting_threads,
-                thread_source ? thread_source : "default-1");
+                g_nicosia_painting_outstanding_cap,
+                thread_source ? thread_source : "default-2",
+                cap_source ? cap_source : "default-2");
     }
     {
         /* b64: upload drain budget for the child's tile-upload path. Every
@@ -4063,10 +4082,10 @@ static void configure_wpe_child_environment(void)
                     cull_offscreen ? 1 : 0,
                     cull_source ? cull_source : "default-on");
         }
-        /* V11 turns V9's binary raster stop into a velocity-tiered producer
-         * budget. WebCore reads the scrolling-thread offset publication, so
-         * native kinetic frames remain classified even after physical input
-         * has ended. All values are restart-scoped knobs for device A/B. */
+        /* V12 keeps direct input at hard-zero raster, gives native kinetic
+         * exactly one visible tile in the engine, and adapts idle recovery
+         * within bounded base/max quotas. The legacy active-tiles export is
+         * retained only for V11 rollback lineage; V12 does not consume it. */
         {
             char value_buf[24];
             const char *threshold_source = NULL;
@@ -4074,19 +4093,28 @@ static void configure_wpe_child_environment(void)
             const char *slow_source = NULL;
             const char *active_source = NULL;
             const char *idle_source = NULL;
+            const char *idle_max_source = NULL;
+            const char *recovery_source = NULL;
             const char *upload_source = NULL;
+            const char *upload_max_source = NULL;
             static char threshold_env[24];
             static char fast_env[16];
             static char slow_env[16];
             static char active_env[16];
             static char idle_env[16];
+            static char idle_max_env[16];
+            static char recovery_env[16];
             static char upload_env[16];
+            static char upload_max_env[16];
             double fast_threshold = 0.70;
-            long fast_interval_ms = 32;
-            long slow_interval_ms = 16;
+            long fast_interval_ms = 64;
+            long slow_interval_ms = 32;
             long active_tiles = 1;
             long idle_tiles = 2;
+            long idle_tiles_max = 4;
+            long recovery_interval_ms = 32;
             long idle_upload_tiles = 2;
+            long idle_upload_tiles_max = 4;
 
             if (read_config_text(LOG_DIR "/scroll-raster-fast-threshold.txt",
                         "data/scroll-raster-fast-threshold.txt", value_buf,
@@ -4102,8 +4130,8 @@ static void configure_wpe_child_environment(void)
                         sizeof(value_buf), &fast_source)) {
                 char *end = NULL;
                 long parsed = strtol(value_buf, &end, 10);
-                if (end != value_buf && *end == '\0' && parsed >= 8 &&
-                        parsed <= 64)
+                if (end != value_buf && *end == '\0' && parsed >= 16 &&
+                        parsed <= 96)
                     fast_interval_ms = parsed;
             }
             if (read_config_text(LOG_DIR "/scroll-raster-slow-interval-ms.txt",
@@ -4111,8 +4139,8 @@ static void configure_wpe_child_environment(void)
                         sizeof(value_buf), &slow_source)) {
                 char *end = NULL;
                 long parsed = strtol(value_buf, &end, 10);
-                if (end != value_buf && *end == '\0' && parsed >= 8 &&
-                        parsed <= 64)
+                if (end != value_buf && *end == '\0' && parsed >= 16 &&
+                        parsed <= 96)
                     slow_interval_ms = parsed;
             }
             if (fast_interval_ms < slow_interval_ms)
@@ -4131,41 +4159,85 @@ static void configure_wpe_child_environment(void)
                         sizeof(value_buf), &idle_source)) {
                 char *end = NULL;
                 long parsed = strtol(value_buf, &end, 10);
-                if (end != value_buf && *end == '\0' && parsed >= 1 &&
+                if (end != value_buf && *end == '\0' && parsed >= 2 &&
                         parsed <= 4)
                     idle_tiles = parsed;
+            }
+            if (read_config_text(LOG_DIR "/scroll-raster-idle-tiles-max.txt",
+                        "data/scroll-raster-idle-tiles-max.txt", value_buf,
+                        sizeof(value_buf), &idle_max_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 2 &&
+                        parsed <= 4)
+                    idle_tiles_max = parsed;
+            }
+            if (idle_tiles_max < idle_tiles)
+                idle_tiles_max = idle_tiles;
+            if (read_config_text(LOG_DIR "/scroll-raster-recovery-interval-ms.txt",
+                        "data/scroll-raster-recovery-interval-ms.txt", value_buf,
+                        sizeof(value_buf), &recovery_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 16 &&
+                        parsed <= 96)
+                    recovery_interval_ms = parsed;
             }
             if (read_config_text(LOG_DIR "/idle-upload-tiles.txt",
                         "data/idle-upload-tiles.txt", value_buf,
                         sizeof(value_buf), &upload_source)) {
                 char *end = NULL;
                 long parsed = strtol(value_buf, &end, 10);
-                if (end != value_buf && *end == '\0' && parsed >= 1 &&
+                if (end != value_buf && *end == '\0' && parsed >= 2 &&
                         parsed <= 4)
                     idle_upload_tiles = parsed;
             }
+            if (read_config_text(LOG_DIR "/idle-upload-tiles-max.txt",
+                        "data/idle-upload-tiles-max.txt", value_buf,
+                        sizeof(value_buf), &upload_max_source)) {
+                char *end = NULL;
+                long parsed = strtol(value_buf, &end, 10);
+                if (end != value_buf && *end == '\0' && parsed >= 2 &&
+                        parsed <= 4)
+                    idle_upload_tiles_max = parsed;
+            }
+            if (idle_upload_tiles_max < idle_upload_tiles)
+                idle_upload_tiles_max = idle_upload_tiles;
             snprintf(threshold_env, sizeof(threshold_env), "%.2f",
                     fast_threshold);
             snprintf(fast_env, sizeof(fast_env), "%ld", fast_interval_ms);
             snprintf(slow_env, sizeof(slow_env), "%ld", slow_interval_ms);
             snprintf(active_env, sizeof(active_env), "%ld", active_tiles);
             snprintf(idle_env, sizeof(idle_env), "%ld", idle_tiles);
+            snprintf(idle_max_env, sizeof(idle_max_env), "%ld", idle_tiles_max);
+            snprintf(recovery_env, sizeof(recovery_env), "%ld",
+                    recovery_interval_ms);
             snprintf(upload_env, sizeof(upload_env), "%ld", idle_upload_tiles);
+            snprintf(upload_max_env, sizeof(upload_max_env), "%ld",
+                    idle_upload_tiles_max);
             setenv("BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD", threshold_env, 1);
             setenv("BB10_WPE_SCROLL_RASTER_FAST_INTERVAL_MS", fast_env, 1);
             setenv("BB10_WPE_SCROLL_RASTER_SLOW_INTERVAL_MS", slow_env, 1);
             setenv("BB10_WPE_SCROLL_RASTER_ACTIVE_TILES", active_env, 1);
             setenv("BB10_WPE_SCROLL_RASTER_IDLE_TILES", idle_env, 1);
+            setenv("BB10_WPE_SCROLL_RASTER_IDLE_TILES_MAX", idle_max_env, 1);
+            setenv("BB10_WPE_SCROLL_RASTER_RECOVERY_INTERVAL_MS",
+                    recovery_env, 1);
             setenv("BB10_WPE_IDLE_UPLOAD_TILES", upload_env, 1);
-            app_log("GATE9_SCROLL_PRIORITY_V11 fast_threshold=%s fast_ms=%s slow_ms=%s active_tiles=%s idle_tiles=%s idle_upload_tiles=%s sources=%s,%s,%s,%s,%s,%s",
+            setenv("BB10_WPE_IDLE_UPLOAD_TILES_MAX", upload_max_env, 1);
+            app_log("GATE9_SCROLL_PRIORITY_V12 fast_threshold=%s fast_ms=%s slow_ms=%s direct_tiles=0 kinetic_visible_tiles=1 legacy_active_tiles=%s idle_tiles=%s..%s recovery_ms=%s idle_upload_tiles=%s..%s painting_cap=%d sources=%s,%s,%s,%s,%s,%s,%s,%s,%s",
                     threshold_env, fast_env, slow_env, active_env, idle_env,
-                    upload_env,
+                    idle_max_env, recovery_env, upload_env, upload_max_env,
+                    g_nicosia_painting_outstanding_cap,
                     threshold_source ? threshold_source : "default-0.70",
-                    fast_source ? fast_source : "default-32",
-                    slow_source ? slow_source : "default-16",
+                    fast_source ? fast_source : "default-64",
+                    slow_source ? slow_source : "default-32",
                     active_source ? active_source : "default-1",
                     idle_source ? idle_source : "default-2",
-                    upload_source ? upload_source : "default-2");
+                    idle_max_source ? idle_max_source : "default-4",
+                    recovery_source ? recovery_source : "default-32",
+                    upload_source ? upload_source : "default-2",
+                    upload_max_source ? upload_max_source : "default-4");
         }
         app_log("GATE9_SMOOTH_FIRST enabled=%d state=%s source=%s kinetic=%d kinetic_source=%s coalesce_ms=%d early_priority=%d early_source=%s tap_slop_px=%d tap_source=%s axis_decision_px=%d axis_source=%s dispatch_source=%s settle_ms=%d settle_source=%s",
                 g_smooth_first_enabled ? 1 : 0, g_wpe_scroll_state_file,
@@ -4264,22 +4336,62 @@ static void configure_wpe_child_environment(void)
     {
         char prepaint_buf[32];
         const char *prepaint_source = NULL;
+        char prepaint_mid_buf[32];
+        char prepaint_max_buf[32];
+        const char *prepaint_mid_source = NULL;
+        const char *prepaint_max_source = NULL;
         long prepaint_viewports = 6;
+        long prepaint_viewports_mid = 10;
+        long prepaint_viewports_max = 20;
         static char prepaint_env[16];
+        static char prepaint_mid_env[16];
+        static char prepaint_max_env[16];
 
         if (read_config_text(LOG_DIR "/idle-prepaint-viewports.txt",
                     "data/idle-prepaint-viewports.txt", prepaint_buf,
                     sizeof(prepaint_buf), &prepaint_source)) {
             char *end = NULL;
             long parsed = strtol(prepaint_buf, &end, 10);
-            if (end != prepaint_buf && parsed >= 2 && parsed <= 32)
+            if (end != prepaint_buf && *end == '\0' && parsed >= 2 &&
+                    parsed <= 32)
                 prepaint_viewports = parsed;
         }
+        if (read_config_text(LOG_DIR "/idle-prepaint-viewports-mid.txt",
+                    "data/idle-prepaint-viewports-mid.txt", prepaint_mid_buf,
+                    sizeof(prepaint_mid_buf), &prepaint_mid_source)) {
+            char *end = NULL;
+            long parsed = strtol(prepaint_mid_buf, &end, 10);
+            if (end != prepaint_mid_buf && *end == '\0' && parsed >= 2 &&
+                    parsed <= 32)
+                prepaint_viewports_mid = parsed;
+        }
+        if (read_config_text(LOG_DIR "/idle-prepaint-viewports-max.txt",
+                    "data/idle-prepaint-viewports-max.txt", prepaint_max_buf,
+                    sizeof(prepaint_max_buf), &prepaint_max_source)) {
+            char *end = NULL;
+            long parsed = strtol(prepaint_max_buf, &end, 10);
+            if (end != prepaint_max_buf && *end == '\0' && parsed >= 2 &&
+                    parsed <= 32)
+                prepaint_viewports_max = parsed;
+        }
+        if (prepaint_viewports_mid < prepaint_viewports)
+            prepaint_viewports_mid = prepaint_viewports;
+        if (prepaint_viewports_max < prepaint_viewports_mid)
+            prepaint_viewports_max = prepaint_viewports_mid;
         snprintf(prepaint_env, sizeof(prepaint_env), "%ld", prepaint_viewports);
+        snprintf(prepaint_mid_env, sizeof(prepaint_mid_env), "%ld",
+                prepaint_viewports_mid);
+        snprintf(prepaint_max_env, sizeof(prepaint_max_env), "%ld",
+                prepaint_viewports_max);
         setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS", prepaint_env, 1);
-        app_log("GATE9_IDLE_PREPAINT viewports=%ld interval_ms=50-fixed source=%s",
-                prepaint_viewports,
-                prepaint_source ? prepaint_source : "default-6");
+        setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MID", prepaint_mid_env, 1);
+        setenv("BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MAX", prepaint_max_env, 1);
+        app_log("GATE9_IDLE_PREPAINT viewports=%ld/%ld/%ld interval_ms=50-fixed sources=%s,%s,%s policy=adaptive-tier",
+                prepaint_viewports, prepaint_viewports_mid,
+                prepaint_viewports_max,
+                prepaint_source ? prepaint_source : "default-6",
+                prepaint_mid_source ? prepaint_mid_source : "default-10",
+                prepaint_max_source ? prepaint_max_source : "default-20");
     }
     {
         char retention_buf[32];

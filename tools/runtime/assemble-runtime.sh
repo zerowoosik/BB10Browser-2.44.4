@@ -15,6 +15,7 @@ build_flavor=${BB10_BUILD_FLAVOR:-Debug}
 require_wasm_llint=${BB10_REQUIRE_WASM_LLINT:-0}
 require_brotli=${BB10_REQUIRE_BROTLI:-0}
 require_worker_runtime_r2=${BB10_REQUIRE_WORKER_RUNTIME_R2:-0}
+require_scroll_priority_v12=${BB10_REQUIRE_SCROLL_PRIORITY_V12:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -23,6 +24,10 @@ esac
 case "$require_worker_runtime_r2" in
     0|1) ;;
     *) echo "Worker runtime R2 requirement must be 0 or 1" >&2; exit 40 ;;
+esac
+case "$require_scroll_priority_v12" in
+    0|1) ;;
+    *) echo "Scroll-priority V12 requirement must be 0 or 1" >&2; exit 43 ;;
 esac
 
 export QNX_HOST="$qnx_host"
@@ -94,7 +99,9 @@ for manifest in \
     QNX_WORKER_RUNTIME_R2_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
+    scroll-priority-v12-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -106,27 +113,62 @@ for manifest in \
     fi
 done
 
-# The V11 source manifest hashes the unstripped artifact DSO. Prove that the
-# artifact paired with this manifest is exact before the staging copy is
-# stripped; the stripped runtime gets its own hash gate below.
-v11_source_hash_manifest="$runtime/lib/build-provenance/scroll-priority-v11-sha256.txt"
-if [[ -f "$v11_source_hash_manifest" ]]; then
-    mapfile -t v11_source_engine_hashes < <(
+# Select exactly one active engine profile. V12 artifacts can intentionally
+# retain V11 lineage files, so profile selection must happen before comparing
+# a source manifest with the new DSO. Never test a V12 DSO against the V11
+# source hash and never write a V12 staged hash under a V11 filename.
+active_scroll_priority_version=
+active_scroll_priority_profile=
+active_scroll_priority_manifest_name=
+active_scroll_priority_source_hash_name=
+v12_manifest="$runtime/lib/build-provenance/SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt"
+v12_source_hash="$runtime/lib/build-provenance/scroll-priority-v12-sha256.txt"
+v11_manifest="$runtime/lib/build-provenance/SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt"
+v11_source_hash="$runtime/lib/build-provenance/scroll-priority-v11-sha256.txt"
+if [[ "$require_scroll_priority_v12" == 1 ]]; then
+    test -f "$runtime/lib/build-provenance/SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt" \
+        || { echo "V12 build manifest is missing" >&2; exit 44; }
+    test -f "$runtime/lib/build-provenance/scroll-priority-v12-sha256.txt" \
+        || { echo "V12 source SHA256 manifest is missing" >&2; exit 44; }
+    active_scroll_priority_version=12
+    active_scroll_priority_profile=bb10browser-2444-scroll-priority-v12
+    active_scroll_priority_manifest_name=SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt
+    active_scroll_priority_source_hash_name=scroll-priority-v12-sha256.txt
+else
+    if [[ -f "$v12_manifest" || -f "$v12_source_hash" ]]; then
+        echo "V12 provenance is present but BB10_REQUIRE_SCROLL_PRIORITY_V12 is not enabled" >&2
+        exit 45
+    fi
+fi
+if [[ -z "$active_scroll_priority_version" \
+    && ( -f "$v11_manifest" || -f "$v11_source_hash" ) ]]; then
+    test -f "$runtime/lib/build-provenance/SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt" \
+        || { echo "V11 build manifest is missing" >&2; exit 44; }
+    test -f "$runtime/lib/build-provenance/scroll-priority-v11-sha256.txt" \
+        || { echo "V11 source SHA256 manifest is missing" >&2; exit 44; }
+    active_scroll_priority_version=11
+    active_scroll_priority_profile=bb10browser-2444-scroll-priority-v11
+    active_scroll_priority_manifest_name=SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt
+    active_scroll_priority_source_hash_name=scroll-priority-v11-sha256.txt
+fi
+if [[ -n "$active_scroll_priority_version" ]]; then
+    active_source_hash_manifest="$runtime/lib/build-provenance/$active_scroll_priority_source_hash_name"
+    mapfile -t active_source_engine_hashes < <(
         awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
-            "$v11_source_hash_manifest"
+            "$active_source_hash_manifest"
     )
-    if [[ ${#v11_source_engine_hashes[@]} -ne 1 ]]; then
-        echo "V11 source SHA256 manifest has no unique engine DSO hash" >&2
+    if [[ ${#active_source_engine_hashes[@]} -ne 1 ]]; then
+        echo "Active V$active_scroll_priority_version source SHA256 manifest has no unique engine DSO hash" >&2
         exit 41
     fi
-    if [[ ! ${v11_source_engine_hashes[0]} =~ ^[0-9a-f]{64}$ ]]; then
-        echo "V11 source SHA256 manifest has no unique engine DSO hash" >&2
+    if [[ ! ${active_source_engine_hashes[0]} =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Active V$active_scroll_priority_version source SHA256 manifest has no unique engine DSO hash" >&2
         exit 41
     fi
-    v11_artifact_engine_hash=$(sha256sum \
+    active_artifact_engine_hash=$(sha256sum \
         "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" | awk '{ print tolower($1) }')
-    if [[ "$v11_artifact_engine_hash" != "${v11_source_engine_hashes[0]}" ]]; then
-        echo "V11 artifact engine does not match its source SHA256 manifest" >&2
+    if [[ "$active_artifact_engine_hash" != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Active V$active_scroll_priority_version artifact engine does not match its source SHA256 manifest" >&2
         exit 42
     fi
 fi
@@ -170,8 +212,18 @@ if (( webkit_size_after >= webkit_size_before )); then
 fi
 "$readelf" -d "$webkit_runtime" | grep -Fq 'Library soname: [libWPEWebKit-2.0.so.1]'
 webkit_staged_hash=$(sha256sum "$webkit_runtime" | awk '{ print tolower($1) }')
-printf '%s  %s\n' "$webkit_staged_hash" 'lib/libWPEWebKit-2.0.so.1' \
-    > "$runtime/lib/build-provenance/scroll-priority-v11-staged-sha256.txt"
+if [[ -n "$active_scroll_priority_version" ]]; then
+    active_scroll_priority_staged_hash_name="scroll-priority-v${active_scroll_priority_version}-staged-sha256.txt"
+    printf '%s  %s\n' "$webkit_staged_hash" 'lib/libWPEWebKit-2.0.so.1' \
+        > "$runtime/lib/build-provenance/$active_scroll_priority_staged_hash_name"
+    cat > "$runtime/lib/build-provenance/ACTIVE_SCROLL_PRIORITY_PROFILE.txt" <<EOF
+version=$active_scroll_priority_version
+profile=$active_scroll_priority_profile
+manifest=$active_scroll_priority_manifest_name
+source_hash_manifest=$active_scroll_priority_source_hash_name
+staged_hash_manifest=$active_scroll_priority_staged_hash_name
+EOF
+fi
 echo "WPE2444_RUNTIME_STRIP_OK before=$webkit_size_before after=$webkit_size_after file=$webkit_runtime"
 
 cp -L "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" \

@@ -8,12 +8,15 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
-    [int]$BuildId = 0,
+    [int]$BuildId = 124,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
     [switch]$RequireBrotli,
-    [switch]$RequireWorkerRuntimeR2
+    [switch]$RequireWorkerRuntimeR2,
+    # B124 is a V12-labelled app. Omission must not silently package a V11
+    # engine; an explicit :$false remains available only for rollback work.
+    [switch]$RequireScrollPriorityV12 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -96,12 +99,14 @@ if (docker ps -a --format '{{.Names}}' | Select-String -SimpleMatch $container) 
 $requireWebAssemblyValue = if ($RequireWebAssembly) { '1' } else { '0' }
 $requireBrotliValue = if ($RequireBrotli) { '1' } else { '0' }
 $requireWorkerRuntimeR2Value = if ($RequireWorkerRuntimeR2) { '1' } else { '0' }
+$requireScrollPriorityV12Value = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
     --env "BB10_REQUIRE_WASM_LLINT=$requireWebAssemblyValue" `
     --env "BB10_REQUIRE_BROTLI=$requireBrotliValue" `
     --env "BB10_REQUIRE_WORKER_RUNTIME_R2=$requireWorkerRuntimeR2Value" `
+    --env "BB10_REQUIRE_SCROLL_PRIORITY_V12=$requireScrollPriorityV12Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -152,53 +157,176 @@ $tlsManifestHash = (Get-FileHash -Algorithm SHA256 $tlsManifestPath).Hash.ToLowe
 Copy-Item $tlsManifestPath (Join-Path $staging 'lib\build-provenance\TLS_INPUT_SHA256SUMS.txt')
 $appCommit = (git -C $root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve app source commit' }
-$scrollV11ManifestFile = Join-Path $staging `
-    'lib\build-provenance\SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt'
-$scrollV11HashManifestFile = Join-Path $staging `
-    'lib\build-provenance\scroll-priority-v11-sha256.txt'
-$scrollV11StagedHashManifestFile = Join-Path $staging `
-    'lib\build-provenance\scroll-priority-v11-staged-sha256.txt'
-foreach ($requiredV11Provenance in @(
-    $scrollV11ManifestFile,
-    $scrollV11HashManifestFile,
-    $scrollV11StagedHashManifestFile
+$activeScrollPointerFile = Join-Path $staging `
+    'lib\build-provenance\ACTIVE_SCROLL_PRIORITY_PROFILE.txt'
+if (-not (Test-Path $activeScrollPointerFile)) {
+    throw 'Required active scroll-priority profile pointer is missing'
+}
+$activeScrollPointerLines = @(Get-Content $activeScrollPointerFile)
+if ($activeScrollPointerLines.Count -ne 5) {
+    throw 'Active scroll-priority pointer must contain exactly five fields'
+}
+function Get-ActiveScrollPointerValue {
+    param([string]$Key)
+    $pointerMatches = @($activeScrollPointerLines | Where-Object {
+        $_ -match "^$([regex]::Escape($Key))=(\S+)\s*$"
+    })
+    if ($pointerMatches.Count -ne 1) {
+        throw "Active scroll-priority pointer must define $Key exactly once"
+    }
+    return ([regex]::Match($pointerMatches[0],
+        '^[^=]+=(\S+)\s*$')).Groups[1].Value
+}
+$activeScrollVersion = Get-ActiveScrollPointerValue 'version'
+$activeScrollProfile = Get-ActiveScrollPointerValue 'profile'
+$activeScrollManifestName = Get-ActiveScrollPointerValue 'manifest'
+$activeScrollSourceHashManifestName = `
+    Get-ActiveScrollPointerValue 'source_hash_manifest'
+$activeScrollStagedHashManifestName = `
+    Get-ActiveScrollPointerValue 'staged_hash_manifest'
+if ($activeScrollVersion -notin @('11', '12')) {
+    throw "Unsupported active scroll-priority version: $activeScrollVersion"
+}
+$activeScrollExpectedProfile = if ($activeScrollVersion -eq '12') {
+    'bb10browser-2444-scroll-priority-v12'
+} else {
+    'bb10browser-2444-scroll-priority-v11'
+}
+$activeScrollExpectedManifestName =
+    "SCROLL_PRIORITY_V$($activeScrollVersion)_BUILD_MANIFEST.txt"
+$activeScrollExpectedSourceHashManifestName =
+    "scroll-priority-v$($activeScrollVersion)-sha256.txt"
+$activeScrollExpectedStagedHashManifestName =
+    "scroll-priority-v$($activeScrollVersion)-staged-sha256.txt"
+if ($activeScrollProfile -cne $activeScrollExpectedProfile -or
+        $activeScrollManifestName -cne $activeScrollExpectedManifestName -or
+        $activeScrollSourceHashManifestName -cne
+            $activeScrollExpectedSourceHashManifestName -or
+        $activeScrollStagedHashManifestName -cne
+            $activeScrollExpectedStagedHashManifestName) {
+    throw 'Active scroll-priority pointer is internally inconsistent'
+}
+if ($RequireScrollPriorityV12 -and $activeScrollVersion -ne '12') {
+    throw 'Required scroll-priority V12 package selected a different profile'
+}
+if (-not $RequireScrollPriorityV12 -and $activeScrollVersion -eq '12') {
+    throw 'V12 package requires the explicit -RequireScrollPriorityV12 switch'
+}
+$activeScrollManifestFile = Join-Path $staging `
+    "lib\build-provenance\$activeScrollManifestName"
+$activeScrollSourceHashManifestFile = Join-Path $staging `
+    "lib\build-provenance\$activeScrollSourceHashManifestName"
+$activeScrollStagedHashManifestFile = Join-Path $staging `
+    "lib\build-provenance\$activeScrollStagedHashManifestName"
+foreach ($requiredActiveProvenance in @(
+    $activeScrollManifestFile,
+    $activeScrollSourceHashManifestFile,
+    $activeScrollStagedHashManifestFile
 )) {
-    if (-not (Test-Path $requiredV11Provenance)) {
-        throw "Required V11 package provenance is missing: $requiredV11Provenance"
+    if (-not (Test-Path $requiredActiveProvenance)) {
+        throw "Required active scroll-priority provenance is missing: $requiredActiveProvenance"
     }
 }
-$scrollV11EngineHashLines = @(Get-Content $scrollV11HashManifestFile |
-    Where-Object {
-        $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
-    })
-if ($scrollV11EngineHashLines.Count -ne 1) {
-    throw 'V11 SHA256 manifest must identify exactly one source engine DSO'
+$activeScrollManifestText = [IO.File]::ReadAllText($activeScrollManifestFile)
+if ($activeScrollManifestText -notmatch
+        "(?m)^profile=$([regex]::Escape($activeScrollProfile))\s*$") {
+    throw 'Active scroll-priority build manifest profile is invalid'
 }
-$scrollV11SourceEngineSha256 = `
-    ([regex]::Match($scrollV11EngineHashLines[0],
+$activeScrollHashLines = @(Get-Content $activeScrollSourceHashManifestFile)
+$activeScrollInvalidHashLines = @($activeScrollHashLines | Where-Object {
+    $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+})
+if ($activeScrollInvalidHashLines.Count -gt 0) {
+    throw 'Active scroll-priority SHA256 manifest is malformed'
+}
+if ($activeScrollVersion -eq '11') {
+    if ($activeScrollHashLines.Count -lt 7 -or
+            $activeScrollManifestText -notmatch
+                '(?m)^motion_source=eligible-scrolling-thread-overlay-timestamp\s*$') {
+        throw 'Active V11 scroll-priority provenance is incomplete'
+    }
+} else {
+    foreach ($v12ManifestGate in @(
+        'parent=bb10browser-2444-scroll-priority-v11-r2',
+        'source_marker_count=13',
+        'direct_raster=hard-zero',
+        'native_kinetic_state=explicit-atomic-v1',
+        'kinetic_raster=visible-only-1-tile-slow32-fast64',
+        'painting_outstanding=bounded-default-worker-count',
+        'idle_raster=adaptive-2..4',
+        'idle_upload=adaptive-2..4',
+        'idle_prepaint=surface-ready-6-load-ready-10-20',
+        'unrendered_pixels=white',
+        'undefined_atomic=forbidden',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($activeScrollManifestText -notmatch
+                "(?m)^$([regex]::Escape($v12ManifestGate))\s*$") {
+            throw "Active V12 manifest gate is missing: $v12ManifestGate"
+        }
+    }
+    $sourceMarkerCountMatches = [regex]::Matches($activeScrollManifestText,
+        '(?m)^source_marker_count=([1-9][0-9]*)\s*$')
+    if ($sourceMarkerCountMatches.Count -ne 1) {
+        throw 'Active V12 manifest must define one valid source_marker_count'
+    }
+    $sourceMarkerCount = [int]$sourceMarkerCountMatches[0].Groups[1].Value
+    if ($activeScrollHashLines.Count -ne ($sourceMarkerCount + 1)) {
+        throw 'Active V12 source hash count does not match source_marker_count plus the engine DSO'
+    }
+    foreach ($v11LineageName in @(
+        'SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt',
+        'scroll-priority-v11-sha256.txt'
+    )) {
+        if (-not (Test-Path (Join-Path $staging `
+                    "lib\build-provenance\$v11LineageName"))) {
+            throw "V12 package is missing inherited V11 lineage: $v11LineageName"
+        }
+    }
+    if (Test-Path (Join-Path $staging `
+                'lib\build-provenance\scroll-priority-v11-staged-sha256.txt')) {
+        throw 'V12 package must not create or inherit a V11 staged DSO hash'
+    }
+}
+$activeScrollEngineHashLines = @($activeScrollHashLines | Where-Object {
+    $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+})
+if ($activeScrollEngineHashLines.Count -ne 1) {
+    throw 'Active scroll-priority SHA256 manifest must identify exactly one source engine DSO'
+}
+$activeScrollSourceEngineSha256 = `
+    ([regex]::Match($activeScrollEngineHashLines[0],
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
-$scrollV11ManifestSha256 = `
-    (Get-FileHash -Algorithm SHA256 $scrollV11ManifestFile).Hash.ToLowerInvariant()
-$scrollV11HashManifestSha256 = `
-    (Get-FileHash -Algorithm SHA256 $scrollV11HashManifestFile).Hash.ToLowerInvariant()
-$scrollV11StagedHashLines = @(Get-Content $scrollV11StagedHashManifestFile)
-$scrollV11StagedHashMatch = if ($scrollV11StagedHashLines.Count -eq 1) {
-    [regex]::Match($scrollV11StagedHashLines[0],
+$activeScrollManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 $activeScrollManifestFile).Hash.ToLowerInvariant()
+$activeScrollSourceHashManifestSha256 = `
+    (Get-FileHash -Algorithm SHA256 `
+        $activeScrollSourceHashManifestFile).Hash.ToLowerInvariant()
+$activeScrollStagedHashLines = @(Get-Content $activeScrollStagedHashManifestFile)
+$activeScrollStagedHashMatch = if ($activeScrollStagedHashLines.Count -eq 1) {
+    [regex]::Match($activeScrollStagedHashLines[0],
         '^([0-9a-fA-F]{64})\s+lib/libWPEWebKit-2\.0\.so\.1\s*$')
 } else {
     $null
 }
-if (-not $scrollV11StagedHashMatch -or
-        -not $scrollV11StagedHashMatch.Success) {
-    throw 'V11 staged SHA256 manifest is malformed'
+if (-not $activeScrollStagedHashMatch -or
+        -not $activeScrollStagedHashMatch.Success) {
+    throw 'Active scroll-priority staged SHA256 manifest is malformed'
 }
-$scrollV11StagedEngineSha256 = `
-    $scrollV11StagedHashMatch.Groups[1].Value.ToLowerInvariant()
-$scrollV11StagedHashManifestSha256 = `
+$activeScrollStagedEngineSha256 = `
+    $activeScrollStagedHashMatch.Groups[1].Value.ToLowerInvariant()
+$actualStagedEngineSha256 = (Get-FileHash -Algorithm SHA256 `
+    (Join-Path $staging 'lib\libWPEWebKit-2.0.so.1')).Hash.ToLowerInvariant()
+if ($actualStagedEngineSha256 -cne $activeScrollStagedEngineSha256) {
+    throw "Staged WebKit SHA256 mismatch: actual=$actualStagedEngineSha256 recorded=$activeScrollStagedEngineSha256"
+}
+$activeScrollStagedHashManifestSha256 = `
     (Get-FileHash -Algorithm SHA256 `
-        $scrollV11StagedHashManifestFile).Hash.ToLowerInvariant()
+        $activeScrollStagedHashManifestFile).Hash.ToLowerInvariant()
 @(
     "app_commit=$appCommit"
+    "app_version=b124-scroll-priority-v12"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -210,6 +338,7 @@ $scrollV11StagedHashManifestSha256 = `
     "require_webassembly=$requireWebAssemblyValue"
     "require_brotli=$requireBrotliValue"
     "require_worker_runtime_r2=$requireWorkerRuntimeR2Value"
+    "require_scroll_priority_v12=$requireScrollPriorityV12Value"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=16"
     "memory_cache_clear_mb_default=620"
@@ -231,19 +360,33 @@ $scrollV11StagedHashManifestSha256 = `
     "trackpad_kinetic_idle_ms_default=60"
     "memory_resource_cache_mb_default=96"
     "nicosia_painting_threads_default=2"
+    "painting_outstanding_cap_default=2"
     "texture_budget_mb_default=160"
     "texture_budget_range_mb=64..256"
-    "scroll_priority_v11_manifest_sha256=$scrollV11ManifestSha256"
-    "scroll_priority_v11_hash_manifest_sha256=$scrollV11HashManifestSha256"
-    "scroll_priority_v11_source_engine_sha256=$scrollV11SourceEngineSha256"
-    "scroll_priority_v11_staged_hash_manifest_sha256=$scrollV11StagedHashManifestSha256"
-    "scroll_priority_v11_staged_engine_sha256=$scrollV11StagedEngineSha256"
+    "scroll_priority_active_version=$activeScrollVersion"
+    "scroll_priority_active_profile=$activeScrollProfile"
+    "scroll_priority_active_manifest=$activeScrollManifestName"
+    "scroll_priority_active_manifest_sha256=$activeScrollManifestSha256"
+    "scroll_priority_active_source_hash_manifest=$activeScrollSourceHashManifestName"
+    "scroll_priority_active_source_hash_manifest_sha256=$activeScrollSourceHashManifestSha256"
+    "scroll_priority_active_source_engine_sha256=$activeScrollSourceEngineSha256"
+    "scroll_priority_active_staged_hash_manifest=$activeScrollStagedHashManifestName"
+    "scroll_priority_active_staged_hash_manifest_sha256=$activeScrollStagedHashManifestSha256"
+    "scroll_priority_active_staged_engine_sha256=$activeScrollStagedEngineSha256"
     "scroll_raster_fast_threshold_default=0.70"
-    "scroll_raster_fast_interval_ms_default=32"
-    "scroll_raster_slow_interval_ms_default=16"
-    "scroll_raster_active_tiles_default=1"
+    "scroll_raster_fast_interval_ms_default=64"
+    "scroll_raster_slow_interval_ms_default=32"
+    "scroll_direct_tiles=0"
+    "scroll_kinetic_visible_tiles=1"
+    "scroll_raster_legacy_active_tiles_default=1"
     "scroll_raster_idle_tiles_default=2"
+    "scroll_raster_idle_tiles_max=4"
+    "scroll_raster_recovery_interval_ms_default=32"
     "idle_upload_tiles_default=2"
+    "idle_upload_tiles_max=4"
+    "idle_prepaint_viewports_default=6"
+    "idle_prepaint_viewports_mid=10"
+    "idle_prepaint_viewports_max=20"
     "touch_tap_slop_px_default=2"
     "slack_captcha_probe_default=off"
     "trackpad_scroll_scale_default=135"
@@ -299,7 +442,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'BAR packaging failed' }
     & (Join-Path $PSScriptRoot 'Audit-WPE2444Bar.ps1') `
         -BarRel $OutputBar -StagingDir $staging `
-        -ExpectedBuildId $effectiveBuildId -ExpectedFlavor $BuildFlavor
+        -ExpectedBuildId $effectiveBuildId -ExpectedFlavor $BuildFlavor `
+        -RequireScrollPriorityV12:$RequireScrollPriorityV12
 }
 finally {
     Pop-Location
@@ -311,6 +455,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
+    app_version = 'b124-scroll-priority-v12'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -323,6 +468,7 @@ $provenance = [pscustomobject]@{
     require_webassembly = [bool]$RequireWebAssembly
     require_brotli = [bool]$RequireBrotli
     require_worker_runtime_r2 = [bool]$RequireWorkerRuntimeR2
+    require_scroll_priority_v12 = [bool]$RequireScrollPriorityV12
     idle_frame_ms_default = 16
     memory_cache_clear_mb_default = 620
     memory_soft_suspend_mb_default = 560
@@ -343,20 +489,39 @@ $provenance = [pscustomobject]@{
     trackpad_kinetic_idle_ms_default = 60
     memory_resource_cache_mb_default = 96
     nicosia_painting_threads_default = 2
+    painting_outstanding_cap_default = 2
     texture_budget_mb_default = 160
     texture_budget_range_mb = '64..256'
-    scroll_priority_v11_manifest_sha256 = $scrollV11ManifestSha256
-    scroll_priority_v11_hash_manifest_sha256 = $scrollV11HashManifestSha256
-    scroll_priority_v11_source_engine_sha256 = $scrollV11SourceEngineSha256
-    scroll_priority_v11_staged_hash_manifest_sha256 = `
-        $scrollV11StagedHashManifestSha256
-    scroll_priority_v11_staged_engine_sha256 = $scrollV11StagedEngineSha256
+    scroll_priority_active_version = [int]$activeScrollVersion
+    scroll_priority_active_profile = $activeScrollProfile
+    scroll_priority_active_manifest = $activeScrollManifestName
+    scroll_priority_active_manifest_sha256 = $activeScrollManifestSha256
+    scroll_priority_active_source_hash_manifest = `
+        $activeScrollSourceHashManifestName
+    scroll_priority_active_source_hash_manifest_sha256 = `
+        $activeScrollSourceHashManifestSha256
+    scroll_priority_active_source_engine_sha256 = `
+        $activeScrollSourceEngineSha256
+    scroll_priority_active_staged_hash_manifest = `
+        $activeScrollStagedHashManifestName
+    scroll_priority_active_staged_hash_manifest_sha256 = `
+        $activeScrollStagedHashManifestSha256
+    scroll_priority_active_staged_engine_sha256 = `
+        $activeScrollStagedEngineSha256
     scroll_raster_fast_threshold_default = 0.70
-    scroll_raster_fast_interval_ms_default = 32
-    scroll_raster_slow_interval_ms_default = 16
-    scroll_raster_active_tiles_default = 1
+    scroll_raster_fast_interval_ms_default = 64
+    scroll_raster_slow_interval_ms_default = 32
+    scroll_direct_tiles = 0
+    scroll_kinetic_visible_tiles = 1
+    scroll_raster_legacy_active_tiles_default = 1
     scroll_raster_idle_tiles_default = 2
+    scroll_raster_idle_tiles_max = 4
+    scroll_raster_recovery_interval_ms_default = 32
     idle_upload_tiles_default = 2
+    idle_upload_tiles_max = 4
+    idle_prepaint_viewports_default = 6
+    idle_prepaint_viewports_mid = 10
+    idle_prepaint_viewports_max = 20
     touch_tap_slop_px_default = 2
     slack_captcha_probe_default = 'off'
     trackpad_scroll_scale_default = 135
