@@ -3092,7 +3092,8 @@ static void configure_wpe_child_environment(void)
             long parsed = strtol(priority_buf, &end, 10);
             if (end == priority_buf || *end || parsed < 10 || parsed > 63)
                 snprintf(priority_buf, sizeof(priority_buf), "11");
-        }
+        } else
+            snprintf(priority_buf, sizeof(priority_buf), "11");
         if (read_config_text(LOG_DIR "/qnx-interactive-fifo.txt",
                     "data/qnx-interactive-fifo.txt", fifo_buf,
                     sizeof(fifo_buf), &fifo_source))
