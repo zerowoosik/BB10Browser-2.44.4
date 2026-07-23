@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-scroll-queue-r10"
+#define APP_VERSION "b124-input-gate-r11"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5765,11 +5765,23 @@ static void browser_animate_small_top_tab(app_state_t *state, bool show,
         return;
     }
     if (show) {
+        /* One vertical gesture is enough to select the chrome direction.
+         * Later gestures in the same direction must not dirty the Site
+         * geometry again when the compact bar is already shown or is already
+         * animating toward its fully shown position. Each unnecessary dirty
+         * transition otherwise causes a Screen POSITION write and can make
+         * the WebProcess miss several direct-scroll frames. */
+        if (state->browser_top_tab_visible &&
+                state->browser_top_tab_target_px ==
+                    BROWSER_TOP_TAB_HEIGHT)
+            return;
         browser_show_small_top_tab(state, true,
                 reason ? reason : "scroll-toward-top");
         return;
     }
-    if (!state->browser_top_tab_visible)
+    /* Do not restart the hide animation for every new downward gesture. */
+    if (!state->browser_top_tab_visible ||
+            state->browser_top_tab_target_px == 0)
         return;
     state->browser_top_tab_animation_from_px =
         state->browser_top_tab_reveal_px;
@@ -11260,22 +11272,18 @@ static void browser_reassert_foreground_activity_for_input(app_state_t *state,
     }
     /* Keep the expensive repaint outside the input callback. An explicit
      * lifecycle transition retains the four bounded recovery passes. A
-     * time-only fallback is ambiguous: it can be an ordinary foreground
-     * reading pause rather than screen-off. Give that case one deferred pass
-     * only, after the first input has already been dispatched. The former
-     * unconditional four-pass sequence overlapped the next 0.5s of gestures
-     * and was visible as intermittent touch/trackpad loss after idle. */
+     * time-only fallback is ambiguous: it is commonly just a foreground
+     * reading pause. Activity state is already reasserted above and the
+     * caller restores 16ms pacing immediately, so do not schedule a Screen
+     * window/geometry recovery for this case. R10 called one navigator pass,
+     * but that pass also scheduled three POSITION reassertions and visibly
+     * competed with the first post-idle gesture. */
     if (lifecycle_wake) {
         restore_delay_ms = 0;
         restore_passes = 4;
     } else {
-        restore_delay_ms = 16;
-        restore_passes = 1;
-        if (state->browser_navigator_restore_due_ms <= 0) {
-            state->browser_navigator_restore_pass = 3;
-            state->browser_navigator_restore_due_ms =
-                now + restore_delay_ms;
-        }
+        restore_delay_ms = 0;
+        restore_passes = 0;
     }
     app_log("GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d",
             reason ? reason : "input", lifecycle_wake ? 1 : 0,

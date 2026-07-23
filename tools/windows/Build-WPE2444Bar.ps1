@@ -23,7 +23,8 @@ param(
     [switch]$RequireKineticProgressV16 = $true,
     [switch]$RequireInputPriorityV17 = $true,
     [switch]$RequireMotionIsolationV18 = $true,
-    [switch]$RequireScrollQueueV19 = $true
+    [switch]$RequireScrollQueueV19 = $true,
+    [switch]$RequireInputGateV20 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,9 @@ if ($RequireMotionIsolationV18 -and -not $RequireInputPriorityV17) {
 }
 if ($RequireScrollQueueV19 -and -not $RequireMotionIsolationV18) {
     throw 'Scroll queue V19 requires -RequireMotionIsolationV18.'
+}
+if ($RequireInputGateV20 -and -not $RequireScrollQueueV19) {
+    throw 'Input gate V20 requires -RequireScrollQueueV19.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -135,6 +139,7 @@ $requireKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else {
 $requireInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0' }
 $requireMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
 $requireScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
+$requireInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -149,6 +154,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_INPUT_PRIORITY_V17=$requireInputPriorityV17Value" `
     --env "BB10_REQUIRE_MOTION_ISOLATION_V18=$requireMotionIsolationV18Value" `
     --env "BB10_REQUIRE_SCROLL_QUEUE_V19=$requireScrollQueueV19Value" `
+    --env "BB10_REQUIRE_INPUT_GATE_V20=$requireInputGateV20Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -854,15 +860,85 @@ if ($RequireScrollQueueV19) {
     $scrollQueueV19ManifestSha256 = ''
     $scrollQueueV19HashSha256 = ''
 }
+$inputGateV20ManifestName = 'INPUT_GATE_V20_BUILD_MANIFEST.txt'
+$inputGateV20HashName = 'input-gate-v20-sha256.txt'
+$inputGateV20Manifest = Join-Path $staging `
+    "lib\build-provenance\$inputGateV20ManifestName"
+$inputGateV20Hash = Join-Path $staging `
+    "lib\build-provenance\$inputGateV20HashName"
+if ($RequireInputGateV20) {
+    foreach ($requiredV20Evidence in @(
+        $inputGateV20Manifest,
+        $inputGateV20Hash
+    )) {
+        if (-not (Test-Path $requiredV20Evidence)) {
+            throw "Required input gate V20 evidence is missing: $requiredV20Evidence"
+        }
+    }
+    $inputGateV20ManifestText = [IO.File]::ReadAllText(
+        $inputGateV20Manifest)
+    foreach ($v20Gate in @(
+        'profile=bb10browser-2444-input-gate-v20',
+        'parent=bb10browser-2444-scroll-queue-v19-r2',
+        'source_marker_count=3',
+        'physical_wheel_pending=atomic-count-before-fifo-dispatch',
+        'queued_display_refresh=skip-while-physical-wheel-pending',
+        'fallback_animation_tick=skip-while-physical-wheel-pending',
+        'synchronous_scrolling_reasons=unchanged',
+        'surface_geometry=unchanged-720x720',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($inputGateV20ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v20Gate))\s*$") {
+            throw "Required input gate V20 gate is missing: $v20Gate"
+        }
+    }
+    $inputGateV20HashLines = @(Get-Content $inputGateV20Hash)
+    if ($inputGateV20HashLines.Count -ne 4 -or
+            @($inputGateV20HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Input gate V20 source SHA256 manifest is malformed'
+    }
+    $inputGateV20EngineRows = @($inputGateV20HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($inputGateV20EngineRows.Count -ne 1) {
+        throw 'Input gate V20 SHA256 manifest must identify one engine DSO'
+    }
+    $inputGateV20EngineSha256 = ([regex]::Match(
+        $inputGateV20EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($inputGateV20EngineSha256 -cne
+            $activeScrollSourceEngineSha256 -or
+            $inputGateV20EngineSha256 -cne
+                $scrollQueueV19EngineSha256) {
+        throw 'V20, V19 and active scroll provenance identify different engine DSOs'
+    }
+    $inputGateV20ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $inputGateV20Manifest).Hash.ToLowerInvariant()
+    $inputGateV20HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $inputGateV20Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $inputGateV20Manifest) -or
+            (Test-Path $inputGateV20Hash)) {
+        throw 'Input gate V20 evidence requires the explicit build switch'
+    }
+    $inputGateV20EngineSha256 = ''
+    $inputGateV20ManifestSha256 = ''
+    $inputGateV20HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-scroll-queue-r10"
+    "app_version=b124-input-gate-r11"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
     "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r2"
-    "foreground_wake=lifecycle-four-pass-idle-one-pass-r4"
+    "foreground_wake=lifecycle-four-pass-idle-activity-only-r5"
     "standard_fd_guard=navigator-stdio-ebadf-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
@@ -883,6 +959,7 @@ if ($RequireScrollQueueV19) {
     "require_input_priority_v17=$requireInputPriorityV17Value"
     "require_motion_isolation_v18=$requireMotionIsolationV18Value"
     "require_scroll_queue_v19=$requireScrollQueueV19Value"
+    "require_input_gate_v20=$requireInputGateV20Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -921,6 +998,11 @@ if ($RequireScrollQueueV19) {
     "scroll_queue_v19_source_hash_manifest=$scrollQueueV19HashName"
     "scroll_queue_v19_source_hash_manifest_sha256=$scrollQueueV19HashSha256"
     "scroll_queue_v19_source_engine_sha256=$scrollQueueV19EngineSha256"
+    "input_gate_v20_manifest=$inputGateV20ManifestName"
+    "input_gate_v20_manifest_sha256=$inputGateV20ManifestSha256"
+    "input_gate_v20_source_hash_manifest=$inputGateV20HashName"
+    "input_gate_v20_source_hash_manifest_sha256=$inputGateV20HashSha256"
+    "input_gate_v20_source_engine_sha256=$inputGateV20EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=33"
@@ -1045,7 +1127,8 @@ try {
         -RequireKineticProgressV16:$RequireKineticProgressV16 `
         -RequireInputPriorityV17:$RequireInputPriorityV17 `
         -RequireMotionIsolationV18:$RequireMotionIsolationV18 `
-        -RequireScrollQueueV19:$RequireScrollQueueV19
+        -RequireScrollQueueV19:$RequireScrollQueueV19 `
+        -RequireInputGateV20:$RequireInputGateV20
 }
 finally {
     Pop-Location
@@ -1057,13 +1140,13 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-scroll-queue-r10'
+    app_version = 'b124-input-gate-r11'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
     input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r2'
-    foreground_wake = 'lifecycle-four-pass-idle-one-pass-r4'
+    foreground_wake = 'lifecycle-four-pass-idle-activity-only-r5'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -1084,6 +1167,7 @@ $provenance = [pscustomobject]@{
     require_input_priority_v17 = [bool]$RequireInputPriorityV17
     require_motion_isolation_v18 = [bool]$RequireMotionIsolationV18
     require_scroll_queue_v19 = [bool]$RequireScrollQueueV19
+    require_input_gate_v20 = [bool]$RequireInputGateV20
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1133,6 +1217,13 @@ $provenance = [pscustomobject]@{
         $scrollQueueV19HashSha256
     scroll_queue_v19_source_engine_sha256 = `
         $scrollQueueV19EngineSha256
+    input_gate_v20_manifest = $inputGateV20ManifestName
+    input_gate_v20_manifest_sha256 = $inputGateV20ManifestSha256
+    input_gate_v20_source_hash_manifest = $inputGateV20HashName
+    input_gate_v20_source_hash_manifest_sha256 = `
+        $inputGateV20HashSha256
+    input_gate_v20_source_engine_sha256 = `
+        $inputGateV20EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     idle_frame_ms_default = 33
     idle_animation_frame_ms_default = 100

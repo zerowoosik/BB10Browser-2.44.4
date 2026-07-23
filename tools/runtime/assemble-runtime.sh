@@ -23,6 +23,7 @@ require_kinetic_progress_v16=${BB10_REQUIRE_KINETIC_PROGRESS_V16:-0}
 require_input_priority_v17=${BB10_REQUIRE_INPUT_PRIORITY_V17:-0}
 require_motion_isolation_v18=${BB10_REQUIRE_MOTION_ISOLATION_V18:-0}
 require_scroll_queue_v19=${BB10_REQUIRE_SCROLL_QUEUE_V19:-0}
+require_input_gate_v20=${BB10_REQUIRE_INPUT_GATE_V20:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -64,6 +65,10 @@ case "$require_scroll_queue_v19" in
     0|1) ;;
     *) echo "Scroll queue V19 requirement must be 0 or 1" >&2; exit 70 ;;
 esac
+case "$require_input_gate_v20" in
+    0|1) ;;
+    *) echo "Input gate V20 requirement must be 0 or 1" >&2; exit 74 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -98,6 +103,11 @@ if [[ "$require_scroll_queue_v19" == 1 \
     && "$require_motion_isolation_v18" != 1 ]]; then
     echo "Scroll queue V19 requires the V18R1 motion-isolation lineage" >&2
     exit 70
+fi
+if [[ "$require_input_gate_v20" == 1 \
+    && "$require_scroll_queue_v19" != 1 ]]; then
+    echo "Input gate V20 requires the V19R2 scroll-queue lineage" >&2
+    exit 74
 fi
 
 export QNX_HOST="$qnx_host"
@@ -177,6 +187,7 @@ for manifest in \
     SCROLL_PRIORITY_V17_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V18_BUILD_MANIFEST.txt \
     SCROLL_QUEUE_V19_BUILD_MANIFEST.txt \
+    INPUT_GATE_V20_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -186,6 +197,7 @@ for manifest in \
     scroll-priority-v17-sha256.txt \
     scroll-priority-v18-sha256.txt \
     scroll-queue-v19-sha256.txt \
+    input-gate-v20-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -489,6 +501,42 @@ if [[ "$require_scroll_queue_v19" == 1 ]]; then
 elif [[ -f "$v19_manifest" || -f "$v19_source_hash" ]]; then
     echo "Scroll queue V19 provenance is present without an explicit requirement" >&2
     exit 73
+fi
+
+v20_manifest="$runtime/lib/build-provenance/INPUT_GATE_V20_BUILD_MANIFEST.txt"
+v20_source_hash="$runtime/lib/build-provenance/input-gate-v20-sha256.txt"
+if [[ "$require_input_gate_v20" == 1 ]]; then
+    test -f "$v20_manifest" \
+        || { echo "Required input gate V20 manifest is missing" >&2; exit 75; }
+    test -f "$v20_source_hash" \
+        || { echo "Required input gate V20 SHA256 manifest is missing" >&2; exit 75; }
+    grep -Fxq 'profile=bb10browser-2444-input-gate-v20' "$v20_manifest"
+    grep -Fxq 'parent=bb10browser-2444-scroll-queue-v19-r2' "$v20_manifest"
+    grep -Fxq 'source_marker_count=3' "$v20_manifest"
+    grep -Fxq 'physical_wheel_pending=atomic-count-before-fifo-dispatch' "$v20_manifest"
+    grep -Fxq 'queued_display_refresh=skip-while-physical-wheel-pending' "$v20_manifest"
+    grep -Fxq 'fallback_animation_tick=skip-while-physical-wheel-pending' "$v20_manifest"
+    grep -Fxq 'synchronous_scrolling_reasons=unchanged' "$v20_manifest"
+    if [[ $(wc -l < "$v20_source_hash") -ne 4 ]]; then
+        echo "Input gate V20 SHA256 manifest must contain three sources and one engine" >&2
+        exit 76
+    fi
+    mapfile -t v20_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v20_source_hash"
+    )
+    if [[ ${#v20_engine_hashes[@]} -ne 1 ]]; then
+        echo "Input gate V20 source SHA256 must identify one engine" >&2
+        exit 76
+    fi
+    if [[ ! ${v20_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${v20_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Input gate V20 source SHA256 does not identify the active engine" >&2
+        exit 76
+    fi
+elif [[ -f "$v20_manifest" || -f "$v20_source_hash" ]]; then
+    echo "Input gate V20 provenance is present without an explicit requirement" >&2
+    exit 77
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \
