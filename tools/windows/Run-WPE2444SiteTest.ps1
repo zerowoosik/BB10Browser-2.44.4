@@ -27,6 +27,10 @@ param(
     [string]$TelegramWorkerMode = 'auto',
     [ValidateSet('on', 'off')]
     [string]$DomProbe = 'on',
+    [ValidateSet('on', 'off')]
+    [string]$CapabilityProbe = 'on',
+    [ValidateSet('on', 'off')]
+    [string]$TelegramWorkerStorageProbe = 'on',
     [switch]$DiagnosticTrace,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
@@ -229,6 +233,8 @@ try {
         'dom-probe' = $DomProbe
         'startup-timing' = 'on'
         'performance-probe' = 'off'
+        'capability-probe' = $CapabilityProbe
+        'telegram-worker-storage-probe' = $TelegramWorkerStorageProbe
         'diagnostic-trace' = $diagnosticTraceValue
         'slack-captcha-probe' = $slackCaptchaProbeValue
         'network-trace' = 'off'
@@ -548,6 +554,8 @@ $result = [ordered]@{
     recaptcha_handshake_timeout_ms = $RecaptchaHandshakeTimeoutMs
     telegram_worker_mode = $TelegramWorkerMode
     dom_probe = $DomProbe
+    capability_probe = $CapabilityProbe
+    telegram_worker_storage_probe = $TelegramWorkerStorageProbe
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
     require_captcha_response = [bool]$RequireCaptchaResponse

@@ -404,7 +404,7 @@ typedef void (*WebKitWebsiteDataManagerClearFn)(void *manager,
         unsigned int types, long long time_span, void *cancellable,
         GAsyncReadyCallbackCompatFn callback, void *user_data);
 typedef void (*WebKitWebContextPrefetchDNSFn)(void *context, const char *hostname);
-typedef void *(*WebKitNetworkSessionGetDefaultFn)(void);
+typedef void *(*WebKitWebViewGetNetworkSessionFn)(void *view);
 typedef void *(*WebKitNetworkSessionGetCookieManagerFn)(void *session);
 typedef void *(*WebKitNetworkSessionGetWebsiteDataManagerFn)(void *session);
 typedef void (*WebKitNetworkSessionPrefetchDNSFn)(void *session, const char *hostname);
@@ -953,7 +953,8 @@ static WebKitWebsiteDataManagerClearFn g_webkit_website_data_manager_clear_fn;
 static WebKitWebContextPrefetchDNSFn g_webkit_web_context_prefetch_dns_fn;
 static WebKitWebContextSetPreferredLanguagesFn
     g_webkit_web_context_set_preferred_languages_fn;
-static WebKitNetworkSessionGetDefaultFn g_webkit_network_session_get_default_fn;
+static WebKitWebViewGetNetworkSessionFn
+    g_webkit_web_view_get_network_session_fn;
 static WebKitNetworkSessionGetCookieManagerFn
     g_webkit_network_session_get_cookie_manager_fn;
 static WebKitNetworkSessionGetWebsiteDataManagerFn
@@ -2805,15 +2806,12 @@ static void browser_prefetch_configured_dns(void)
             source ? source : "default");
 }
 
-static void browser_configure_language_and_cookies(void)
+static void browser_configure_language(void)
 {
     const char *ko_languages[] = { "ko-KR", "ko", "en-US", "en", NULL };
     const char *en_languages[] = { "en-US", "en", NULL };
     const char *const *languages = strcasecmp(g_browser_language, "en-US") == 0 ?
         en_languages : ko_languages;
-    const char *home = getenv("HOME");
-    char cookie_path[768];
-    void *cookie_manager = NULL;
 
     app_log("GATE0_WPE_CONFIG stage=preferred-languages-enter context=%p symbol=%p",
             g_webkit_context,
@@ -2831,13 +2829,30 @@ static void browser_configure_language_and_cookies(void)
                 g_webkit_context,
                 (void *)g_webkit_web_context_set_preferred_languages_fn);
     }
+}
 
-    app_log("GATE0_WPE_CONFIG stage=network-session-get-enter symbol=%p",
-            (void *)g_webkit_network_session_get_default_fn);
+static void browser_configure_network_session_and_cookies(void)
+{
+    const char *home = getenv("HOME");
+    char cookie_path[768];
+    void *cookie_manager = NULL;
+
+    /*
+     * API 2.0 creates/owns the default NetworkSession as part of WebView
+     * construction. Do not call webkit_network_session_get_default() before
+     * the WebView exists: repeated rooted launches exposed a QNX/GLib once
+     * trap in that early global accessor. Retrieve the session attached to
+     * the actual Site View instead, before its first navigation.
+     */
+    g_webkit_network_session = NULL;
+    app_log("GATE0_WPE_CONFIG stage=webview-network-session-get-enter view=%p symbol=%p",
+            g_webkit_view,
+            (void *)g_webkit_web_view_get_network_session_fn);
     flush_runtime_logs_if_due(true);
-    if (g_webkit_network_session_get_default_fn)
-        g_webkit_network_session = g_webkit_network_session_get_default_fn();
-    app_log("GATE0_WPE_CONFIG stage=network-session-get-return session=%p",
+    if (g_webkit_view && g_webkit_web_view_get_network_session_fn)
+        g_webkit_network_session =
+            g_webkit_web_view_get_network_session_fn(g_webkit_view);
+    app_log("GATE0_WPE_CONFIG stage=webview-network-session-get-return session=%p",
             g_webkit_network_session);
     flush_runtime_logs_if_due(true);
     if (g_webkit_network_session && g_webkit_network_session_get_cookie_manager_fn) {
@@ -9612,6 +9627,8 @@ static void browser_install_document_start_policy(void)
     char touch_buf[24];
     char pinch_buf[24];
     char performance_buf[24];
+    char capability_probe_buf[24];
+    char telegram_storage_probe_buf[24];
     char scroll_indicator_buf[24];
     char telegram_retry_buf[24];
     char recaptcha_math_buf[24];
@@ -9624,6 +9641,8 @@ static void browser_install_document_start_policy(void)
     const char *touch_source = NULL;
     const char *pinch_source = NULL;
     const char *performance_source = NULL;
+    const char *capability_probe_source = NULL;
+    const char *telegram_storage_probe_source = NULL;
     const char *scroll_indicator_source = NULL;
     const char *telegram_retry_source = NULL;
     const char *recaptcha_math_source = NULL;
@@ -9633,6 +9652,8 @@ static void browser_install_document_start_policy(void)
     bool policy_enabled = true;
     bool preconnect_naver = false;
     bool performance_probe_enabled = false;
+    bool capability_probe_enabled = true;
+    bool telegram_storage_probe_enabled = true;
     bool telegram_retry_enabled = true;
     bool recaptcha_math_enabled = false;
     bool recaptcha_worker_disabled = false;
@@ -9689,6 +9710,19 @@ static void browser_install_document_start_policy(void)
                 "data/performance-probe.txt", performance_buf,
                 sizeof(performance_buf), &performance_source)) {
         performance_probe_enabled = browser_text_is_true(performance_buf);
+    }
+    if (read_config_text(LOG_DIR "/capability-probe.txt",
+                "data/capability-probe.txt", capability_probe_buf,
+                sizeof(capability_probe_buf), &capability_probe_source)) {
+        capability_probe_enabled = browser_text_is_true(capability_probe_buf);
+    }
+    if (read_config_text(LOG_DIR "/telegram-worker-storage-probe.txt",
+                "data/telegram-worker-storage-probe.txt",
+                telegram_storage_probe_buf,
+                sizeof(telegram_storage_probe_buf),
+                &telegram_storage_probe_source)) {
+        telegram_storage_probe_enabled =
+            browser_text_is_true(telegram_storage_probe_buf);
     }
     if (read_config_text(LOG_DIR "/telegram-cold-idb-retry.txt",
                 "data/telegram-cold-idb-retry.txt",
@@ -9905,23 +9939,34 @@ static void browser_install_document_start_policy(void)
         app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d errors=12 message_shapes=32 values=omitted frames=top scope=telegram",
                 content ? 1 : 0);
 
-        content = g_webkit_user_script_new_fn(diagnostic_capability_script,
-                1, 0, NULL, NULL);
-        if (content) {
-            g_webkit_user_content_manager_add_script_fn(manager, content);
-            g_webkit_user_script_unref_fn(content);
+        content = NULL;
+        if (capability_probe_enabled) {
+            content = g_webkit_user_script_new_fn(diagnostic_capability_script,
+                    1, 0, NULL, NULL);
+            if (content) {
+                g_webkit_user_content_manager_add_script_fn(manager, content);
+                g_webkit_user_script_unref_fn(content);
+            }
         }
-        app_log("GATE6_CAPABILITY_PROBE installed=%d operations=idb,webcrypto,serviceworker,worker-crypto-idb-network,wasm-execute",
-                content ? 1 : 0);
+        app_log("GATE6_CAPABILITY_PROBE enabled=%d installed=%d operations=idb,webcrypto,serviceworker,worker-crypto-idb-network,wasm-execute source=%s",
+                capability_probe_enabled ? 1 : 0, content ? 1 : 0,
+                capability_probe_source ? capability_probe_source :
+                "default-on");
 
-        content = g_webkit_user_script_new_fn(diagnostic_telegram_worker_storage_script,
-                1, 0, NULL, NULL);
-        if (content) {
-            g_webkit_user_content_manager_add_script_fn(manager, content);
-            g_webkit_user_script_unref_fn(content);
+        content = NULL;
+        if (telegram_storage_probe_enabled) {
+            content = g_webkit_user_script_new_fn(
+                    diagnostic_telegram_worker_storage_script,
+                    1, 0, NULL, NULL);
+            if (content) {
+                g_webkit_user_content_manager_add_script_fn(manager, content);
+                g_webkit_user_script_unref_fn(content);
+            }
         }
-        app_log("GATE6_TELEGRAM_WORKER_STORAGE_PROBE installed=%d mode=readonly values=omitted",
-                content ? 1 : 0);
+        app_log("GATE6_TELEGRAM_WORKER_STORAGE_PROBE enabled=%d installed=%d mode=readonly values=omitted source=%s",
+                telegram_storage_probe_enabled ? 1 : 0, content ? 1 : 0,
+                telegram_storage_probe_source ? telegram_storage_probe_source :
+                "default-on");
     }
 
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
@@ -13033,9 +13078,9 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_context_prefetch_dns_fn,
             WebKitWebContextPrefetchDNSFn,
             "webkit_web_context_prefetch_dns");
-    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_network_session_get_default_fn,
-            WebKitNetworkSessionGetDefaultFn,
-            "webkit_network_session_get_default");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_get_network_session_fn,
+            WebKitWebViewGetNetworkSessionFn,
+            "webkit_web_view_get_network_session");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_network_session_get_cookie_manager_fn,
             WebKitNetworkSessionGetCookieManagerFn,
             "webkit_network_session_get_cookie_manager");
@@ -13400,7 +13445,7 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     }
     app_log("wpe html context=%p", g_webkit_context);
     flush_runtime_logs_if_due(true);
-    browser_configure_language_and_cookies();
+    browser_configure_language();
     g_browser_cache_model = browser_configured_cache_model();
     if (g_webkit_web_context_set_cache_model_fn) {
         g_webkit_web_context_set_cache_model_fn(g_webkit_context, g_browser_cache_model);
@@ -13418,8 +13463,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         webkit_web_context_set_tls_errors_policy_fn(g_webkit_context, 0);
         app_log("wpe html tls errors policy set to ignore value=0");
     }
-    browser_prefetch_configured_dns();
-
     app_log("wpe html view create call backend=%p context=%p api=%s",
             g_webkit_view_backend, g_webkit_context,
             webkit_web_view_new_with_context_fn ? "legacy-with-context" : "api2-gobject");
@@ -13441,6 +13484,8 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         return false;
     }
     app_log("wpe html view=%p", g_webkit_view);
+    browser_configure_network_session_and_cookies();
+    browser_prefetch_configured_dns();
     browser_setup_native_input_context();
 
     /* Clean-room two-view smoke: the local 720x50 browser chrome is a
