@@ -314,6 +314,14 @@ AUDIT_OK elf_files=62 needed_edges=314 missing=0
 - `id=3` Worker 오류의 정확한 script URL/역할 확정
 - 일반적인 WPE rAF scheduler를 엔진 전체에서 변경
 
+2026-07-24 후속 app-only
+`BB10Browser44-WPE2444-B127-SlackCaptchaEvidenceR1` Debug/Release가
+설치됐다. 이 패키지는 Slack CAPTCHA probe가 페이지 이동 중 성공 증거를
+지우지 않도록 보존하는 진단 변경만 추가했다. Telegram startup rAF R12,
+엔진 SHA-256, settings SHA-256은 위 R12 패키지와 동일하다. 따라서
+Telegram dedicated Worker의 실기기 판정은 여전히 이 문서의 미완료
+항목이며, 기기 잠금 해제 뒤 새 Debug 패키지로 진행한다.
+
 특히 마지막 항목은 아직 하지 않는다. 정적 WPE 2.44.4 소스에서
 `LayerTreeHostTextureMapper::createDisplayRefreshMonitor()`가 `nullptr`를
 반환하는 것은 확인했지만, WebCore에는 `RenderingUpdateScheduler`의 timer

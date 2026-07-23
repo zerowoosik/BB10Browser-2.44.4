@@ -234,3 +234,46 @@ Slack 호환성 판정에 사용하지 않는다.
 현재 수정: 정적 검증 완료
 실제 Slack 단계 통과: 미검증
 ```
+
+## 8. B127 증거 보존 R1 빌드·설치
+
+추가 커밋:
+
+```text
+2a50812 Preserve Slack CAPTCHA success evidence
+```
+
+이 변경은 app-only 진단 경로다. Telegram R12 호환 코드, WPE/JSC,
+dependency, 제품 기능 설정은 바꾸지 않았다.
+
+공통 입력:
+
+```text
+BuildId=127
+artifact=bb10browser-2444-artifacts-input-gate-v20-r1
+dependencies=bb10browser-2444-deps-input-gate-v20-r1
+ENGINE_SHA256=DC72162BEC55C8CAE3AFDC849231125CC8C5DD21EA3CA4E162AD31D106CECA83
+SETTINGS_SHA256=A76EF7501C53F97DF321083163E0031301AC8A07528C6834E0818A50298B4BA0
+```
+
+| Flavor | BAR | BAR SHA-256 | entry SHA-256 |
+|---|---|---|---|
+| Debug | `BB10Browser44-WPE2444-B127-SlackCaptchaEvidenceR1-Debug-Rooted.bar` | `68F7819980D452824C205B4BBCA1EAE510332F2CE947278A9E724BA7C1B74D81` | `49C374FDEE02C55E9EF5389DFFDCA005D2E3EA8333772C0A15B5EFFEEC89B563` |
+| Release | `BB10Browser44-WPE2444-B127-SlackCaptchaEvidenceR1-Release-Rooted.bar` | `0B1E27AC5DE1E691C631505CF240069834690C066F44603AF88C801924DE5EDB` | `2D707FB1C0BD511D6399B953215015825018BF7EF0068E4F2817D1A241E672B7` |
+
+두 BAR 모두:
+
+```text
+AUDIT_OK elf_files=62 needed_edges=314 missing=0
+```
+
+rooted USB 설치 결과:
+
+```text
+Debug   1.0.0.127 progress::100 result::success
+Release 1.0.0.127 progress::100 result::success
+Device  169.254.0.1
+```
+
+Developer Mode 설치 경로는 사용하지 않았다. 반복 수정이므로 빌드번호도
+추가로 올리지 않았다.
