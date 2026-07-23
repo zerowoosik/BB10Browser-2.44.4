@@ -8,7 +8,7 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
-    [int]$BuildId = 126,
+    [int]$BuildId = 127,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
@@ -932,7 +932,7 @@ if ($RequireInputGateV20) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b126-webapp-layout-r1"
+    "app_version=b127-worker-runtime-r2"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1144,7 +1144,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b126-webapp-layout-r1'
+    app_version = 'b127-worker-runtime-r2'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
