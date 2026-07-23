@@ -21,6 +21,8 @@ param(
     [string]$RecaptchaMathCompat = 'auto',
     [ValidateSet('auto', 'native', 'disabled')]
     [string]$RecaptchaWorkerMode = 'auto',
+    [ValidateRange(0, 120000)]
+    [int]$RecaptchaHandshakeTimeoutMs = 0,
     [ValidateSet('auto', 'main', 'dedicated', 'native')]
     [string]$TelegramWorkerMode = 'auto',
     [ValidateSet('on', 'off')]
@@ -61,8 +63,10 @@ $childLog = Join-Path $work 'child.stderr.log'
 $processLog = Join-Path $work 'processes.log'
 $processMapLog = Join-Path $work 'webprocess-map.log'
 $domDump = Join-Path $work 'dom-dump.html'
+$slackCaptchaLog = Join-Path $work 'slack-captcha.log'
 $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
 $remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
+$remoteSlackCaptchaLog = '/dev/shmem/bb10browser44-slack-captcha.log'
 $resultJson = Join-Path $work 'result.json'
 
 foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
@@ -70,6 +74,10 @@ foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
 }
 New-Item -ItemType Directory -Force $work | Out-Null
 . $settingsHelper
+if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
+    $RecaptchaHandshakeTimeoutMs -lt 10000) {
+    throw 'RecaptchaHandshakeTimeoutMs must be 0 (preserve current setting) or at least 10000'
+}
 
 function Invoke-Device {
     param([Parameter(Mandatory = $true)][string]$Command, [switch]$AllowFailure)
@@ -207,6 +215,10 @@ try {
     if ($RecaptchaWorkerMode -ne 'auto') {
         $testSettings['recaptcha-worker-mode'] = $RecaptchaWorkerMode
     }
+    if ($RecaptchaHandshakeTimeoutMs -gt 0) {
+        $testSettings['recaptcha-handshake-timeout-ms'] =
+            $RecaptchaHandshakeTimeoutMs
+    }
     if ($TelegramWorkerMode -ne 'auto') {
         $testSettings['telegram-worker-mode'] = $TelegramWorkerMode
     }
@@ -224,7 +236,7 @@ try {
     # new app. A WebProcess can crash faster than a second PLINK round trip, so
     # post-failure pidin cannot reliably recover its ASLR load base.
     $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then m=$(pidin -p "$p" mem 2>/dev/null); if echo "$m" | grep WPEWebKit-2.0.so.1 >/dev/null 2>&1; then echo "pid=$p"; echo "$m"; exit 0; fi; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
-    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
@@ -255,6 +267,10 @@ try {
     Write-Lines $processLog $processes
     Copy-FromDevice $remoteProcessMap $processMapLog -AllowFailure | Out-Null
     Copy-FromDevice $remoteDomDump $domDump -AllowFailure | Out-Null
+    if ($SlackCaptchaProbe) {
+        Copy-FromDevice $remoteSlackCaptchaLog $slackCaptchaLog -AllowFailure |
+            Out-Null
+    }
 }
 catch {
     $testError = $_
@@ -450,6 +466,7 @@ $result = [ordered]@{
     jsc_regexp_jit = $JscRegexpJit
     recaptcha_math_compat = $RecaptchaMathCompat
     recaptcha_worker_mode = $RecaptchaWorkerMode
+    recaptcha_handshake_timeout_ms = $RecaptchaHandshakeTimeoutMs
     telegram_worker_mode = $TelegramWorkerMode
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
