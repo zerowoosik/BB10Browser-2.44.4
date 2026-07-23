@@ -21,7 +21,8 @@ param(
     [switch]$RequireKineticRecoveryV14 = $true,
     [switch]$RequireIdleCompositorV15 = $true,
     [switch]$RequireKineticProgressV16 = $true,
-    [switch]$RequireInputPriorityV17 = $true
+    [switch]$RequireInputPriorityV17 = $true,
+    [switch]$RequireMotionIsolationV18 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +40,9 @@ if ($RequireKineticProgressV16 -and -not $RequireIdleCompositorV15) {
 }
 if ($RequireInputPriorityV17 -and -not $RequireKineticProgressV16) {
     throw 'Input priority V17 requires -RequireKineticProgressV16.'
+}
+if ($RequireMotionIsolationV18 -and -not $RequireInputPriorityV17) {
+    throw 'Motion isolation V18 requires -RequireInputPriorityV17.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -125,6 +129,7 @@ $requireKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else {
 $requireIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
 $requireKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
 $requireInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0' }
+$requireMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -137,6 +142,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_IDLE_COMPOSITOR_V15=$requireIdleCompositorV15Value" `
     --env "BB10_REQUIRE_KINETIC_PROGRESS_V16=$requireKineticProgressV16Value" `
     --env "BB10_REQUIRE_INPUT_PRIORITY_V17=$requireInputPriorityV17Value" `
+    --env "BB10_REQUIRE_MOTION_ISOLATION_V18=$requireMotionIsolationV18Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -693,15 +699,91 @@ if ($RequireInputPriorityV17) {
     $inputPriorityV17ManifestSha256 = ''
     $inputPriorityV17HashSha256 = ''
 }
+$motionIsolationV18ManifestName = 'SCROLL_PRIORITY_V18_BUILD_MANIFEST.txt'
+$motionIsolationV18HashName = 'scroll-priority-v18-sha256.txt'
+$motionIsolationV18Manifest = Join-Path $staging `
+    "lib\build-provenance\$motionIsolationV18ManifestName"
+$motionIsolationV18Hash = Join-Path $staging `
+    "lib\build-provenance\$motionIsolationV18HashName"
+if ($RequireMotionIsolationV18) {
+    foreach ($requiredV18Evidence in @(
+        $motionIsolationV18Manifest,
+        $motionIsolationV18Hash
+    )) {
+        if (-not (Test-Path $requiredV18Evidence)) {
+            throw "Required motion isolation V18 evidence is missing: $requiredV18Evidence"
+        }
+    }
+    $motionIsolationV18ManifestText = `
+        [IO.File]::ReadAllText($motionIsolationV18Manifest)
+    foreach ($v18Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v18',
+        'parent=bb10browser-2444-input-priority-v17-r1',
+        'source_marker_count=2',
+        'direct_raster=zero-retained-frame-only',
+        'kinetic_raster=zero-retained-frame-only',
+        'direct_upload=zero',
+        'kinetic_upload=zero',
+        'interaction_page_animation=default-100ms-runtime-0-or-16..100',
+        'settling_page_animation=default-66ms-runtime-0-or-16..100',
+        'loading_page_animation=inherit-v17-default-33ms',
+        'input_scroll_compositor=unchanged-16ms-independent',
+        'unrendered_motion_surface=retained-or-white',
+        'synchronous_scrolling_reasons=unchanged',
+        'surface_geometry=unchanged-720x720',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($motionIsolationV18ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v18Gate))\s*$") {
+            throw "Required motion isolation V18 gate is missing: $v18Gate"
+        }
+    }
+    $motionIsolationV18HashLines = @(Get-Content $motionIsolationV18Hash)
+    if ($motionIsolationV18HashLines.Count -ne 3 -or
+            @($motionIsolationV18HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Motion isolation V18 source SHA256 manifest is malformed'
+    }
+    $motionIsolationV18EngineRows = @($motionIsolationV18HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($motionIsolationV18EngineRows.Count -ne 1) {
+        throw 'Motion isolation V18 SHA256 manifest must identify one engine DSO'
+    }
+    $motionIsolationV18EngineSha256 = ([regex]::Match(
+        $motionIsolationV18EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($motionIsolationV18EngineSha256 -cne
+            $activeScrollSourceEngineSha256 -or
+            $motionIsolationV18EngineSha256 -cne
+                $inputPriorityV17EngineSha256) {
+        throw 'V18, V17 and active scroll provenance identify different engine DSOs'
+    }
+    $motionIsolationV18ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $motionIsolationV18Manifest).Hash.ToLowerInvariant()
+    $motionIsolationV18HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $motionIsolationV18Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $motionIsolationV18Manifest) -or
+            (Test-Path $motionIsolationV18Hash)) {
+        throw 'Motion isolation V18 evidence requires the explicit build switch'
+    }
+    $motionIsolationV18EngineSha256 = ''
+    $motionIsolationV18ManifestSha256 = ''
+    $motionIsolationV18HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-input-priority-r8"
+    "app_version=b124-motion-isolation-r9"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
-    "trackpad_resampler=group360-capture96-webcore-handoff-r5"
+    "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
     "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r2"
-    "foreground_wake=activity-screen-translation-no-resize-r2"
+    "foreground_wake=first-input-activity-reassert-no-resize-r3"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -719,6 +801,7 @@ if ($RequireInputPriorityV17) {
     "require_idle_compositor_v15=$requireIdleCompositorV15Value"
     "require_kinetic_progress_v16=$requireKineticProgressV16Value"
     "require_input_priority_v17=$requireInputPriorityV17Value"
+    "require_motion_isolation_v18=$requireMotionIsolationV18Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -747,11 +830,18 @@ if ($RequireInputPriorityV17) {
     "input_priority_v17_source_hash_manifest=$inputPriorityV17HashName"
     "input_priority_v17_source_hash_manifest_sha256=$inputPriorityV17HashSha256"
     "input_priority_v17_source_engine_sha256=$inputPriorityV17EngineSha256"
+    "motion_isolation_v18_manifest=$motionIsolationV18ManifestName"
+    "motion_isolation_v18_manifest_sha256=$motionIsolationV18ManifestSha256"
+    "motion_isolation_v18_source_hash_manifest=$motionIsolationV18HashName"
+    "motion_isolation_v18_source_hash_manifest_sha256=$motionIsolationV18HashSha256"
+    "motion_isolation_v18_source_engine_sha256=$motionIsolationV18EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=33"
-    "idle_animation_frame_ms_default=33"
+    "idle_animation_frame_ms_default=100"
     "page_animation_frame_ms_default=33"
+    "interaction_page_animation_frame_ms_default=100"
+    "settling_page_animation_frame_ms_default=66"
     "memory_cache_clear_mb_default=620"
     "memory_soft_suspend_mb_default=560"
     "memory_soft_resume_mb_default=620"
@@ -768,15 +858,15 @@ if ($RequireInputPriorityV17) {
     "loading_cover_surface_ack=v4"
     "async_scroll_overlay_default=on"
     "kinetic_scroll_default=native"
-    "kinetic_capture_ms_default=96"
+    "kinetic_capture_ms_default=160"
     "kinetic_velocity_gain_default=1.75"
     "kinetic_friction_default=2.40"
     "kinetic_max_velocity_default=4200"
     "kinetic_max_duration_ms_default=4000"
     "kinetic_stale_timeout_ms_default=5000"
-    "trackpad_kinetic_idle_ms_default=360"
-    "trackpad_capture_horizon_ms_default=96"
-    "trackpad_resample_decay_default=0.93"
+    "trackpad_kinetic_idle_ms_default=120"
+    "trackpad_capture_horizon_ms_default=160"
+    "trackpad_resample_decay_default=0.75"
     "memory_resource_cache_mb_default=128"
     "nicosia_painting_threads_default=2"
     "painting_outstanding_cap_default=2"
@@ -867,7 +957,8 @@ try {
         -RequireKineticRecoveryV14:$RequireKineticRecoveryV14 `
         -RequireIdleCompositorV15:$RequireIdleCompositorV15 `
         -RequireKineticProgressV16:$RequireKineticProgressV16 `
-        -RequireInputPriorityV17:$RequireInputPriorityV17
+        -RequireInputPriorityV17:$RequireInputPriorityV17 `
+        -RequireMotionIsolationV18:$RequireMotionIsolationV18
 }
 finally {
     Pop-Location
@@ -879,13 +970,13 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-input-priority-r8'
+    app_version = 'b124-motion-isolation-r9'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
-    trackpad_resampler = 'group360-capture96-webcore-handoff-r5'
+    trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
     input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r2'
-    foreground_wake = 'activity-screen-translation-no-resize-r2'
+    foreground_wake = 'first-input-activity-reassert-no-resize-r3'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -904,6 +995,7 @@ $provenance = [pscustomobject]@{
     require_idle_compositor_v15 = [bool]$RequireIdleCompositorV15
     require_kinetic_progress_v16 = [bool]$RequireKineticProgressV16
     require_input_priority_v17 = [bool]$RequireInputPriorityV17
+    require_motion_isolation_v18 = [bool]$RequireMotionIsolationV18
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -939,10 +1031,19 @@ $provenance = [pscustomobject]@{
         $inputPriorityV17HashSha256
     input_priority_v17_source_engine_sha256 = `
         $inputPriorityV17EngineSha256
+    motion_isolation_v18_manifest = $motionIsolationV18ManifestName
+    motion_isolation_v18_manifest_sha256 = $motionIsolationV18ManifestSha256
+    motion_isolation_v18_source_hash_manifest = $motionIsolationV18HashName
+    motion_isolation_v18_source_hash_manifest_sha256 = `
+        $motionIsolationV18HashSha256
+    motion_isolation_v18_source_engine_sha256 = `
+        $motionIsolationV18EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     idle_frame_ms_default = 33
-    idle_animation_frame_ms_default = 33
+    idle_animation_frame_ms_default = 100
     page_animation_frame_ms_default = 33
+    interaction_page_animation_frame_ms_default = 100
+    settling_page_animation_frame_ms_default = 66
     memory_cache_clear_mb_default = 620
     memory_soft_suspend_mb_default = 560
     memory_soft_resume_mb_default = 620
@@ -959,15 +1060,15 @@ $provenance = [pscustomobject]@{
     loading_cover_surface_ack = 'v4'
     async_scroll_overlay_default = 'on'
     kinetic_scroll_default = 'native'
-    kinetic_capture_ms_default = 96
+    kinetic_capture_ms_default = 160
     kinetic_velocity_gain_default = 1.75
     kinetic_friction_default = 2.40
     kinetic_max_velocity_default = 4200
     kinetic_max_duration_ms_default = 4000
     kinetic_stale_timeout_ms_default = 5000
-    trackpad_kinetic_idle_ms_default = 360
-    trackpad_capture_horizon_ms_default = 96
-    trackpad_resample_decay_default = 0.93
+    trackpad_kinetic_idle_ms_default = 120
+    trackpad_capture_horizon_ms_default = 160
+    trackpad_resample_decay_default = 0.75
     memory_resource_cache_mb_default = 128
     nicosia_painting_threads_default = 2
     painting_outstanding_cap_default = 2

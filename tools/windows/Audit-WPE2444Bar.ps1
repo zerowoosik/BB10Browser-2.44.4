@@ -10,7 +10,8 @@ param(
     [switch]$RequireKineticRecoveryV14,
     [switch]$RequireIdleCompositorV15,
     [switch]$RequireKineticProgressV16,
-    [switch]$RequireInputPriorityV17
+    [switch]$RequireInputPriorityV17,
+    [switch]$RequireMotionIsolationV18
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,9 @@ if ($RequireKineticProgressV16 -and -not $RequireIdleCompositorV15) {
 }
 if ($RequireInputPriorityV17 -and -not $RequireKineticProgressV16) {
     throw 'Input priority V17 requires -RequireKineticProgressV16.'
+}
+if ($RequireMotionIsolationV18 -and -not $RequireInputPriorityV17) {
+    throw 'Motion isolation V18 requires -RequireInputPriorityV17.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -255,14 +259,15 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-input-priority-r8',
+        'b124-motion-isolation-r9',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
         'GATE9_AXIS_TIMESTAMP_CLAMP requested=%u effective=%u policy=strict-monotonic-r1',
         'GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d',
-        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=group360-capture96-r5',
-        'GATE17_PAGE_ANIMATION idle_ms=%ld active_page_ms=%ld input_compositor_ms=16 sources=%s,%s',
+        'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6',
+        'GATE18_PAGE_ANIMATION idle_ms=%ld loading_ms=%ld interaction_ms=%ld settling_ms=%ld input_compositor_ms=16 sources=%s,%s,%s,%s',
+        'GATE18_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=64',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
@@ -826,12 +831,94 @@ if ($RequireInputPriorityV17) {
     $inputPriorityV17ManifestSha256 = ''
     $inputPriorityV17HashSha256 = ''
 }
+$motionIsolationV18ManifestName = 'SCROLL_PRIORITY_V18_BUILD_MANIFEST.txt'
+$motionIsolationV18HashName = 'scroll-priority-v18-sha256.txt'
+$motionIsolationV18Manifest = Join-Path $staging `
+    "lib\build-provenance\$motionIsolationV18ManifestName"
+$motionIsolationV18Hash = Join-Path $staging `
+    "lib\build-provenance\$motionIsolationV18HashName"
+if ($RequireMotionIsolationV18) {
+    foreach ($requiredV18Evidence in @(
+        $motionIsolationV18Manifest,
+        $motionIsolationV18Hash
+    )) {
+        if (-not (Test-Path $requiredV18Evidence)) {
+            throw "Required motion isolation V18 evidence is missing: $requiredV18Evidence"
+        }
+        $requiredV18EvidenceName = Split-Path $requiredV18Evidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredV18EvidenceName))") {
+            throw "BAR motion isolation V18 evidence is missing: $requiredV18EvidenceName"
+        }
+    }
+    $motionIsolationV18ManifestText = `
+        [IO.File]::ReadAllText($motionIsolationV18Manifest)
+    foreach ($v18Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v18',
+        'parent=bb10browser-2444-input-priority-v17-r1',
+        'source_marker_count=2',
+        'direct_raster=zero-retained-frame-only',
+        'kinetic_raster=zero-retained-frame-only',
+        'direct_upload=zero',
+        'kinetic_upload=zero',
+        'interaction_page_animation=default-100ms-runtime-0-or-16..100',
+        'settling_page_animation=default-66ms-runtime-0-or-16..100',
+        'loading_page_animation=inherit-v17-default-33ms',
+        'input_scroll_compositor=unchanged-16ms-independent',
+        'unrendered_motion_surface=retained-or-white',
+        'synchronous_scrolling_reasons=unchanged',
+        'surface_geometry=unchanged-720x720',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($motionIsolationV18ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v18Gate))\s*$") {
+            throw "Required motion isolation V18 gate is missing: $v18Gate"
+        }
+    }
+    $motionIsolationV18HashLines = @(Get-Content $motionIsolationV18Hash)
+    if ($motionIsolationV18HashLines.Count -ne 3 -or
+            @($motionIsolationV18HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Motion isolation V18 source SHA256 manifest is malformed'
+    }
+    $motionIsolationV18EngineRows = @($motionIsolationV18HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($motionIsolationV18EngineRows.Count -ne 1) {
+        throw 'Motion isolation V18 SHA256 manifest must identify one engine DSO'
+    }
+    $motionIsolationV18EngineSha256 = ([regex]::Match(
+        $motionIsolationV18EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($motionIsolationV18EngineSha256 -cne
+            $activeScrollSourceEngineSha256 -or
+            $motionIsolationV18EngineSha256 -cne
+                $inputPriorityV17EngineSha256) {
+        throw 'V18, V17 and active V12 provenance identify different source engine DSOs'
+    }
+    $motionIsolationV18ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $motionIsolationV18Manifest).Hash.ToLowerInvariant()
+    $motionIsolationV18HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $motionIsolationV18Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $motionIsolationV18Manifest) -or
+            (Test-Path $motionIsolationV18Hash)) {
+        throw 'Motion isolation V18 evidence requires the explicit audit switch'
+    }
+    $motionIsolationV18EngineSha256 = ''
+    $motionIsolationV18ManifestSha256 = ''
+    $motionIsolationV18HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
 $requiredIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
 $requiredKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
 $requiredInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0' }
+$requiredMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -874,6 +961,12 @@ foreach ($activePackageInput in @(
     "input_priority_v17_source_hash_manifest=$inputPriorityV17HashName"
     "input_priority_v17_source_hash_manifest_sha256=$inputPriorityV17HashSha256"
     "input_priority_v17_source_engine_sha256=$inputPriorityV17EngineSha256"
+    "require_motion_isolation_v18=$requiredMotionIsolationV18Value"
+    "motion_isolation_v18_manifest=$motionIsolationV18ManifestName"
+    "motion_isolation_v18_manifest_sha256=$motionIsolationV18ManifestSha256"
+    "motion_isolation_v18_source_hash_manifest=$motionIsolationV18HashName"
+    "motion_isolation_v18_source_hash_manifest_sha256=$motionIsolationV18HashSha256"
+    "motion_isolation_v18_source_engine_sha256=$motionIsolationV18EngineSha256"
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -882,28 +975,30 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-input-priority-r8',
+    'app_version=b124-motion-isolation-r9',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
-    'trackpad_resampler=group360-capture96-webcore-handoff-r5',
+    'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2',
-    'foreground_wake=activity-screen-translation-no-resize-r2',
+    'foreground_wake=first-input-activity-reassert-no-resize-r3',
     'idle_frame_ms_default=33',
-    'idle_animation_frame_ms_default=33',
+    'idle_animation_frame_ms_default=100',
     'page_animation_frame_ms_default=33',
+    'interaction_page_animation_frame_ms_default=100',
+    'settling_page_animation_frame_ms_default=66',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
     'qnx_interactive_fifo_default=on',
-    'kinetic_capture_ms_default=96',
+    'kinetic_capture_ms_default=160',
     'kinetic_velocity_gain_default=1.75',
     'kinetic_friction_default=2.40',
     'kinetic_max_velocity_default=4200',
     'kinetic_max_duration_ms_default=4000',
     'kinetic_stale_timeout_ms_default=5000',
-    'trackpad_kinetic_idle_ms_default=360',
-    'trackpad_capture_horizon_ms_default=96',
-    'trackpad_resample_decay_default=0.93',
+    'trackpad_kinetic_idle_ms_default=120',
+    'trackpad_capture_horizon_ms_default=160',
+    'trackpad_resample_decay_default=0.75',
     'nicosia_painting_threads_default=2',
     'painting_outstanding_cap_default=2',
     'scroll_raster_fast_interval_ms_default=64',
@@ -951,6 +1046,13 @@ if ($RequireInputPriorityV17) {
         'BB10_WPE2444_SCROLL_PRIORITY_V17',
         'BB10_WPE_PAGE_ANIMATION_FRAME_MS',
         'duplicate-kinetic-tick=suppressed-subframe-v1'
+    )
+}
+if ($RequireMotionIsolationV18) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_PRIORITY_V18',
+        'BB10_WPE_INTERACTION_PAGE_ANIMATION_FRAME_MS',
+        'BB10_WPE_SETTLING_PAGE_ANIMATION_FRAME_MS'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {
@@ -1030,18 +1132,20 @@ if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
 if ($settingsText -notmatch '(?m)^idle-frame-ms=33\s*$') {
     throw 'Packaged settings must pace input-idle visible pages at 33ms'
 }
-if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=33\s*$' -or
-        $settingsText -notmatch '(?m)^page-animation-frame-ms=33\s*$') {
-    throw 'Packaged settings must pace autonomous page animations at 33ms while input compositor remains 16ms'
+if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=100\s*$' -or
+        $settingsText -notmatch '(?m)^page-animation-frame-ms=33\s*$' -or
+        $settingsText -notmatch '(?m)^interaction-page-animation-frame-ms=100\s*$' -or
+        $settingsText -notmatch '(?m)^settling-page-animation-frame-ms=66\s*$') {
+    throw 'Packaged settings must pace page animation by idle/loading/interaction/settling state while input compositor remains 16ms'
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
 }
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=360\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-capture-horizon-ms=96\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.93\s*$') {
-    throw 'Packaged settings must group sparse Q20 packets while bounding WebCore capture replay'
+        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=120\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-capture-horizon-ms=160\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.75\s*$') {
+    throw 'Packaged settings must end sparse Q20 packet groups inside the bounded WebCore kinetic capture window'
 }
 if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
         $settingsText -notmatch '(?m)^main-loop-glib-budget-ms=6\s*$') {
@@ -1050,7 +1154,7 @@ if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
 if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
     throw 'Packaged product settings must keep diagnostic URL autostart disabled'
 }
-if ($settingsText -notmatch '(?m)^kinetic-capture-ms=96\s*$' -or
+if ($settingsText -notmatch '(?m)^kinetic-capture-ms=160\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-friction=2\.40\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-max-velocity=4200\s*$' -or
