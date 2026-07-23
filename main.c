@@ -9391,9 +9391,10 @@ static void browser_install_document_start_policy(void)
      *
      * Keep native rAF as the primary path. Until the chat UI becomes visible,
      * complete callbacks that have received no native frame for 50ms from a
-     * timer. Stop two seconds after #page-chats is shown, with a 90-second
-     * safety ceiling. The wrapper stays installed afterwards only to preserve
-     * opaque cancellation IDs; its inactive path delegates directly to WebKit.
+     * timer. Stop two seconds after #page-chats is visibly populated, with a
+     * 90-second safety ceiling. The wrapper stays installed afterwards only to
+     * preserve opaque cancellation IDs; its inactive path delegates directly
+     * to WebKit.
      * noWorker mode is already device-proven and is intentionally untouched.
      */
     static const char *telegram_startup_raf_script =
@@ -9402,8 +9403,8 @@ static void browser_install_document_start_policy(void)
         "typeof requestAnimationFrame!=='function')return;"
         "var nativeRaf=window.requestAnimationFrame.bind(window),"
         "nativeCancel=typeof cancelAnimationFrame==='function'?window.cancelAnimationFrame.bind(window):function(){},"
-        "active=true,next=1073741824,pending={};"
-        "var s={version:1,mode:'active',nativeCallbacks:0,fallbackCallbacks:0,"
+        "active=true,next=1073741824,pending={},watch=0,safety=0;"
+        "var s={version:2,mode:'active',nativeCallbacks:0,fallbackCallbacks:0,"
         "scheduled:0,cancelled:0,createdAt:Date.now(),fallbackMs:50,maxActiveMs:90000};"
         "window.__bb10TelegramStartupRaf=s;"
         "function compatRaf(callback){if(!active)return nativeRaf(callback);var id=next++,item={done:false};"
@@ -9417,14 +9418,16 @@ static void browser_install_document_start_policy(void)
         "item.done=true;if(item.timer)clearTimeout(item.timer);nativeCancel(item.nativeId);"
         "delete pending[id];s.cancelled++;}"
         "function stop(reason){if(!active)return;active=false;s.mode='delegate-native';"
-        "s.stopReason=reason;s.deactivatedAt=Date.now();if(watch)clearInterval(watch);}"
+        "s.stopReason=reason;s.deactivatedAt=Date.now();if(watch)clearInterval(watch);"
+        "if(safety)clearTimeout(safety);}"
         "function checkUi(){try{var p=document.getElementById('page-chats');"
-        "if(p&&getComputedStyle(p).display!=='none'){s.uiReadyAt=s.uiReadyAt||Date.now();"
+        "if(!p)return;var cs=getComputedStyle(p),text=String(p.textContent||'').replace(/\\s+/g,'');"
+        "if(cs.display!=='none'&&cs.visibility!=='hidden'&&parseFloat(cs.opacity||'1')>0&&"
+        "(p.children.length>0||text.length>0)){s.uiReadyAt=s.uiReadyAt||Date.now();"
         "if(!s.stopScheduled){s.stopScheduled=true;setTimeout(function(){stop('ui-visible');},2000);}}}catch(e){}}"
-        "var watch=0;"
         "try{Object.defineProperty(window,'requestAnimationFrame',{configurable:true,writable:true,value:compatRaf});"
         "Object.defineProperty(window,'cancelAnimationFrame',{configurable:true,writable:true,value:compatCancel});"
-        "watch=setInterval(checkUi,250);setTimeout(function(){stop('safety-90s');},90000);}"
+        "watch=setInterval(checkUi,250);safety=setTimeout(function(){stop('safety-90s');},90000);}"
         "catch(e){s.mode='hook-error';s.error=String(e&&e.name||e).slice(0,80);}})();";
     /* This build deliberately omits video playback. Telegram Web K performs
      * unconditional HTMLMediaElement.canPlayType() checks and directly names
@@ -9871,7 +9874,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_TELEGRAM_STARTUP_RAF installed=%d native_first=1 fallback_ms=50 stop=ui-visible safety_ms=90000",
+        app_log("GATE5_TELEGRAM_STARTUP_RAF installed=%d native_first=1 fallback_ms=50 stop=ui-visible-content safety_ms=90000",
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(telegram_media_compat_script,
