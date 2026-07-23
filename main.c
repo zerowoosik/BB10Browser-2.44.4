@@ -815,6 +815,10 @@ static screen_session_t g_trackpad_joystick_session;
 static font_t *g_font;
 static font_t *g_indicator_font;
 static app_state_t g_state;
+/* SIGTERM is the normal shutdown mechanism used by the rooted test tools.
+ * The BB10 KGSL driver does not reliably reclaim abruptly orphaned EGL
+ * contexts, so never route SIGTERM through the crash handler's _exit(). */
+static volatile sig_atomic_t g_graceful_termination_signal;
 static FILE *g_debug_log;
 static FILE *g_touch_log;
 /* Master production knob. Off suppresses app/touch logs and all optional
@@ -1110,6 +1114,7 @@ static wpe_html_smoke_state_t g_chrome_html_smoke = {
 
 static long long now_ms(void);
 static void app_log(const char *format, ...);
+static void flush_runtime_logs_if_due(bool force);
 static int clamp_int(int value, int minimum, int maximum);
 static void slack_captcha_probe_log(const char *format, ...);
 static void startup_timing_log(const char *format, ...);
@@ -1186,6 +1191,27 @@ static char *crash_append_dec3(char *out, unsigned value)
 
 static void crash_signal_handler(int signal_number, siginfo_t *info, void *context)
 {
+    if (signal_number == SIGTERM || signal_number == SIGINT) {
+        char termination_line[64];
+        char *termination_out = termination_line;
+
+        g_graceful_termination_signal = signal_number;
+        termination_out = crash_append_text(termination_out,
+                "APP TERMINATION_SIGNAL signal=");
+        termination_out = crash_append_dec3(termination_out,
+                signal_number >= 0 ? (unsigned)signal_number : 0);
+        *termination_out++ = '\n';
+        if (g_crash_shared_fd >= 0) {
+            write(g_crash_shared_fd, termination_line,
+                    (size_t)(termination_out - termination_line));
+        }
+        if (g_crash_sandbox_fd >= 0) {
+            write(g_crash_sandbox_fd, termination_line,
+                    (size_t)(termination_out - termination_line));
+        }
+        return;
+    }
+
     char line[768];
     char *out = line;
     uintptr_t fault_address = info ? (uintptr_t)info->si_addr : 0;
@@ -1251,9 +1277,9 @@ static void crash_signal_handler(int signal_number, siginfo_t *info, void *conte
 
 static void install_crash_signal_handlers(void)
 {
-    static const int signals[] = {
+    static const int fatal_signals[] = {
         SIGABRT, SIGBUS, SIGFPE, SIGHUP, SIGILL,
-        SIGQUIT, SIGSEGV, SIGTERM, SIGTRAP
+        SIGQUIT, SIGSEGV, SIGTRAP
     };
     struct sigaction action;
     size_t i;
@@ -1263,9 +1289,16 @@ static void install_crash_signal_handlers(void)
     action.sa_sigaction = crash_signal_handler;
     action.sa_flags = SA_SIGINFO | SA_RESETHAND;
 
-    for (i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i) {
-        sigaction(signals[i], &action, NULL);
+    for (i = 0; i < sizeof(fatal_signals) / sizeof(fatal_signals[0]); ++i) {
+        sigaction(fatal_signals[i], &action, NULL);
     }
+
+    /* A second TERM may arrive while the bounded WebKit quiesce is running.
+     * Do not reset these handlers after the first request or that second
+     * signal would bypass EGL teardown. */
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
 }
 
 static long long now_ms(void)
@@ -1277,6 +1310,21 @@ static long long now_ms(void)
     }
 
     return ((long long)ts.tv_sec * 1000LL) + ((long long)ts.tv_nsec / 1000000LL);
+}
+
+static bool consume_graceful_termination(const char *stage)
+{
+    sig_atomic_t signal_number = g_graceful_termination_signal;
+
+    if (!signal_number) {
+        return false;
+    }
+    g_graceful_termination_signal = 0;
+    g_state.exit_requested = true;
+    app_log("GATE0_GRACEFUL_TERMINATION signal=%d stage=%s",
+            (int)signal_number, stage ? stage : "unknown");
+    flush_runtime_logs_if_due(true);
+    return true;
 }
 
 static void startup_timing_log(const char *format, ...)
@@ -18839,7 +18887,8 @@ static bool run_gl_upload_repro(app_state_t *state)
 
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
         app_log("GATE10_ALLOC_START max_texture_size=%d", max_tex);
-        for (n = 0; n < 512 && !state->exit_requested; ++n) {
+        for (n = 0; n < 512 && !state->exit_requested &&
+                !g_graceful_termination_signal; ++n) {
             int w = alloc_widths[n % 8];
             int h = 16 + (n % 500);
             unsigned err_gen;
@@ -18885,7 +18934,8 @@ static bool run_gl_upload_repro(app_state_t *state)
     app_log("GATE10_GLREPRO_SETUP fbo_status=0x%x err=0x%x",
             glCheckFramebufferStatus(GL_FRAMEBUFFER), glGetError());
 
-    for (iteration = 0; iteration < 20000 && !state->exit_requested; ++iteration) {
+    for (iteration = 0; iteration < 20000 && !state->exit_requested &&
+            !g_graceful_termination_signal; ++iteration) {
         int width = full_rect_mode ? 512 : widths[iteration % 8];
         int height = full_rect_mode ? 512 : 16 + (int)(iteration % 64);
         int stride_px = (int)(((unsigned)(width * 4) + 31u) & ~31u) / 4;
@@ -18995,6 +19045,9 @@ int main(int argc, char *argv[])
         close_app_logs();
         return EXIT_FAILURE;
     }
+    if (consume_graceful_termination("native-shell-ready")) {
+        goto app_shutdown;
+    }
     app_log("GATE0_STARTUP_CHECKPOINT stage=native-shell-ready");
     startup_timing_log("event=STARTUP_CHECKPOINT stage=native-shell-ready free_mb=%lld",
             device_free_memory_mb());
@@ -19009,6 +19062,9 @@ int main(int argc, char *argv[])
     flush_runtime_logs_if_due(true);
 
     browser_prefault_runtime();
+    if (consume_graceful_termination("prefault-return")) {
+        goto app_shutdown;
+    }
     browser_set_startup_progress(38, "prefault-ready");
     app_log("GATE0_STARTUP_CHECKPOINT stage=prefault-ready");
     startup_timing_log("event=STARTUP_CHECKPOINT stage=prefault-ready free_mb=%lld",
@@ -19048,10 +19104,16 @@ int main(int argc, char *argv[])
     present_native_overlay(&g_state, true);
     flush_runtime_logs_if_due(true);
     run_wpe_loader_smoke(&g_state);
+    if (consume_graceful_termination("wpe-loader-return")) {
+        goto app_shutdown;
+    }
     browser_set_startup_progress(92, "wpe-loader-return");
     app_log("GATE0_STARTUP_CHECKPOINT stage=wpe-loader-return");
     flush_runtime_logs_if_due(true);
     browser_start_gate5(&g_state);
+    if (consume_graceful_termination("gate5-return")) {
+        goto app_shutdown;
+    }
     app_log("GATE0_STARTUP_CHECKPOINT stage=gate5-return");
     startup_timing_log("event=STARTUP_CHECKPOINT stage=gate5-return free_mb=%lld",
             device_free_memory_mb());
@@ -19136,6 +19198,9 @@ int main(int argc, char *argv[])
                 break;
             }
         }
+        if (consume_graceful_termination("main-loop")) {
+            break;
+        }
 
         /* Foreground window/activity restoration is lifecycle work, not
          * optional diagnostics. Run it even if the user touches immediately
@@ -19204,6 +19269,7 @@ int main(int argc, char *argv[])
         browser_finish_interaction_metrics_if_due(&g_state, now_ms());
     }
 
+app_shutdown:
     /* b59: quiesce before exit — stop the compositor (activity-state) and
      * drain briefly so less in-flight GL is orphaned when the process dies.
      * Unlike the removed b54 unref-teardown this uses only the suspend path

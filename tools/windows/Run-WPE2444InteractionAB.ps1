@@ -320,18 +320,25 @@ function Assert-NoSiblingBrowser {
 
 function Stop-DNameProcesses {
     $processes = @(Get-DNameProcesses)
-    foreach ($process in $processes) {
+    if ($processes.Count -eq 0) { return }
+
+    $entryProcesses = @($processes | Where-Object { $_.Image -eq $DName })
+    if ($entryProcesses.Count -eq 0) {
+        throw "Orphaned dname children found; refusing an abrupt stop that can leak a KGSL context: $($processes.Line -join ' | ')"
+    }
+    foreach ($process in $entryProcesses) {
         Invoke-Device "kill -TERM $($process.Pid) >/dev/null 2>&1" -AllowFailure | Out-Null
     }
-    if ($processes.Count -gt 0) { Start-Sleep -Seconds 2 }
-    $processes = @(Get-DNameProcesses)
-    foreach ($process in $processes) {
-        Invoke-Device "kill -9 $($process.Pid) >/dev/null 2>&1" -AllowFailure | Out-Null
-    }
-    if ($processes.Count -gt 0) { Start-Sleep -Seconds 1 }
-    $remaining = @(Get-DNameProcesses)
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 250
+        $remaining = @(Get-DNameProcesses)
+    } while ($remaining.Count -gt 0 -and
+        $watch.Elapsed.TotalSeconds -lt 15)
+    $watch.Stop()
     if ($remaining.Count -gt 0) {
-        throw "DName-scoped process cleanup failed: $($remaining.Line -join ' | ')"
+        throw "Graceful dname cleanup timed out after 15s; refusing SIGKILL because BB10 KGSL retains orphaned EGL contexts: $($remaining.Line -join ' | ')"
     }
 }
 

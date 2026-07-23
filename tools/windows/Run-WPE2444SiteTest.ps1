@@ -152,6 +152,50 @@ function Wait-AppProcessLaunch {
     }
 }
 
+function Get-DNameProcesses {
+    $prefix = "/apps/$DName/native/"
+    return @(Invoke-Device 'pidin ar 2>/dev/null' -AllowFailure |
+        ForEach-Object {
+            if ($_ -match '^\s*(\d+)\s+(\S+)') {
+                $image = $Matches[2]
+                if ($image -eq $DName -or
+                        $image.StartsWith($prefix,
+                            [StringComparison]::Ordinal)) {
+                    [pscustomobject]@{
+                        Pid = [int64]$Matches[1]
+                        Image = $image
+                        Line = "$_"
+                    }
+                }
+            }
+        })
+}
+
+function Stop-DNameProcesses {
+    $processes = @(Get-DNameProcesses)
+    if ($processes.Count -eq 0) { return }
+
+    $entryProcesses = @($processes | Where-Object { $_.Image -eq $DName })
+    if ($entryProcesses.Count -eq 0) {
+        throw "Orphaned dname children found; refusing an abrupt stop that can leak a KGSL context: $($processes.Line -join ' | ')"
+    }
+    foreach ($process in $entryProcesses) {
+        Invoke-Device "kill -TERM $($process.Pid) >/dev/null 2>&1" `
+            -AllowFailure | Out-Null
+    }
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 250
+        $remaining = @(Get-DNameProcesses)
+    } while ($remaining.Count -gt 0 -and
+        $watch.Elapsed.TotalSeconds -lt 15)
+    $watch.Stop()
+    if ($remaining.Count -gt 0) {
+        throw "Graceful dname cleanup timed out after 15s; refusing SIGKILL because BB10 KGSL retains orphaned EGL contexts: $($remaining.Line -join ' | ')"
+    }
+}
+
 $payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10browser44-site-test-$stamp`n"
 [IO.File]::WriteAllText($launchFile, $payload, [Text.Encoding]::ASCII)
 
@@ -233,14 +277,16 @@ try {
     & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not upload navigator launch payload' }
 
-    # Match the proven benchmark runner. QNX slay -f leaves the Navigator
-    # relaunch in a closing/force-stop race on this device, while plain slay
-    # followed by a short quiet period relaunches reliably.
+    # Stop only the selected package and require its SIGTERM-driven EGL
+    # teardown to finish. Plain slay used to route through _exit(), leaking
+    # one or more KGSL contexts on every test run until the 128-context device
+    # limit was exhausted.
     # Start the map watcher on-device immediately before Navigator launches the
     # new app. A WebProcess can crash faster than a second PLINK round trip, so
     # post-failure pidin cannot reliably recover its ASLR load base.
     $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then m=$(pidin -p "$p" mem 2>/dev/null); if echo "$m" | grep WPEWebKit-2.0.so.1 >/dev/null 2>&1; then echo "pid=$p"; echo "$m"; exit 0; fi; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
-    Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    Stop-DNameProcesses
+    Invoke-Device "rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
@@ -315,7 +361,8 @@ finally {
             # partially completed test setup.
             & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Could not upload production relaunch payload' }
-            Invoke-Device "slay BB10Browser44 >/dev/null 2>&1; sleep 3; cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+            Stop-DNameProcesses
+            Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
             Start-Sleep -Seconds 8
         }
         catch {
