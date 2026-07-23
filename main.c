@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-input-gate-r11"
+#define APP_VERSION "b125-site-compat-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5479,6 +5479,13 @@ static bool browser_url_is_slack_web(const char *url)
     return browser_url_host_matches_domain(url, "slack.com", true);
 }
 
+static bool browser_url_is_youtube_web(const char *url)
+{
+    return browser_url_host_matches_domain(url, "youtube.com", false) ||
+        browser_url_host_matches_domain(url, "www.youtube.com", false) ||
+        browser_url_host_matches_domain(url, "m.youtube.com", false);
+}
+
 static bool browser_url_uses_known_site_storage(const char *url)
 {
     return browser_url_is_telegram_web(url) || browser_url_is_slack_web(url);
@@ -6207,6 +6214,123 @@ static void browser_apply_site_mode_for_url(app_state_t *state, const char *url)
     browser_apply_mobile_user_agent();
 }
 
+static bool browser_youtube_mobile_mode_enabled(const char **source_out)
+{
+    char mode[24];
+    const char *source = NULL;
+    bool enabled = true;
+
+    if (read_config_text(LOG_DIR "/youtube-mobile-mode.txt",
+                "data/youtube-mobile-mode.txt",
+                mode, sizeof(mode), &source)) {
+        enabled = strcasecmp(mode, "off") != 0 && strcmp(mode, "0") != 0 &&
+            strcasecmp(mode, "disabled") != 0 &&
+            strcasecmp(mode, "desktop") != 0;
+    }
+    if (source_out)
+        *source_out = source ? source : "default-on";
+    return enabled;
+}
+
+static bool browser_url_path_is_root(const char *url)
+{
+    const char *scheme;
+    const char *path;
+
+    if (!url)
+        return false;
+    scheme = strstr(url, "://");
+    if (!scheme)
+        return false;
+    path = strpbrk(scheme + 3, "/?#");
+    if (!path || *path == '?' || *path == '#')
+        return true;
+    return *path == '/' &&
+        (path[1] == '\0' || path[1] == '?' || path[1] == '#');
+}
+
+static bool browser_append_url_query_parameter(char *url, size_t url_size,
+        const char *parameter)
+{
+    char *fragment;
+    char *query;
+    size_t old_length;
+    size_t insert_at;
+    size_t parameter_length;
+
+    if (!url || !parameter || !parameter[0] || strstr(url, parameter))
+        return true;
+    old_length = strlen(url);
+    parameter_length = strlen(parameter);
+    fragment = strchr(url, '#');
+    insert_at = fragment ? (size_t)(fragment - url) : old_length;
+    if (old_length + parameter_length + 2 >= url_size)
+        return false;
+    query = strchr(url, '?');
+    memmove(url + insert_at + parameter_length + 1,
+            url + insert_at, old_length - insert_at + 1);
+    url[insert_at] = query && query < url + insert_at ? '&' : '?';
+    memcpy(url + insert_at + 1, parameter, parameter_length);
+    return true;
+}
+
+/* YouTube persists a desktop-shell cookie even when this app advertises a
+ * mobile Safari UA. The desktop shell is both substantially heavier and
+ * directly names media globals omitted by the no-video port. Keep explicit
+ * user URLs on the mobile host and catch only root-level desktop redirects
+ * in decide-policy so a subframe can never be promoted into the product
+ * WebView. `youtube-mobile-mode=off` is the immediate rollback knob. */
+static bool browser_apply_youtube_mobile_compat(char *url, size_t url_size,
+        const char *reason)
+{
+    char rewritten[BROWSER_URL_LEN];
+    const char *source = NULL;
+    const char *scheme;
+    const char *host_end;
+    const char *suffix;
+    char *desktop;
+
+    if (!url || !url[0] || !browser_url_is_youtube_web(url) ||
+            !browser_youtube_mobile_mode_enabled(&source))
+        return false;
+    if (reason && strcmp(reason, "decide-policy") == 0 &&
+            !browser_url_path_is_root(url))
+        return false;
+
+    scheme = strstr(url, "://");
+    if (!scheme)
+        return false;
+    host_end = strpbrk(scheme + 3, "/?#");
+    suffix = host_end ? host_end : "";
+    if (snprintf(rewritten, sizeof(rewritten),
+                "https://m.youtube.com%s", suffix) >=
+            (int)sizeof(rewritten))
+        return false;
+
+    desktop = strstr(rewritten, "app=desktop");
+    if (desktop &&
+            (desktop == rewritten || desktop[-1] == '?' || desktop[-1] == '&') &&
+            (desktop[11] == '\0' || desktop[11] == '&' ||
+             desktop[11] == '#')) {
+        memcpy(desktop, "app=m", 5);
+        memmove(desktop + 5, desktop + 11, strlen(desktop + 11) + 1);
+    }
+    if (!browser_append_url_query_parameter(rewritten, sizeof(rewritten),
+                "persist_app=1") ||
+            !browser_append_url_query_parameter(rewritten,
+                sizeof(rewritten), "app=m"))
+        return false;
+    if (!strcmp(url, rewritten))
+        return false;
+    if (strlen(rewritten) >= url_size)
+        return false;
+    app_log("GATE5_YOUTUBE_MOBILE action=rewrite reason=%s source=%s from=%s to=%s",
+            reason ? reason : "unknown", source ? source : "default-on",
+            url, rewritten);
+    snprintf(url, url_size, "%s", rewritten);
+    return true;
+}
+
 /* Telegram K's SharedWorker and dedicated module-Worker paths both expose
  * their constructors on WPE 2.44/QNX but fail before returning the initial
  * authentication state. Telegram's own noWorker=1 mode runs that worker code
@@ -6344,6 +6468,8 @@ static void browser_normalize_url(const char *input, char *output, size_t output
 
     if (!input) {
         snprintf(output, output_size, "%s", BROWSER_DEFAULT_URL);
+        browser_apply_youtube_mobile_compat(output, output_size,
+                "normalize-default");
         browser_apply_telegram_worker_compat(output, output_size, "normalize-default");
         return;
     }
@@ -6361,6 +6487,8 @@ static void browser_normalize_url(const char *input, char *output, size_t output
     length = (size_t)(end - start);
     if (length == 0) {
         snprintf(output, output_size, "%s", BROWSER_DEFAULT_URL);
+        browser_apply_youtube_mobile_compat(output, output_size,
+                "normalize-empty");
         browser_apply_telegram_worker_compat(output, output_size, "normalize-empty");
         return;
     }
@@ -6376,6 +6504,7 @@ static void browser_normalize_url(const char *input, char *output, size_t output
     } else {
         snprintf(output, output_size, "https://%.*s", (int)length, start);
     }
+    browser_apply_youtube_mobile_compat(output, output_size, "normalize");
     browser_apply_telegram_worker_compat(output, output_size, "normalize");
 }
 
@@ -12031,6 +12160,17 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
         return 0;
     if (uri && uri[0]) {
         snprintf(compat_uri, sizeof(compat_uri), "%s", uri);
+        if (browser_apply_youtube_mobile_compat(compat_uri,
+                    sizeof(compat_uri), "decide-policy") &&
+                strcmp(compat_uri, uri) != 0) {
+            if (g_webkit_policy_decision_ignore_fn)
+                g_webkit_policy_decision_ignore_fn(decision);
+            app_log("GATE5_YOUTUBE_MOBILE redirected=1 from=%s to=%s",
+                    uri, compat_uri);
+            browser_load_url(&g_state, compat_uri);
+            return 1;
+        }
+        snprintf(compat_uri, sizeof(compat_uri), "%s", uri);
         if (browser_apply_telegram_worker_compat(compat_uri,
                     sizeof(compat_uri), "decide-policy") &&
                 strcmp(compat_uri, uri) != 0) {
@@ -15542,8 +15682,11 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
 }
 
 /* Tap classification uses physical Screen coordinates. The two-pixel slop
- * filters finger jitter without recreating the old 20px dead zone. */
+ * starts scroll promptly without recreating the old 20px dead zone. A
+ * separate eight-pixel release tolerance preserves ordinary link taps when
+ * a real finger emits a few motion samples before release. */
 #define BROWSER_TOUCH_TAP_MAX_MS 700
+#define BROWSER_TOUCH_CLICK_SLOP_PX 8
 #define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 120
 #define BROWSER_TRACKPAD_CAPTURE_HORIZON_DEFAULT_MS 160
 #define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
@@ -17264,6 +17407,10 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
          * coalesced into the most recent physical position. */
         browser_flush_pending_scroll(state, false);
     } else if (screen_event_type == SCREEN_EVENT_MTOUCH_RELEASE) {
+        int release_total_x;
+        int release_total_y;
+        bool forgiving_tap;
+
         if (!state->browser_touch_active) {
             return false;
         }
@@ -17299,6 +17446,15 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_horizontal_moves_coalesced = 0;
             return true;
         }
+        release_total_x = screen_x - state->browser_touch_start_screen_x;
+        release_total_y = screen_y - state->browser_touch_start_screen_y;
+        forgiving_tap = state->browser_touch_moved &&
+            now_ms() - state->browser_touch_start_ms <=
+                BROWSER_TOUCH_TAP_MAX_MS &&
+            release_total_x * release_total_x +
+                release_total_y * release_total_y <=
+                BROWSER_TOUCH_CLICK_SLOP_PX *
+                BROWSER_TOUCH_CLICK_SLOP_PX;
         state->browser_scroll_dispatch_x = web_x;
         state->browser_scroll_dispatch_y = web_y;
         {
@@ -17320,12 +17476,24 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             }
             state->browser_touch_moved = touch_moved_before_flush;
         }
+        if (forgiving_tap && state->browser_touch_moved) {
+            /* Preserve the 2px first-motion response while treating a short,
+             * <=8px completed gesture as a tap. End the speculative smooth
+             * sequence without kinetic continuation before dispatching the
+             * link click. This is particularly important for dense Telegram
+             * chat rows on the Q20's jittery capacitive panel. */
+            browser_end_input_streams(state, false, "touch-tap-jitter");
+        }
         if (!state->browser_touch_moved &&
                 now_ms() - state->browser_touch_start_ms <= BROWSER_TOUCH_TAP_MAX_MS) {
             browser_dispatch_click(state->browser_touch_start_x,
                     state->browser_touch_start_y, event_time);
-            app_log("GATE9_TOUCH_TAP_CLICK web=%d,%d", state->browser_touch_start_x,
-                    state->browser_touch_start_y);
+            app_log("GATE9_TOUCH_TAP_CLICK web=%d,%d forgiving=%d movement=%d,%d click_slop_px=%d",
+                    state->browser_touch_start_x,
+                    state->browser_touch_start_y,
+                    forgiving_tap ? 1 : 0,
+                    release_total_x, release_total_y,
+                    BROWSER_TOUCH_CLICK_SLOP_PX);
         } else if (!state->browser_touch_moved) {
             browser_touch_highlight_clear(0);
             app_log("GATE9_TOUCH_LONG_IGNORED web=%d,%d held_ms=%lld",

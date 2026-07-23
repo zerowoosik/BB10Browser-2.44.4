@@ -267,7 +267,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-input-gate-r11',
+        'b125-site-compat-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -1151,7 +1151,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-input-gate-r11',
+    'app_version=b125-site-compat-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1189,7 +1189,9 @@ foreach ($v12PackageSetting in @(
     'idle_upload_tiles_max=4',
     'idle_prepaint_viewports_default=2',
     'idle_prepaint_viewports_mid=4',
-    'idle_prepaint_viewports_max=6'
+    'idle_prepaint_viewports_max=6',
+    'touch_click_slop_px=8',
+    'youtube_mobile_mode_default=on'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $v12PackageSetting -Quiet)) {
@@ -1376,6 +1378,9 @@ if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=2\s*$' -or
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'
 }
+if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
+    throw 'Packaged settings must keep YouTube on the reduced mobile shell'
+}
 if ($settingsText -notmatch '(?m)^touch-axis-min-px=3\s*$') {
     throw 'Packaged settings must use the low-latency three-pixel vertical axis gate'
 }
@@ -1391,6 +1396,12 @@ if ($settingsText -notmatch '(?m)^foreground-resume-grace-ms=30000\s*$') {
 }
 if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
     throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
+}
+if ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
+        $integrationText -notmatch 'unsupported-element-factory' -or
+        $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
+        $integrationText -notmatch 'unsupported-sentinel') {
+    throw 'Packaged YouTube compatibility must provide unsupported media constructor surfaces without enabling playback'
 }
 if ($integrationText -notmatch 'function\s+slackCaptchaProbeEnabled\s*\(' -or
         $integrationText -notmatch '__bb10SlackCaptchaProbeEnabled\s*===\s*true' -or

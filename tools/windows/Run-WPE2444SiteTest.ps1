@@ -27,7 +27,7 @@ param(
     [switch]$SlackCaptchaProbe,
     [ValidateRange(20, 240)]
     [int]$WaitSeconds = 75,
-    [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
+    [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
     [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
@@ -367,17 +367,60 @@ if (-not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
         $requiredTextFound = [IO.File]::ReadAllText($domDump).Contains($RequiredDomText)
     }
 }
+$visibleAuthValue = if ($latestDom -and
+        $null -ne $latestDom.visibleAuthCandidates) {
+    [int]$latestDom.visibleAuthCandidates
+} else { -1 }
+$visibleInputsValue = if ($latestDom -and
+        $null -ne $latestDom.visibleInputs) {
+    [int]$latestDom.visibleInputs
+} else { -1 }
+$visibleEditablesValue = if ($latestDom -and
+        $null -ne $latestDom.visibleEditables) {
+    [int]$latestDom.visibleEditables
+} else { -1 }
+$authFlowPresentValue = $latestDom -and $latestDom.authFlowPresent -eq $true
+$authPagesPresentValue = $latestDom -and $latestDom.authPagesPresent -eq $true
+$authPagesVisibleValue = $latestDom -and $latestDom.authPagesVisible -eq $true
+$pageChatsDisplayValue = if ($latestDom) {
+    "$($latestDom.pageChatsDisplay)"
+} else { '' }
+$pageChatsVisibleValue = $latestDom -and
+    $latestDom.pageChatsVisible -eq $true
+
+# Some BB10 page text contains malformed replacement characters that
+# PowerShell 5.1 refuses to pass through ConvertFrom-Json even though the
+# diagnostic prefix and scalar fields are intact. Fall back to those exact
+# scalar fields so a healthy Telegram chat list is not reported as a failure.
+if (-not $latestDom -and $domLines.Count -gt 0) {
+    $latestDomLine = "$($domLines[$domLines.Count - 1])"
+    if ($latestDomLine -match '"visibleAuthCandidates":([0-9]+)') {
+        $visibleAuthValue = [int]$Matches[1]
+    }
+    if ($latestDomLine -match '"visibleInputs":([0-9]+)') {
+        $visibleInputsValue = [int]$Matches[1]
+    }
+    if ($latestDomLine -match '"visibleEditables":([0-9]+)') {
+        $visibleEditablesValue = [int]$Matches[1]
+    }
+    $authFlowPresentValue =
+        $latestDomLine -match '"authFlowPresent":true'
+    $authPagesPresentValue =
+        $latestDomLine -match '"authPagesPresent":true'
+    $authPagesVisibleValue =
+        $latestDomLine -match '"authPagesVisible":true'
+    if ($latestDomLine -match '"pageChatsDisplay":"([^"]*)"') {
+        $pageChatsDisplayValue = $Matches[1]
+    }
+    $pageChatsVisibleValue =
+        $latestDomLine -match '"pageChatsVisible":true'
+}
+
 $telegramReady = $true
 if ($ExpectedHost -ieq 'web.telegram.org') {
-    $visibleAuth = if ($latestDom -and $null -ne $latestDom.visibleAuthCandidates) {
-        [int]$latestDom.visibleAuthCandidates
-    } else { 0 }
-    $pageChatsDisplay = if ($latestDom) { "$($latestDom.pageChatsDisplay)" } else { '' }
-    $pageChatsVisible = $latestDom -and $latestDom.pageChatsVisible -eq $true
-    $authPagesVisible = $latestDom -and $latestDom.authPagesVisible -eq $true
-    $telegramReady = $visibleAuth -gt 0 -or
-        $authPagesVisible -or
-        $pageChatsVisible
+    $telegramReady = $visibleAuthValue -gt 0 -or
+        $authPagesVisibleValue -or
+        $pageChatsVisibleValue
 }
 $wasmReady = $true
 if ($RequireWebAssembly) {
@@ -417,14 +460,14 @@ $result = [ordered]@{
     required_dom_text_found = $requiredTextFound
     require_webassembly = [bool]$RequireWebAssembly
     webassembly_ready = $wasmReady
-    visible_auth_candidates = if ($latestDom -and $null -ne $latestDom.visibleAuthCandidates) { [int]$latestDom.visibleAuthCandidates } else { -1 }
-    visible_inputs = if ($latestDom -and $null -ne $latestDom.visibleInputs) { [int]$latestDom.visibleInputs } else { -1 }
-    visible_editables = if ($latestDom -and $null -ne $latestDom.visibleEditables) { [int]$latestDom.visibleEditables } else { -1 }
-    auth_flow_present = if ($latestDom) { [bool]$latestDom.authFlowPresent } else { $false }
-    auth_pages_present = if ($latestDom) { [bool]$latestDom.authPagesPresent } else { $false }
-    auth_pages_visible = if ($latestDom) { [bool]$latestDom.authPagesVisible } else { $false }
-    page_chats_display = if ($latestDom) { "$($latestDom.pageChatsDisplay)" } else { '' }
-    page_chats_visible = if ($latestDom) { [bool]$latestDom.pageChatsVisible } else { $false }
+    visible_auth_candidates = $visibleAuthValue
+    visible_inputs = $visibleInputsValue
+    visible_editables = $visibleEditablesValue
+    auth_flow_present = [bool]$authFlowPresentValue
+    auth_pages_present = [bool]$authPagesPresentValue
+    auth_pages_visible = [bool]$authPagesVisibleValue
+    page_chats_display = $pageChatsDisplayValue
+    page_chats_visible = [bool]$pageChatsVisibleValue
     capabilities = if ($latestDom) { $latestDom.capabilities } else { $null }
     app_process_alive = $appProcessAlive
     web_process_alive = $webProcessAlive

@@ -1604,7 +1604,12 @@
                 window.__bb10YouTubeListMode)
             return;
         var originalCreateElement = documentRef.createElement;
-        var state = { version: 2, videoConstructor: 'native', mediaConstructor: 'native' };
+        var state = {
+            version: 3,
+            videoConstructor: 'native',
+            mediaConstructor: 'native',
+            audioConstructor: 'native'
+        };
         window.__bb10YouTubeListMode = state;
         try {
             var video = originalCreateElement.call(documentRef, 'video');
@@ -1612,6 +1617,43 @@
             var plain = originalCreateElement.call(documentRef, 'div');
             var videoPrototype = Object.getPrototypeOf(video);
             var mediaPrototype = videoPrototype && Object.getPrototypeOf(videoPrototype);
+            var audioPrototype = Object.getPrototypeOf(audio);
+
+            function unsupportedCodec() { return ''; }
+            function unsupportedLoad() {}
+            function unsupportedPause() {}
+            function unsupportedPlay() {
+                return window.Promise ? window.Promise.resolve() : undefined;
+            }
+            function installUnsupportedAudioSurface(element) {
+                if (!element)
+                    return element;
+                try {
+                    Object.defineProperty(element, 'canPlayType', {
+                        configurable: true,
+                        value: unsupportedCodec
+                    });
+                } catch (ignore) {}
+                try {
+                    Object.defineProperty(element, 'load', {
+                        configurable: true,
+                        value: unsupportedLoad
+                    });
+                } catch (ignore) {}
+                try {
+                    Object.defineProperty(element, 'pause', {
+                        configurable: true,
+                        value: unsupportedPause
+                    });
+                } catch (ignore) {}
+                try {
+                    Object.defineProperty(element, 'play', {
+                        configurable: true,
+                        value: unsupportedPlay
+                    });
+                } catch (ignore) {}
+                return element;
+            }
 
             function validVideoConstructor(Constructor) {
                 try {
@@ -1635,39 +1677,66 @@
                 }
             }
 
-            if (!validVideoConstructor(window.HTMLVideoElement) && videoPrototype) {
+            if (!validVideoConstructor(window.HTMLVideoElement)) {
                 var VideoConstructor = function HTMLVideoElement() {
                     throw new TypeError('Illegal constructor');
                 };
-                VideoConstructor.prototype = videoPrototype;
+                VideoConstructor.prototype = videoPrototype ||
+                    (window.HTMLElement && window.HTMLElement.prototype) || {};
                 if (validVideoConstructor(VideoConstructor)) {
-                    Object.defineProperty(window, 'HTMLVideoElement', {
-                        configurable: true,
-                        writable: true,
-                        value: VideoConstructor
-                    });
                     state.videoConstructor = 'prototype-bridge';
                 } else {
-                    state.videoConstructor = 'unavailable-distinct-prototype';
+                    VideoConstructor.prototype = Object.create(
+                        videoPrototype ||
+                        (window.HTMLElement && window.HTMLElement.prototype) ||
+                        Object.prototype);
+                    state.videoConstructor = 'unsupported-sentinel';
                 }
+                Object.defineProperty(window, 'HTMLVideoElement', {
+                    configurable: true,
+                    writable: true,
+                    value: VideoConstructor
+                });
             }
-            if (!validMediaConstructor(window.HTMLMediaElement) && mediaPrototype) {
+            if (!validMediaConstructor(window.HTMLMediaElement)) {
                 var MediaConstructor = function HTMLMediaElement() {
                     throw new TypeError('Illegal constructor');
                 };
-                MediaConstructor.prototype = mediaPrototype;
+                MediaConstructor.prototype = mediaPrototype ||
+                    (window.HTMLElement && window.HTMLElement.prototype) || {};
                 if (validMediaConstructor(MediaConstructor)) {
-                    Object.defineProperty(window, 'HTMLMediaElement', {
-                        configurable: true,
-                        writable: true,
-                        value: MediaConstructor
-                    });
                     state.mediaConstructor = 'prototype-bridge';
                 } else {
-                    state.mediaConstructor = 'unavailable-distinct-prototype';
+                    MediaConstructor.prototype = Object.create(
+                        mediaPrototype ||
+                        (window.HTMLElement && window.HTMLElement.prototype) ||
+                        Object.prototype);
+                    state.mediaConstructor = 'unsupported-sentinel';
                 }
+                Object.defineProperty(window, 'HTMLMediaElement', {
+                    configurable: true,
+                    writable: true,
+                    value: MediaConstructor
+                });
             }
-            function unsupportedCodec() { return ''; }
+            if (typeof window.Audio !== 'function') {
+                var AudioConstructor = function Audio(source) {
+                    var element = installUnsupportedAudioSurface(
+                        originalCreateElement.call(documentRef, 'audio'));
+                    if (source !== undefined && source !== null) {
+                        try { element.src = String(source); } catch (ignore) {}
+                    }
+                    return element;
+                };
+                AudioConstructor.prototype = audioPrototype ||
+                    (window.HTMLElement && window.HTMLElement.prototype) || {};
+                Object.defineProperty(window, 'Audio', {
+                    configurable: true,
+                    writable: true,
+                    value: AudioConstructor
+                });
+                state.audioConstructor = 'unsupported-element-factory';
+            }
             var codecPrototype = null;
             if (validMediaConstructor(window.HTMLMediaElement))
                 codecPrototype = window.HTMLMediaElement.prototype;
@@ -1691,6 +1760,8 @@
                         });
                     } catch (ignore) {}
                 }
+                if (tag === 'audio')
+                    installUnsupportedAudioSurface(element);
                 return element;
             };
             state.canPlayType = 'unsupported-empty-string';

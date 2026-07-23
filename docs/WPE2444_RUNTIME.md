@@ -90,22 +90,36 @@ logging. It defaults to `off`.
   off; the ABBA evidence and rejected alternatives are recorded in
   `P0_P1_REMOTE_RESULTS_20260715.md`.
 
-## Physical touch response candidate
+## Physical touch response
 
-The production P1 profile retains the tested input values. The separate
-`tools/device/profiles/touch-response-candidate.conf` exposes four restart-time
-knobs for a later physical-Q20 A/B:
+The production profile keeps the low-latency first-motion threshold while
+separating click forgiveness from scroll startup:
 
-- `touch-tap-slop-px`: default 8, accepted 2..24.
+- `touch-tap-slop-px`: default 2, accepted 0..24.
+- A completed gesture that lasts at most 700ms and remains within 8 physical
+  pixels is treated as a tap even if the 2px scroll threshold was crossed.
+  This prevents ordinary link and Telegram chat-row taps from being swallowed
+  by capacitive-panel jitter without restoring an 8px scroll dead zone.
 - `touch-axis-decision-px`: default 24, accepted tap slop..64.
 - `touch-dispatch-ms`: default 16, accepted 4..50.
-- `touch-early-scroll-priority`: default `off`. The candidate profile turns it
-  on so the compositor gets direct-scroll priority after tap slop is crossed,
-  before the horizontal/vertical axis is committed.
+- `touch-early-scroll-priority`: default `off`.
 
-The candidate does not change production defaults and must not be promoted
-until click accuracy, Naver horizontal carousels, vertical loading-time scroll,
-and diagonal axis locking are exercised by hand.
+The separate `tools/device/profiles/touch-response-candidate.conf` may turn
+early priority on for an isolated A/B; it does not change these production
+defaults.
+
+## YouTube list-only compatibility
+
+- `youtube-mobile-mode=on` keeps explicit YouTube navigation on
+  `m.youtube.com` and catches only root-level desktop-shell redirects.
+- The document-start compatibility layer supplies the omitted `Audio`,
+  `HTMLVideoElement`, and `HTMLMediaElement` constructor surfaces that
+  YouTube names while creating its home/search list.
+- Codec support remains the empty string and synthesized audio operations are
+  inert. This does not enable video or audio playback, WebGL, MediaSource, or
+  GStreamer.
+- Set `youtube-mobile-mode=off` to stop URL rewriting. The constructor surface
+  remains site-scoped and playback stays disabled.
 
 The first Berry-shell build was removed from the design after both `testDev`
 and `testRel` device logs showed SIGBUS in
