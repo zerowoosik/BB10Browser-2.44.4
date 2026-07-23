@@ -1,6 +1,6 @@
 param(
-    [string]$DName = 'com.example.BB10Browser44.testRel_10Browser44d41af1d8',
-    [string]$ProcessName = 'BB10Browser44',
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
     [string]$LogPath = '/accounts/1000/shared/misc/BB10Browser44/debug.log',
     [int]$WaitSeconds = 8,
     [string]$DeviceHost = '169.254.0.1',
@@ -41,8 +41,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Navigator launch request failed' }
 
 Start-Sleep -Seconds $WaitSeconds
 
-$statusCommand = "if pidin ar 2>/dev/null | grep $ProcessName | grep -v grep >/dev/null; " +
-    "then echo PROCESS_RUNNING:$ProcessName; else echo PROCESS_NOT_RUNNING:$ProcessName; fi; " +
+$statusCommand = "if pidin ar 2>/dev/null | " +
+    "awk -v target='$DName' '`$2 == target { found=1 } END { exit !found }'; " +
+    "then echo PROCESS_RUNNING:$DName; else echo PROCESS_NOT_RUNNING:$DName; fi; " +
     "if [ -f $LogPath ]; then tail -500 $LogPath; else echo LOG_MISSING:$LogPath; fi"
 $status = & $plink -batch -ssh $target -i $KeyPath $statusCommand
 $statusRc = $LASTEXITCODE
@@ -53,7 +54,7 @@ $statusText = $status -join "`n"
 if ($statusText -match 'APP CRASH_SIGNAL') {
     exit 20
 }
-if ($statusText -match "PROCESS_RUNNING:$([regex]::Escape($ProcessName))") {
+if ($statusText -match "PROCESS_RUNNING:$([regex]::Escape($DName))") {
     exit 0
 }
 exit 21
