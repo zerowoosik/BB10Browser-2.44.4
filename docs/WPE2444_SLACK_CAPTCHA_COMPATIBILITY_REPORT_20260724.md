@@ -277,3 +277,7 @@ Device  169.254.0.1
 
 Developer Mode 설치 경로는 사용하지 않았다. 반복 수정이므로 빌드번호도
 추가로 올리지 않았다.
+
+설치 뒤 `/apps/<dname>/native/BB10Browser44`를 기기에서 다시 회수해
+SHA-256을 계산했으며 Debug와 Release 모두 위 표의 entry SHA-256과
+정확히 일치했다.
