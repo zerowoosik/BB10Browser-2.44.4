@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-input-resume-r6"
+#define APP_VERSION "b124-input-kinetic-r7"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -15358,6 +15358,7 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
 #define BROWSER_TOUCH_TAP_MAX_MS 700
 #define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 96
 #define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
+#define BROWSER_TRACKPAD_CATCHUP_MAX_STEPS 3
 #define BROWSER_TRACKPAD_DECAY_DEFAULT 0.82
 #define BROWSER_TRACKPAD_MAX_PX_PER_MS 3.5
 #define BROWSER_TRACKPAD_CHROME_THRESHOLD_PX 48
@@ -17280,11 +17281,14 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     long long now;
     long long elapsed;
     long long idle_ms;
+    long long timeline_floor_ms;
+    long long dropped_ms = 0;
     double total_y;
     double decay;
     double handoff_velocity;
     long long handoff_sample_age_ms;
     int delta_y;
+    int catchup_steps = 0;
 
     if (!state || !state->browser_trackpad_scroll_active)
         return;
@@ -17295,29 +17299,58 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     elapsed = now - state->browser_trackpad_last_step_ms;
     if (elapsed < BROWSER_TRACKPAD_RESAMPLE_FRAME_MS)
         return;
-    /* Never catch up a blocked shell with one huge displacement.  Preserve
-     * velocity and extend the coast instead, which keeps visible movement
-     * bounded even when WebKit was busy for hundreds of milliseconds. */
-    if (elapsed > 48)
-        elapsed = 48;
-
-    total_y = state->browser_trackpad_velocity_y * elapsed +
-        state->browser_trackpad_fraction_y;
-    delta_y = (int)total_y;
-    state->browser_trackpad_fraction_y = total_y - delta_y;
-    state->browser_trackpad_last_step_ms = now;
-    if (delta_y) {
-        state->browser_scroll_pending_y += delta_y;
-        state->browser_scroll_pending_time =
-            (uint32_t)(now & 0xffffffffu);
-        browser_flush_pending_scroll(state, false);
+    /* R7: if WebKit loading blocked the shell, keep only the most recent
+     * capture horizon and replay it as bounded 16ms samples. R6 collapsed up
+     * to 48ms into one event, stamped it with `now`, and discarded the rest.
+     * That often left WebCore with too little monotonic history to calculate
+     * velocity. At most three samples are emitted per outer loop, so catch-up
+     * cannot monopolize BPS, GLib or compositor work. */
+    timeline_floor_ms = now - browser_trackpad_kinetic_idle_ms();
+    if (state->browser_trackpad_last_step_ms < timeline_floor_ms) {
+        dropped_ms = timeline_floor_ms - state->browser_trackpad_last_step_ms;
+        state->browser_trackpad_last_step_ms = timeline_floor_ms;
     }
-    decay = pow(browser_trackpad_resample_decay(),
-            (double)elapsed / BROWSER_TRACKPAD_RESAMPLE_FRAME_MS);
-    state->browser_trackpad_velocity_y *= decay;
+    decay = browser_trackpad_resample_decay();
+    while (now - state->browser_trackpad_last_step_ms >=
+                BROWSER_TRACKPAD_RESAMPLE_FRAME_MS &&
+            catchup_steps < BROWSER_TRACKPAD_CATCHUP_MAX_STEPS) {
+        state->browser_trackpad_last_step_ms +=
+            BROWSER_TRACKPAD_RESAMPLE_FRAME_MS;
+        total_y = state->browser_trackpad_velocity_y *
+                BROWSER_TRACKPAD_RESAMPLE_FRAME_MS +
+            state->browser_trackpad_fraction_y;
+        delta_y = (int)total_y;
+        state->browser_trackpad_fraction_y = total_y - delta_y;
+        if (delta_y) {
+            state->browser_scroll_pending_y += delta_y;
+            state->browser_scroll_pending_time = (uint32_t)(
+                    state->browser_trackpad_last_step_ms & 0xffffffffu);
+            /* Each retained sample must reach WebCore with its own timestamp;
+             * normal dispatch coalescing would merge all catch-up samples. */
+            browser_flush_pending_scroll(state, true);
+        }
+        state->browser_trackpad_velocity_y *= decay;
+        catchup_steps++;
+    }
+    if (dropped_ms > 0) {
+        static long long last_catchup_log_ms;
+        if (last_catchup_log_ms <= 0 || now - last_catchup_log_ms >= 1000) {
+            last_catchup_log_ms = now;
+            app_log("GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d",
+                    dropped_ms, catchup_steps,
+                    now - state->browser_trackpad_last_step_ms,
+                    browser_trackpad_kinetic_idle_ms());
+        }
+    }
 
     idle_ms = now - state->browser_trackpad_last_motion_ms;
     if (idle_ms < browser_trackpad_kinetic_idle_ms())
+        return;
+
+    /* Finish only after the retained timeline has reached the current frame.
+     * A second outer-loop pass may be needed after a loading stall. */
+    if (now - state->browser_trackpad_last_step_ms >=
+            BROWSER_TRACKPAD_RESAMPLE_FRAME_MS)
         return;
 
     /* End inside WebCore's 96ms capture window while multiple recent 16ms
@@ -17339,8 +17372,8 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     state->browser_trackpad_velocity_y = 0.0;
     state->browser_trackpad_last_step_ms = 0;
     browser_end_input_streams(state, true, "trackpad-resample-end");
-    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld resampler=velocity-decay-96ms-r3",
-            idle_ms, handoff_velocity, handoff_sample_age_ms);
+    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=bounded-96ms-timeline-r4",
+            idle_ms, handoff_velocity, handoff_sample_age_ms, catchup_steps);
 }
 
 static int browser_native_home_button_at(int x, int y)

@@ -8,7 +8,8 @@ param(
     [switch]$RequireScrollPriorityV12,
     [switch]$RequireQnxInteractiveQoSV13,
     [switch]$RequireKineticRecoveryV14,
-    [switch]$RequireIdleCompositorV15
+    [switch]$RequireIdleCompositorV15,
+    [switch]$RequireKineticProgressV16
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,9 @@ if ($RequireKineticRecoveryV14 -and -not $RequireQnxInteractiveQoSV13) {
 }
 if ($RequireIdleCompositorV15 -and -not $RequireKineticRecoveryV14) {
     throw 'Idle compositor V15 requires -RequireKineticRecoveryV14.'
+}
+if ($RequireKineticProgressV16 -and -not $RequireIdleCompositorV15) {
+    throw 'Kinetic progress V16 requires -RequireIdleCompositorV15.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -247,11 +251,12 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-input-resume-r6',
+        'b124-input-kinetic-r7',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
-        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld resampler=velocity-decay-96ms-r3',
+        'GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d',
+        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=bounded-96ms-timeline-r4',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
@@ -669,10 +674,83 @@ if ($RequireIdleCompositorV15) {
     $idleCompositorV15ManifestSha256 = ''
     $idleCompositorV15HashSha256 = ''
 }
+$kineticProgressV16ManifestName = 'SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt'
+$kineticProgressV16HashName = 'scroll-priority-v16-sha256.txt'
+$kineticProgressV16Manifest = Join-Path $staging `
+    "lib\build-provenance\$kineticProgressV16ManifestName"
+$kineticProgressV16Hash = Join-Path $staging `
+    "lib\build-provenance\$kineticProgressV16HashName"
+if ($RequireKineticProgressV16) {
+    foreach ($requiredV16Evidence in @(
+        $kineticProgressV16Manifest,
+        $kineticProgressV16Hash
+    )) {
+        if (-not (Test-Path $requiredV16Evidence)) {
+            throw "Required kinetic progress V16 evidence is missing: $requiredV16Evidence"
+        }
+        $requiredV16EvidenceName = Split-Path $requiredV16Evidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredV16EvidenceName))") {
+            throw "BAR kinetic progress V16 evidence is missing: $requiredV16EvidenceName"
+        }
+    }
+    $kineticProgressV16ManifestText = `
+        [IO.File]::ReadAllText($kineticProgressV16Manifest)
+    foreach ($v16Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v16',
+        'parent=bb10browser-2444-scroll-priority-v15-r2',
+        'source_marker_count=3',
+        'scroll_animation_fallback=qnx-scrolling-thread-16ms',
+        'normal_refresh_guard=12ms',
+        'fallback_lifetime=active-animation-only',
+        'kinetic_history=reject-nonmonotonic-before-division',
+        'normal_kinetic_curve=unchanged',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($kineticProgressV16ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v16Gate))\s*$") {
+            throw "Required kinetic progress V16 gate is missing: $v16Gate"
+        }
+    }
+    $kineticProgressV16HashLines = @(Get-Content $kineticProgressV16Hash)
+    if ($kineticProgressV16HashLines.Count -ne 4 -or
+            @($kineticProgressV16HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Kinetic progress V16 source SHA256 manifest is malformed'
+    }
+    $kineticProgressV16EngineRows = @($kineticProgressV16HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($kineticProgressV16EngineRows.Count -ne 1) {
+        throw 'Kinetic progress V16 SHA256 manifest must identify one engine DSO'
+    }
+    $kineticProgressV16EngineSha256 = ([regex]::Match(
+        $kineticProgressV16EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($kineticProgressV16EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $kineticProgressV16EngineSha256 -cne $idleCompositorV15EngineSha256) {
+        throw 'V16, V15 and active V12 provenance identify different source engine DSOs'
+    }
+    $kineticProgressV16ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticProgressV16Manifest).Hash.ToLowerInvariant()
+    $kineticProgressV16HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticProgressV16Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $kineticProgressV16Manifest) -or
+            (Test-Path $kineticProgressV16Hash)) {
+        throw 'Kinetic progress V16 evidence requires the explicit audit switch'
+    }
+    $kineticProgressV16EngineSha256 = ''
+    $kineticProgressV16ManifestSha256 = ''
+    $kineticProgressV16HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
 $requiredIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
+$requiredKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -703,6 +781,13 @@ foreach ($activePackageInput in @(
     "idle_compositor_v15_source_hash_manifest=$idleCompositorV15HashName"
     "idle_compositor_v15_source_hash_manifest_sha256=$idleCompositorV15HashSha256"
     "idle_compositor_v15_source_engine_sha256=$idleCompositorV15EngineSha256"
+    "require_kinetic_progress_v16=$requiredKineticProgressV16Value"
+    "kinetic_progress_v16_manifest=$kineticProgressV16ManifestName"
+    "kinetic_progress_v16_manifest_sha256=$kineticProgressV16ManifestSha256"
+    "kinetic_progress_v16_source_hash_manifest=$kineticProgressV16HashName"
+    "kinetic_progress_v16_source_hash_manifest_sha256=$kineticProgressV16HashSha256"
+    "kinetic_progress_v16_source_engine_sha256=$kineticProgressV16EngineSha256"
+    'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $activePackageInput -Quiet)) {
@@ -710,9 +795,9 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-input-resume-r6',
+    'app_version=b124-input-kinetic-r7',
     'scroll_state_publication=fixed-slot-223-v10',
-    'trackpad_resampler=velocity-decay-96ms-webcore-handoff-r3',
+    'trackpad_resampler=bounded-96ms-timeline-webcore-handoff-r4',
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2',
     'foreground_wake=activity-screen-translation-no-resize-r2',
@@ -794,6 +879,13 @@ if ($RequireIdleCompositorV15) {
         'idle-animation=throttled-v1'
     )
 }
+if ($RequireKineticProgressV16) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_PRIORITY_V16',
+        'fallback-tick=scrolling-thread-v1',
+        'native-kinetic-history=reset-nonmonotonic-v1'
+    )
+}
 Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
     -Patterns $activeEnginePatterns
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
@@ -870,7 +962,7 @@ if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
-    throw 'Packaged settings must use the B124 InputR6 engine-max-128MB/2-thread/cap-2/160MB resource profile'
+    throw 'Packaged settings must use the B124 InputR7 engine-max-128MB/2-thread/cap-2/160MB resource profile'
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or

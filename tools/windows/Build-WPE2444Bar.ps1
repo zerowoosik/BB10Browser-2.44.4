@@ -19,7 +19,8 @@ param(
     [switch]$RequireScrollPriorityV12 = $true,
     [switch]$RequireQnxInteractiveQoSV13 = $true,
     [switch]$RequireKineticRecoveryV14 = $true,
-    [switch]$RequireIdleCompositorV15 = $true
+    [switch]$RequireIdleCompositorV15 = $true,
+    [switch]$RequireKineticProgressV16 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +32,9 @@ if ($RequireKineticRecoveryV14 -and -not $RequireQnxInteractiveQoSV13) {
 }
 if ($RequireIdleCompositorV15 -and -not $RequireKineticRecoveryV14) {
     throw 'Idle compositor V15 requires -RequireKineticRecoveryV14.'
+}
+if ($RequireKineticProgressV16 -and -not $RequireIdleCompositorV15) {
+    throw 'Kinetic progress V16 requires -RequireIdleCompositorV15.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -115,6 +119,7 @@ $requireScrollPriorityV12Value = if ($RequireScrollPriorityV12) { '1' } else { '
 $requireQnxInteractiveQoSV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requireKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
 $requireIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
+$requireKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -125,6 +130,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13=$requireQnxInteractiveQoSV13Value" `
     --env "BB10_REQUIRE_KINETIC_RECOVERY_V14=$requireKineticRecoveryV14Value" `
     --env "BB10_REQUIRE_IDLE_COMPOSITOR_V15=$requireIdleCompositorV15Value" `
+    --env "BB10_REQUIRE_KINETIC_PROGRESS_V16=$requireKineticProgressV16Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -545,11 +551,78 @@ if ($RequireIdleCompositorV15) {
     $idleCompositorV15ManifestSha256 = ''
     $idleCompositorV15HashSha256 = ''
 }
+$kineticProgressV16ManifestName = 'SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt'
+$kineticProgressV16HashName = 'scroll-priority-v16-sha256.txt'
+$kineticProgressV16Manifest = Join-Path $staging `
+    "lib\build-provenance\$kineticProgressV16ManifestName"
+$kineticProgressV16Hash = Join-Path $staging `
+    "lib\build-provenance\$kineticProgressV16HashName"
+if ($RequireKineticProgressV16) {
+    foreach ($requiredV16Evidence in @(
+        $kineticProgressV16Manifest,
+        $kineticProgressV16Hash
+    )) {
+        if (-not (Test-Path $requiredV16Evidence)) {
+            throw "Required kinetic progress V16 evidence is missing: $requiredV16Evidence"
+        }
+    }
+    $kineticProgressV16ManifestText = `
+        [IO.File]::ReadAllText($kineticProgressV16Manifest)
+    foreach ($v16Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v16',
+        'parent=bb10browser-2444-scroll-priority-v15-r2',
+        'source_marker_count=3',
+        'scroll_animation_fallback=qnx-scrolling-thread-16ms',
+        'normal_refresh_guard=12ms',
+        'fallback_lifetime=active-animation-only',
+        'kinetic_history=reject-nonmonotonic-before-division',
+        'normal_kinetic_curve=unchanged',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($kineticProgressV16ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v16Gate))\s*$") {
+            throw "Required kinetic progress V16 gate is missing: $v16Gate"
+        }
+    }
+    $kineticProgressV16HashLines = @(Get-Content $kineticProgressV16Hash)
+    if ($kineticProgressV16HashLines.Count -ne 4 -or
+            @($kineticProgressV16HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Kinetic progress V16 source SHA256 manifest is malformed'
+    }
+    $kineticProgressV16EngineRows = @($kineticProgressV16HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($kineticProgressV16EngineRows.Count -ne 1) {
+        throw 'Kinetic progress V16 SHA256 manifest must identify one engine DSO'
+    }
+    $kineticProgressV16EngineSha256 = ([regex]::Match(
+        $kineticProgressV16EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($kineticProgressV16EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $kineticProgressV16EngineSha256 -cne $idleCompositorV15EngineSha256) {
+        throw 'V16, V15 and active scroll provenance identify different engine DSOs'
+    }
+    $kineticProgressV16ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticProgressV16Manifest).Hash.ToLowerInvariant()
+    $kineticProgressV16HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $kineticProgressV16Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $kineticProgressV16Manifest) -or
+            (Test-Path $kineticProgressV16Hash)) {
+        throw 'Kinetic progress V16 evidence requires the explicit build switch'
+    }
+    $kineticProgressV16EngineSha256 = ''
+    $kineticProgressV16ManifestSha256 = ''
+    $kineticProgressV16HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-input-resume-r6"
+    "app_version=b124-input-kinetic-r7"
     "scroll_state_publication=fixed-slot-223-v10"
-    "trackpad_resampler=velocity-decay-96ms-webcore-handoff-r3"
+    "trackpad_resampler=bounded-96ms-timeline-webcore-handoff-r4"
     "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r2"
     "foreground_wake=activity-screen-translation-no-resize-r2"
@@ -568,6 +641,7 @@ if ($RequireIdleCompositorV15) {
     "require_qnx_interactive_qos_v13=$requireQnxInteractiveQoSV13Value"
     "require_kinetic_recovery_v14=$requireKineticRecoveryV14Value"
     "require_idle_compositor_v15=$requireIdleCompositorV15Value"
+    "require_kinetic_progress_v16=$requireKineticProgressV16Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -586,6 +660,12 @@ if ($RequireIdleCompositorV15) {
     "idle_compositor_v15_source_hash_manifest=$idleCompositorV15HashName"
     "idle_compositor_v15_source_hash_manifest_sha256=$idleCompositorV15HashSha256"
     "idle_compositor_v15_source_engine_sha256=$idleCompositorV15EngineSha256"
+    "kinetic_progress_v16_manifest=$kineticProgressV16ManifestName"
+    "kinetic_progress_v16_manifest_sha256=$kineticProgressV16ManifestSha256"
+    "kinetic_progress_v16_source_hash_manifest=$kineticProgressV16HashName"
+    "kinetic_progress_v16_source_hash_manifest_sha256=$kineticProgressV16HashSha256"
+    "kinetic_progress_v16_source_engine_sha256=$kineticProgressV16EngineSha256"
+    "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=16"
     "idle_animation_frame_ms_default=16"
@@ -701,7 +781,8 @@ try {
         -RequireScrollPriorityV12:$RequireScrollPriorityV12 `
         -RequireQnxInteractiveQoSV13:$RequireQnxInteractiveQoSV13 `
         -RequireKineticRecoveryV14:$RequireKineticRecoveryV14 `
-        -RequireIdleCompositorV15:$RequireIdleCompositorV15
+        -RequireIdleCompositorV15:$RequireIdleCompositorV15 `
+        -RequireKineticProgressV16:$RequireKineticProgressV16
 }
 finally {
     Pop-Location
@@ -713,9 +794,9 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-input-resume-r6'
+    app_version = 'b124-input-kinetic-r7'
     scroll_state_publication = 'fixed-slot-223-v10'
-    trackpad_resampler = 'velocity-decay-96ms-webcore-handoff-r3'
+    trackpad_resampler = 'bounded-96ms-timeline-webcore-handoff-r4'
     input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r2'
     foreground_wake = 'activity-screen-translation-no-resize-r2'
@@ -735,6 +816,7 @@ $provenance = [pscustomobject]@{
     require_qnx_interactive_qos_v13 = [bool]$RequireQnxInteractiveQoSV13
     require_kinetic_recovery_v14 = [bool]$RequireKineticRecoveryV14
     require_idle_compositor_v15 = [bool]$RequireIdleCompositorV15
+    require_kinetic_progress_v16 = [bool]$RequireKineticProgressV16
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -756,6 +838,14 @@ $provenance = [pscustomobject]@{
     idle_compositor_v15_source_hash_manifest_sha256 = `
         $idleCompositorV15HashSha256
     idle_compositor_v15_source_engine_sha256 = $idleCompositorV15EngineSha256
+    kinetic_progress_v16_manifest = $kineticProgressV16ManifestName
+    kinetic_progress_v16_manifest_sha256 = $kineticProgressV16ManifestSha256
+    kinetic_progress_v16_source_hash_manifest = $kineticProgressV16HashName
+    kinetic_progress_v16_source_hash_manifest_sha256 = `
+        $kineticProgressV16HashSha256
+    kinetic_progress_v16_source_engine_sha256 = `
+        $kineticProgressV16EngineSha256
+    scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     idle_frame_ms_default = 16
     idle_animation_frame_ms_default = 16
     memory_cache_clear_mb_default = 620

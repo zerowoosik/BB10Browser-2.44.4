@@ -19,6 +19,7 @@ require_scroll_priority_v12=${BB10_REQUIRE_SCROLL_PRIORITY_V12:-0}
 require_qnx_interactive_qos_v13=${BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13:-0}
 require_kinetic_recovery_v14=${BB10_REQUIRE_KINETIC_RECOVERY_V14:-0}
 require_idle_compositor_v15=${BB10_REQUIRE_IDLE_COMPOSITOR_V15:-0}
+require_kinetic_progress_v16=${BB10_REQUIRE_KINETIC_PROGRESS_V16:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -44,6 +45,10 @@ case "$require_idle_compositor_v15" in
     0|1) ;;
     *) echo "Idle compositor V15 requirement must be 0 or 1" >&2; exit 54 ;;
 esac
+case "$require_kinetic_progress_v16" in
+    0|1) ;;
+    *) echo "Kinetic progress V16 requirement must be 0 or 1" >&2; exit 58 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -58,6 +63,11 @@ if [[ "$require_idle_compositor_v15" == 1 \
     && "$require_kinetic_recovery_v14" != 1 ]]; then
     echo "Idle compositor V15 requires the V14 kinetic recovery lineage" >&2
     exit 54
+fi
+if [[ "$require_kinetic_progress_v16" == 1 \
+    && "$require_idle_compositor_v15" != 1 ]]; then
+    echo "Kinetic progress V16 requires the V15R2 idle compositor lineage" >&2
+    exit 58
 fi
 
 export QNX_HOST="$qnx_host"
@@ -133,11 +143,13 @@ for manifest in \
     SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V15_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
     scroll-priority-v14-sha256.txt \
     scroll-priority-v15-sha256.txt \
+    scroll-priority-v16-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -296,6 +308,38 @@ if [[ "$require_idle_compositor_v15" == 1 ]]; then
 elif [[ -f "$v15_manifest" || -f "$v15_source_hash" ]]; then
     echo "Idle compositor V15 provenance is present without an explicit requirement" >&2
     exit 57
+fi
+
+v16_manifest="$runtime/lib/build-provenance/SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt"
+v16_source_hash="$runtime/lib/build-provenance/scroll-priority-v16-sha256.txt"
+if [[ "$require_kinetic_progress_v16" == 1 ]]; then
+    test -f "$v16_manifest" \
+        || { echo "Required kinetic progress V16 manifest is missing" >&2; exit 59; }
+    test -f "$v16_source_hash" \
+        || { echo "Required kinetic progress V16 SHA256 manifest is missing" >&2; exit 59; }
+    grep -Fxq 'profile=bb10browser-2444-scroll-priority-v16' "$v16_manifest"
+    grep -Fxq 'parent=bb10browser-2444-scroll-priority-v15-r2' "$v16_manifest"
+    grep -Fxq 'source_marker_count=3' "$v16_manifest"
+    grep -Fxq 'scroll_animation_fallback=qnx-scrolling-thread-16ms' "$v16_manifest"
+    grep -Fxq 'normal_refresh_guard=12ms' "$v16_manifest"
+    grep -Fxq 'fallback_lifetime=active-animation-only' "$v16_manifest"
+    grep -Fxq 'kinetic_history=reject-nonmonotonic-before-division' "$v16_manifest"
+    mapfile -t v16_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v16_source_hash"
+    )
+    if [[ ${#v16_engine_hashes[@]} -ne 1 ]]; then
+        echo "Kinetic progress V16 source SHA256 must identify one engine" >&2
+        exit 60
+    fi
+    if [[ ! ${v16_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${v16_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Kinetic progress V16 source SHA256 does not identify the active engine" >&2
+        exit 60
+    fi
+elif [[ -f "$v16_manifest" || -f "$v16_source_hash" ]]; then
+    echo "Kinetic progress V16 provenance is present without an explicit requirement" >&2
+    exit 61
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \
