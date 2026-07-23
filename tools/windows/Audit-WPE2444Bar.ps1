@@ -247,12 +247,13 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-input-resume-r4',
+        'b124-input-resume-r5',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
         'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f resampler=velocity-decay-r2',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
+        'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
@@ -706,11 +707,11 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-input-resume-r4',
+    'app_version=b124-input-resume-r5',
     'scroll_state_publication=fixed-slot-223-v10',
     'trackpad_resampler=velocity-decay-16ms-r2',
     'input_scheduler=bounded-glib-main-loop-r1',
-    'compact_chrome_geometry=translate-crop-native-r1',
+    'compact_chrome_geometry=translate-crop-native-r2',
     'foreground_wake=activity-same-size-no-zoom-r1',
     'idle_animation_frame_ms_default=16',
     'qnx_interactive_qos_default=on',
@@ -864,7 +865,7 @@ if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
-    throw 'Packaged settings must use the B124 InputR4 engine-max-128MB/2-thread/cap-2/160MB resource profile'
+    throw 'Packaged settings must use the B124 InputR5 engine-max-128MB/2-thread/cap-2/160MB resource profile'
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or

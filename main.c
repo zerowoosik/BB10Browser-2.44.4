@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-input-resume-r4"
+#define APP_VERSION "b124-input-resume-r5"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4891,6 +4891,8 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
     int retained_failed = 0;
     int verified = 0;
     int mismatch = 0;
+    int size_preserved = 0;
+    int size_repaired = 0;
     bool destination_applied;
     bool flush_ok = true;
     int i;
@@ -4935,18 +4937,36 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
     size[1] = destination_height;
     for (i = 0; i < state->browser_web_window_count; ++i) {
         screen_window_t window = state->browser_web_windows[i];
+        int actual_size_before[2] = { -1, -1 };
         int position_rc;
         int size_rc;
+        int size_read_rc;
         int saved_errno;
 
         if (!window)
             continue;
         initially_tracked++;
+        size_read_rc = screen_get_window_property_iv(window,
+                SCREEN_PROPERTY_SIZE, actual_size_before);
         errno = 0;
         position_rc = screen_set_window_property_iv(window,
                 SCREEN_PROPERTY_POSITION, position);
-        size_rc = position_rc == 0 ? screen_set_window_property_iv(window,
-                SCREEN_PROPERTY_SIZE, size) : -1;
+        if (position_rc != 0) {
+            size_rc = -1;
+        } else if (size_read_rc == 0 &&
+                actual_size_before[0] == size[0] &&
+                actual_size_before[1] == size[1]) {
+            /* Compact chrome is a pure translation.  Rewriting an unchanged
+             * destination SIZE on every animation frame can still make the
+             * BB10 Screen compositor schedule a resize/resample pass. */
+            size_rc = 0;
+            size_preserved++;
+        } else {
+            size_rc = screen_set_window_property_iv(window,
+                    SCREEN_PROPERTY_SIZE, size);
+            if (size_rc == 0)
+                size_repaired++;
+        }
         if (position_rc == 0 && size_rc == 0) {
             applied++;
             state->browser_web_window_geometry_failures[i] = 0;
@@ -5027,9 +5047,10 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
         state->browser_webview_destination_retry_after_ms = now_ms() + 64;
     }
     if (force || applied > 0 || failed > 0) {
-        app_log("GATE9_WEBVIEW_DESTINATION y=%d height=%d applied=%d failed=%d pruned=%d retained_failed=%d verified=%d mismatch=%d force=%d reason=%s",
+        app_log("GATE9_WEBVIEW_DESTINATION y=%d height=%d applied=%d failed=%d pruned=%d retained_failed=%d verified=%d mismatch=%d size_preserved=%d size_repaired=%d force=%d reason=%s",
                 destination_y, destination_height, applied, failed, pruned,
-                retained_failed, verified, mismatch,
+                retained_failed, verified, mismatch, size_preserved,
+                size_repaired,
                 force ? 1 : 0, reason ? reason : "unknown");
     }
     return destination_applied && flush_ok;
