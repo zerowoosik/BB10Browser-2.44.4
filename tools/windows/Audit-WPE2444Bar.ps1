@@ -268,6 +268,7 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6',
         'GATE18_PAGE_ANIMATION idle_ms=%ld loading_ms=%ld interaction_ms=%ld settling_ms=%ld input_compositor_ms=16 sources=%s,%s,%s,%s',
         'GATE18_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=64',
+        'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
@@ -982,6 +983,7 @@ foreach ($v12PackageSetting in @(
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2',
     'foreground_wake=first-input-activity-reassert-no-resize-r3',
+    'standard_fd_guard=navigator-stdio-ebadf-r1',
     'idle_frame_ms_default=33',
     'idle_animation_frame_ms_default=100',
     'page_animation_frame_ms_default=33',

@@ -133,15 +133,19 @@ static void redirect_child_stdio_if_tracing(const char *base)
     if (format_buffer(path, sizeof(path), "%s/%s.stdout.log", log_dir, stem) == 0) {
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd >= 0) {
-            dup2(fd, STDOUT_FILENO);
-            close(fd);
+            if (fd != STDOUT_FILENO) {
+                dup2(fd, STDOUT_FILENO);
+                close(fd);
+            }
         }
     }
     if (format_buffer(path, sizeof(path), "%s/%s.stderr.log", log_dir, stem) == 0) {
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd >= 0) {
-            dup2(fd, STDERR_FILENO);
-            close(fd);
+            if (fd != STDERR_FILENO) {
+                dup2(fd, STDERR_FILENO);
+                close(fd);
+            }
         }
     }
 }

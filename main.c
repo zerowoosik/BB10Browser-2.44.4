@@ -2129,6 +2129,39 @@ static void reset_wpe_child_logs(void)
     }
 }
 
+/*
+ * Navigator may launch a rooted application with one or more standard
+ * descriptors closed.  WebKit's GLib child-process launcher expects 0, 1 and
+ * 2 to be valid; otherwise the first NetworkProcess spawn fails with EBADF.
+ * Fill only missing descriptors with /dev/null before opening any log file so
+ * a newly opened descriptor can never be mistaken for a disposable duplicate.
+ */
+static unsigned int ensure_standard_descriptors(void)
+{
+    static const int flags[] = { O_RDONLY, O_WRONLY, O_WRONLY };
+    unsigned int repaired = 0;
+    int target;
+
+    for (target = STDIN_FILENO; target <= STDERR_FILENO; ++target) {
+        int replacement;
+
+        if (fcntl(target, F_GETFD) >= 0 || errno != EBADF)
+            continue;
+        replacement = open("/dev/null", flags[target]);
+        if (replacement < 0)
+            continue;
+        if (replacement != target) {
+            if (dup2(replacement, target) < 0) {
+                close(replacement);
+                continue;
+            }
+            close(replacement);
+        }
+        repaired |= 1u << (unsigned int)target;
+    }
+    return repaired;
+}
+
 static void open_app_logs(void)
 {
     char cwd[512];
@@ -2137,6 +2170,8 @@ static void open_app_logs(void)
     bool shared_log_opened = false;
     int shared_log_errno = 0;
     int stderr_fd = -1;
+    unsigned int repaired_standard_descriptors =
+            ensure_standard_descriptors();
 
     /* In production-off mode open only the async-signal-safe crash sinks.
      * Normal app stderr, debug.log FILE buffering and touch.log stay closed,
@@ -2160,8 +2195,12 @@ static void open_app_logs(void)
     stderr_fd = open(STDERR_LOG_FILE,
             O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (stderr_fd >= 0) {
-        dup2(stderr_fd, STDERR_FILENO);
-        close(stderr_fd);
+        if (stderr_fd != STDERR_FILENO) {
+            if (dup2(stderr_fd, STDERR_FILENO) < 0)
+                fprintf(stderr, "APP: dup2 stderr failed: %s\n",
+                        strerror(errno));
+            close(stderr_fd);
+        }
     }
     mkdir_if_needed("data");
     mkdir_if_needed(SANDBOX_LOG_DIR);
@@ -2227,6 +2266,11 @@ static void open_app_logs(void)
             g_runtime_debug_log_path ? g_runtime_debug_log_path : "none",
             LOG_DIR, shared_log_errno, SANDBOX_DEBUG_LOG_FILE,
             CWD_DEBUG_LOG_FILE, cwd, home ? home : "unset");
+    app_log("GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d",
+            repaired_standard_descriptors,
+            fcntl(STDIN_FILENO, F_GETFD) >= 0,
+            fcntl(STDOUT_FILENO, F_GETFD) >= 0,
+            fcntl(STDERR_FILENO, F_GETFD) >= 0);
 }
 
 static void log_path_probe(const char *label, const char *path)

@@ -784,6 +784,7 @@ if ($RequireMotionIsolationV18) {
     "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r2"
     "foreground_wake=first-input-activity-reassert-no-resize-r3"
+    "standard_fd_guard=navigator-stdio-ebadf-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
