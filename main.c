@@ -9389,10 +9389,11 @@ static void browser_install_document_start_policy(void)
      * not-yet-painting WPE page can suppress that first callback indefinitely,
      * so neither `isLocked` nor the four `state` tasks are ever sent.
      *
-     * Keep native rAF as the primary path. During only the first 15 seconds,
-     * complete callbacks that have received no native frame for 100ms from a
-     * timer. The wrapper stays installed afterwards only to preserve opaque
-     * cancellation IDs; its inactive path delegates directly to WebKit.
+     * Keep native rAF as the primary path. Until the chat UI becomes visible,
+     * complete callbacks that have received no native frame for 50ms from a
+     * timer. Stop two seconds after #page-chats is shown, with a 90-second
+     * safety ceiling. The wrapper stays installed afterwards only to preserve
+     * opaque cancellation IDs; its inactive path delegates directly to WebKit.
      * noWorker mode is already device-proven and is intentionally untouched.
      */
     static const char *telegram_startup_raf_script =
@@ -9403,7 +9404,7 @@ static void browser_install_document_start_policy(void)
         "nativeCancel=typeof cancelAnimationFrame==='function'?window.cancelAnimationFrame.bind(window):function(){},"
         "active=true,next=1073741824,pending={};"
         "var s={version:1,mode:'active',nativeCallbacks:0,fallbackCallbacks:0,"
-        "scheduled:0,cancelled:0,createdAt:Date.now(),fallbackMs:100,activeMs:15000};"
+        "scheduled:0,cancelled:0,createdAt:Date.now(),fallbackMs:50,maxActiveMs:90000};"
         "window.__bb10TelegramStartupRaf=s;"
         "function compatRaf(callback){if(!active)return nativeRaf(callback);var id=next++,item={done:false};"
         "pending[id]=item;s.scheduled++;function finish(ts,native){if(item.done)return;item.done=true;"
@@ -9411,13 +9412,19 @@ static void browser_install_document_start_policy(void)
         "if(native)s.nativeCallbacks++;else s.fallbackCallbacks++;callback(ts);}"
         "item.nativeId=nativeRaf(function(ts){finish(ts,true);});"
         "item.timer=setTimeout(function(){var now=window.performance&&performance.now?"
-        "performance.now():Date.now();finish(now,false);},100);return id;}"
+        "performance.now():Date.now();finish(now,false);},50);return id;}"
         "function compatCancel(id){var item=pending[id];if(!item)return nativeCancel(id);"
         "item.done=true;if(item.timer)clearTimeout(item.timer);nativeCancel(item.nativeId);"
         "delete pending[id];s.cancelled++;}"
+        "function stop(reason){if(!active)return;active=false;s.mode='delegate-native';"
+        "s.stopReason=reason;s.deactivatedAt=Date.now();if(watch)clearInterval(watch);}"
+        "function checkUi(){try{var p=document.getElementById('page-chats');"
+        "if(p&&getComputedStyle(p).display!=='none'){s.uiReadyAt=s.uiReadyAt||Date.now();"
+        "if(!s.stopScheduled){s.stopScheduled=true;setTimeout(function(){stop('ui-visible');},2000);}}}catch(e){}}"
+        "var watch=0;"
         "try{Object.defineProperty(window,'requestAnimationFrame',{configurable:true,writable:true,value:compatRaf});"
         "Object.defineProperty(window,'cancelAnimationFrame',{configurable:true,writable:true,value:compatCancel});"
-        "setTimeout(function(){active=false;s.mode='delegate-native';s.deactivatedAt=Date.now();},15000);}"
+        "watch=setInterval(checkUi,250);setTimeout(function(){stop('safety-90s');},90000);}"
         "catch(e){s.mode='hook-error';s.error=String(e&&e.name||e).slice(0,80);}})();";
     /* This build deliberately omits video playback. Telegram Web K performs
      * unconditional HTMLMediaElement.canPlayType() checks and directly names
@@ -9864,7 +9871,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_TELEGRAM_STARTUP_RAF installed=%d native_first=1 fallback_ms=100 active_ms=15000",
+        app_log("GATE5_TELEGRAM_STARTUP_RAF installed=%d native_first=1 fallback_ms=50 stop=ui-visible safety_ms=90000",
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(telegram_media_compat_script,
