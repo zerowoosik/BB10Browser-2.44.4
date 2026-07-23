@@ -20,6 +20,7 @@ require_qnx_interactive_qos_v13=${BB10_REQUIRE_QNX_INTERACTIVE_QOS_V13:-0}
 require_kinetic_recovery_v14=${BB10_REQUIRE_KINETIC_RECOVERY_V14:-0}
 require_idle_compositor_v15=${BB10_REQUIRE_IDLE_COMPOSITOR_V15:-0}
 require_kinetic_progress_v16=${BB10_REQUIRE_KINETIC_PROGRESS_V16:-0}
+require_input_priority_v17=${BB10_REQUIRE_INPUT_PRIORITY_V17:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -49,6 +50,10 @@ case "$require_kinetic_progress_v16" in
     0|1) ;;
     *) echo "Kinetic progress V16 requirement must be 0 or 1" >&2; exit 58 ;;
 esac
+case "$require_input_priority_v17" in
+    0|1) ;;
+    *) echo "Input priority V17 requirement must be 0 or 1" >&2; exit 62 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -68,6 +73,11 @@ if [[ "$require_kinetic_progress_v16" == 1 \
     && "$require_idle_compositor_v15" != 1 ]]; then
     echo "Kinetic progress V16 requires the V15R2 idle compositor lineage" >&2
     exit 58
+fi
+if [[ "$require_input_priority_v17" == 1 \
+    && "$require_kinetic_progress_v16" != 1 ]]; then
+    echo "Input priority V17 requires the V16R1 kinetic progress lineage" >&2
+    exit 62
 fi
 
 export QNX_HOST="$qnx_host"
@@ -144,12 +154,14 @@ for manifest in \
     SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V15_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt \
+    SCROLL_PRIORITY_V17_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
     scroll-priority-v14-sha256.txt \
     scroll-priority-v15-sha256.txt \
     scroll-priority-v16-sha256.txt \
+    scroll-priority-v17-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -340,6 +352,43 @@ if [[ "$require_kinetic_progress_v16" == 1 ]]; then
 elif [[ -f "$v16_manifest" || -f "$v16_source_hash" ]]; then
     echo "Kinetic progress V16 provenance is present without an explicit requirement" >&2
     exit 61
+fi
+
+v17_manifest="$runtime/lib/build-provenance/SCROLL_PRIORITY_V17_BUILD_MANIFEST.txt"
+v17_source_hash="$runtime/lib/build-provenance/scroll-priority-v17-sha256.txt"
+if [[ "$require_input_priority_v17" == 1 ]]; then
+    test -f "$v17_manifest" \
+        || { echo "Required input priority V17 manifest is missing" >&2; exit 63; }
+    test -f "$v17_source_hash" \
+        || { echo "Required input priority V17 SHA256 manifest is missing" >&2; exit 63; }
+    grep -Fxq 'profile=bb10browser-2444-scroll-priority-v17' "$v17_manifest"
+    grep -Fxq 'parent=bb10browser-2444-kinetic-progress-v16-r1' "$v17_manifest"
+    grep -Fxq 'source_marker_count=2' "$v17_manifest"
+    grep -Fxq 'page_animation=default-33ms-runtime-0-or-16..100' "$v17_manifest"
+    grep -Fxq 'input_scroll_compositor=unchanged-16ms-independent' "$v17_manifest"
+    grep -Fxq 'loading_direct_kinetic_page_animation=timer-paced' "$v17_manifest"
+    grep -Fxq 'kinetic_duplicate_tick=no-progress-stop-min-8ms' "$v17_manifest"
+    grep -Fxq 'synchronous_scrolling_reasons=unchanged' "$v17_manifest"
+    if [[ $(wc -l < "$v17_source_hash") -ne 3 ]]; then
+        echo "Input priority V17 SHA256 manifest must contain two sources and one engine" >&2
+        exit 64
+    fi
+    mapfile -t v17_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v17_source_hash"
+    )
+    if [[ ${#v17_engine_hashes[@]} -ne 1 ]]; then
+        echo "Input priority V17 source SHA256 must identify one engine" >&2
+        exit 64
+    fi
+    if [[ ! ${v17_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${v17_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Input priority V17 source SHA256 does not identify the active engine" >&2
+        exit 64
+    fi
+elif [[ -f "$v17_manifest" || -f "$v17_source_hash" ]]; then
+    echo "Input priority V17 provenance is present without an explicit requirement" >&2
+    exit 65
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

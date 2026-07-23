@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-input-kinetic-r7"
+#define APP_VERSION "b124-input-priority-r8"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -178,7 +178,7 @@ static int g_touch_axis_decision_px = 24;
  * the axis decision until either a second sample arrives or one axis moved
  * at least this many pixels; the accumulated displacement is still replayed
  * from touch-down once the axis locks. 0 restores the old immediate lock. */
-static int g_touch_axis_min_px = 6;
+static int g_touch_axis_min_px = 3;
 /* A true horizontal carousel must travel farther and dominate by 1.5x before
  * it can take ownership of the whole gesture. This prevents 6-9px of initial
  * X jitter from turning a long vertical drag into a native TouchEvent swipe. */
@@ -188,11 +188,15 @@ static int g_touch_dispatch_ms = 16;
  * touch. Keep its coalescing interval independent so it does not inherit a
  * full display-frame of avoidable latency. */
 static int g_trackpad_dispatch_ms = 8;
-/* Resample one sparse Q20 optical-trackpad packet for one WebCore capture
- * window, then end the precise-axis phase. WebCore-native kinetic motion
- * bridges the usual 240-350ms gap to the next packet; keeping the phase open
- * for that whole gap decayed every useful sample out of the 96ms history. */
-static int g_trackpad_kinetic_idle_ms = 96;
+/* Q20 optical-trackpad packets commonly arrive 240-350ms apart. Keep those
+ * packets in one precise-axis phase so a physical stroke is not repeatedly
+ * ended and restarted as independent WebCore kinetic gestures. */
+static int g_trackpad_kinetic_idle_ms = 360;
+/* Loading stalls may leave the resampler timeline behind. Replay only a
+ * recent WebCore velocity-capture window while retaining the wider physical
+ * packet group above; this separates bounded catch-up work from gesture
+ * ownership. */
+static int g_trackpad_capture_horizon_ms = 96;
 /* Layer-only V6 holds the newest scene/tile work until this quiet interval.
  * 350ms is long enough to cover the final async-wheel callbacks without the
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
@@ -670,6 +674,7 @@ typedef struct {
     int browser_scroll_pending_x;
     int browser_scroll_pending_y;
     uint32_t browser_scroll_pending_time;
+    uint32_t browser_axis_last_event_time;
     int browser_scroll_dispatch_x;
     int browser_scroll_dispatch_y;
     long long browser_scroll_last_dispatch_ms;
@@ -4441,14 +4446,19 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_FRAME_CAP min_frame_ms=%s pacing_file=%s",
                 min_frame_ms, g_wpe_pacing_file);
     }
-    /* V15 keeps loading and direct/kinetic interaction on the immediate
-     * compositor path. Only a loaded, input-idle page-owned animation uses
-     * this interval; 0 is the explicit V14-style 60fps rollback. */
+    /* V15 paces a loaded, input-idle page-owned animation. V17 additionally
+     * paces autonomous page animation during loading/direct/kinetic state;
+     * input-driven and scrolling-thread compositor updates remain on their
+     * independent 16ms path. Zero restores the old unthrottled behavior. */
     {
         char animation_buf[16];
+        char page_animation_buf[16];
         const char *animation_source = NULL;
+        const char *page_animation_source = NULL;
         long animation_frame_ms = 33;
+        long page_animation_frame_ms = 33;
         static char animation_env[16];
+        static char page_animation_env[16];
 
         if (read_config_text(LOG_DIR "/idle-animation-frame-ms.txt",
                     "data/idle-animation-frame-ms.txt", animation_buf,
@@ -4462,9 +4472,24 @@ static void configure_wpe_child_environment(void)
         snprintf(animation_env, sizeof(animation_env), "%ld",
                 animation_frame_ms);
         setenv("BB10_WPE_IDLE_ANIMATION_FRAME_MS", animation_env, 1);
-        app_log("GATE15_IDLE_ANIMATION frame_ms=%ld source=%s interaction_path=unthrottled",
-                animation_frame_ms,
-                animation_source ? animation_source : "default-33");
+        if (read_config_text(LOG_DIR "/page-animation-frame-ms.txt",
+                    "data/page-animation-frame-ms.txt", page_animation_buf,
+                    sizeof(page_animation_buf), &page_animation_source)) {
+            char *end = NULL;
+            long parsed = strtol(page_animation_buf, &end, 10);
+            if (end != page_animation_buf && *end == '\0' &&
+                    (parsed == 0 || (parsed >= 16 && parsed <= 100)))
+                page_animation_frame_ms = parsed;
+        }
+        snprintf(page_animation_env, sizeof(page_animation_env), "%ld",
+                page_animation_frame_ms);
+        setenv("BB10_WPE_PAGE_ANIMATION_FRAME_MS",
+                page_animation_env, 1);
+        app_log("GATE17_PAGE_ANIMATION idle_ms=%ld active_page_ms=%ld input_compositor_ms=16 sources=%s,%s",
+                animation_frame_ms, page_animation_frame_ms,
+                animation_source ? animation_source : "default-33",
+                page_animation_source ? page_animation_source :
+                    "default-33");
     }
     /* GPU completion fence (glFinish before selected frame-complete acks).
      * gpu-fence.txt=0 disables; N waits every Nth frame. */
@@ -10677,7 +10702,7 @@ static int browser_all_frame_ms(void)
  * "adaptive", "off" or 0 restores the historical 10fps/1.7fps policy. */
 static int browser_idle_frame_ms(void)
 {
-    static int cached = 16;
+    static int cached = 33;
     static long long last_read_ms;
 
     if (now_ms() - last_read_ms >= 5000) {
@@ -15353,13 +15378,14 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
     return true;
 }
 
-/* Tap classification uses physical Screen coordinates. Eight pixels filters
- * finger jitter without the old 20px dead zone and its first-frame jump. */
+/* Tap classification uses physical Screen coordinates. The two-pixel slop
+ * filters finger jitter without recreating the old 20px dead zone. */
 #define BROWSER_TOUCH_TAP_MAX_MS 700
-#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 96
+#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 360
+#define BROWSER_TRACKPAD_CAPTURE_HORIZON_DEFAULT_MS 96
 #define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
 #define BROWSER_TRACKPAD_CATCHUP_MAX_STEPS 3
-#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.82
+#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.93
 #define BROWSER_TRACKPAD_MAX_PX_PER_MS 3.5
 #define BROWSER_TRACKPAD_CHROME_THRESHOLD_PX 48
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
@@ -15530,15 +15556,41 @@ static int browser_trackpad_kinetic_idle_ms(void)
                 &source_path)) {
         char *end = NULL;
         long parsed = strtol(buffer, &end, 10);
-        /* End within the WebCore capture window. Native kinetic animation
-         * then bridges the sparse 240-350ms joystick packet interval. */
-        if (end != buffer && *end == '\0' && parsed >= 64 && parsed <= 200)
+        /* One physical stroke must outlive the Q20's usual sparse joystick
+         * packet interval. Catch-up work is bounded independently by
+         * trackpad-capture-horizon-ms. */
+        if (end != buffer && *end == '\0' && parsed >= 200 && parsed <= 600)
             g_trackpad_kinetic_idle_ms = (int)parsed;
     }
-    app_log("GATE9_TRACKPAD_KINETIC idle_ms=%d engine=webcore-native elastic=off source=%s",
+    app_log("GATE9_TRACKPAD_KINETIC group_idle_ms=%d engine=webcore-native elastic=off source=%s",
             g_trackpad_kinetic_idle_ms,
-            source_path ? source_path : "default-96");
+            source_path ? source_path : "default-360");
     return g_trackpad_kinetic_idle_ms;
+}
+
+static int browser_trackpad_capture_horizon_ms(void)
+{
+    static bool initialized;
+    char buffer[24];
+    const char *source_path = NULL;
+
+    if (initialized)
+        return g_trackpad_capture_horizon_ms;
+    initialized = true;
+    g_trackpad_capture_horizon_ms =
+        BROWSER_TRACKPAD_CAPTURE_HORIZON_DEFAULT_MS;
+    if (read_config_text(LOG_DIR "/trackpad-capture-horizon-ms.txt",
+                "data/trackpad-capture-horizon-ms.txt", buffer,
+                sizeof(buffer), &source_path)) {
+        char *end = NULL;
+        long parsed = strtol(buffer, &end, 10);
+        if (end != buffer && *end == '\0' && parsed >= 64 && parsed <= 160)
+            g_trackpad_capture_horizon_ms = (int)parsed;
+    }
+    app_log("GATE9_TRACKPAD_CAPTURE horizon_ms=%d source=%s",
+            g_trackpad_capture_horizon_ms,
+            source_path ? source_path : "default-96");
+    return g_trackpad_capture_horizon_ms;
 }
 
 static double browser_trackpad_resample_decay(void)
@@ -15562,7 +15614,7 @@ static double browser_trackpad_resample_decay(void)
     }
     app_log("GATE9_TRACKPAD_RESAMPLE decay=%.3f impulse_fraction=%.3f frame_ms=%d source=%s",
             decay, 1.0 - decay, BROWSER_TRACKPAD_RESAMPLE_FRAME_MS,
-            source_path ? source_path : "default-0.82");
+            source_path ? source_path : "default-0.93");
     return decay;
 }
 
@@ -16222,6 +16274,33 @@ static bool browser_end_raw_touch_sequence(app_state_t *state, int web_x,
     return true;
 }
 
+static uint32_t browser_monotonic_axis_event_time(app_state_t *state,
+        uint32_t requested_time)
+{
+    uint32_t effective_time;
+
+    if (!state)
+        return requested_time;
+    effective_time = requested_time ? requested_time :
+        (uint32_t)(now_ms() & 0xffffffffu);
+    /* QNX Screen timestamps have millisecond resolution. Coalesced MOVE and
+     * the zero-delta End can therefore carry the same value even though they
+     * are distinct ordered events. WebCore V16 correctly rejects
+     * non-monotonic kinetic history before velocity division, but clearing
+     * the whole history here destroys a valid flick. Preserve wraparound and
+     * advance only duplicate/backward values within the live axis stream. */
+    if (state->browser_axis_last_event_time &&
+            (int32_t)(effective_time -
+                state->browser_axis_last_event_time) <= 0) {
+        uint32_t requested = effective_time;
+        effective_time = state->browser_axis_last_event_time + 1;
+        app_log("GATE9_AXIS_TIMESTAMP_CLAMP requested=%u effective=%u policy=strict-monotonic-r1",
+                requested, effective_time);
+    }
+    state->browser_axis_last_event_time = effective_time;
+    return effective_time;
+}
+
 static bool browser_dispatch_scroll(app_state_t *state, int web_x, int web_y,
         int delta_x, int delta_y, uint32_t event_time)
 {
@@ -16241,7 +16320,8 @@ static bool browser_dispatch_scroll(app_state_t *state, int web_x, int web_y,
     memset(&axis_event, 0, sizeof(axis_event));
     axis_event.base.type = (enum wpe_input_axis_event_type)
             (WPE_INPUT_AXIS_EVENT_TYPE_MASK_2D | WPE_INPUT_AXIS_EVENT_TYPE_MOTION_SMOOTH);
-    axis_event.base.time = event_time;
+    axis_event.base.time = browser_monotonic_axis_event_time(state,
+            event_time);
     axis_event.base.x = web_x;
     axis_event.base.y = web_y;
     axis_event.x_axis = direction * scaled_x;
@@ -16269,7 +16349,8 @@ static void browser_dispatch_scroll_settle_tick(app_state_t *state)
     memset(&axis_event, 0, sizeof(axis_event));
     axis_event.base.type = (enum wpe_input_axis_event_type)
         (WPE_INPUT_AXIS_EVENT_TYPE_MASK_2D | WPE_INPUT_AXIS_EVENT_TYPE_MOTION_SMOOTH);
-    axis_event.base.time = (uint32_t)(now & 0xffffffffu);
+    axis_event.base.time = browser_monotonic_axis_event_time(state,
+            (uint32_t)(now & 0xffffffffu));
     axis_event.base.x = state->browser_scroll_dispatch_x;
     axis_event.base.y = state->browser_scroll_dispatch_y;
     g_wpe_view_backend_dispatch_axis_event_fn(g_wpe_view_backend, &axis_event.base);
@@ -16459,6 +16540,7 @@ static void browser_end_input_streams(app_state_t *state, bool settle,
     state->browser_scroll_pending_x = 0;
     state->browser_scroll_pending_y = 0;
     state->browser_scroll_pending_time = 0;
+    state->browser_axis_last_event_time = 0;
     state->browser_horizontal_motion_pending = false;
     state->browser_horizontal_pending_time = 0;
     state->browser_horizontal_touch_dispatched = false;
@@ -16501,6 +16583,7 @@ static void browser_abandon_input_streams(app_state_t *state,
     state->browser_scroll_pending_x = 0;
     state->browser_scroll_pending_y = 0;
     state->browser_scroll_pending_time = 0;
+    state->browser_axis_last_event_time = 0;
     state->browser_horizontal_touch_dispatched = false;
     state->browser_horizontal_motion_pending = false;
     state->browser_horizontal_pending_time = 0;
@@ -16786,6 +16869,7 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
         state->browser_scroll_pending_time = 0;
+        state->browser_axis_last_event_time = 0;
         state->browser_scroll_dispatch_x = web_x;
         state->browser_scroll_dispatch_y = web_y;
         state->browser_scroll_last_dispatch_ms = 0;
@@ -16847,8 +16931,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 state->browser_touch_axis == BROWSER_TOUCH_AXIS_UNDECIDED) {
             const char *decision = "dominant";
 
-            /* V6 uses asymmetric hysteresis. Vertical navigation may lock at
-             * 6px/1.25x, but a horizontal carousel needs 16px/1.5x. Device
+            /* R8 uses asymmetric hysteresis. Vertical navigation may lock at
+             * 3px/1.25x, but a horizontal carousel needs 16px/1.5x. Device
              * evidence showed a long vertical drag starting at -7,+5 was
              * permanently misclassified as horizontal by the old symmetric
              * rule. Undecided motion is retained from touch-down, so the
@@ -17204,6 +17288,7 @@ static bool browser_handle_trackpad_scroll(app_state_t *state,
         state->browser_scroll_pending_x = 0;
         state->browser_scroll_pending_y = 0;
         state->browser_scroll_pending_time = 0;
+        state->browser_axis_last_event_time = 0;
         state->browser_scroll_last_dispatch_ms = 0;
         state->browser_trackpad_scroll_active = true;
         /* Give the first resample pass an 8ms head start.  It remains below
@@ -17299,13 +17384,12 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     elapsed = now - state->browser_trackpad_last_step_ms;
     if (elapsed < BROWSER_TRACKPAD_RESAMPLE_FRAME_MS)
         return;
-    /* R7: if WebKit loading blocked the shell, keep only the most recent
-     * capture horizon and replay it as bounded 16ms samples. R6 collapsed up
-     * to 48ms into one event, stamped it with `now`, and discarded the rest.
-     * That often left WebCore with too little monotonic history to calculate
-     * velocity. At most three samples are emitted per outer loop, so catch-up
-     * cannot monopolize BPS, GLib or compositor work. */
-    timeline_floor_ms = now - browser_trackpad_kinetic_idle_ms();
+    /* R8 separates physical packet grouping from replay. A 360ms stream can
+     * span the Q20's sparse packet gaps, but a loading stall still replays
+     * only the most recent 96ms capture horizon as bounded 16ms samples. At
+     * most three samples are emitted per outer loop, so catch-up cannot
+     * monopolize BPS, GLib or compositor work. */
+    timeline_floor_ms = now - browser_trackpad_capture_horizon_ms();
     if (state->browser_trackpad_last_step_ms < timeline_floor_ms) {
         dropped_ms = timeline_floor_ms - state->browser_trackpad_last_step_ms;
         state->browser_trackpad_last_step_ms = timeline_floor_ms;
@@ -17339,7 +17423,7 @@ static void browser_step_trackpad_scroll(app_state_t *state)
             app_log("GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d",
                     dropped_ms, catchup_steps,
                     now - state->browser_trackpad_last_step_ms,
-                    browser_trackpad_kinetic_idle_ms());
+                    browser_trackpad_capture_horizon_ms());
         }
     }
 
@@ -17353,9 +17437,10 @@ static void browser_step_trackpad_scroll(app_state_t *state)
             BROWSER_TRACKPAD_RESAMPLE_FRAME_MS)
         return;
 
-    /* End inside WebCore's 96ms capture window while multiple recent 16ms
-     * samples still carry useful velocity. The remaining movement belongs to
-     * the single WebCore-native kinetic owner. */
+    /* End once the physical packet group is quiet. The 0.93 decay keeps
+     * recent 16ms samples in WebCore's 96ms velocity window, so one native
+     * kinetic pass continues the whole stroke instead of restarting for
+     * every optical-trackpad packet. */
     handoff_velocity = state->browser_trackpad_velocity_y;
     handoff_sample_age_ms = state->browser_scroll_last_dispatch_ms > 0 ?
         now - state->browser_scroll_last_dispatch_ms : -1;
@@ -17372,7 +17457,7 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     state->browser_trackpad_velocity_y = 0.0;
     state->browser_trackpad_last_step_ms = 0;
     browser_end_input_streams(state, true, "trackpad-resample-end");
-    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=bounded-96ms-timeline-r4",
+    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=group360-capture96-r5",
             idle_ms, handoff_velocity, handoff_sample_age_ms, catchup_steps);
 }
 

@@ -9,7 +9,8 @@ param(
     [switch]$RequireQnxInteractiveQoSV13,
     [switch]$RequireKineticRecoveryV14,
     [switch]$RequireIdleCompositorV15,
-    [switch]$RequireKineticProgressV16
+    [switch]$RequireKineticProgressV16,
+    [switch]$RequireInputPriorityV17
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,9 @@ if ($RequireIdleCompositorV15 -and -not $RequireKineticRecoveryV14) {
 }
 if ($RequireKineticProgressV16 -and -not $RequireIdleCompositorV15) {
     throw 'Kinetic progress V16 requires -RequireIdleCompositorV15.'
+}
+if ($RequireInputPriorityV17 -and -not $RequireKineticProgressV16) {
+    throw 'Input priority V17 requires -RequireKineticProgressV16.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -251,12 +255,14 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-input-kinetic-r7',
+        'b124-input-priority-r8',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
+        'GATE9_AXIS_TIMESTAMP_CLAMP requested=%u effective=%u policy=strict-monotonic-r1',
         'GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d',
-        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=bounded-96ms-timeline-r4',
+        'GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld catchup_steps=%d resampler=group360-capture96-r5',
+        'GATE17_PAGE_ANIMATION idle_ms=%ld active_page_ms=%ld input_compositor_ms=16 sources=%s,%s',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
@@ -746,11 +752,86 @@ if ($RequireKineticProgressV16) {
     $kineticProgressV16ManifestSha256 = ''
     $kineticProgressV16HashSha256 = ''
 }
+$inputPriorityV17ManifestName = 'SCROLL_PRIORITY_V17_BUILD_MANIFEST.txt'
+$inputPriorityV17HashName = 'scroll-priority-v17-sha256.txt'
+$inputPriorityV17Manifest = Join-Path $staging `
+    "lib\build-provenance\$inputPriorityV17ManifestName"
+$inputPriorityV17Hash = Join-Path $staging `
+    "lib\build-provenance\$inputPriorityV17HashName"
+if ($RequireInputPriorityV17) {
+    foreach ($requiredV17Evidence in @(
+        $inputPriorityV17Manifest,
+        $inputPriorityV17Hash
+    )) {
+        if (-not (Test-Path $requiredV17Evidence)) {
+            throw "Required input priority V17 evidence is missing: $requiredV17Evidence"
+        }
+        $requiredV17EvidenceName = Split-Path $requiredV17Evidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredV17EvidenceName))") {
+            throw "BAR input priority V17 evidence is missing: $requiredV17EvidenceName"
+        }
+    }
+    $inputPriorityV17ManifestText = `
+        [IO.File]::ReadAllText($inputPriorityV17Manifest)
+    foreach ($v17Gate in @(
+        'profile=bb10browser-2444-scroll-priority-v17',
+        'parent=bb10browser-2444-kinetic-progress-v16-r1',
+        'source_marker_count=2',
+        'page_animation=default-33ms-runtime-0-or-16..100',
+        'input_scroll_compositor=unchanged-16ms-independent',
+        'loading_direct_kinetic_page_animation=timer-paced',
+        'kinetic_duplicate_tick=no-progress-stop-min-8ms',
+        'synchronous_scrolling_reasons=unchanged',
+        'surface_geometry=unchanged-720x720',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($inputPriorityV17ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v17Gate))\s*$") {
+            throw "Required input priority V17 gate is missing: $v17Gate"
+        }
+    }
+    $inputPriorityV17HashLines = @(Get-Content $inputPriorityV17Hash)
+    if ($inputPriorityV17HashLines.Count -ne 3 -or
+            @($inputPriorityV17HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Input priority V17 source SHA256 manifest is malformed'
+    }
+    $inputPriorityV17EngineRows = @($inputPriorityV17HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($inputPriorityV17EngineRows.Count -ne 1) {
+        throw 'Input priority V17 SHA256 manifest must identify one engine DSO'
+    }
+    $inputPriorityV17EngineSha256 = ([regex]::Match(
+        $inputPriorityV17EngineRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($inputPriorityV17EngineSha256 -cne $activeScrollSourceEngineSha256 -or
+            $inputPriorityV17EngineSha256 -cne
+                $kineticProgressV16EngineSha256) {
+        throw 'V17, V16 and active V12 provenance identify different source engine DSOs'
+    }
+    $inputPriorityV17ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $inputPriorityV17Manifest).Hash.ToLowerInvariant()
+    $inputPriorityV17HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $inputPriorityV17Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $inputPriorityV17Manifest) -or
+            (Test-Path $inputPriorityV17Hash)) {
+        throw 'Input priority V17 evidence requires the explicit audit switch'
+    }
+    $inputPriorityV17EngineSha256 = ''
+    $inputPriorityV17ManifestSha256 = ''
+    $inputPriorityV17HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
 $requiredIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '0' }
 $requiredKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
+$requiredInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -787,6 +868,12 @@ foreach ($activePackageInput in @(
     "kinetic_progress_v16_source_hash_manifest=$kineticProgressV16HashName"
     "kinetic_progress_v16_source_hash_manifest_sha256=$kineticProgressV16HashSha256"
     "kinetic_progress_v16_source_engine_sha256=$kineticProgressV16EngineSha256"
+    "require_input_priority_v17=$requiredInputPriorityV17Value"
+    "input_priority_v17_manifest=$inputPriorityV17ManifestName"
+    "input_priority_v17_manifest_sha256=$inputPriorityV17ManifestSha256"
+    "input_priority_v17_source_hash_manifest=$inputPriorityV17HashName"
+    "input_priority_v17_source_hash_manifest_sha256=$inputPriorityV17HashSha256"
+    "input_priority_v17_source_engine_sha256=$inputPriorityV17EngineSha256"
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -795,13 +882,16 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-input-kinetic-r7',
+    'app_version=b124-input-priority-r8',
     'scroll_state_publication=fixed-slot-223-v10',
-    'trackpad_resampler=bounded-96ms-timeline-webcore-handoff-r4',
+    'axis_timestamp=strict-monotonic-r1',
+    'trackpad_resampler=group360-capture96-webcore-handoff-r5',
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2',
     'foreground_wake=activity-screen-translation-no-resize-r2',
-    'idle_animation_frame_ms_default=16',
+    'idle_frame_ms_default=33',
+    'idle_animation_frame_ms_default=33',
+    'page_animation_frame_ms_default=33',
     'qnx_interactive_qos_default=on',
     'qnx_interactive_priority_default=11',
     'qnx_interactive_fifo_default=on',
@@ -811,8 +901,9 @@ foreach ($v12PackageSetting in @(
     'kinetic_max_velocity_default=4200',
     'kinetic_max_duration_ms_default=4000',
     'kinetic_stale_timeout_ms_default=5000',
-    'trackpad_kinetic_idle_ms_default=96',
-    'trackpad_resample_decay_default=0.82',
+    'trackpad_kinetic_idle_ms_default=360',
+    'trackpad_capture_horizon_ms_default=96',
+    'trackpad_resample_decay_default=0.93',
     'nicosia_painting_threads_default=2',
     'painting_outstanding_cap_default=2',
     'scroll_raster_fast_interval_ms_default=64',
@@ -853,6 +944,13 @@ if ($activeScrollVersion -eq '12') {
         'BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MID',
         'BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MAX',
         'BB10_WPE_PAINTING_OUTSTANDING_CAP'
+    )
+}
+if ($RequireInputPriorityV17) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_PRIORITY_V17',
+        'BB10_WPE_PAGE_ANIMATION_FRAME_MS',
+        'duplicate-kinetic-tick=suppressed-subframe-v1'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {
@@ -929,19 +1027,21 @@ if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
         $settingsText -notmatch '(?m)^qnx-interactive-fifo=on\s*$') {
     throw 'Packaged settings must enable the stock-style QNX interactive QoS profile'
 }
-if ($settingsText -notmatch '(?m)^idle-frame-ms=16\s*$') {
-    throw 'Packaged settings must keep visible idle pages at the active 60fps interval'
+if ($settingsText -notmatch '(?m)^idle-frame-ms=33\s*$') {
+    throw 'Packaged settings must pace input-idle visible pages at 33ms'
 }
-if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=16\s*$') {
-    throw 'Packaged settings must keep loaded and input-idle page animations at 60fps'
+if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=33\s*$' -or
+        $settingsText -notmatch '(?m)^page-animation-frame-ms=33\s*$') {
+    throw 'Packaged settings must pace autonomous page animations at 33ms while input compositor remains 16ms'
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
 }
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=96\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.82\s*$') {
-    throw 'Packaged settings must use one WebCore-native kinetic pass and the tuned trackpad resampler'
+        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=360\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-capture-horizon-ms=96\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.93\s*$') {
+    throw 'Packaged settings must group sparse Q20 packets while bounding WebCore capture replay'
 }
 if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
         $settingsText -notmatch '(?m)^main-loop-glib-budget-ms=6\s*$') {
@@ -962,7 +1062,7 @@ if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^nicosia-painting-threads=2\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
-    throw 'Packaged settings must use the B124 InputR7 engine-max-128MB/2-thread/cap-2/160MB resource profile'
+    throw 'Packaged settings must use the B124 InputR8 engine-max-128MB/2-thread/cap-2/160MB resource profile'
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or
@@ -982,6 +1082,9 @@ if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=6\s*$' -or
 }
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'
+}
+if ($settingsText -notmatch '(?m)^touch-axis-min-px=3\s*$') {
+    throw 'Packaged settings must use the low-latency three-pixel vertical axis gate'
 }
 if ($settingsText -notmatch '(?m)^memory-cache-clear-mb=620\s*$') {
     throw 'Packaged settings must defer routine memory-cache clearing to the resource-heavy 620MB profile'
