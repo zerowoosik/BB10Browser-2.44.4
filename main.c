@@ -8685,6 +8685,7 @@ static void browser_probe_dom(const char *reason)
         "browserChromePresent:!!document.getElementById('__bb10_browser_chrome'),"
         "browserChromeState:window.__bb10AddressBarState||'missing',"
         "capabilities:window.__bb10CapabilityProbe||null,"
+        "workerDiagnostics:window.__bb10WorkerDiagnostics||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
         "htmlLength:html.length,"
         "preview:preview,"
@@ -9264,6 +9265,32 @@ static void browser_install_document_start_policy(void)
         "function p(k,m,u,l,c,x){q.push({kind:k,message:s(m),errorName:x&&x.name?s(x.name):'',errorMessage:x&&x.message?s(x.message):'',stack:x&&x.stack?s(x.stack):'',source:s(u||''),line:l||0,column:c||0,time:Date.now()});if(q.length>12)q.shift();}"
         "addEventListener('error',function(e){p('error',e.message,e.filename,e.lineno,e.colno,e.error);},true);"
         "addEventListener('unhandledrejection',function(e){p('rejection',e.reason,'',0,0,e.reason);},true);})();";
+    /* Debug-only Telegram Worker diagnostics. Worker script exceptions are
+     * dispatched on the Worker object rather than the owning Window, so the
+     * normal top-level error ring cannot see them. Attach on the first native
+     * postMessage and retain only bounded, sanitized exception metadata.
+     * Release never installs this hook because diagnostics are build-owned. */
+    static const char *diagnostic_worker_error_script =
+        "(function(){'use strict';if(window.top!==window||location.hostname!=='web.telegram.org'||"
+        "window.__bb10WorkerDiagnostics||typeof Worker!=='function'||!Worker.prototype)return;"
+        "var s={version:1,hook:'pending',workers:0,posts:0,events:[]};"
+        "window.__bb10WorkerDiagnostics=s;var p=Worker.prototype,o=p.postMessage,n=0;"
+        "function text(v){try{return String(v||'').replace(/([?&])[^#\\s]+/g,'?[redacted]').slice(0,300);}catch(x){return '[unprintable]';}}"
+        "function path(v){try{var u=new URL(String(v||''),location.href);return u.origin+u.pathname;}catch(x){return text(v).split('?')[0];}}"
+        "function push(v){s.events.push(v);while(s.events.length>12)s.events.shift();}"
+        "function attach(w){if(!w||w.__bb10WorkerDiagnosticId)return;var id=++n;s.workers=n;"
+        "try{Object.defineProperty(w,'__bb10WorkerDiagnosticId',{configurable:true,value:id});}catch(x){w.__bb10WorkerDiagnosticId=id;}"
+        "try{w.addEventListener('error',function(e){push({kind:'error',id:id,message:text(e&&e.message||'Error'),"
+        "source:path(e&&e.filename||''),line:Number(e&&e.lineno||0),column:Number(e&&e.colno||0),time:Date.now()});},false);"
+        "w.addEventListener('messageerror',function(){push({kind:'messageerror',id:id,time:Date.now()});},false);}"
+        "catch(x){push({kind:'listener-error',id:id,message:text(x&&x.message||x),time:Date.now()});}}"
+        "if(typeof o!=='function'){s.hook='missing-postmessage';return;}"
+        "function post(){attach(this);s.posts++;try{return o.apply(this,arguments);}catch(x){push({kind:'post-error',"
+        "id:Number(this&&this.__bb10WorkerDiagnosticId||0),message:text(x&&x.message||x),time:Date.now()});throw x;}}"
+        "try{var d=Object.getOwnPropertyDescriptor(p,'postMessage')||{};"
+        "Object.defineProperty(p,'postMessage',{configurable:d.configurable!==false,enumerable:!!d.enumerable,"
+        "writable:d.writable!==false,value:post});s.hook=p.postMessage===post?'ok':'rejected';}"
+        "catch(x){s.hook='error';push({kind:'hook-error',message:text(x&&x.message||x),time:Date.now()});}})();";
     /* Diagnostics must prove that capability objects actually work. Telegram
      * exposes IndexedDB, ServiceWorker and WebCrypto feature objects even on
      * reduced ports, so `typeof` alone misclassified the empty login shell as
@@ -9699,6 +9726,15 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         app_log("GATE6_JS_ERROR_CAPTURE installed=%d max_entries=12 frames=top",
+                content ? 1 : 0);
+
+        content = g_webkit_user_script_new_fn(diagnostic_worker_error_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d max_entries=12 frames=top scope=telegram",
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(diagnostic_capability_script,
