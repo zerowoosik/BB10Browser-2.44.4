@@ -29,6 +29,7 @@ param(
     [string]$DomProbe = 'on',
     [switch]$DiagnosticTrace,
     [switch]$SlackCaptchaProbe,
+    [switch]$RequireCaptchaResponse,
     [ValidateRange(20, 240)]
     [int]$WaitSeconds = 75,
     [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
@@ -77,6 +78,9 @@ New-Item -ItemType Directory -Force $work | Out-Null
 if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
     $RecaptchaHandshakeTimeoutMs -lt 30000) {
     throw 'RecaptchaHandshakeTimeoutMs must be 0 (preserve current setting) or at least 30000'
+}
+if ($RequireCaptchaResponse -and -not $SlackCaptchaProbe) {
+    throw 'RequireCaptchaResponse requires SlackCaptchaProbe'
 }
 
 function Invoke-Device {
@@ -448,10 +452,38 @@ if ($RequireWebAssembly) {
     $wasmReady = $latestDom -and $latestDom.capabilities -and
         "$($latestDom.capabilities.webAssembly.status)" -eq 'ok'
 }
+$captchaProbeLogPresent = Test-Path $slackCaptchaLog
+$captchaHandshakeExtended = $false
+$captchaMessagePortReceived = $false
+$captchaTimeoutRejected = $false
+$captchaResponsePresent = $false
+$captchaResponseLength = 0
+if ($captchaProbeLogPresent) {
+    $captchaProbeText = [IO.File]::ReadAllText($slackCaptchaLog)
+    $captchaHandshakeExtended =
+        $captchaProbeText.Contains('"kind":"handshake-timeout-extended"')
+    $captchaMessagePortReceived =
+        $captchaProbeText.Contains('ports=1|source=other')
+    $captchaTimeoutRejected =
+        $captchaProbeText.Contains('reCAPTCHA Timeout')
+    $captchaResponsePresent =
+        $captchaProbeText.Contains('"responsePresent":true')
+    foreach ($responseMatch in [regex]::Matches(
+            $captchaProbeText, '"responseLength":([0-9]+)')) {
+        $candidateLength = [int]$responseMatch.Groups[1].Value
+        if ($candidateLength -gt $captchaResponseLength) {
+            $captchaResponseLength = $candidateLength
+        }
+    }
+}
+$captchaCleanHandshake =
+    $captchaResponsePresent -and -not $captchaTimeoutRejected
+$captchaEvidenceSatisfied = -not $RequireCaptchaResponse -or
+    ($captchaProbeLogPresent -and $captchaResponsePresent)
 $domEvidenceSatisfied = $DomProbe -eq 'off' -or $domSubstantial
 $success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
-    $processAlive -and -not $fatal
+    $captchaEvidenceSatisfied -and $processAlive -and -not $fatal
 
 $result = [ordered]@{
     name = $Name
@@ -471,6 +503,15 @@ $result = [ordered]@{
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
+    require_captcha_response = [bool]$RequireCaptchaResponse
+    captcha_probe_log_present = [bool]$captchaProbeLogPresent
+    captcha_handshake_extended = [bool]$captchaHandshakeExtended
+    captcha_message_port_received = [bool]$captchaMessagePortReceived
+    captcha_timeout_rejected = [bool]$captchaTimeoutRejected
+    captcha_response_present = [bool]$captchaResponsePresent
+    captcha_response_length = $captchaResponseLength
+    captcha_clean_handshake = [bool]$captchaCleanHandshake
+    captcha_evidence_satisfied = [bool]$captchaEvidenceSatisfied
     launch_attempts = $launchAttempts
     launch_detection_seconds = $launchDetectionSeconds
     waited_seconds = $WaitSeconds

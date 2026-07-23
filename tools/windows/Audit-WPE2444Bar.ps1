@@ -280,6 +280,8 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s',
         'GATE9_WEBAPP_SCROLLBAR_RESET ok=%d reason=%s publication=%u host_policy=internal-scroll',
+        'log_mode=%s max_samples=%d privacy=no-token-no-body-no-email',
+        'log_mode=a reason=input-rearm previous_samples=%u',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))

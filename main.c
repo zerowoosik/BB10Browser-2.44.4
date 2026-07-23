@@ -827,6 +827,10 @@ static bool g_startup_timing_enabled;
 static const char *g_startup_timing_source = "default-off";
 static FILE *g_startup_timing_log;
 static FILE *g_slack_captcha_probe_log;
+/* Preserve every Slack/reCAPTCHA probe segment within one app process. A
+ * successful CAPTCHA can navigate before the Windows runner copies the RAM
+ * log; truncating on that commit used to erase the only success evidence. */
+static bool g_slack_captcha_probe_session_started;
 static long long g_process_started_ms;
 static long long g_timing_navigation_started_ms;
 /* A visible KEEP_AWAKE Screen window prevents the device display from
@@ -7267,23 +7271,28 @@ static void browser_reset_slack_captcha_probe(app_state_t *state,
 
 static void browser_arm_slack_captcha_probe(app_state_t *state)
 {
+    const char *open_mode;
+
     browser_reset_slack_captcha_probe(state, "navigation-commit");
     if (!state || !g_slack_captcha_probe_enabled ||
             !browser_url_is_slack_web(state->browser_committed_url))
         return;
 
-    g_slack_captcha_probe_log = fopen(SLACK_CAPTCHA_PROBE_LOG_FILE, "w");
+    open_mode = g_slack_captcha_probe_session_started ? "a" : "w";
+    g_slack_captcha_probe_log = fopen(SLACK_CAPTCHA_PROBE_LOG_FILE, open_mode);
     if (!g_slack_captcha_probe_log) {
         app_log("GATE5_SLACK_CAPTCHA_PROBE action=disabled reason=ram-log-open errno=%d",
                 errno);
         return;
     }
+    g_slack_captcha_probe_session_started = true;
     state->browser_slack_probe_generation = g_browser_navigation_generation;
     state->browser_slack_probe_due_ms = now_ms() +
         SLACK_CAPTCHA_PROBE_FAST_INTERVAL_MS;
-    slack_captcha_probe_log("event=START app=%s generation=%u source=%s max_samples=%d privacy=no-token-no-body-no-email",
+    slack_captcha_probe_log("event=START app=%s generation=%u source=%s log_mode=%s max_samples=%d privacy=no-token-no-body-no-email",
             APP_VERSION, state->browser_slack_probe_generation,
-            g_slack_captcha_probe_source, SLACK_CAPTCHA_PROBE_MAX_SAMPLES);
+            g_slack_captcha_probe_source, open_mode,
+            SLACK_CAPTCHA_PROBE_MAX_SAMPLES);
 }
 
 static void browser_rearm_slack_captcha_probe_on_input(app_state_t *state,
@@ -7312,13 +7321,13 @@ static void browser_rearm_slack_captcha_probe_on_input(app_state_t *state,
         !state->browser_slack_probe_pending;
     if (restart_window) {
         fclose(g_slack_captcha_probe_log);
-        g_slack_captcha_probe_log = fopen(SLACK_CAPTCHA_PROBE_LOG_FILE, "w");
+        g_slack_captcha_probe_log = fopen(SLACK_CAPTCHA_PROBE_LOG_FILE, "a");
         if (!g_slack_captcha_probe_log) {
             state->browser_slack_probe_due_ms = 0;
             return;
         }
         state->browser_slack_probe_samples = 0;
-        slack_captcha_probe_log("event=START app=%s generation=%u source=%s reason=input-rearm previous_samples=%u max_samples=%d privacy=no-token-no-body-no-email",
+        slack_captcha_probe_log("event=START app=%s generation=%u source=%s log_mode=a reason=input-rearm previous_samples=%u max_samples=%d privacy=no-token-no-body-no-email",
                 APP_VERSION, state->browser_slack_probe_generation,
                 g_slack_captcha_probe_source, previous_samples,
                 SLACK_CAPTCHA_PROBE_MAX_SAMPLES);

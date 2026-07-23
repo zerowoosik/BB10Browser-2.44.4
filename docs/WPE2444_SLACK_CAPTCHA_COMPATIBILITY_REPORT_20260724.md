@@ -164,10 +164,16 @@ Runtime R2가 이미 포함돼 있다. 과거의 광범위한 JavaScript 우회�
 `Run-WPE2444SiteTest.ps1`은 이제:
 
 - 시험 시작 전에 오래된 RAM CAPTCHA 로그를 제거
+- CAPTCHA 성공 직후 Slack 내부 이동이 발생해도 이전 probe 구간을
+  truncate하지 않고 같은 앱 세션 안에서 이어서 보존
 - `-SlackCaptchaProbe` 시험 뒤 로그를 결과 폴더의
   `slack-captcha.log`로 자동 회수
 - `-RecaptchaHandshakeTimeoutMs`로 30,000~120,000ms 값을
   시험별로 지정
+- `-RequireCaptchaResponse`로 실제 CAPTCHA response가 없는 실행을
+  실패 처리
+- handshake 연장, 실제 MessagePort, timeout rejection, response 길이를
+  결과 JSON에 자동 기록
 - 결과 JSON에 지정 timeout을 기록
 - 시험 전 설정을 byte-identical하게 복원
 
@@ -190,6 +196,7 @@ Set-Location C:\bb10dev\BB10Browser44
   -RecaptchaWorkerMode native `
   -RecaptchaHandshakeTimeoutMs 60000 `
   -SlackCaptchaProbe `
+  -RequireCaptchaResponse `
   -DomProbe on `
   -WaitSeconds 240
 ```
