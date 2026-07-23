@@ -21,6 +21,8 @@ param(
     [string]$RecaptchaMathCompat = 'auto',
     [ValidateSet('auto', 'native', 'disabled')]
     [string]$RecaptchaWorkerMode = 'auto',
+    [ValidateSet('auto', 'main', 'dedicated', 'native')]
+    [string]$TelegramWorkerMode = 'auto',
     [ValidateSet('on', 'off')]
     [string]$DomProbe = 'on',
     [switch]$DiagnosticTrace,
@@ -204,6 +206,9 @@ try {
     }
     if ($RecaptchaWorkerMode -ne 'auto') {
         $testSettings['recaptcha-worker-mode'] = $RecaptchaWorkerMode
+    }
+    if ($TelegramWorkerMode -ne 'auto') {
+        $testSettings['telegram-worker-mode'] = $TelegramWorkerMode
     }
     Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values $testSettings |
         Write-Output
@@ -445,6 +450,7 @@ $result = [ordered]@{
     jsc_regexp_jit = $JscRegexpJit
     recaptcha_math_compat = $RecaptchaMathCompat
     recaptcha_worker_mode = $RecaptchaWorkerMode
+    telegram_worker_mode = $TelegramWorkerMode
     dom_probe = $DomProbe
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
