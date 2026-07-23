@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-input-resume-r5"
+#define APP_VERSION "b124-input-resume-r6"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -188,10 +188,11 @@ static int g_touch_dispatch_ms = 16;
  * touch. Keep its coalescing interval independent so it does not inherit a
  * full display-frame of avoidable latency. */
 static int g_trackpad_dispatch_ms = 8;
-/* The Q20 optical trackpad reports sparse joystick packets, commonly about
- * 240-350ms apart. Keep one smooth-axis stream across those gaps and hand its
- * final velocity to WebCore's sole native-kinetic owner. */
-static int g_trackpad_kinetic_idle_ms = 360;
+/* Resample one sparse Q20 optical-trackpad packet for one WebCore capture
+ * window, then end the precise-axis phase. WebCore-native kinetic motion
+ * bridges the usual 240-350ms gap to the next packet; keeping the phase open
+ * for that whole gap decayed every useful sample out of the 96ms history. */
+static int g_trackpad_kinetic_idle_ms = 96;
 /* Layer-only V6 holds the newest scene/tile work until this quiet interval.
  * 350ms is long enough to cover the final async-wheel callbacks without the
  * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
@@ -10713,23 +10714,13 @@ static void browser_force_repaint(const char *reason)
     if (g_wpe_view_backend_add_activity_state_fn)
         g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
                 activity_flags);
-    if (g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
-        g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
-                g_wpe_view_backend, g_device_scale_factor);
-    }
-    if (g_wpe_view_backend_dispatch_set_size_fn &&
-            g_state.browser_view_width > 0 &&
-            g_state.browser_view_height > 0) {
-        g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
-                (uint32_t)g_state.browser_view_width,
-                (uint32_t)g_state.browser_view_height);
-    }
-
     /* A zoom nudge used to wake the compositor here.  On a 150%-zoomed long
      * page that invalidates layout and every retained tile, so foregrounding
      * after a long screen-off can look frozen while the entire page is
-     * rebuilt.  Reassert only activity and the unchanged backend geometry;
-     * the compositor can present its retained frame without page relayout. */
+     * rebuilt. Same-size backend dispatch is not a harmless wake either: the
+     * BB10 renderer target rewrites BUFFER_SIZE, SOURCE_SIZE and destination
+     * SIZE on every resize callback. Reassert only activity and Screen
+     * composition so the retained frame returns without a resize cascade. */
     g_state.browser_webview_destination_dirty = true;
     if (g_state.browser_navigator_active &&
             g_state.browser_webview_reassert_due_ms <= 0) {
@@ -10804,9 +10795,9 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
                 (zorder_rc != 0 || visible_rc != 0 || idle_rc != 0) ? errno : 0);
     }
 
-    /* dispatch_set_size() in the navigator restore path can reset the child
-     * destination to 720x720. Reapply the compact-chrome compositor inset in
-     * the same restore pass, after WPE has restored its backend size. */
+    /* Foreground restore is a Screen translation/reattach operation. Keep the
+     * native 720x720 Site buffer untouched and reapply only the compact-chrome
+     * compositor inset. */
     browser_sync_webview_destination(state, true,
             reason ? reason : "navigator-restore");
 
@@ -10818,10 +10809,9 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
     app_log("GATE9_NAVIGATOR_WINDOW_RESTORE_DONE reason=%s restored=%d tracked=%d",
             reason ? reason : "unknown", restored,
             state->browser_web_window_count);
-    /* The backend size dispatch immediately before this restore is
-     * asynchronous. Ask the next normal loop to assert the destination once
-     * more after queued Screen/WPE work has run, then at bounded 64/250ms
-     * offsets so a late renderer resize cannot be the final writer. */
+    /* Navigator can attach the child window in a later Screen transaction.
+     * Reassert POSITION at bounded 16/64/250ms offsets without resizing the
+     * WPE buffer or invalidating WebCore tiles. */
     state->browser_webview_destination_dirty = true;
     state->browser_webview_reassert_due_ms = now_ms() + 16;
     state->browser_webview_reassert_pass = 0;
@@ -11134,27 +11124,6 @@ static void browser_run_navigator_restore(app_state_t *state)
     if (g_wpe_view_backend && g_wpe_view_backend_add_activity_state_fn)
         g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
                 activity_flags);
-    if (g_wpe_view_backend &&
-            g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
-        g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
-                g_wpe_view_backend, g_device_scale_factor);
-    }
-    if (g_wpe_view_backend && g_wpe_view_backend_dispatch_set_size_fn) {
-        g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
-                (uint32_t)state->browser_view_width,
-                (uint32_t)state->browser_view_height);
-    }
-    if (g_chrome_wpe_view_backend &&
-            g_wpe_view_backend_dispatch_set_device_scale_factor_fn) {
-        g_wpe_view_backend_dispatch_set_device_scale_factor_fn(
-                g_chrome_wpe_view_backend, 1.0f);
-    }
-    if (g_chrome_wpe_view_backend &&
-            g_wpe_view_backend_dispatch_set_size_fn) {
-        g_wpe_view_backend_dispatch_set_size_fn(
-                g_chrome_wpe_view_backend,
-                CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT);
-    }
     snprintf(restore_reason, sizeof(restore_reason), "foreground-pass-%d",
             state->browser_navigator_restore_pass);
     browser_restore_web_windows(state, restore_reason);
@@ -15387,9 +15356,9 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
 /* Tap classification uses physical Screen coordinates. Eight pixels filters
  * finger jitter without the old 20px dead zone and its first-frame jump. */
 #define BROWSER_TOUCH_TAP_MAX_MS 700
-#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 360
+#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 96
 #define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
-#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.93
+#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.82
 #define BROWSER_TRACKPAD_MAX_PX_PER_MS 3.5
 #define BROWSER_TRACKPAD_CHROME_THRESHOLD_PX 48
 #define BROWSER_SCROLL_KINETIC_MAX_MS 1200
@@ -15560,15 +15529,14 @@ static int browser_trackpad_kinetic_idle_ms(void)
                 &source_path)) {
         char *end = NULL;
         long parsed = strtol(buffer, &end, 10);
-        /* Q20 optical-trackpad joystick packets commonly arrive 240-350ms
-         * apart.  The old 60ms range ended every packet as its own gesture,
-         * repeatedly starting/stopping WebCore kinetic scrolling. */
-        if (end != buffer && *end == '\0' && parsed >= 120 && parsed <= 600)
+        /* End within the WebCore capture window. Native kinetic animation
+         * then bridges the sparse 240-350ms joystick packet interval. */
+        if (end != buffer && *end == '\0' && parsed >= 64 && parsed <= 200)
             g_trackpad_kinetic_idle_ms = (int)parsed;
     }
     app_log("GATE9_TRACKPAD_KINETIC idle_ms=%d engine=webcore-native elastic=off source=%s",
             g_trackpad_kinetic_idle_ms,
-            source_path ? source_path : "default-360");
+            source_path ? source_path : "default-96");
     return g_trackpad_kinetic_idle_ms;
 }
 
@@ -15587,13 +15555,13 @@ static double browser_trackpad_resample_decay(void)
                 &source_path)) {
         char *end = NULL;
         double parsed = strtod(buffer, &end);
-        if (end != buffer && *end == '\0' && parsed >= 0.85 &&
+        if (end != buffer && *end == '\0' && parsed >= 0.75 &&
                 parsed <= 0.98)
             decay = parsed;
     }
     app_log("GATE9_TRACKPAD_RESAMPLE decay=%.3f impulse_fraction=%.3f frame_ms=%d source=%s",
             decay, 1.0 - decay, BROWSER_TRACKPAD_RESAMPLE_FRAME_MS,
-            source_path ? source_path : "default-0.93");
+            source_path ? source_path : "default-0.82");
     return decay;
 }
 
@@ -17315,6 +17283,7 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     double total_y;
     double decay;
     double handoff_velocity;
+    long long handoff_sample_age_ms;
     int delta_y;
 
     if (!state || !state->browser_trackpad_scroll_active)
@@ -17351,11 +17320,12 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     if (idle_ms < browser_trackpad_kinetic_idle_ms())
         return;
 
-    /* End at the packet-group boundary even when some resampler velocity
-     * remains. The recent 16ms axis samples then hand that velocity to the
-     * single WebCore-native kinetic owner; waiting for near-zero here erased
-     * the flick before PhaseEnded reached WebCore. */
+    /* End inside WebCore's 96ms capture window while multiple recent 16ms
+     * samples still carry useful velocity. The remaining movement belongs to
+     * the single WebCore-native kinetic owner. */
     handoff_velocity = state->browser_trackpad_velocity_y;
+    handoff_sample_age_ms = state->browser_scroll_last_dispatch_ms > 0 ?
+        now - state->browser_scroll_last_dispatch_ms : -1;
     if (state->browser_trackpad_fraction_y >= 0.5)
         state->browser_scroll_pending_y++;
     else if (state->browser_trackpad_fraction_y <= -0.5)
@@ -17369,8 +17339,8 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     state->browser_trackpad_velocity_y = 0.0;
     state->browser_trackpad_last_step_ms = 0;
     browser_end_input_streams(state, true, "trackpad-resample-end");
-    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f resampler=velocity-decay-r2",
-            idle_ms, handoff_velocity);
+    app_log("GATE9_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f sample_age_ms=%lld resampler=velocity-decay-96ms-r3",
+            idle_ms, handoff_velocity, handoff_sample_age_ms);
 }
 
 static int browser_native_home_button_at(int x, int y)

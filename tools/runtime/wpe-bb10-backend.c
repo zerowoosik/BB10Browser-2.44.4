@@ -1130,6 +1130,19 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
     if (height == 0)
         height = 640;
 
+    /* Foreground activity restoration may conservatively reassert the view
+     * size. Rewriting unchanged QNX Screen BUFFER_SIZE, SOURCE_SIZE and SIZE
+     * properties schedules a resize/resample transaction and can stall a
+     * retained 720x720 page after screen-off. Role promotion still runs
+     * above; only a true no-op resize is skipped here. */
+    if (!promoted_to_chrome && target->screen_window &&
+            target->width == width && target->height == height) {
+        bb10_trace("GATE6_WEBVIEW_RESIZE_SKIP role=%s target=%p size=%ux%u reason=unchanged",
+                target->is_chrome ? "chrome" : "site", (void*)target,
+                width, height);
+        return;
+    }
+
     target->width = width;
     target->height = height;
     if (target->screen_window) {
