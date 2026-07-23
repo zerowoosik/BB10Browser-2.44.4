@@ -267,7 +267,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b125-site-compat-r1',
+        'b126-webapp-layout-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -278,6 +278,8 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
         'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
+        'GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s',
+        'GATE9_WEBAPP_SCROLLBAR_RESET ok=%d reason=%s publication=%u host_policy=internal-scroll',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
         'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
@@ -1151,12 +1153,12 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b125-site-compat-r1',
+    'app_version=b126-webapp-layout-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
     'input_scheduler=bounded-glib-main-loop-r1',
-    'compact_chrome_geometry=translate-crop-native-r2',
+    'compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1',
     'foreground_wake=lifecycle-four-pass-idle-activity-only-r5',
     'standard_fd_guard=navigator-stdio-ebadf-r1',
     'idle_frame_ms_default=33',
@@ -1191,7 +1193,9 @@ foreach ($v12PackageSetting in @(
     'idle_prepaint_viewports_mid=4',
     'idle_prepaint_viewports_max=6',
     'touch_click_slop_px=8',
-    'youtube_mobile_mode_default=on'
+    'youtube_mobile_mode_default=on',
+    'webapp_overlay_chrome_default=on',
+    'internal_webapp_scrollbar=hidden'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $v12PackageSetting -Quiet)) {
@@ -1381,6 +1385,9 @@ if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
 if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
     throw 'Packaged settings must keep YouTube on the reduced mobile shell'
 }
+if ($settingsText -notmatch '(?m)^webapp-overlay-chrome=on\s*$') {
+    throw 'Packaged settings must overlay compact chrome on internal-scroll web apps'
+}
 if ($settingsText -notmatch '(?m)^touch-axis-min-px=3\s*$') {
     throw 'Packaged settings must use the low-latency three-pixel vertical axis gate'
 }
@@ -1407,6 +1414,11 @@ if ($integrationText -notmatch 'function\s+slackCaptchaProbeEnabled\s*\(' -or
         $integrationText -notmatch '__bb10SlackCaptchaProbeEnabled\s*===\s*true' -or
         $integrationText -notmatch '!slackCaptchaProbeEnabled\(\)') {
     throw 'Packaged Slack CAPTCHA JavaScript must be inert unless its native diagnostic gate is explicitly enabled'
+}
+if ($integrationText -notmatch 'function\s+installInternalScrollAppPolicy\s*\(' -or
+        $integrationText -notmatch "scrollbar:\s*'hidden'" -or
+        $integrationText -match 'function\s+installTelegramScrollIndicator\s*\(') {
+    throw 'Packaged Telegram policy must hide nested-scroll UI without the retired per-touchmove indicator'
 }
 if ($integrationText -notmatch 'id="loadTrack"' -or
         $integrationText -notmatch 'id="loadDot"' -or

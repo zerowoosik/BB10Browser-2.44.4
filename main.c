@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b125-site-compat-r1"
+#define APP_VERSION "b126-webapp-layout-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -2481,6 +2481,10 @@ static float g_device_scale_factor = 1.0f;
  * WebKit surface. */
 static bool g_fullscreen_after_load_enabled = true;
 static bool g_webview_fullscreen_active = false;
+/* Internal-scroll web apps keep fixed headers/composers inside a 720px
+ * viewport. Translating the Site View for compact chrome clips their bottom
+ * edge, so those hosts use native chrome as an overlay instead. */
+static bool g_webapp_overlay_chrome_enabled = true;
 /* V12 uses both Krait cores, while a separate admission cap prevents the
  * threaded painting FIFO from growing without bound. */
 static int g_nicosia_painting_threads = 2;
@@ -2521,6 +2525,9 @@ static int g_browser_cache_model = 0;
 static const char *g_browser_cache_model_source = "default";
 static bool g_browser_dns_prefetch_done = false;
 static bool browser_text_is_true(const char *text);
+static bool browser_url_uses_internal_scroll_web_app(const char *url);
+static void browser_reset_internal_webapp_scrollbar(const char *url,
+        const char *reason);
 static void browser_force_repaint(const char *reason);
 static int browser_governor_suspend_mb(void);
 static void configure_native_keep_awake(void);
@@ -3853,6 +3860,7 @@ static void configure_wpe_child_environment(void)
         char touch_buf[32];
         char interaction_buf[16];
         char scroll_indicator_buf[24];
+        char webapp_overlay_buf[24];
         const char *smooth_source = NULL;
         const char *kinetic_source = NULL;
         const char *kinetic_capture_source = NULL;
@@ -3867,6 +3875,7 @@ static void configure_wpe_child_environment(void)
         const char *axis_min_source = NULL;
         const char *horizontal_axis_min_source = NULL;
         const char *scroll_indicator_source = NULL;
+        const char *webapp_overlay_source = NULL;
         const char *dispatch_source = NULL;
         const char *settle_source = NULL;
         const char *interaction_scheduling_source = NULL;
@@ -4029,6 +4038,17 @@ static void configure_wpe_child_environment(void)
             else
                 g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_COMPOSITOR;
         }
+        g_webapp_overlay_chrome_enabled = true;
+        if (read_config_text(LOG_DIR "/webapp-overlay-chrome.txt",
+                    "data/webapp-overlay-chrome.txt", webapp_overlay_buf,
+                    sizeof(webapp_overlay_buf), &webapp_overlay_source)) {
+            g_webapp_overlay_chrome_enabled =
+                browser_text_is_true(webapp_overlay_buf);
+        }
+        app_log("GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s",
+                g_webapp_overlay_chrome_enabled ? 1 : 0,
+                webapp_overlay_source ? webapp_overlay_source :
+                    "default-on");
         if (read_config_text(LOG_DIR "/touch-dispatch-ms.txt",
                     "data/touch-dispatch-ms.txt", touch_buf,
                     sizeof(touch_buf), &dispatch_source)) {
@@ -4951,10 +4971,13 @@ static int browser_desired_webview_inset(const app_state_t *state)
         return BROWSER_TOOLBAR_HEIGHT;
     if (state->browser_home_visible || !state->browser_top_tab_visible)
         return 0;
+    if (browser_url_uses_internal_scroll_web_app(
+                state->browser_committed_url))
+        return 0;
 
-    /* Only the compact 36px chrome reserves page space. The 72px editor is
-     * intentionally still an overlay: resizing the Site View to 648px while
-     * editing would introduce a much larger transient scale change. */
+    /* Normal documents reserve only the compact 36px chrome. The 72px editor
+     * remains an overlay, and internal-scroll apps overlay both states so a
+     * fixed bottom composer is never translated below the display. */
     reveal = state->browser_top_tab_reveal_px;
     return clamp_int(reveal, 0, BROWSER_TOP_TAB_HEIGHT);
 }
@@ -5484,6 +5507,51 @@ static bool browser_url_is_youtube_web(const char *url)
     return browser_url_host_matches_domain(url, "youtube.com", false) ||
         browser_url_host_matches_domain(url, "www.youtube.com", false) ||
         browser_url_host_matches_domain(url, "m.youtube.com", false);
+}
+
+static bool browser_url_uses_internal_scroll_web_app(const char *url)
+{
+    if (!g_webapp_overlay_chrome_enabled)
+        return false;
+
+    return browser_url_is_telegram_web(url) ||
+        browser_url_host_matches_domain(url, "app.slack.com", false);
+}
+
+static void browser_reset_internal_webapp_scrollbar(const char *url,
+        const char *reason)
+{
+    static unsigned int publication = 1;
+    char record[128];
+    unsigned int next;
+    int length;
+    int fd;
+    ssize_t written;
+
+    if (g_scroll_indicator_mode != BROWSER_SCROLL_INDICATOR_COMPOSITOR ||
+            !g_wpe_scrollbar_state_file[0] ||
+            !browser_url_uses_internal_scroll_web_app(url))
+        return;
+
+    next = ++publication;
+    if (!next)
+        next = ++publication;
+    length = snprintf(record, sizeof(record),
+            "V8 %u 0 0 0 0 0 0 0 0 0 0 0 0 %u\n", next, next);
+    if (length <= 0 || length >= (int)sizeof(record))
+        return;
+
+    fd = open(g_wpe_scrollbar_state_file, O_WRONLY | O_TRUNC);
+    if (fd < 0) {
+        app_log("GATE9_WEBAPP_SCROLLBAR_RESET ok=0 reason=%s errno=%d %s",
+                reason ? reason : "unknown", errno, strerror(errno));
+        return;
+    }
+    written = write(fd, record, (size_t)length);
+    close(fd);
+    app_log("GATE9_WEBAPP_SCROLLBAR_RESET ok=%d reason=%s publication=%u host_policy=internal-scroll",
+            written == length ? 1 : 0,
+            reason ? reason : "unknown", next);
 }
 
 static bool browser_url_uses_known_site_storage(const char *url)
@@ -6866,6 +6934,8 @@ static void browser_load_url(app_state_t *state, const char *input)
     browser_leave_native_home(state, "load-url");
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url), "%s", normalized);
+    state->browser_webview_destination_dirty = true;
+    browser_reset_internal_webapp_scrollbar(normalized, "load-url");
     browser_apply_site_mode_for_url(state, normalized);
     /* Re-apply the per-host storage policy even when the JS mode itself did
      * not change (the common Naver -> Telegram navigation path). */
@@ -8060,6 +8130,8 @@ static void browser_chrome_sync(void)
 static bool browser_refresh_uri(app_state_t *state, void *view)
 {
     const char *uri;
+    bool old_internal_scroll_app;
+    bool new_internal_scroll_app;
 
     if (!state || !view || !g_webkit_web_view_get_uri_fn)
         return false;
@@ -8067,8 +8139,11 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     if (!uri || !uri[0] || strcmp(uri, state->browser_committed_url) == 0)
         return false;
 
+    old_internal_scroll_app = browser_url_uses_internal_scroll_web_app(
+            state->browser_committed_url);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url),
             "%s", uri);
+    new_internal_scroll_app = browser_url_uses_internal_scroll_web_app(uri);
     if (!state->url_editing) {
         snprintf(state->browser_url, sizeof(state->browser_url), "%s", uri);
     }
@@ -8077,9 +8152,18 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
      * navigation-policy callback normally applies it even earlier. */
     browser_apply_indexeddb_policy_for_url(uri, "uri-changed", true);
     browser_apply_user_agent_policy_for_url(uri, "uri-changed");
+    if (old_internal_scroll_app != new_internal_scroll_app) {
+        state->browser_webview_destination_dirty = true;
+        browser_sync_webview_destination(state, true,
+                "uri-internal-scroll-policy");
+    }
+    if (new_internal_scroll_app)
+        browser_reset_internal_webapp_scrollbar(uri, "uri-changed");
     g_native_overlay_dirty = true;
-    app_log("GATE5_URI_CHANGED uri=%s editing=%d",
-            state->browser_committed_url, state->url_editing ? 1 : 0);
+    app_log("GATE5_URI_CHANGED uri=%s editing=%d internal_scroll_app=%d site_y=%d",
+            state->browser_committed_url, state->url_editing ? 1 : 0,
+            new_internal_scroll_app ? 1 : 0,
+            state->browser_webview_destination_y);
     browser_chrome_sync();
     return true;
 }

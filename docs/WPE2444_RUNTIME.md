@@ -108,6 +108,24 @@ The separate `tools/device/profiles/touch-response-candidate.conf` may turn
 early priority on for an isolated A/B; it does not change these production
 defaults.
 
+## Internal-scroll web app chrome
+
+- `webapp-overlay-chrome=on` is the production default. On
+  `web.telegram.org` and `app.slack.com`, the compact native address bar is
+  composited over the 720x720 Site View instead of translating that Site View
+  downward. This preserves fixed bottom chat composers and keeps WPE input
+  coordinates unchanged.
+- Normal document pages retain the compact-bar inset policy. The host
+  allowlist is intentionally narrow so ordinary pages do not lose visible
+  content beneath the bar.
+- Telegram's chat list and conversation use nested virtualized scrollers, not
+  the document root. The former JavaScript blue thumb listened to every
+  touchmove and represented a different scroll owner, so it has been removed.
+  Site scrollbars remain hidden and stale root-compositor scrollbar metrics
+  are cleared when entering an internal-scroll app.
+- `webapp-overlay-chrome=off` restores the previous translate-and-clip
+  behavior after an app restart for A/B or rollback testing.
+
 ## YouTube list-only compatibility
 
 - `youtube-mobile-mode=on` keeps explicit YouTube navigation on

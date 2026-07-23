@@ -8,7 +8,7 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
-    [int]$BuildId = 125,
+    [int]$BuildId = 126,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
@@ -932,12 +932,12 @@ if ($RequireInputGateV20) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b125-site-compat-r1"
+    "app_version=b126-webapp-layout-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
     "input_scheduler=bounded-glib-main-loop-r1"
-    "compact_chrome_geometry=translate-crop-native-r2"
+    "compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1"
     "foreground_wake=lifecycle-four-pass-idle-activity-only-r5"
     "standard_fd_guard=navigator-stdio-ebadf-r1"
     "artifact_volume=$ArtifactVolume"
@@ -1067,6 +1067,8 @@ if ($RequireInputGateV20) {
     "touch_tap_slop_px_default=2"
     "touch_click_slop_px=8"
     "youtube_mobile_mode_default=on"
+    "webapp_overlay_chrome_default=on"
+    "internal_webapp_scrollbar=hidden"
     "slack_captcha_probe_default=off"
     "trackpad_scroll_scale_default=135"
     "trackpad_dispatch_ms_default=8"
@@ -1142,12 +1144,12 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b125-site-compat-r1'
+    app_version = 'b126-webapp-layout-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
     input_scheduler = 'bounded-glib-main-loop-r1'
-    compact_chrome_geometry = 'translate-crop-native-r2'
+    compact_chrome_geometry = 'translate-crop-native-r2+internal-webapp-overlay-r1'
     foreground_wake = 'lifecycle-four-pass-idle-activity-only-r5'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
@@ -1295,6 +1297,8 @@ $provenance = [pscustomobject]@{
     touch_tap_slop_px_default = 2
     touch_click_slop_px = 8
     youtube_mobile_mode_default = 'on'
+    webapp_overlay_chrome_default = 'on'
+    internal_webapp_scrollbar = 'hidden'
     slack_captcha_probe_default = 'off'
     trackpad_scroll_scale_default = 135
     trackpad_dispatch_ms_default = 8
