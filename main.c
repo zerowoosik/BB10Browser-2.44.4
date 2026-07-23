@@ -8686,6 +8686,7 @@ static void browser_probe_dom(const char *reason)
         "browserChromeState:window.__bb10AddressBarState||'missing',"
         "capabilities:window.__bb10CapabilityProbe||null,"
         "workerDiagnostics:window.__bb10WorkerDiagnostics||null,"
+        "telegramWorkerStorage:window.__bb10TelegramWorkerStorageProbe||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
         "htmlLength:html.length,"
         "preview:preview,"
@@ -9287,6 +9288,9 @@ static void browser_install_document_start_policy(void)
         "return atom(q?t+':'+q:t);}catch(x){return 'unprintable';}}"
         "function task(v){var r={label:label(v)};try{if(v&&typeof v==='object'&&typeof v.id==='number')r.id=String(v.id).slice(0,32);"
         "if(v&&v.payload&&typeof v.payload==='object'&&typeof v.payload.taskId==='number')r.replyTo=String(v.payload.taskId).slice(0,32);"
+        "if(v&&v.payload&&v.payload.type==='manager'&&v.payload.payload&&typeof v.payload.payload==='object'){"
+        "var m=v.payload.payload;r.manager={name:atom(m.name),method:atom(m.method),"
+        "accountNumber:typeof m.accountNumber==='number'?m.accountNumber:'all'};}"
         "}catch(x){}return r;}"
         "function record(direction,id,v){var l=label(v),bucket=direction==='to-worker'?s.messageCounts.toWorker:s.messageCounts.fromWorker;"
         "bucket[l]=(bucket[l]||0)+1;var m={direction:direction,id:id,label:l,keys:keys(v),time:Date.now()};"
@@ -9340,6 +9344,44 @@ static void browser_install_document_start_policy(void)
         "w.onerror=function(x){clearTimeout(to);r.worker.status='error';r.worker.error=e(x);try{w.terminate();URL.revokeObjectURL(u);}catch(y){}f();};w.postMessage({fetchUrl:'https://venus.web.telegram.org/apiw1',wsUrl:'wss://kws2.web.telegram.org/apiws'});}catch(x){r.worker.status='error';r.worker.error=e(x);}}else r.worker.status=r.worker.present?'no-blob-url':'missing';"
         "if(r.webAssembly.present){try{var b=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,7,1,3,114,117,110,0,0,10,6,1,4,0,65,42,11]);WebAssembly.instantiate(b).then(function(v){var i=v&&v.instance?v.instance:v,fn=i&&i.exports&&i.exports.run;r.webAssembly.status=typeof fn==='function'&&fn()===42?'ok':'bad-result';f();},function(x){r.webAssembly.status='error';r.webAssembly.error=e(x);f();});}catch(x){r.webAssembly.status='error';r.webAssembly.error=e(x);}}else r.webAssembly.status='missing';"
         "setTimeout(function(){var a=[r.localStorage,r.indexedDB,r.webCrypto,r.serviceWorker,r.worker,r.webAssembly];for(var i=0;i<a.length;i++)if(a[i].status==='pending')a[i].status='timeout';if(r.indexedDB.cleanupStatus==='pending')r.indexedDB.cleanupStatus='timeout';f();},13000);f();})();";
+    /* Debug-only, read-only Telegram storage probe. The synthetic capability
+     * DB above proves that IndexedDB exists, but Telegram's manager bootstrap
+     * opens its already populated common/account databases inside a Worker.
+     * Probe only open + readonly getAll, record status/counts (never values),
+     * and abort any unexpected upgrade so no user storage is modified. */
+    static const char *diagnostic_telegram_worker_storage_script =
+        "(function(){'use strict';if(window.top!==window||location.hostname!=='web.telegram.org'||"
+        "window.__bb10TelegramWorkerStorageProbe)return;"
+        "var r={version:1,status:'scheduled',events:[]};window.__bb10TelegramWorkerStorageProbe=r;"
+        "function text(v){try{return String(v||'').replace(/[^A-Za-z0-9_.:-]+/g,'_').slice(0,100);}catch(x){return 'unprintable';}}"
+        "function start(){if(typeof Worker!=='function'||!window.Blob||!window.URL||!URL.createObjectURL){r.status='unsupported';return;}"
+        "r.status='running';var ws=\"onmessage=function(){function one(name,version,store){return new Promise(function(resolve){"
+        "var settled=false,db=null,stage='open',timer=setTimeout(function(){finish(stage+'-timeout','');},8000);"
+        "function emit(status,detail){postMessage({kind:'step',name:name,status:status,detail:detail||''});}"
+        "function finish(status,detail){if(settled)return;settled=true;clearTimeout(timer);emit(status,detail);try{if(db)db.close();}catch(x){}resolve();}"
+        "try{if(!self.indexedDB){finish('missing','');return;}var q=self.indexedDB.open(name,version);"
+        "q.onblocked=function(){finish('open-blocked','');};"
+        "q.onerror=function(){finish('open-error',String(q.error&&q.error.name||'unknown').slice(0,80));};"
+        "q.onupgradeneeded=function(){try{q.transaction.abort();}catch(x){}finish('upgrade-needed-aborted','');};"
+        "q.onsuccess=function(){db=q.result;emit('open-ok','stores:'+String(db.objectStoreNames.length));stage='read';"
+        "try{var tx=db.transaction([store],'readonly',{durability:'relaxed'}),os=tx.objectStore(store),"
+        "useGetAll=typeof os.getAll==='function',req=useGetAll?os.getAll():os.openCursor(),count=0;"
+        "tx.onerror=function(){finish('transaction-error',String(tx.error&&tx.error.name||'unknown').slice(0,80));};"
+        "tx.onabort=function(){finish('transaction-abort',String(tx.error&&tx.error.name||'unknown').slice(0,80));};"
+        "req.onerror=function(){finish('request-error',String(req.error&&req.error.name||'unknown').slice(0,80));};"
+        "req.onsuccess=function(e){if(useGetAll){var a=req.result;finish('read-ok','count:'+String(a&&typeof a.length==='number'?a.length:-1));return;}"
+        "var c=e&&e.target&&e.target.result;if(c){count++;c.continue();}else finish('cursor-ok','count:'+String(count));};"
+        "}catch(x){finish('transaction-throw',String(x&&x.name||x).slice(0,80));}};"
+        "}catch(x){finish('open-throw',String(x&&x.name||x).slice(0,80));}});}"
+        "one('tweb-common',8,'session').then(function(){return one('tweb-account-1',9,'users');}).then(function(){postMessage({kind:'done'});});};\";"
+        "var u=URL.createObjectURL(new Blob([ws],{type:'text/javascript'})),w=new Worker(u),to=setTimeout(function(){"
+        "r.status='timeout';try{w.terminate();URL.revokeObjectURL(u);}catch(x){}},30000);"
+        "w.onmessage=function(e){var d=e&&e.data||{};if(d.kind==='step'){r.events.push({name:text(d.name),status:text(d.status),detail:text(d.detail),time:Date.now()});"
+        "while(r.events.length>12)r.events.shift();return;}if(d.kind==='done'){clearTimeout(to);r.status='done';r.finished=Date.now();"
+        "try{w.terminate();URL.revokeObjectURL(u);}catch(x){}}};"
+        "w.onerror=function(e){clearTimeout(to);r.status='error';r.error=text(e&&e.message||'Error');"
+        "try{w.terminate();URL.revokeObjectURL(u);}catch(x){}};w.postMessage(1);}"
+        "setTimeout(start,12000);})();";
     /* This build deliberately omits video playback. Telegram Web K performs
      * unconditional HTMLMediaElement.canPlayType() checks and directly names
      * HTMLVideoElement even when this reduced port omits its global binding.
@@ -9766,6 +9808,15 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         app_log("GATE6_CAPABILITY_PROBE installed=%d operations=idb,webcrypto,serviceworker,worker-crypto-idb-network,wasm-execute",
+                content ? 1 : 0);
+
+        content = g_webkit_user_script_new_fn(diagnostic_telegram_worker_storage_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_TELEGRAM_WORKER_STORAGE_PROBE installed=%d mode=readonly values=omitted",
                 content ? 1 : 0);
     }
 
