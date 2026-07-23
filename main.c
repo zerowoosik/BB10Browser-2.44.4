@@ -9268,24 +9268,37 @@ static void browser_install_document_start_policy(void)
     /* Debug-only Telegram Worker diagnostics. Worker script exceptions are
      * dispatched on the Worker object rather than the owning Window, so the
      * normal top-level error ring cannot see them. Attach on the first native
-     * postMessage and retain only bounded, sanitized exception metadata.
+     * postMessage and retain bounded exception metadata plus protocol shape
+     * only (direction, task type, and object key names; never payload values).
      * Release never installs this hook because diagnostics are build-owned. */
     static const char *diagnostic_worker_error_script =
         "(function(){'use strict';if(window.top!==window||location.hostname!=='web.telegram.org'||"
         "window.__bb10WorkerDiagnostics||typeof Worker!=='function'||!Worker.prototype)return;"
-        "var s={version:1,hook:'pending',workers:0,posts:0,events:[]};"
+        "var s={version:2,hook:'pending',workers:0,posts:0,events:[],messages:[],"
+        "messageCounts:{toWorker:{},fromWorker:{}}};"
         "window.__bb10WorkerDiagnostics=s;var p=Worker.prototype,o=p.postMessage,n=0;"
         "function text(v){try{return String(v||'').replace(/([?&])[^#\\s]+/g,'?[redacted]').slice(0,300);}catch(x){return '[unprintable]';}}"
         "function path(v){try{var u=new URL(String(v||''),location.href);return u.origin+u.pathname;}catch(x){return text(v).split('?')[0];}}"
         "function push(v){s.events.push(v);while(s.events.length>12)s.events.shift();}"
+        "function keys(v){try{return v&&typeof v==='object'?Object.keys(v).slice(0,12):[];}catch(x){return ['[throws]'];}}"
+        "function atom(v){try{return String(v||'').replace(/[^A-Za-z0-9_.:-]+/g,'_').slice(0,80)||'none';}catch(x){return 'unprintable';}}"
+        "function label(v){try{if(!v||typeof v!=='object')return typeof v;var t=typeof v.type==='string'?v.type:'object';"
+        "var q=v.payload&&typeof v.payload==='object'&&typeof v.payload.type==='string'?v.payload.type:'';"
+        "return atom(q?t+':'+q:t);}catch(x){return 'unprintable';}}"
+        "function record(direction,id,v){var l=label(v),bucket=direction==='to-worker'?s.messageCounts.toWorker:s.messageCounts.fromWorker;"
+        "bucket[l]=(bucket[l]||0)+1;var m={direction:direction,id:id,label:l,keys:keys(v),time:Date.now()};"
+        "if(v&&typeof v==='object'&&v.payload&&typeof v.payload==='object')m.payloadKeys=keys(v.payload);"
+        "s.messages.push(m);while(s.messages.length>32)s.messages.shift();}"
         "function attach(w){if(!w||w.__bb10WorkerDiagnosticId)return;var id=++n;s.workers=n;"
         "try{Object.defineProperty(w,'__bb10WorkerDiagnosticId',{configurable:true,value:id});}catch(x){w.__bb10WorkerDiagnosticId=id;}"
-        "try{w.addEventListener('error',function(e){push({kind:'error',id:id,message:text(e&&e.message||'Error'),"
+        "try{w.addEventListener('message',function(e){record('from-worker',id,e&&e.data);},false);"
+        "w.addEventListener('error',function(e){push({kind:'error',id:id,message:text(e&&e.message||'Error'),"
         "source:path(e&&e.filename||''),line:Number(e&&e.lineno||0),column:Number(e&&e.colno||0),time:Date.now()});},false);"
         "w.addEventListener('messageerror',function(){push({kind:'messageerror',id:id,time:Date.now()});},false);}"
         "catch(x){push({kind:'listener-error',id:id,message:text(x&&x.message||x),time:Date.now()});}}"
         "if(typeof o!=='function'){s.hook='missing-postmessage';return;}"
-        "function post(){attach(this);s.posts++;try{return o.apply(this,arguments);}catch(x){push({kind:'post-error',"
+        "function post(){attach(this);s.posts++;record('to-worker',Number(this&&this.__bb10WorkerDiagnosticId||0),arguments[0]);"
+        "try{return o.apply(this,arguments);}catch(x){push({kind:'post-error',"
         "id:Number(this&&this.__bb10WorkerDiagnosticId||0),message:text(x&&x.message||x),time:Date.now()});throw x;}}"
         "try{var d=Object.getOwnPropertyDescriptor(p,'postMessage')||{};"
         "Object.defineProperty(p,'postMessage',{configurable:d.configurable!==false,enumerable:!!d.enumerable,"
@@ -9738,7 +9751,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d max_entries=12 frames=top scope=telegram",
+        app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d errors=12 message_shapes=32 values=omitted frames=top scope=telegram",
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(diagnostic_capability_script,
