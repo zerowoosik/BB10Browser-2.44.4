@@ -75,8 +75,8 @@ foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
 New-Item -ItemType Directory -Force $work | Out-Null
 . $settingsHelper
 if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
-    $RecaptchaHandshakeTimeoutMs -lt 10000) {
-    throw 'RecaptchaHandshakeTimeoutMs must be 0 (preserve current setting) or at least 10000'
+    $RecaptchaHandshakeTimeoutMs -lt 30000) {
+    throw 'RecaptchaHandshakeTimeoutMs must be 0 (preserve current setting) or at least 30000'
 }
 
 function Invoke-Device {
