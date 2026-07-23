@@ -8687,7 +8687,7 @@ static void browser_probe_dom(const char *reason)
         "capabilities:window.__bb10CapabilityProbe||null,"
         "workerDiagnostics:window.__bb10WorkerDiagnostics||null,"
         "telegramWorkerStorage:window.__bb10TelegramWorkerStorageProbe||null,"
-        "telegramWorkerBootstrap:window.__bb10TelegramWorkerBootstrap||null,"
+        "telegramStartupRaf:window.__bb10TelegramStartupRaf||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
         "htmlLength:html.length,"
         "preview:preview,"
@@ -9384,72 +9384,40 @@ static void browser_install_document_start_policy(void)
         "try{w.terminate();URL.revokeObjectURL(u);}catch(x){}};w.postMessage(1);}"
         "setTimeout(start,12000);})();";
     /*
-     * Telegram K starts its MTProto Worker while the page is still loading the
-     * same account databases. On this QNX/WPE port, that cross-context startup
-     * race can leave the page-side state loader pending forever: the Worker
-     * waits for the `state` task while the page never reaches sendAllStates().
+     * Telegram K deliberately awaits one requestAnimationFrame between
+     * DOMContentLoaded and its passcode/state bootstrap. A newly committed but
+     * not-yet-painting WPE page can suppress that first callback indefinitely,
+     * so neither `isLocked` nor the four `state` tasks are ever sent.
      *
-     * In dedicated-worker compatibility mode only, expose a Worker-compatible
-     * queue for the MTProto entrypoint and create the real native Worker as
-     * soon as the first state task has been queued. All queued messages and
-     * transfer lists are then replayed in order. The Worker remains fully
-     * native after bootstrap; crypto/lottie/probe Workers are untouched.
-     * A bounded fallback keeps an upstream protocol change from wedging the
-     * page forever. The status object contains counters/timestamps only.
+     * Keep native rAF as the primary path. During only the first 15 seconds,
+     * complete callbacks that have received no native frame for 100ms from a
+     * timer. The wrapper stays installed afterwards only to preserve opaque
+     * cancellation IDs; its inactive path delegates directly to WebKit.
+     * noWorker mode is already device-proven and is intentionally untouched.
      */
-    static const char *telegram_worker_bootstrap_script =
+    static const char *telegram_startup_raf_script =
         "(function(){'use strict';if(window.top!==window||location.hostname!=='web.telegram.org'||"
-        "window.__bb10TelegramWorkerBootstrap||typeof Worker!=='function')return;"
-        "var NativeWorker=window.Worker,s={version:1,mode:'armed',matched:0,queued:0,"
-        "trigger:'pending',createdAt:Date.now()};window.__bb10TelegramWorkerBootstrap=s;"
-        "function isMain(url){try{var u=new URL(String(url||''),location.href);return "
-        "/\\/index\\.worker-[A-Za-z0-9_-]+\\.js$/.test(u.pathname)&&"
-        "u.searchParams.has('__tweb_threaded_worker_protocol')&&"
-        "location.search.indexOf('noSharedWorker=1')>=0;}catch(x){return false;}}"
-        "function hasState(v){try{if(!v||typeof v!=='object')return false;"
-        "if(v.type==='state')return true;if(v.type==='batch'&&Array.isArray(v.payload)){"
-        "for(var i=0;i<v.payload.length;i++)if(v.payload[i]&&v.payload[i].type==='state')return true;}"
-        "return false;}catch(x){return false;}}"
-        "function deferred(url,options){var real=null,ended=false,queue=[],listeners={},handlers={},timer=0;"
-        "var proxy=Object.create(NativeWorker.prototype);s.matched++;s.mode='deferred';"
-        "function start(why){if(real||ended)return;s.trigger=why;s.nativeStartedAt=Date.now();"
-        "try{real=new NativeWorker(url,options);var types=Object.keys(listeners);"
-        "for(var i=0;i<types.length;i++){var a=listeners[types[i]];for(var j=0;j<a.length;j++)"
-        "real.addEventListener(types[i],a[j].listener,a[j].options);}"
-        "var hs=Object.keys(handlers);for(var h=0;h<hs.length;h++)real[hs[h]]=handlers[hs[h]];"
-        "for(var q=0;q<queue.length;q++){var x=queue[q];"
-        "if(x.transfer===undefined)real.postMessage(x.data);else real.postMessage(x.data,x.transfer);}"
-        "s.flushed=queue.length;queue.length=0;s.mode='native';clearTimeout(timer);}"
-        "catch(e){s.mode='error';s.error=String(e&&e.name||e).slice(0,80);throw e;}}"
-        "Object.defineProperties(proxy,{"
-        "postMessage:{configurable:true,value:function(data,transfer){if(real){"
-        "if(transfer===undefined)return real.postMessage(data);return real.postMessage(data,transfer);}"
-        "queue.push({data:data,transfer:transfer});s.queued=queue.length;"
-        "if(hasState(data))start('state');}},"
-        "terminate:{configurable:true,value:function(){ended=true;clearTimeout(timer);queue.length=0;"
-        "s.mode='terminated';if(real)return real.terminate();}},"
-        "addEventListener:{configurable:true,value:function(type,listener,options){if(real)"
-        "return real.addEventListener(type,listener,options);(listeners[type]||(listeners[type]=[]))"
-        ".push({listener:listener,options:options});}},"
-        "removeEventListener:{configurable:true,value:function(type,listener,options){if(real)"
-        "return real.removeEventListener(type,listener,options);var a=listeners[type]||[];"
-        "for(var i=a.length-1;i>=0;i--)if(a[i].listener===listener)a.splice(i,1);}},"
-        "dispatchEvent:{configurable:true,value:function(event){if(real)return real.dispatchEvent(event);"
-        "var a=(listeners[event&&event.type]||[]).slice();for(var i=0;i<a.length;i++)"
-        "try{a[i].listener.call(proxy,event);}catch(x){}var h=handlers['on'+event.type];"
-        "if(typeof h==='function')try{h.call(proxy,event);}catch(x){}return true;}},"
-        "onmessage:{configurable:true,get:function(){return real?real.onmessage:handlers.onmessage||null;},"
-        "set:function(v){handlers.onmessage=v;if(real)real.onmessage=v;}},"
-        "onmessageerror:{configurable:true,get:function(){return real?real.onmessageerror:handlers.onmessageerror||null;},"
-        "set:function(v){handlers.onmessageerror=v;if(real)real.onmessageerror=v;}},"
-        "onerror:{configurable:true,get:function(){return real?real.onerror:handlers.onerror||null;},"
-        "set:function(v){handlers.onerror=v;if(real)real.onerror=v;}}});"
-        "timer=setTimeout(function(){start('fallback-30s');},30000);return proxy;}"
-        "function CompatWorker(url,options){if(isMain(url))return deferred(url,options);"
-        "return new NativeWorker(url,options);}"
-        "try{CompatWorker.prototype=NativeWorker.prototype;Object.setPrototypeOf&&"
-        "Object.setPrototypeOf(CompatWorker,NativeWorker);Object.defineProperty(window,'Worker',"
-        "{configurable:true,writable:true,value:CompatWorker});s.mode='armed';}"
+        "window.__bb10TelegramStartupRaf||location.search.indexOf('noWorker=1')>=0||"
+        "typeof requestAnimationFrame!=='function')return;"
+        "var nativeRaf=window.requestAnimationFrame.bind(window),"
+        "nativeCancel=typeof cancelAnimationFrame==='function'?window.cancelAnimationFrame.bind(window):function(){},"
+        "active=true,next=1073741824,pending={};"
+        "var s={version:1,mode:'active',nativeCallbacks:0,fallbackCallbacks:0,"
+        "scheduled:0,cancelled:0,createdAt:Date.now(),fallbackMs:100,activeMs:15000};"
+        "window.__bb10TelegramStartupRaf=s;"
+        "function compatRaf(callback){if(!active)return nativeRaf(callback);var id=next++,item={done:false};"
+        "pending[id]=item;s.scheduled++;function finish(ts,native){if(item.done)return;item.done=true;"
+        "if(item.timer)clearTimeout(item.timer);delete pending[id];"
+        "if(native)s.nativeCallbacks++;else s.fallbackCallbacks++;callback(ts);}"
+        "item.nativeId=nativeRaf(function(ts){finish(ts,true);});"
+        "item.timer=setTimeout(function(){var now=window.performance&&performance.now?"
+        "performance.now():Date.now();finish(now,false);},100);return id;}"
+        "function compatCancel(id){var item=pending[id];if(!item)return nativeCancel(id);"
+        "item.done=true;if(item.timer)clearTimeout(item.timer);nativeCancel(item.nativeId);"
+        "delete pending[id];s.cancelled++;}"
+        "try{Object.defineProperty(window,'requestAnimationFrame',{configurable:true,writable:true,value:compatRaf});"
+        "Object.defineProperty(window,'cancelAnimationFrame',{configurable:true,writable:true,value:compatCancel});"
+        "setTimeout(function(){active=false;s.mode='delegate-native';s.deactivatedAt=Date.now();},15000);}"
         "catch(e){s.mode='hook-error';s.error=String(e&&e.name||e).slice(0,80);}})();";
     /* This build deliberately omits video playback. Telegram Web K performs
      * unconditional HTMLMediaElement.canPlayType() checks and directly names
@@ -9890,13 +9858,13 @@ static void browser_install_document_start_policy(void)
     }
 
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
-        content = g_webkit_user_script_new_fn(telegram_worker_bootstrap_script,
+        content = g_webkit_user_script_new_fn(telegram_startup_raf_script,
                 1, 0, NULL, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_TELEGRAM_WORKER_BOOTSTRAP installed=%d mode=defer-main-until-state fallback_ms=30000",
+        app_log("GATE5_TELEGRAM_STARTUP_RAF installed=%d native_first=1 fallback_ms=100 active_ms=15000",
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(telegram_media_compat_script,
