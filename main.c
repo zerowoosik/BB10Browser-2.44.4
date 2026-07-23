@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b124-motion-isolation-r9"
+#define APP_VERSION "b124-scroll-queue-r10"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4636,9 +4636,9 @@ static void configure_wpe_child_environment(void)
         char prepaint_max_buf[32];
         const char *prepaint_mid_source = NULL;
         const char *prepaint_max_source = NULL;
-        long prepaint_viewports = 6;
-        long prepaint_viewports_mid = 10;
-        long prepaint_viewports_max = 20;
+        long prepaint_viewports = 2;
+        long prepaint_viewports_mid = 4;
+        long prepaint_viewports_max = 6;
         static char prepaint_env[16];
         static char prepaint_mid_env[16];
         static char prepaint_max_env[16];
@@ -4685,9 +4685,9 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_IDLE_PREPAINT viewports=%ld/%ld/%ld interval_ms=50-fixed sources=%s,%s,%s policy=post-load-adaptive-extent-bounded-work",
                 prepaint_viewports, prepaint_viewports_mid,
                 prepaint_viewports_max,
-                prepaint_source ? prepaint_source : "default-6",
-                prepaint_mid_source ? prepaint_mid_source : "default-10",
-                prepaint_max_source ? prepaint_max_source : "default-20");
+                prepaint_source ? prepaint_source : "default-2",
+                prepaint_mid_source ? prepaint_mid_source : "default-4",
+                prepaint_max_source ? prepaint_max_source : "default-6");
     }
     {
         char retention_buf[32];
@@ -11227,6 +11227,8 @@ static void browser_reassert_foreground_activity_for_input(app_state_t *state,
     long long now;
     long long input_idle_ms;
     bool lifecycle_wake;
+    int restore_delay_ms;
+    int restore_passes;
 
     if (!state || !state->browser_navigator_active)
         return;
@@ -11256,15 +11258,28 @@ static void browser_reassert_foreground_activity_for_input(app_state_t *state,
                 WPE_VIEW_ACTIVITY_STATE_FOCUSED |
                 WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
     }
-    /* Keep the expensive repaint outside the input callback. A bounded pass
-     * follows after the first compositor opportunity. */
-    if (state->browser_navigator_restore_due_ms <= 0) {
-        state->browser_navigator_restore_pass = 0;
-        state->browser_navigator_restore_due_ms = now + 64;
+    /* Keep the expensive repaint outside the input callback. An explicit
+     * lifecycle transition retains the four bounded recovery passes. A
+     * time-only fallback is ambiguous: it can be an ordinary foreground
+     * reading pause rather than screen-off. Give that case one deferred pass
+     * only, after the first input has already been dispatched. The former
+     * unconditional four-pass sequence overlapped the next 0.5s of gestures
+     * and was visible as intermittent touch/trackpad loss after idle. */
+    if (lifecycle_wake) {
+        restore_delay_ms = 0;
+        restore_passes = 4;
+    } else {
+        restore_delay_ms = 16;
+        restore_passes = 1;
+        if (state->browser_navigator_restore_due_ms <= 0) {
+            state->browser_navigator_restore_pass = 3;
+            state->browser_navigator_restore_due_ms =
+                now + restore_delay_ms;
+        }
     }
-    app_log("GATE18_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=64",
+    app_log("GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d",
             reason ? reason : "input", lifecycle_wake ? 1 : 0,
-            input_idle_ms, activity_flags);
+            input_idle_ms, activity_flags, restore_delay_ms, restore_passes);
 }
 
 static void browser_run_navigator_restore(app_state_t *state)

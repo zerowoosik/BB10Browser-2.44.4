@@ -22,6 +22,7 @@ require_idle_compositor_v15=${BB10_REQUIRE_IDLE_COMPOSITOR_V15:-0}
 require_kinetic_progress_v16=${BB10_REQUIRE_KINETIC_PROGRESS_V16:-0}
 require_input_priority_v17=${BB10_REQUIRE_INPUT_PRIORITY_V17:-0}
 require_motion_isolation_v18=${BB10_REQUIRE_MOTION_ISOLATION_V18:-0}
+require_scroll_queue_v19=${BB10_REQUIRE_SCROLL_QUEUE_V19:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -59,6 +60,10 @@ case "$require_motion_isolation_v18" in
     0|1) ;;
     *) echo "Motion isolation V18 requirement must be 0 or 1" >&2; exit 66 ;;
 esac
+case "$require_scroll_queue_v19" in
+    0|1) ;;
+    *) echo "Scroll queue V19 requirement must be 0 or 1" >&2; exit 70 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -88,6 +93,11 @@ if [[ "$require_motion_isolation_v18" == 1 \
     && "$require_input_priority_v17" != 1 ]]; then
     echo "Motion isolation V18 requires the V17R1 input priority lineage" >&2
     exit 66
+fi
+if [[ "$require_scroll_queue_v19" == 1 \
+    && "$require_motion_isolation_v18" != 1 ]]; then
+    echo "Scroll queue V19 requires the V18R1 motion-isolation lineage" >&2
+    exit 70
 fi
 
 export QNX_HOST="$qnx_host"
@@ -166,6 +176,7 @@ for manifest in \
     SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V17_BUILD_MANIFEST.txt \
     SCROLL_PRIORITY_V18_BUILD_MANIFEST.txt \
+    SCROLL_QUEUE_V19_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -174,6 +185,7 @@ for manifest in \
     scroll-priority-v16-sha256.txt \
     scroll-priority-v17-sha256.txt \
     scroll-priority-v18-sha256.txt \
+    scroll-queue-v19-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -441,6 +453,42 @@ if [[ "$require_motion_isolation_v18" == 1 ]]; then
 elif [[ -f "$v18_manifest" || -f "$v18_source_hash" ]]; then
     echo "Motion isolation V18 provenance is present without an explicit requirement" >&2
     exit 69
+fi
+
+v19_manifest="$runtime/lib/build-provenance/SCROLL_QUEUE_V19_BUILD_MANIFEST.txt"
+v19_source_hash="$runtime/lib/build-provenance/scroll-queue-v19-sha256.txt"
+if [[ "$require_scroll_queue_v19" == 1 ]]; then
+    test -f "$v19_manifest" \
+        || { echo "Required scroll queue V19 manifest is missing" >&2; exit 71; }
+    test -f "$v19_source_hash" \
+        || { echo "Required scroll queue V19 SHA256 manifest is missing" >&2; exit 71; }
+    grep -Fxq 'profile=bb10browser-2444-scroll-queue-v19' "$v19_manifest"
+    grep -Fxq 'parent=bb10browser-2444-scroll-priority-v18-r1' "$v19_manifest"
+    grep -Fxq 'source_marker_count=3' "$v19_manifest"
+    grep -Fxq 'display_refresh_queue=single-pending-latest-frame' "$v19_manifest"
+    grep -Fxq 'obsolete_display_refresh=coalesced' "$v19_manifest"
+    grep -Fxq 'event_dispatcher_map_lock=lookup-copy-only' "$v19_manifest"
+    grep -Fxq 'synchronous_scrolling_reasons=unchanged' "$v19_manifest"
+    if [[ $(wc -l < "$v19_source_hash") -ne 4 ]]; then
+        echo "Scroll queue V19 SHA256 manifest must contain three sources and one engine" >&2
+        exit 72
+    fi
+    mapfile -t v19_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$v19_source_hash"
+    )
+    if [[ ${#v19_engine_hashes[@]} -ne 1 ]]; then
+        echo "Scroll queue V19 source SHA256 must identify one engine" >&2
+        exit 72
+    fi
+    if [[ ! ${v19_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${v19_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Scroll queue V19 source SHA256 does not identify the active engine" >&2
+        exit 72
+    fi
+elif [[ -f "$v19_manifest" || -f "$v19_source_hash" ]]; then
+    echo "Scroll queue V19 provenance is present without an explicit requirement" >&2
+    exit 73
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

@@ -22,7 +22,8 @@ param(
     [switch]$RequireIdleCompositorV15 = $true,
     [switch]$RequireKineticProgressV16 = $true,
     [switch]$RequireInputPriorityV17 = $true,
-    [switch]$RequireMotionIsolationV18 = $true
+    [switch]$RequireMotionIsolationV18 = $true,
+    [switch]$RequireScrollQueueV19 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +44,9 @@ if ($RequireInputPriorityV17 -and -not $RequireKineticProgressV16) {
 }
 if ($RequireMotionIsolationV18 -and -not $RequireInputPriorityV17) {
     throw 'Motion isolation V18 requires -RequireInputPriorityV17.'
+}
+if ($RequireScrollQueueV19 -and -not $RequireMotionIsolationV18) {
+    throw 'Scroll queue V19 requires -RequireMotionIsolationV18.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -130,6 +134,7 @@ $requireIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { '
 $requireKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
 $requireInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0' }
 $requireMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
+$requireScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -143,6 +148,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_KINETIC_PROGRESS_V16=$requireKineticProgressV16Value" `
     --env "BB10_REQUIRE_INPUT_PRIORITY_V17=$requireInputPriorityV17Value" `
     --env "BB10_REQUIRE_MOTION_ISOLATION_V18=$requireMotionIsolationV18Value" `
+    --env "BB10_REQUIRE_SCROLL_QUEUE_V19=$requireScrollQueueV19Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -775,15 +781,88 @@ if ($RequireMotionIsolationV18) {
     $motionIsolationV18ManifestSha256 = ''
     $motionIsolationV18HashSha256 = ''
 }
+$scrollQueueV19ManifestName = 'SCROLL_QUEUE_V19_BUILD_MANIFEST.txt'
+$scrollQueueV19HashName = 'scroll-queue-v19-sha256.txt'
+$scrollQueueV19Manifest = Join-Path $staging `
+    "lib\build-provenance\$scrollQueueV19ManifestName"
+$scrollQueueV19Hash = Join-Path $staging `
+    "lib\build-provenance\$scrollQueueV19HashName"
+if ($RequireScrollQueueV19) {
+    foreach ($requiredV19Evidence in @(
+        $scrollQueueV19Manifest,
+        $scrollQueueV19Hash
+    )) {
+        if (-not (Test-Path $requiredV19Evidence)) {
+            throw "Required scroll queue V19 evidence is missing: $requiredV19Evidence"
+        }
+    }
+    $scrollQueueV19ManifestText = `
+        [IO.File]::ReadAllText($scrollQueueV19Manifest)
+    foreach ($v19Gate in @(
+        'profile=bb10browser-2444-scroll-queue-v19',
+        'parent=bb10browser-2444-scroll-priority-v18-r1',
+        'source_marker_count=3',
+        'display_refresh_queue=single-pending-latest-frame',
+        'obsolete_display_refresh=coalesced',
+        'event_dispatcher_map_lock=lookup-copy-only',
+        'input_thread_qos=inherit-v13-userinteractive',
+        'scroll_animation_fallback=inherit-v16-independent-16ms',
+        'direct_raster_upload=inherit-v18-zero',
+        'synchronous_scrolling_reasons=unchanged',
+        'surface_geometry=unchanged-720x720',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($scrollQueueV19ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v19Gate))\s*$") {
+            throw "Required scroll queue V19 gate is missing: $v19Gate"
+        }
+    }
+    $scrollQueueV19HashLines = @(Get-Content $scrollQueueV19Hash)
+    if ($scrollQueueV19HashLines.Count -ne 4 -or
+            @($scrollQueueV19HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Scroll queue V19 source SHA256 manifest is malformed'
+    }
+    $scrollQueueV19EngineRows = @($scrollQueueV19HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($scrollQueueV19EngineRows.Count -ne 1) {
+        throw 'Scroll queue V19 SHA256 manifest must identify one engine DSO'
+    }
+    $scrollQueueV19EngineSha256 = ([regex]::Match(
+        $scrollQueueV19EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($scrollQueueV19EngineSha256 -cne
+            $activeScrollSourceEngineSha256 -or
+            $scrollQueueV19EngineSha256 -cne
+                $motionIsolationV18EngineSha256) {
+        throw 'V19, V18 and active scroll provenance identify different engine DSOs'
+    }
+    $scrollQueueV19ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $scrollQueueV19Manifest).Hash.ToLowerInvariant()
+    $scrollQueueV19HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $scrollQueueV19Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $scrollQueueV19Manifest) -or
+            (Test-Path $scrollQueueV19Hash)) {
+        throw 'Scroll queue V19 evidence requires the explicit build switch'
+    }
+    $scrollQueueV19EngineSha256 = ''
+    $scrollQueueV19ManifestSha256 = ''
+    $scrollQueueV19HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b124-motion-isolation-r9"
+    "app_version=b124-scroll-queue-r10"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
     "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r2"
-    "foreground_wake=first-input-activity-reassert-no-resize-r3"
+    "foreground_wake=lifecycle-four-pass-idle-one-pass-r4"
     "standard_fd_guard=navigator-stdio-ebadf-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
@@ -803,6 +882,7 @@ if ($RequireMotionIsolationV18) {
     "require_kinetic_progress_v16=$requireKineticProgressV16Value"
     "require_input_priority_v17=$requireInputPriorityV17Value"
     "require_motion_isolation_v18=$requireMotionIsolationV18Value"
+    "require_scroll_queue_v19=$requireScrollQueueV19Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -836,6 +916,11 @@ if ($RequireMotionIsolationV18) {
     "motion_isolation_v18_source_hash_manifest=$motionIsolationV18HashName"
     "motion_isolation_v18_source_hash_manifest_sha256=$motionIsolationV18HashSha256"
     "motion_isolation_v18_source_engine_sha256=$motionIsolationV18EngineSha256"
+    "scroll_queue_v19_manifest=$scrollQueueV19ManifestName"
+    "scroll_queue_v19_manifest_sha256=$scrollQueueV19ManifestSha256"
+    "scroll_queue_v19_source_hash_manifest=$scrollQueueV19HashName"
+    "scroll_queue_v19_source_hash_manifest_sha256=$scrollQueueV19HashSha256"
+    "scroll_queue_v19_source_engine_sha256=$scrollQueueV19EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "idle_frame_ms_default=33"
@@ -894,9 +979,9 @@ if ($RequireMotionIsolationV18) {
     "scroll_raster_recovery_interval_ms_default=16"
     "idle_upload_tiles_default=3"
     "idle_upload_tiles_max=4"
-    "idle_prepaint_viewports_default=6"
-    "idle_prepaint_viewports_mid=10"
-    "idle_prepaint_viewports_max=20"
+    "idle_prepaint_viewports_default=2"
+    "idle_prepaint_viewports_mid=4"
+    "idle_prepaint_viewports_max=6"
     "touch_tap_slop_px_default=2"
     "slack_captcha_probe_default=off"
     "trackpad_scroll_scale_default=135"
@@ -959,7 +1044,8 @@ try {
         -RequireIdleCompositorV15:$RequireIdleCompositorV15 `
         -RequireKineticProgressV16:$RequireKineticProgressV16 `
         -RequireInputPriorityV17:$RequireInputPriorityV17 `
-        -RequireMotionIsolationV18:$RequireMotionIsolationV18
+        -RequireMotionIsolationV18:$RequireMotionIsolationV18 `
+        -RequireScrollQueueV19:$RequireScrollQueueV19
 }
 finally {
     Pop-Location
@@ -971,13 +1057,13 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b124-motion-isolation-r9'
+    app_version = 'b124-scroll-queue-r10'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
     input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r2'
-    foreground_wake = 'first-input-activity-reassert-no-resize-r3'
+    foreground_wake = 'lifecycle-four-pass-idle-one-pass-r4'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
@@ -997,6 +1083,7 @@ $provenance = [pscustomobject]@{
     require_kinetic_progress_v16 = [bool]$RequireKineticProgressV16
     require_input_priority_v17 = [bool]$RequireInputPriorityV17
     require_motion_isolation_v18 = [bool]$RequireMotionIsolationV18
+    require_scroll_queue_v19 = [bool]$RequireScrollQueueV19
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1039,6 +1126,13 @@ $provenance = [pscustomobject]@{
         $motionIsolationV18HashSha256
     motion_isolation_v18_source_engine_sha256 = `
         $motionIsolationV18EngineSha256
+    scroll_queue_v19_manifest = $scrollQueueV19ManifestName
+    scroll_queue_v19_manifest_sha256 = $scrollQueueV19ManifestSha256
+    scroll_queue_v19_source_hash_manifest = $scrollQueueV19HashName
+    scroll_queue_v19_source_hash_manifest_sha256 = `
+        $scrollQueueV19HashSha256
+    scroll_queue_v19_source_engine_sha256 = `
+        $scrollQueueV19EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     idle_frame_ms_default = 33
     idle_animation_frame_ms_default = 100
@@ -1102,9 +1196,9 @@ $provenance = [pscustomobject]@{
     scroll_raster_recovery_interval_ms_default = 16
     idle_upload_tiles_default = 3
     idle_upload_tiles_max = 4
-    idle_prepaint_viewports_default = 6
-    idle_prepaint_viewports_mid = 10
-    idle_prepaint_viewports_max = 20
+    idle_prepaint_viewports_default = 2
+    idle_prepaint_viewports_mid = 4
+    idle_prepaint_viewports_max = 6
     touch_tap_slop_px_default = 2
     slack_captcha_probe_default = 'off'
     trackpad_scroll_scale_default = 135

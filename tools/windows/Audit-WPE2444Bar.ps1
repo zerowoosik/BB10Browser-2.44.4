@@ -11,7 +11,8 @@ param(
     [switch]$RequireIdleCompositorV15,
     [switch]$RequireKineticProgressV16,
     [switch]$RequireInputPriorityV17,
-    [switch]$RequireMotionIsolationV18
+    [switch]$RequireMotionIsolationV18,
+    [switch]$RequireScrollQueueV19
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,9 @@ if ($RequireInputPriorityV17 -and -not $RequireKineticProgressV16) {
 }
 if ($RequireMotionIsolationV18 -and -not $RequireInputPriorityV17) {
     throw 'Motion isolation V18 requires -RequireInputPriorityV17.'
+}
+if ($RequireScrollQueueV19 -and -not $RequireMotionIsolationV18) {
+    throw 'Scroll queue V19 requires -RequireMotionIsolationV18.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -259,7 +263,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b124-motion-isolation-r9',
+        'b124-scroll-queue-r10',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -267,7 +271,7 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d',
         'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6',
         'GATE18_PAGE_ANIMATION idle_ms=%ld loading_ms=%ld interaction_ms=%ld settling_ms=%ld input_compositor_ms=16 sources=%s,%s,%s,%s',
-        'GATE18_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=64',
+        'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
         'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
@@ -913,6 +917,84 @@ if ($RequireMotionIsolationV18) {
     $motionIsolationV18ManifestSha256 = ''
     $motionIsolationV18HashSha256 = ''
 }
+$scrollQueueV19ManifestName = 'SCROLL_QUEUE_V19_BUILD_MANIFEST.txt'
+$scrollQueueV19HashName = 'scroll-queue-v19-sha256.txt'
+$scrollQueueV19Manifest = Join-Path $staging `
+    "lib\build-provenance\$scrollQueueV19ManifestName"
+$scrollQueueV19Hash = Join-Path $staging `
+    "lib\build-provenance\$scrollQueueV19HashName"
+if ($RequireScrollQueueV19) {
+    foreach ($requiredV19Evidence in @(
+        $scrollQueueV19Manifest,
+        $scrollQueueV19Hash
+    )) {
+        if (-not (Test-Path $requiredV19Evidence)) {
+            throw "Required scroll queue V19 evidence is missing: $requiredV19Evidence"
+        }
+        $requiredV19EvidenceName = Split-Path $requiredV19Evidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredV19EvidenceName))") {
+            throw "BAR scroll queue V19 evidence is missing: $requiredV19EvidenceName"
+        }
+    }
+    $scrollQueueV19ManifestText = `
+        [IO.File]::ReadAllText($scrollQueueV19Manifest)
+    foreach ($v19Gate in @(
+        'profile=bb10browser-2444-scroll-queue-v19',
+        'parent=bb10browser-2444-scroll-priority-v18-r1',
+        'source_marker_count=3',
+        'display_refresh_queue=single-pending-latest-frame',
+        'obsolete_display_refresh=coalesced',
+        'event_dispatcher_map_lock=lookup-copy-only',
+        'input_thread_qos=inherit-v13-userinteractive',
+        'scroll_animation_fallback=inherit-v16-independent-16ms',
+        'direct_raster_upload=inherit-v18-zero',
+        'synchronous_scrolling_reasons=unchanged',
+        'surface_geometry=unchanged-720x720',
+        'needed_contract=must-match-parent',
+        'public_abi=must-match-parent'
+    )) {
+        if ($scrollQueueV19ManifestText -notmatch
+                "(?m)^$([regex]::Escape($v19Gate))\s*$") {
+            throw "Required scroll queue V19 gate is missing: $v19Gate"
+        }
+    }
+    $scrollQueueV19HashLines = @(Get-Content $scrollQueueV19Hash)
+    if ($scrollQueueV19HashLines.Count -ne 4 -or
+            @($scrollQueueV19HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Scroll queue V19 source SHA256 manifest is malformed'
+    }
+    $scrollQueueV19EngineRows = @($scrollQueueV19HashLines |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($scrollQueueV19EngineRows.Count -ne 1) {
+        throw 'Scroll queue V19 SHA256 manifest must identify one engine DSO'
+    }
+    $scrollQueueV19EngineSha256 = ([regex]::Match(
+        $scrollQueueV19EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($scrollQueueV19EngineSha256 -cne
+            $activeScrollSourceEngineSha256 -or
+            $scrollQueueV19EngineSha256 -cne
+                $motionIsolationV18EngineSha256) {
+        throw 'V19, V18 and active V12 provenance identify different source engine DSOs'
+    }
+    $scrollQueueV19ManifestSha256 = (Get-FileHash -Algorithm SHA256 `
+        $scrollQueueV19Manifest).Hash.ToLowerInvariant()
+    $scrollQueueV19HashSha256 = (Get-FileHash -Algorithm SHA256 `
+        $scrollQueueV19Hash).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $scrollQueueV19Manifest) -or
+            (Test-Path $scrollQueueV19Hash)) {
+        throw 'Scroll queue V19 evidence requires the explicit audit switch'
+    }
+    $scrollQueueV19EngineSha256 = ''
+    $scrollQueueV19ManifestSha256 = ''
+    $scrollQueueV19HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -920,6 +1002,7 @@ $requiredIdleCompositorV15Value = if ($RequireIdleCompositorV15) { '1' } else { 
 $requiredKineticProgressV16Value = if ($RequireKineticProgressV16) { '1' } else { '0' }
 $requiredInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0' }
 $requiredMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
+$requiredScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -968,6 +1051,12 @@ foreach ($activePackageInput in @(
     "motion_isolation_v18_source_hash_manifest=$motionIsolationV18HashName"
     "motion_isolation_v18_source_hash_manifest_sha256=$motionIsolationV18HashSha256"
     "motion_isolation_v18_source_engine_sha256=$motionIsolationV18EngineSha256"
+    "require_scroll_queue_v19=$requiredScrollQueueV19Value"
+    "scroll_queue_v19_manifest=$scrollQueueV19ManifestName"
+    "scroll_queue_v19_manifest_sha256=$scrollQueueV19ManifestSha256"
+    "scroll_queue_v19_source_hash_manifest=$scrollQueueV19HashName"
+    "scroll_queue_v19_source_hash_manifest_sha256=$scrollQueueV19HashSha256"
+    "scroll_queue_v19_source_engine_sha256=$scrollQueueV19EngineSha256"
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -976,13 +1065,13 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b124-motion-isolation-r9',
+    'app_version=b124-scroll-queue-r10',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2',
-    'foreground_wake=first-input-activity-reassert-no-resize-r3',
+    'foreground_wake=lifecycle-four-pass-idle-one-pass-r4',
     'standard_fd_guard=navigator-stdio-ebadf-r1',
     'idle_frame_ms_default=33',
     'idle_animation_frame_ms_default=100',
@@ -1012,9 +1101,9 @@ foreach ($v12PackageSetting in @(
     'scroll_raster_recovery_interval_ms_default=16',
     'idle_upload_tiles_default=3',
     'idle_upload_tiles_max=4',
-    'idle_prepaint_viewports_default=6',
-    'idle_prepaint_viewports_mid=10',
-    'idle_prepaint_viewports_max=20'
+    'idle_prepaint_viewports_default=2',
+    'idle_prepaint_viewports_mid=4',
+    'idle_prepaint_viewports_max=6'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             $v12PackageSetting -Quiet)) {
@@ -1055,6 +1144,12 @@ if ($RequireMotionIsolationV18) {
         'BB10_WPE2444_SCROLL_PRIORITY_V18',
         'BB10_WPE_INTERACTION_PAGE_ANIMATION_FRAME_MS',
         'BB10_WPE_SETTLING_PAGE_ANIMATION_FRAME_MS'
+    )
+}
+if ($RequireScrollQueueV19) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_SCROLL_QUEUE_V19',
+        'display-refresh=single-pending-v1'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {
@@ -1181,10 +1276,10 @@ if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^idle-upload-tiles-max=4\s*$') {
     throw 'Packaged settings must include the bounded V12 raster/recovery/upload profile'
 }
-if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=6\s*$' -or
-        $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=10\s*$' -or
-        $settingsText -notmatch '(?m)^idle-prepaint-viewports-max=20\s*$') {
-    throw 'Packaged settings must include the adaptive V12 prepaint tiers 6/10/20'
+if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=2\s*$' -or
+        $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=4\s*$' -or
+        $settingsText -notmatch '(?m)^idle-prepaint-viewports-max=6\s*$') {
+    throw 'Packaged settings must include the interaction-first prepaint tiers 2/4/6'
 }
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'
