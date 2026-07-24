@@ -279,7 +279,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b127-worker-rpcdiag-r2',
+        'b127-telegram-dedicated-slack-handshake-r2',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -1551,8 +1551,8 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
 if ($backendText -notmatch 'BB10_BACKEND_MULTI_VIEW_CHROME_V2') {
     throw 'Packaged BB10 WPE backend must retain independent Site and Chrome renderer clients'
 }
-if ($settingsText -notmatch '(?m)^telegram-worker-mode=native\s*$') {
-    throw 'Packaged settings must select the device-proven Telegram native SharedWorker path'
+if ($settingsText -notmatch '(?m)^telegram-worker-mode=dedicated\s*$') {
+    throw 'Packaged settings must select the device-proven Telegram Dedicated Worker path'
 }
 if ($settingsText -notmatch '(?m)^telegram-legacy-idb-cleanup=auto\s*$') {
     throw 'Packaged settings must retain automatic Telegram legacy IndexedDB quarantine'

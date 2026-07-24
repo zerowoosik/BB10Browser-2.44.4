@@ -1245,7 +1245,7 @@ if ($RequireQnxShortDigestV1) {
     "memory_soft_suspend_mb_default=560"
     "memory_soft_resume_mb_default=620"
     "foreground_resume_grace_ms_default=30000"
-    "telegram_worker_mode_default=native"
+    "telegram_worker_mode_default=dedicated"
     "telegram_legacy_idb_cleanup_default=auto"
     "telegram_cold_idb_retry_default=auto"
     "indexeddb_policy_default=known-sites"
@@ -1503,7 +1503,7 @@ $provenance = [pscustomobject]@{
     memory_soft_suspend_mb_default = 560
     memory_soft_resume_mb_default = 620
     foreground_resume_grace_ms_default = 30000
-    telegram_worker_mode_default = 'native'
+    telegram_worker_mode_default = 'dedicated'
     telegram_legacy_idb_cleanup_default = 'auto'
     telegram_cold_idb_retry_default = 'auto'
     indexeddb_policy_default = 'known-sites'

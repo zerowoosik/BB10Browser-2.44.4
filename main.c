@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b127-worker-rpcdiag-r2"
+#define APP_VERSION "b127-telegram-dedicated-slack-handshake-r2"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -9850,7 +9850,7 @@ static void browser_install_document_start_policy(void)
     static const char *slack_captcha_probe_gate_script =
         "(function(){'use strict';window.__bb10SlackCaptchaProbeEnabled=true;})();";
     char language_script[2200];
-    char recaptcha_handshake_timeout_script[1400];
+    char recaptcha_handshake_timeout_script[2600];
     char policy_buf[24];
     char preconnect_buf[24];
     char hangul_buf[24];
@@ -10083,25 +10083,37 @@ static void browser_install_document_start_policy(void)
                 g_browser_language, content ? 1 : 0);
     }
 
-    /* On this ARM32 Q20 the reCAPTCHA challenge bframe becomes ready around
-     * 33-37s, after its separate MessagePort handshake rejects around 26s.
-     * The public anchor-ms/execute-ms loader values do not control that
-     * promise. Intercept only a 10-45s timer whose callback literally owns
-     * the `reCAPTCHA Timeout` rejection, extend it, then leave every other
-     * timer unchanged. This neither creates a token nor bypasses validation. */
+    /* On this ARM32 Q20 the reCAPTCHA challenge bframe becomes ready after
+     * its separate MessagePort handshake rejects. The public
+     * anchor-ms/execute-ms loader values do not control that promise.
+     *
+     * Dynamic provider iframes can execute the document-start user script
+     * while their first URL is still about:blank. Do not reject installation
+     * from that transient URL. Instead, classify each 10-45s timer at the
+     * moment it is scheduled. Prefer the literal `reCAPTCHA Timeout`
+     * callback. QNX JSC can omit source text for an optimized closure, so use
+     * a second, tightly scoped match only for the provider's documented
+     * 15/30s timer when its scheduling stack is recaptcha__*.js. No unrelated
+     * timer is changed. This neither creates a token nor bypasses validation. */
     if (recaptcha_handshake_timeout_ms > 0 &&
             g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
         snprintf(recaptcha_handshake_timeout_script,
                 sizeof(recaptcha_handshake_timeout_script),
-                "(function(){'use strict';var h=String(location.hostname||'').toLowerCase(),p=String(location.pathname||'');"
-                "var ok=((/(^|\\.)google\\.[a-z.]+$/.test(h)||/(^|\\.)recaptcha\\.net$/.test(h))&&p.indexOf('/recaptcha/')>=0);"
-                "if(!ok||window.__bb10RecaptchaHandshakeTimeout||typeof window.setTimeout!=='function')return;"
-                "var n=window.setTimeout,t=%d,m={version:1,targetMs:t,matched:0,lastOriginalMs:0};"
-                "window.__bb10RecaptchaHandshakeTimeout=m;window.setTimeout=function(f,d){var a=Array.prototype.slice.call(arguments),v=Number(d)||0,s='';"
-                "if(typeof f==='function'&&v>=10000&&v<t){try{s=Function.prototype.toString.call(f);}catch(e){}"
-                "if(s.indexOf('reCAPTCHA Timeout')>=0){m.matched++;m.lastOriginalMs=v;a[1]=t;"
-                "try{window.top.postMessage({__bb10CaptchaFrame:1,provider:'recaptcha',kind:'handshake-timeout-extended',responsePresent:false,responseLength:0,detail:'from='+v+'|to='+t,atMs:0},'*');}catch(e){}}}"
+                "(function(){'use strict';"
+                "if(window.__bb10RecaptchaHandshakeTimeout||typeof window.setTimeout!=='function')return;"
+                "var n=window.setTimeout,t=%d,m={version:2,targetMs:t,candidates:0,matched:0,exact:0,stack:0,lastOriginalMs:0,lastReason:''};"
+                "window.__bb10RecaptchaHandshakeTimeout=m;"
+                "function scope(){var h=String(location.hostname||'').toLowerCase(),p=String(location.pathname||'');"
+                "return ((/(^|\\.)google\\.[a-z.]+$/.test(h)||/(^|\\.)recaptcha\\.net$/.test(h))&&p.indexOf('/recaptcha/')>=0);}"
+                "window.setTimeout=function(f,d){var a=Array.prototype.slice.call(arguments),v=Number(d)||0,s='',k='',x=false,q=false;"
+                "if(typeof f==='function'&&v>=10000&&v<t&&scope()){m.candidates++;"
+                "try{s=Function.prototype.toString.call(f);}catch(e){}x=s.indexOf('reCAPTCHA Timeout')>=0;"
+                "if(!x&&(v===15000||v===30000)){try{k=String((new Error()).stack||'');}catch(e){}"
+                "q=/recaptcha__(?:[a-z]{2})?\\.js/i.test(k);}"
+                "if(x||q){m.matched++;m.exact+=x?1:0;m.stack+=q?1:0;m.lastOriginalMs=v;"
+                "m.lastReason=x?'source':'stack';a[1]=t;"
+                "try{window.top.postMessage({__bb10CaptchaFrame:1,provider:'recaptcha',kind:'handshake-timeout-extended',responsePresent:false,responseLength:0,detail:'from='+v+'|to='+t+'|reason='+m.lastReason,atMs:0},'*');}catch(e){}}}"
                 "return n.apply(this,a);};})();",
                 recaptcha_handshake_timeout_ms);
         content = g_webkit_user_script_new_fn(
