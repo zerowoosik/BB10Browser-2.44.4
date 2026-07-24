@@ -959,7 +959,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
         'scope=WebCore.WorkerMicrotaskQueue',
         'worker_only=1',
         'microtasks_per_turn=512',
-        'continuation=already-scheduled-worker-event-loop-task',
+        'continuation=explicit-active-group-microtask-wakeup-v1',
         'document_microtasks=unchanged',
         'public_abi=must-match-parent'
     )) {
@@ -1005,7 +1005,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b127-worker-microtask-v1-r1"
+    "app_version=b127-worker-microtask-v1-r2"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1226,7 +1226,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b127-worker-microtask-v1-r1'
+    app_version = 'b127-worker-microtask-v1-r2'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'

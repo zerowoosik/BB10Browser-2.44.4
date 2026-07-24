@@ -1111,7 +1111,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
         'scope=WebCore.WorkerMicrotaskQueue',
         'worker_only=1',
         'microtasks_per_turn=512',
-        'continuation=already-scheduled-worker-event-loop-task',
+        'continuation=explicit-active-group-microtask-wakeup-v1',
         'document_microtasks=unchanged',
         'public_abi=must-match-parent'
     )) {
@@ -1239,7 +1239,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-worker-microtask-v1-r1',
+    'app_version=b127-worker-microtask-v1-r2',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1338,7 +1338,8 @@ if ($RequireInputGateV20) {
 }
 if ($RequireWorkerMicrotaskFairnessV1) {
     $activeEnginePatterns += @(
-        'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1'
+        'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1',
+        'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {

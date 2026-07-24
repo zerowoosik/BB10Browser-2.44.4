@@ -563,6 +563,7 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
     grep -Fxq 'parent=bb10browser-2444-input-gate-v20-r1' "$worker_fairness_manifest"
     grep -Fxq 'worker_only=1' "$worker_fairness_manifest"
     grep -Fxq 'microtasks_per_turn=512' "$worker_fairness_manifest"
+    grep -Fxq 'continuation=explicit-active-group-microtask-wakeup-v1' "$worker_fairness_manifest"
     grep -Fxq 'document_microtasks=unchanged' "$worker_fairness_manifest"
     if [[ $(wc -l < "$worker_fairness_source_hash") -ne 2 ]]; then
         echo "Worker microtask fairness V1 SHA256 manifest must contain one source and one engine" >&2
@@ -584,6 +585,9 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
     grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1' \
         "$runtime/lib/libWPEWebKit-2.0.so.1" \
         || { echo "Worker microtask fairness V1 binary marker is missing" >&2; exit 80; }
+    grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "Worker microtask wakeup V1 binary marker is missing" >&2; exit 80; }
 elif [[ -f "$worker_fairness_manifest" || -f "$worker_fairness_source_hash" ]]; then
     echo "Worker microtask fairness V1 provenance is present without an explicit requirement" >&2
     exit 81
