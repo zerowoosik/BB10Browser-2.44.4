@@ -2958,38 +2958,48 @@ static int browser_configured_cache_model(void)
     return model;
 }
 
-static uint64_t browser_directory_size_capped(const char *path,
-        uint64_t stop_after, unsigned int depth)
+static bool browser_name_starts_with(const char *name, const char *prefix)
+{
+    size_t prefix_length;
+
+    if (!name || !prefix)
+        return false;
+    prefix_length = strlen(prefix);
+    return prefix_length > 0 && strncmp(name, prefix, prefix_length) == 0;
+}
+
+static uint64_t browser_flat_shm_cache_size_capped(const char *prefix,
+        uint64_t stop_after, bool *namespace_available)
 {
     DIR *directory;
     struct dirent *entry;
     uint64_t total = 0;
 
-    if (!path || !path[0] || depth > 8)
+    if (namespace_available)
+        *namespace_available = false;
+    if (!prefix || !prefix[0])
         return stop_after + 1;
-    directory = opendir(path);
+    directory = opendir("/dev/shmem");
     if (!directory)
-        return 0;
+        return stop_after + 1;
+    if (namespace_available)
+        *namespace_available = true;
     while ((entry = readdir(directory)) != NULL) {
-        char child[768];
+        char path[768];
         struct stat metadata;
         int written;
 
-        if (strcmp(entry->d_name, ".") == 0 ||
-                strcmp(entry->d_name, "..") == 0)
+        if (!browser_name_starts_with(entry->d_name, prefix))
             continue;
-        written = snprintf(child, sizeof(child), "%s/%s", path,
+        written = snprintf(path, sizeof(path), "/dev/shmem/%s",
                 entry->d_name);
-        if (written < 0 || (size_t)written >= sizeof(child)) {
+        if (written < 0 || (size_t)written >= sizeof(path)) {
             total = stop_after + 1;
             break;
         }
-        if (lstat(child, &metadata) != 0)
+        if (lstat(path, &metadata) != 0)
             continue;
-        if (S_ISDIR(metadata.st_mode))
-            total += browser_directory_size_capped(child,
-                    stop_after > total ? stop_after - total : 0, depth + 1);
-        else if (S_ISREG(metadata.st_mode) && metadata.st_size > 0)
+        if (metadata.st_size > 0)
             total += (uint64_t)metadata.st_size;
         if (total > stop_after)
             break;
@@ -2998,44 +3008,31 @@ static uint64_t browser_directory_size_capped(const char *path,
     return total;
 }
 
-static bool browser_clear_directory_contents(const char *path,
-        unsigned int depth)
+static bool browser_clear_flat_shm_cache(const char *prefix)
 {
     DIR *directory;
     struct dirent *entry;
     bool success = true;
 
-    if (!path || !path[0] || depth > 8)
+    if (!prefix || !prefix[0])
         return false;
-    directory = opendir(path);
+    directory = opendir("/dev/shmem");
     if (!directory)
-        return errno == ENOENT;
+        return false;
     while ((entry = readdir(directory)) != NULL) {
-        char child[768];
-        struct stat metadata;
+        char path[768];
         int written;
 
-        if (strcmp(entry->d_name, ".") == 0 ||
-                strcmp(entry->d_name, "..") == 0)
+        if (!browser_name_starts_with(entry->d_name, prefix))
             continue;
-        written = snprintf(child, sizeof(child), "%s/%s", path,
+        written = snprintf(path, sizeof(path), "/dev/shmem/%s",
                 entry->d_name);
-        if (written < 0 || (size_t)written >= sizeof(child)) {
+        if (written < 0 || (size_t)written >= sizeof(path)) {
             success = false;
             continue;
         }
-        if (lstat(child, &metadata) != 0) {
-            if (errno != ENOENT)
-                success = false;
-            continue;
-        }
-        if (S_ISDIR(metadata.st_mode)) {
-            if (!browser_clear_directory_contents(child, depth + 1) ||
-                    (rmdir(child) != 0 && errno != ENOENT))
-                success = false;
-        } else if (unlink(child) != 0 && errno != ENOENT) {
+        if (unlink(path) != 0 && errno != ENOENT)
             success = false;
-        }
     }
     closedir(directory);
     return success;
@@ -3044,21 +3041,25 @@ static bool browser_clear_directory_contents(const char *path,
 /*
  * b130: keep persistent website data (cookies/localStorage/IndexedDB) in the
  * normal app sandbox, while moving only WebKit's HTTP response cache to QNX
- * shared memory.  This avoids the vm_pageio/eMMC write risk that forced
+ * shared memory. QNX exposes /dev/shmem as a flat POSIX shared-memory
+ * namespace, so the matching engine maps WebKit's nested NetworkCache files
+ * to prefixed objects. This avoids the vm_pageio/eMMC write risk that forced
  * cache-model=document-viewer, but allows large Naver/Telegram bundles to be
  * reused across app restarts until the device reboots.
  *
  * WebKit 2.40+ requires the custom NetworkSession to be supplied as a
  * construct-only WebView property.  If API2, the constructor symbol, or the
- * RAM directory is unavailable, leave the requested session NULL and retain
- * the original cache-model=0 behavior.  The size guard is deliberately a
- * startup prune rather than an unsafe live deletion under NetworkProcess.
+ * shared-memory namespace is unavailable, leave the requested session NULL
+ * and retain the original cache-model=0 behavior. The size guard is a startup
+ * prune before NetworkProcess exists; the engine also enforces the live cap.
  */
 static void browser_prepare_ram_http_cache_session(bool api2_constructor)
 {
     char enabled_buf[24];
     char model_buf[32];
     char limit_buf[32];
+    char cache_prefix[128];
+    char capacity_env[32];
     const char *enabled_source = NULL;
     const char *model_source = NULL;
     const char *limit_source = NULL;
@@ -3066,6 +3067,7 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
     int limit_mb = 192;
     uint64_t limit_bytes;
     uint64_t initial_bytes;
+    bool namespace_available = false;
 
     g_webkit_requested_network_session = NULL;
     g_browser_ram_http_cache_active = false;
@@ -3116,25 +3118,26 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
         return;
     }
 
+    snprintf(cache_prefix, sizeof(cache_prefix),
+            "bb10browser44-http-cache-%s",
+            BB10_BUILD_DIAGNOSTICS ? "debug" : "release");
     snprintf(g_browser_ram_http_cache_path,
             sizeof(g_browser_ram_http_cache_path),
-            "/dev/shmem/bb10browser44-http-cache-%s",
-            BB10_BUILD_DIAGNOSTICS ? "debug" : "release");
-    if (mkdir_if_needed(g_browser_ram_http_cache_path) != 0) {
-        app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=mkdir errno=%d path=%s fallback_model=%d/%s",
-                errno, g_browser_ram_http_cache_path,
+            "/dev/shmem/%s", cache_prefix);
+
+    limit_bytes = (uint64_t)limit_mb * 1024u * 1024u;
+    initial_bytes = browser_flat_shm_cache_size_capped(
+            cache_prefix, limit_bytes, &namespace_available);
+    if (!namespace_available) {
+        app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=flat-shm-namespace-unavailable errno=%d path=/dev/shmem fallback_model=%d/%s",
+                errno,
                 g_browser_cache_model,
                 browser_cache_model_name(g_browser_cache_model));
         g_browser_ram_http_cache_path[0] = '\0';
         return;
     }
-
-    limit_bytes = (uint64_t)limit_mb * 1024u * 1024u;
-    initial_bytes = browser_directory_size_capped(
-            g_browser_ram_http_cache_path, limit_bytes, 0);
     if (initial_bytes > limit_bytes) {
-        bool cleared = browser_clear_directory_contents(
-                g_browser_ram_http_cache_path, 0);
+        bool cleared = browser_clear_flat_shm_cache(cache_prefix);
         app_log("GATE20_RAM_HTTP_CACHE_PRUNE initial_bytes=%llu limit_mb=%d cleared=%d policy=startup-only",
                 (unsigned long long)initial_bytes, limit_mb,
                 cleared ? 1 : 0);
@@ -3148,8 +3151,16 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
         }
         initial_bytes = 0;
     }
+    snprintf(capacity_env, sizeof(capacity_env), "%d", limit_mb);
+    if (setenv("BB10_WPE_RAM_HTTP_CACHE_MB", capacity_env, 1) != 0) {
+        app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=setenv errno=%d fallback_model=%d/%s",
+                errno, g_browser_cache_model,
+                browser_cache_model_name(g_browser_cache_model));
+        g_browser_ram_http_cache_path[0] = '\0';
+        return;
+    }
 
-    app_log("GATE0_WPE_CONFIG stage=ram-network-session-new-enter path=%s model=%d/%s",
+    app_log("GATE0_WPE_CONFIG stage=ram-network-session-new-enter path=%s model=%d/%s engine=qnx-flat-shm-v1",
             g_browser_ram_http_cache_path, model,
             browser_cache_model_name(model));
     flush_runtime_logs_if_due(true);
@@ -3171,8 +3182,9 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
     g_browser_cache_model = model;
     g_browser_cache_model_source = model_source ?
         model_source : "ram-http-cache-default-web-browser";
-    app_log("GATE20_RAM_HTTP_CACHE enabled=1 path=%s initial_bytes=%llu startup_limit_mb=%d model=%d/%s data_directory=default-persistent sources=%s,%s,%s",
+    app_log("GATE20_RAM_HTTP_CACHE enabled=1 path=%s prefix=%s initial_bytes=%llu limit_mb=%d model=%d/%s data_directory=default-persistent engine=qnx-flat-shm-v1 sources=%s,%s,%s",
             g_browser_ram_http_cache_path,
+            cache_prefix,
             (unsigned long long)initial_bytes,
             limit_mb, g_browser_cache_model,
             browser_cache_model_name(g_browser_cache_model),

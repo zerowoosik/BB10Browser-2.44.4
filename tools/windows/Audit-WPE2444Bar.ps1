@@ -16,7 +16,8 @@ param(
     [switch]$RequireInputGateV20,
     [switch]$RequireWorkerMicrotaskFairnessV1,
     [switch]$RequireQnxMessagePortDispatchV1,
-    [switch]$RequireQnxShortDigestV1
+    [switch]$RequireQnxShortDigestV1,
+    [switch]$RequireQnxFlatShmCacheV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +53,9 @@ if ($RequireQnxMessagePortDispatchV1 -and -not $RequireWorkerMicrotaskFairnessV1
 }
 if ($RequireQnxShortDigestV1 -and -not $RequireQnxMessagePortDispatchV1) {
     throw 'QNX short-digest V1 requires -RequireQnxMessagePortDispatchV1.'
+}
+if ($RequireQnxFlatShmCacheV1 -and -not $RequireQnxShortDigestV1) {
+    throw 'QNX flat-shm cache V1 requires -RequireQnxShortDigestV1.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -288,7 +292,7 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6',
         'GATE18_PAGE_ANIMATION idle_ms=%ld loading_ms=%ld interaction_ms=%ld settling_ms=%ld input_compositor_ms=16 sources=%s,%s,%s,%s',
         'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
-        'GATE20_RAM_HTTP_CACHE enabled=1 path=%s initial_bytes=%llu startup_limit_mb=%d model=%d/%s data_directory=default-persistent sources=%s,%s,%s',
+        'GATE20_RAM_HTTP_CACHE enabled=1 path=%s prefix=%s initial_bytes=%llu limit_mb=%d model=%d/%s data_directory=default-persistent engine=qnx-flat-shm-v1 sources=%s,%s,%s',
         'GATE20_RAM_HTTP_CACHE_ATTACHED requested=%p actual=%p match=%d path=%s',
         'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
@@ -1304,6 +1308,77 @@ if ($RequireQnxShortDigestV1) {
     $qnxShortDigestV1ManifestSha256 = ''
     $qnxShortDigestV1HashSha256 = ''
 }
+$qnxFlatShmCacheV1ManifestName = 'QNX_FLAT_SHM_CACHE_V1_BUILD_MANIFEST.txt'
+$qnxFlatShmCacheV1HashName = 'qnx-flat-shm-cache-v1-sha256.txt'
+$qnxFlatShmCacheV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxFlatShmCacheV1ManifestName"
+$qnxFlatShmCacheV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxFlatShmCacheV1HashName"
+if ($RequireQnxFlatShmCacheV1) {
+    foreach ($requiredFlatShmCacheEvidence in @(
+        $qnxFlatShmCacheV1Manifest,
+        $qnxFlatShmCacheV1Hash
+    )) {
+        if (-not (Test-Path $requiredFlatShmCacheEvidence)) {
+            throw "Required QNX flat-shm cache V1 evidence is missing: $requiredFlatShmCacheEvidence"
+        }
+        $requiredFlatShmCacheEvidenceName = Split-Path `
+            $requiredFlatShmCacheEvidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredFlatShmCacheEvidenceName))") {
+            throw "BAR QNX flat-shm cache V1 evidence is missing: $requiredFlatShmCacheEvidenceName"
+        }
+    }
+    $qnxFlatShmCacheV1ManifestText = [IO.File]::ReadAllText(
+        $qnxFlatShmCacheV1Manifest)
+    foreach ($flatShmCacheGate in @(
+        'profile=bb10browser-2444-qnx-flat-shm-cache-v1',
+        'parent=bb10browser-2444-qnx-short-digest-v1-r1',
+        'scope=NetworkProcess.NetworkCache.QNX-flat-shm',
+        'namespace=/dev/shmem/bb10browser44-http-cache-*',
+        'capacity_env=BB10_WPE_RAM_HTTP_CACHE_MB',
+        'default_capacity_mb=192',
+        'bodies=inline-no-blob-subdirectories',
+        'normal_filesystem_paths=unchanged',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxFlatShmCacheV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($flatShmCacheGate))\s*$") {
+            throw "Required QNX flat-shm cache V1 gate is missing: $flatShmCacheGate"
+        }
+    }
+    $qnxFlatShmCacheV1HashLines = @(Get-Content $qnxFlatShmCacheV1Hash)
+    if ($qnxFlatShmCacheV1HashLines.Count -ne 4 -or
+            @($qnxFlatShmCacheV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX flat-shm cache V1 SHA256 manifest is malformed'
+    }
+    $qnxFlatShmCacheV1EngineRows = @(
+        $qnxFlatShmCacheV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxFlatShmCacheV1EngineRows.Count -ne 1) {
+        throw 'QNX flat-shm cache V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxFlatShmCacheV1EngineSha256 = ([regex]::Match(
+        $qnxFlatShmCacheV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxFlatShmCacheV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxFlatShmCacheV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxFlatShmCacheV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxFlatShmCacheV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxFlatShmCacheV1Manifest) -or
+            (Test-Path $qnxFlatShmCacheV1Hash)) {
+        throw 'QNX flat-shm cache V1 evidence requires the explicit audit switch'
+    }
+    $qnxFlatShmCacheV1EngineSha256 = ''
+    $qnxFlatShmCacheV1ManifestSha256 = ''
+    $qnxFlatShmCacheV1HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -1316,6 +1391,7 @@ $requiredInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 $requiredWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
 $requiredQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
 $requiredQnxShortDigestV1Value = if ($RequireQnxShortDigestV1) { '1' } else { '0' }
+$requiredQnxFlatShmCacheV1Value = if ($RequireQnxFlatShmCacheV1) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1394,6 +1470,15 @@ foreach ($activePackageInput in @(
     "qnx_short_digest_v1_source_hash_manifest=$qnxShortDigestV1HashName"
     "qnx_short_digest_v1_source_hash_manifest_sha256=$qnxShortDigestV1HashSha256"
     "qnx_short_digest_v1_source_engine_sha256=$qnxShortDigestV1EngineSha256"
+    "require_qnx_flat_shm_cache_v1=$requiredQnxFlatShmCacheV1Value"
+    "qnx_flat_shm_cache_v1_manifest=$qnxFlatShmCacheV1ManifestName"
+    "qnx_flat_shm_cache_v1_manifest_sha256=$qnxFlatShmCacheV1ManifestSha256"
+    "qnx_flat_shm_cache_v1_source_hash_manifest=$qnxFlatShmCacheV1HashName"
+    "qnx_flat_shm_cache_v1_source_hash_manifest_sha256=$qnxFlatShmCacheV1HashSha256"
+    "qnx_flat_shm_cache_v1_source_engine_sha256=$qnxFlatShmCacheV1EngineSha256"
+    'ram_http_cache_default=on'
+    'ram_http_cache_model_default=web-browser'
+    'ram_http_cache_limit_mb_default=192'
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -1402,7 +1487,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-qnx-short-digest-v1-r1',
+    'app_version=b130-ram-http-cache-v1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1513,6 +1598,12 @@ if ($RequireQnxMessagePortDispatchV1) {
 if ($RequireQnxShortDigestV1) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_SHORT_DIGEST_V1'
+    )
+}
+if ($RequireQnxFlatShmCacheV1) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_FLAT_SHM_CACHE_V1',
+        'BB10_WPE_RAM_HTTP_CACHE_MB'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {

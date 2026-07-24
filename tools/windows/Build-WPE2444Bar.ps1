@@ -27,7 +27,8 @@ param(
     [switch]$RequireInputGateV20 = $true,
     [switch]$RequireWorkerMicrotaskFairnessV1 = $true,
     [switch]$RequireQnxMessagePortDispatchV1 = $true,
-    [switch]$RequireQnxShortDigestV1 = $true
+    [switch]$RequireQnxShortDigestV1 = $true,
+    [switch]$RequireQnxFlatShmCacheV1 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +64,9 @@ if ($RequireQnxMessagePortDispatchV1 -and -not $RequireWorkerMicrotaskFairnessV1
 }
 if ($RequireQnxShortDigestV1 -and -not $RequireQnxMessagePortDispatchV1) {
     throw 'QNX short-digest V1 requires -RequireQnxMessagePortDispatchV1.'
+}
+if ($RequireQnxFlatShmCacheV1 -and -not $RequireQnxShortDigestV1) {
+    throw 'QNX flat-shm cache V1 requires -RequireQnxShortDigestV1.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -155,6 +159,7 @@ $requireInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 $requireWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
 $requireQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
 $requireQnxShortDigestV1Value = if ($RequireQnxShortDigestV1) { '1' } else { '0' }
+$requireQnxFlatShmCacheV1Value = if ($RequireQnxFlatShmCacheV1) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -173,6 +178,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1=$requireWorkerMicrotaskFairnessV1Value" `
     --env "BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1=$requireQnxMessagePortDispatchV1Value" `
     --env "BB10_REQUIRE_QNX_SHORT_DIGEST_V1=$requireQnxShortDigestV1Value" `
+    --env "BB10_REQUIRE_QNX_FLAT_SHM_CACHE_V1=$requireQnxFlatShmCacheV1Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -1141,9 +1147,74 @@ if ($RequireQnxShortDigestV1) {
     $qnxShortDigestV1ManifestSha256 = ''
     $qnxShortDigestV1HashSha256 = ''
 }
+$qnxFlatShmCacheV1ManifestName = 'QNX_FLAT_SHM_CACHE_V1_BUILD_MANIFEST.txt'
+$qnxFlatShmCacheV1HashName = 'qnx-flat-shm-cache-v1-sha256.txt'
+$qnxFlatShmCacheV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxFlatShmCacheV1ManifestName"
+$qnxFlatShmCacheV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxFlatShmCacheV1HashName"
+if ($RequireQnxFlatShmCacheV1) {
+    foreach ($requiredFlatShmCacheEvidence in @(
+        $qnxFlatShmCacheV1Manifest,
+        $qnxFlatShmCacheV1Hash
+    )) {
+        if (-not (Test-Path $requiredFlatShmCacheEvidence)) {
+            throw "Required QNX flat-shm cache V1 evidence is missing: $requiredFlatShmCacheEvidence"
+        }
+    }
+    $qnxFlatShmCacheV1ManifestText = [IO.File]::ReadAllText(
+        $qnxFlatShmCacheV1Manifest)
+    foreach ($flatShmCacheGate in @(
+        'profile=bb10browser-2444-qnx-flat-shm-cache-v1',
+        'parent=bb10browser-2444-qnx-short-digest-v1-r1',
+        'scope=NetworkProcess.NetworkCache.QNX-flat-shm',
+        'namespace=/dev/shmem/bb10browser44-http-cache-*',
+        'capacity_env=BB10_WPE_RAM_HTTP_CACHE_MB',
+        'default_capacity_mb=192',
+        'bodies=inline-no-blob-subdirectories',
+        'normal_filesystem_paths=unchanged',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxFlatShmCacheV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($flatShmCacheGate))\s*$") {
+            throw "Required QNX flat-shm cache V1 gate is missing: $flatShmCacheGate"
+        }
+    }
+    $qnxFlatShmCacheV1HashLines = @(Get-Content $qnxFlatShmCacheV1Hash)
+    if ($qnxFlatShmCacheV1HashLines.Count -ne 4 -or
+            @($qnxFlatShmCacheV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX flat-shm cache V1 SHA256 manifest is malformed'
+    }
+    $qnxFlatShmCacheV1EngineRows = @(
+        $qnxFlatShmCacheV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxFlatShmCacheV1EngineRows.Count -ne 1) {
+        throw 'QNX flat-shm cache V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxFlatShmCacheV1EngineSha256 = ([regex]::Match(
+        $qnxFlatShmCacheV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxFlatShmCacheV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxFlatShmCacheV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxFlatShmCacheV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxFlatShmCacheV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxFlatShmCacheV1Manifest) -or
+            (Test-Path $qnxFlatShmCacheV1Hash)) {
+        throw 'QNX flat-shm cache V1 evidence requires the explicit build switch'
+    }
+    $qnxFlatShmCacheV1EngineSha256 = ''
+    $qnxFlatShmCacheV1ManifestSha256 = ''
+    $qnxFlatShmCacheV1HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b127-qnx-short-digest-v1-r1"
+    "app_version=b130-ram-http-cache-v1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1174,6 +1245,7 @@ if ($RequireQnxShortDigestV1) {
     "require_worker_microtask_fairness_v1=$requireWorkerMicrotaskFairnessV1Value"
     "require_qnx_messageport_dispatch_v1=$requireQnxMessagePortDispatchV1Value"
     "require_qnx_short_digest_v1=$requireQnxShortDigestV1Value"
+    "require_qnx_flat_shm_cache_v1=$requireQnxFlatShmCacheV1Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -1232,6 +1304,14 @@ if ($RequireQnxShortDigestV1) {
     "qnx_short_digest_v1_source_hash_manifest=$qnxShortDigestV1HashName"
     "qnx_short_digest_v1_source_hash_manifest_sha256=$qnxShortDigestV1HashSha256"
     "qnx_short_digest_v1_source_engine_sha256=$qnxShortDigestV1EngineSha256"
+    "qnx_flat_shm_cache_v1_manifest=$qnxFlatShmCacheV1ManifestName"
+    "qnx_flat_shm_cache_v1_manifest_sha256=$qnxFlatShmCacheV1ManifestSha256"
+    "qnx_flat_shm_cache_v1_source_hash_manifest=$qnxFlatShmCacheV1HashName"
+    "qnx_flat_shm_cache_v1_source_hash_manifest_sha256=$qnxFlatShmCacheV1HashSha256"
+    "qnx_flat_shm_cache_v1_source_engine_sha256=$qnxFlatShmCacheV1EngineSha256"
+    "ram_http_cache_default=on"
+    "ram_http_cache_model_default=web-browser"
+    "ram_http_cache_limit_mb_default=192"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "jsc_concurrent_gc_default=off"
@@ -1367,7 +1447,8 @@ try {
         -RequireInputGateV20:$RequireInputGateV20 `
         -RequireWorkerMicrotaskFairnessV1:$RequireWorkerMicrotaskFairnessV1 `
         -RequireQnxMessagePortDispatchV1:$RequireQnxMessagePortDispatchV1 `
-        -RequireQnxShortDigestV1:$RequireQnxShortDigestV1
+        -RequireQnxShortDigestV1:$RequireQnxShortDigestV1 `
+        -RequireQnxFlatShmCacheV1:$RequireQnxFlatShmCacheV1
 }
 finally {
     Pop-Location
@@ -1379,7 +1460,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b127-qnx-short-digest-v1-r1'
+    app_version = 'b130-ram-http-cache-v1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1410,6 +1491,7 @@ $provenance = [pscustomobject]@{
     require_worker_microtask_fairness_v1 = [bool]$RequireWorkerMicrotaskFairnessV1
     require_qnx_messageport_dispatch_v1 = [bool]$RequireQnxMessagePortDispatchV1
     require_qnx_short_digest_v1 = [bool]$RequireQnxShortDigestV1
+    require_qnx_flat_shm_cache_v1 = [bool]$RequireQnxFlatShmCacheV1
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1492,6 +1574,12 @@ $provenance = [pscustomobject]@{
     qnx_short_digest_v1_source_hash_manifest_sha256 = `
         $qnxShortDigestV1HashSha256
     qnx_short_digest_v1_source_engine_sha256 = $qnxShortDigestV1EngineSha256
+    qnx_flat_shm_cache_v1_manifest = $qnxFlatShmCacheV1ManifestName
+    qnx_flat_shm_cache_v1_manifest_sha256 = $qnxFlatShmCacheV1ManifestSha256
+    qnx_flat_shm_cache_v1_source_hash_manifest = $qnxFlatShmCacheV1HashName
+    qnx_flat_shm_cache_v1_source_hash_manifest_sha256 = `
+        $qnxFlatShmCacheV1HashSha256
+    qnx_flat_shm_cache_v1_source_engine_sha256 = $qnxFlatShmCacheV1EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     jsc_concurrent_gc_default = 'off'
     jsc_gc_markers_default = 1
