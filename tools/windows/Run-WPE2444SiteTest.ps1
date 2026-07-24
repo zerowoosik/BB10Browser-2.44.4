@@ -228,6 +228,7 @@ $launchAttempts = 0
 $launchDetectionSeconds = 0.0
 $waitOutcome = 'fixed-duration'
 $waitedSecondsActual = 0.0
+$sessionPreserved = $false
 
 try {
     Invoke-Device "mkdir -p $remoteDir; test -f $remoteSettings; cp -p $remoteSettings $remoteBackup; sync" | Out-Null
@@ -417,17 +418,27 @@ finally {
                 $restoreFailure = "primary=$primaryRestoreFailure fallback=$($_.Exception.Message)"
             }
         }
-        try {
-            # Re-upload the known launch payload so relaunch never depends on a
-            # partially completed test setup.
-            & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not upload production relaunch payload' }
-            Stop-DNameProcesses
-            Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
-            Start-Sleep -Seconds 8
-        }
-        catch {
-            $relaunchFailure = $_.Exception.Message
+        if ($WaitForCaptchaResponse -and
+                $waitOutcome -eq 'captcha-response') {
+            # The settings file is already restored byte-for-byte above. Keep
+            # the successful in-memory Slack session alive so the operator can
+            # inspect the page reached after CAPTCHA. The next natural app
+            # launch will read the restored production settings.
+            $sessionPreserved = $true
+            "SITE_TEST_SESSION_PRESERVED name=$Name reason=captcha-response"
+        } else {
+            try {
+                # Re-upload the known launch payload so relaunch never depends
+                # on a partially completed test setup.
+                & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Could not upload production relaunch payload' }
+                Stop-DNameProcesses
+                Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+                Start-Sleep -Seconds 8
+            }
+            catch {
+                $relaunchFailure = $_.Exception.Message
+            }
         }
         Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
         # Preserve the on-device backup whenever either half of recovery
@@ -618,6 +629,7 @@ $result = [ordered]@{
     require_captcha_response = [bool]$RequireCaptchaResponse
     wait_for_captcha_response = [bool]$WaitForCaptchaResponse
     wait_outcome = $waitOutcome
+    session_preserved = [bool]$sessionPreserved
     captcha_probe_log_present = [bool]$captchaProbeLogPresent
     captcha_handshake_extended = [bool]$captchaHandshakeExtended
     captcha_message_port_received = [bool]$captchaMessagePortReceived
