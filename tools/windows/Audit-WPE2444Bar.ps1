@@ -279,7 +279,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b129-home-youtube-v1',
+        'b130-ram-http-cache-v1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -288,6 +288,8 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6',
         'GATE18_PAGE_ANIMATION idle_ms=%ld loading_ms=%ld interaction_ms=%ld settling_ms=%ld input_compositor_ms=16 sources=%s,%s,%s,%s',
         'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
+        'GATE20_RAM_HTTP_CACHE enabled=1 path=%s initial_bytes=%llu startup_limit_mb=%d model=%d/%s data_directory=default-persistent sources=%s,%s,%s',
+        'GATE20_RAM_HTTP_CACHE_ATTACHED requested=%p actual=%p match=%d path=%s',
         'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s',
@@ -1654,6 +1656,12 @@ if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
 }
 if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
     throw 'Packaged settings must keep YouTube on the reduced mobile shell'
+}
+if ($settingsText -notmatch '(?m)^cache-model=document-viewer\s*$' -or
+        $settingsText -notmatch '(?m)^ram-http-cache=on\s*$' -or
+        $settingsText -notmatch '(?m)^ram-http-cache-model=web-browser\s*$' -or
+        $settingsText -notmatch '(?m)^ram-http-cache-limit-mb=192\s*$') {
+    throw 'Packaged settings must keep flash caching off and enable the bounded RAM HTTP cache'
 }
 if ($settingsText -notmatch '(?m)^webapp-overlay-chrome=on\s*$') {
     throw 'Packaged settings must overlay compact chrome on internal-scroll web apps'

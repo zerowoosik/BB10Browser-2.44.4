@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b129-home-youtube-v1"
+#define APP_VERSION "b130-ram-http-cache-v1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -405,6 +405,8 @@ typedef void (*WebKitWebsiteDataManagerClearFn)(void *manager,
         GAsyncReadyCallbackCompatFn callback, void *user_data);
 typedef void (*WebKitWebContextPrefetchDNSFn)(void *context, const char *hostname);
 typedef void *(*WebKitWebViewGetNetworkSessionFn)(void *view);
+typedef void *(*WebKitNetworkSessionNewFn)(const char *data_directory,
+        const char *cache_directory);
 typedef void *(*WebKitNetworkSessionGetCookieManagerFn)(void *session);
 typedef void *(*WebKitNetworkSessionGetWebsiteDataManagerFn)(void *session);
 typedef void (*WebKitNetworkSessionPrefetchDNSFn)(void *session, const char *hostname);
@@ -955,6 +957,7 @@ static WebKitWebContextSetPreferredLanguagesFn
     g_webkit_web_context_set_preferred_languages_fn;
 static WebKitWebViewGetNetworkSessionFn
     g_webkit_web_view_get_network_session_fn;
+static WebKitNetworkSessionNewFn g_webkit_network_session_new_fn;
 static WebKitNetworkSessionGetCookieManagerFn
     g_webkit_network_session_get_cookie_manager_fn;
 static WebKitNetworkSessionGetWebsiteDataManagerFn
@@ -963,6 +966,7 @@ static WebKitNetworkSessionPrefetchDNSFn g_webkit_network_session_prefetch_dns_f
 static WebKitCookieManagerSetPersistentStorageFn
     g_webkit_cookie_manager_set_persistent_storage_fn;
 static void *g_webkit_network_session;
+static void *g_webkit_requested_network_session;
 static WPEViewBackendAddActivityStateFn g_wpe_view_backend_add_activity_state_fn;
 static WPEViewBackendAddActivityStateFn g_wpe_view_backend_remove_activity_state_fn;
 static WPEViewBackendDispatchSetSizeFn g_wpe_view_backend_dispatch_set_size_fn;
@@ -2576,7 +2580,10 @@ static int g_trackpad_scroll_scale_pct = 100;
  * DOCUMENT_BROWSER policy. */
 static int g_browser_cache_model = 0;
 static const char *g_browser_cache_model_source = "default";
+static bool g_browser_ram_http_cache_active;
+static char g_browser_ram_http_cache_path[192];
 static bool g_browser_dns_prefetch_done = false;
+static const char *browser_cache_model_name(int model);
 static bool browser_text_is_true(const char *text);
 static bool browser_url_uses_internal_scroll_web_app(const char *url);
 static void browser_reset_internal_webapp_scrollbar(const char *url,
@@ -2854,6 +2861,28 @@ static void browser_configure_network_session_and_cookies(void)
             g_webkit_web_view_get_network_session_fn(g_webkit_view);
     app_log("GATE0_WPE_CONFIG stage=webview-network-session-get-return session=%p",
             g_webkit_network_session);
+    if (g_webkit_requested_network_session) {
+        bool attached = g_webkit_network_session ==
+            g_webkit_requested_network_session;
+        app_log("GATE20_RAM_HTTP_CACHE_ATTACHED requested=%p actual=%p match=%d path=%s",
+                g_webkit_requested_network_session,
+                g_webkit_network_session,
+                attached ? 1 : 0,
+                g_browser_ram_http_cache_path[0] ?
+                g_browser_ram_http_cache_path : "(none)");
+        if (!attached) {
+            g_browser_ram_http_cache_active = false;
+            g_browser_cache_model = 0;
+            g_browser_cache_model_source =
+                "ram-http-cache-session-mismatch-fallback";
+            if (g_webkit_context && g_webkit_web_context_set_cache_model_fn)
+                g_webkit_web_context_set_cache_model_fn(
+                        g_webkit_context, g_browser_cache_model);
+            app_log("GATE20_RAM_HTTP_CACHE_DEGRADED reason=session-mismatch fallback_model=%d/%s",
+                    g_browser_cache_model,
+                    browser_cache_model_name(g_browser_cache_model));
+        }
+    }
     flush_runtime_logs_if_due(true);
     if (g_webkit_network_session && g_webkit_network_session_get_cookie_manager_fn) {
         app_log("GATE0_WPE_CONFIG stage=cookie-manager-get-enter symbol=%p",
@@ -2927,6 +2956,229 @@ static int browser_configured_cache_model(void)
     g_browser_cache_model = model;
     g_browser_cache_model_source = source ? source : "default";
     return model;
+}
+
+static uint64_t browser_directory_size_capped(const char *path,
+        uint64_t stop_after, unsigned int depth)
+{
+    DIR *directory;
+    struct dirent *entry;
+    uint64_t total = 0;
+
+    if (!path || !path[0] || depth > 8)
+        return stop_after + 1;
+    directory = opendir(path);
+    if (!directory)
+        return 0;
+    while ((entry = readdir(directory)) != NULL) {
+        char child[768];
+        struct stat metadata;
+        int written;
+
+        if (strcmp(entry->d_name, ".") == 0 ||
+                strcmp(entry->d_name, "..") == 0)
+            continue;
+        written = snprintf(child, sizeof(child), "%s/%s", path,
+                entry->d_name);
+        if (written < 0 || (size_t)written >= sizeof(child)) {
+            total = stop_after + 1;
+            break;
+        }
+        if (lstat(child, &metadata) != 0)
+            continue;
+        if (S_ISDIR(metadata.st_mode))
+            total += browser_directory_size_capped(child,
+                    stop_after > total ? stop_after - total : 0, depth + 1);
+        else if (S_ISREG(metadata.st_mode) && metadata.st_size > 0)
+            total += (uint64_t)metadata.st_size;
+        if (total > stop_after)
+            break;
+    }
+    closedir(directory);
+    return total;
+}
+
+static bool browser_clear_directory_contents(const char *path,
+        unsigned int depth)
+{
+    DIR *directory;
+    struct dirent *entry;
+    bool success = true;
+
+    if (!path || !path[0] || depth > 8)
+        return false;
+    directory = opendir(path);
+    if (!directory)
+        return errno == ENOENT;
+    while ((entry = readdir(directory)) != NULL) {
+        char child[768];
+        struct stat metadata;
+        int written;
+
+        if (strcmp(entry->d_name, ".") == 0 ||
+                strcmp(entry->d_name, "..") == 0)
+            continue;
+        written = snprintf(child, sizeof(child), "%s/%s", path,
+                entry->d_name);
+        if (written < 0 || (size_t)written >= sizeof(child)) {
+            success = false;
+            continue;
+        }
+        if (lstat(child, &metadata) != 0) {
+            if (errno != ENOENT)
+                success = false;
+            continue;
+        }
+        if (S_ISDIR(metadata.st_mode)) {
+            if (!browser_clear_directory_contents(child, depth + 1) ||
+                    (rmdir(child) != 0 && errno != ENOENT))
+                success = false;
+        } else if (unlink(child) != 0 && errno != ENOENT) {
+            success = false;
+        }
+    }
+    closedir(directory);
+    return success;
+}
+
+/*
+ * b130: keep persistent website data (cookies/localStorage/IndexedDB) in the
+ * normal app sandbox, while moving only WebKit's HTTP response cache to QNX
+ * shared memory.  This avoids the vm_pageio/eMMC write risk that forced
+ * cache-model=document-viewer, but allows large Naver/Telegram bundles to be
+ * reused across app restarts until the device reboots.
+ *
+ * WebKit 2.40+ requires the custom NetworkSession to be supplied as a
+ * construct-only WebView property.  If API2, the constructor symbol, or the
+ * RAM directory is unavailable, leave the requested session NULL and retain
+ * the original cache-model=0 behavior.  The size guard is deliberately a
+ * startup prune rather than an unsafe live deletion under NetworkProcess.
+ */
+static void browser_prepare_ram_http_cache_session(bool api2_constructor)
+{
+    char enabled_buf[24];
+    char model_buf[32];
+    char limit_buf[32];
+    const char *enabled_source = NULL;
+    const char *model_source = NULL;
+    const char *limit_source = NULL;
+    int model = 1;
+    int limit_mb = 192;
+    uint64_t limit_bytes;
+    uint64_t initial_bytes;
+
+    g_webkit_requested_network_session = NULL;
+    g_browser_ram_http_cache_active = false;
+    g_browser_ram_http_cache_path[0] = '\0';
+
+    if (!read_config_text(LOG_DIR "/ram-http-cache.txt",
+                "data/ram-http-cache.txt", enabled_buf,
+                sizeof(enabled_buf), &enabled_source) ||
+            !browser_text_is_true(enabled_buf)) {
+        app_log("GATE20_RAM_HTTP_CACHE enabled=0 source=%s fallback_model=%d/%s",
+                enabled_source ? enabled_source : "default-off",
+                g_browser_cache_model,
+                browser_cache_model_name(g_browser_cache_model));
+        return;
+    }
+    if (read_config_text(LOG_DIR "/ram-http-cache-model.txt",
+                "data/ram-http-cache-model.txt", model_buf,
+                sizeof(model_buf), &model_source)) {
+        if (strcasecmp(model_buf, "document-browser") == 0 ||
+                strcmp(model_buf, "2") == 0)
+            model = 2;
+        else if (strcasecmp(model_buf, "web-browser") == 0 ||
+                strcmp(model_buf, "1") == 0)
+            model = 1;
+        else
+            app_log("GATE20_RAM_HTTP_CACHE_MODEL_INVALID raw=%s source=%s fallback=web-browser",
+                    model_buf, model_source ? model_source : "?");
+    }
+    if (read_config_text(LOG_DIR "/ram-http-cache-limit-mb.txt",
+                "data/ram-http-cache-limit-mb.txt", limit_buf,
+                sizeof(limit_buf), &limit_source)) {
+        char *end = NULL;
+        long parsed = strtol(limit_buf, &end, 10);
+
+        if (end != limit_buf && *end == '\0' &&
+                parsed >= 32 && parsed <= 512)
+            limit_mb = (int)parsed;
+        else
+            app_log("GATE20_RAM_HTTP_CACHE_LIMIT_INVALID raw=%s source=%s fallback=192",
+                    limit_buf, limit_source ? limit_source : "?");
+    }
+    if (!api2_constructor || !g_webkit_network_session_new_fn) {
+        app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=api-unavailable api2=%d symbol=%p fallback_model=%d/%s",
+                api2_constructor ? 1 : 0,
+                (void *)g_webkit_network_session_new_fn,
+                g_browser_cache_model,
+                browser_cache_model_name(g_browser_cache_model));
+        return;
+    }
+
+    snprintf(g_browser_ram_http_cache_path,
+            sizeof(g_browser_ram_http_cache_path),
+            "/dev/shmem/bb10browser44-http-cache-%s",
+            BB10_BUILD_DIAGNOSTICS ? "debug" : "release");
+    if (mkdir_if_needed(g_browser_ram_http_cache_path) != 0) {
+        app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=mkdir errno=%d path=%s fallback_model=%d/%s",
+                errno, g_browser_ram_http_cache_path,
+                g_browser_cache_model,
+                browser_cache_model_name(g_browser_cache_model));
+        g_browser_ram_http_cache_path[0] = '\0';
+        return;
+    }
+
+    limit_bytes = (uint64_t)limit_mb * 1024u * 1024u;
+    initial_bytes = browser_directory_size_capped(
+            g_browser_ram_http_cache_path, limit_bytes, 0);
+    if (initial_bytes > limit_bytes) {
+        bool cleared = browser_clear_directory_contents(
+                g_browser_ram_http_cache_path, 0);
+        app_log("GATE20_RAM_HTTP_CACHE_PRUNE initial_bytes=%llu limit_mb=%d cleared=%d policy=startup-only",
+                (unsigned long long)initial_bytes, limit_mb,
+                cleared ? 1 : 0);
+        if (!cleared) {
+            app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=prune-failed path=%s fallback_model=%d/%s",
+                    g_browser_ram_http_cache_path,
+                    g_browser_cache_model,
+                    browser_cache_model_name(g_browser_cache_model));
+            g_browser_ram_http_cache_path[0] = '\0';
+            return;
+        }
+        initial_bytes = 0;
+    }
+
+    app_log("GATE0_WPE_CONFIG stage=ram-network-session-new-enter path=%s model=%d/%s",
+            g_browser_ram_http_cache_path, model,
+            browser_cache_model_name(model));
+    flush_runtime_logs_if_due(true);
+    g_webkit_requested_network_session = g_webkit_network_session_new_fn(
+            NULL, g_browser_ram_http_cache_path);
+    app_log("GATE0_WPE_CONFIG stage=ram-network-session-new-return session=%p",
+            g_webkit_requested_network_session);
+    flush_runtime_logs_if_due(true);
+    if (!g_webkit_requested_network_session) {
+        app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=session-new-null path=%s fallback_model=%d/%s",
+                g_browser_ram_http_cache_path,
+                g_browser_cache_model,
+                browser_cache_model_name(g_browser_cache_model));
+        g_browser_ram_http_cache_path[0] = '\0';
+        return;
+    }
+
+    g_browser_ram_http_cache_active = true;
+    g_browser_cache_model = model;
+    g_browser_cache_model_source = model_source ?
+        model_source : "ram-http-cache-default-web-browser";
+    app_log("GATE20_RAM_HTTP_CACHE enabled=1 path=%s initial_bytes=%llu startup_limit_mb=%d model=%d/%s data_directory=default-persistent sources=%s,%s,%s",
+            g_browser_ram_http_cache_path,
+            (unsigned long long)initial_bytes,
+            limit_mb, g_browser_cache_model,
+            browser_cache_model_name(g_browser_cache_model),
+            enabled_source ? enabled_source : "default",
+            model_source ? model_source : "default-web-browser",
+            limit_source ? limit_source : "default-192");
 }
 
 /* b79/b81: pre-fault the runtime binaries. The b61-era "quiet deaths" decode
@@ -13410,6 +13662,9 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_get_network_session_fn,
             WebKitWebViewGetNetworkSessionFn,
             "webkit_web_view_get_network_session");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_network_session_new_fn,
+            WebKitNetworkSessionNewFn,
+            "webkit_network_session_new");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_network_session_get_cookie_manager_fn,
             WebKitNetworkSessionGetCookieManagerFn,
             "webkit_network_session_get_cookie_manager");
@@ -13776,13 +14031,17 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     flush_runtime_logs_if_due(true);
     browser_configure_language();
     g_browser_cache_model = browser_configured_cache_model();
+    browser_prepare_ram_http_cache_session(
+            !webkit_web_view_new_with_context_fn &&
+            webkit_web_view_get_type_fn && gobject_new_fn);
     if (g_webkit_web_context_set_cache_model_fn) {
         g_webkit_web_context_set_cache_model_fn(g_webkit_context, g_browser_cache_model);
-        app_log("GATE6_CACHE_MODEL_SET model=%d name=%s source=%s persistent_website_data=1 remote_resource_cache=%s",
+        app_log("GATE6_CACHE_MODEL_SET model=%d name=%s source=%s persistent_website_data=1 remote_resource_cache=%s ram_session=%d",
                 g_browser_cache_model,
                 browser_cache_model_name(g_browser_cache_model),
                 g_browser_cache_model_source,
-                g_browser_cache_model == 0 ? "off" : "on");
+                g_browser_cache_model == 0 ? "off" : "on",
+                g_browser_ram_http_cache_active ? 1 : 0);
     } else {
         app_log("GATE5_CACHE_MODEL_UNAVAILABLE requested=%d/%s",
                 g_browser_cache_model,
@@ -13799,10 +14058,18 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
         g_webkit_view = webkit_web_view_new_with_context_fn(
                 g_webkit_view_backend, g_webkit_context);
     } else if (webkit_web_view_get_type_fn && gobject_new_fn) {
-        g_webkit_view = gobject_new_fn(webkit_web_view_get_type_fn(),
-                "backend", g_webkit_view_backend,
-                "web-context", g_webkit_context,
-                NULL);
+        if (g_webkit_requested_network_session) {
+            g_webkit_view = gobject_new_fn(webkit_web_view_get_type_fn(),
+                    "backend", g_webkit_view_backend,
+                    "web-context", g_webkit_context,
+                    "network-session", g_webkit_requested_network_session,
+                    NULL);
+        } else {
+            g_webkit_view = gobject_new_fn(webkit_web_view_get_type_fn(),
+                    "backend", g_webkit_view_backend,
+                    "web-context", g_webkit_context,
+                    NULL);
+        }
     } else {
         /* Kept as a defensive fallback for unusual API2 builds. The normal
          * API2 path above preserves the configured context. */
