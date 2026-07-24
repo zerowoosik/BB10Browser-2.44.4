@@ -669,7 +669,7 @@
                 window.__bb10SlackCaptchaProbe)
             return;
         var probe = {
-            version: 7,
+            version: 8,
             startedMs: Date.now(),
             samples: 0,
             captchaFrames: 0,
@@ -681,6 +681,12 @@
             alertFlags: [],
             errors: [],
             resources: [],
+            consoleMessages: [],
+            failedElements: [],
+            slowResources: [],
+            scripts: [],
+            performanceMarks: [],
+            boot: {},
             compatibility: {},
             lastStage: 'installed'
         };
@@ -700,9 +706,65 @@
                 return String(value || '').split('?')[0].slice(0, 180);
             }
         }
+        function safeDetail(value) {
+            return String(value == null ? '' : value)
+                .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig,
+                    '[email]')
+                .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/ig, '$1')
+                .replace(/\b(?:token|code|secret|password|authorization)\s*[:=]\s*[^\s,;]+/ig,
+                    '$1=[redacted]')
+                .replace(/\s+/g, ' ')
+                .slice(0, 240);
+        }
         function relevantResource(name) {
             return /(?:captcha|recaptcha|hcaptcha|turnstile|arkose|funcaptcha|challenge|signin|auth|check|verify)/i.test(name);
         }
+        function captureConsole() {
+            if (!window.console || window.console.__bb10SlackBootstrapCapture)
+                return;
+            try {
+                Object.defineProperty(window.console,
+                    '__bb10SlackBootstrapCapture', {
+                        configurable: true,
+                        value: true
+                    });
+            } catch (ignore) {
+                window.console.__bb10SlackBootstrapCapture = true;
+            }
+            ['error', 'warn'].forEach(function (kind) {
+                var original = window.console[kind];
+                if (typeof original !== 'function')
+                    return;
+                window.console[kind] = function () {
+                    var parts = [];
+                    for (var index = 0;
+                            index < arguments.length && index < 4; index++) {
+                        var value = arguments[index];
+                        try {
+                            if (value && typeof value === 'object') {
+                                parts.push(String(value.name || '') + ':' +
+                                    String(value.message || value));
+                            } else {
+                                parts.push(String(value));
+                            }
+                        } catch (ignore) {
+                            parts.push('[unprintable]');
+                        }
+                    }
+                    boundedPush(probe.consoleMessages, {
+                        kind: kind,
+                        detail: safeDetail(parts.join(' | ')),
+                        atMs: Date.now() - probe.startedMs
+                    }, 24);
+                    try {
+                        return original.apply(window.console, arguments);
+                    } catch (ignore) {
+                        return undefined;
+                    }
+                };
+            });
+        }
+        captureConsole();
         function classifyAlerts() {
             var flags = {};
             try {
@@ -722,6 +784,101 @@
                 }
             } catch (ignore) {}
             probe.alertFlags = Object.keys(flags).slice(0, 8);
+        }
+        function sampleBootstrap() {
+            var bodyText = '';
+            try {
+                bodyText = String(documentRef.body &&
+                    (documentRef.body.innerText ||
+                    documentRef.body.textContent) || '');
+            } catch (ignore) {}
+            var loadFailure = /Slack (?:couldn.t|could not) load|Slack에서 로드하지 못했습니다/i
+                .test(bodyText);
+            var root = documentRef.documentElement;
+            probe.boot = {
+                readyState: documentRef.readyState,
+                title: String(documentRef.title || '').slice(0, 100),
+                bodyChildren: documentRef.body ?
+                    documentRef.body.children.length : -1,
+                bodyTextLength: bodyText.length,
+                loadFailure: loadFailure,
+                cdn: safeResourceName(root &&
+                    root.getAttribute('data-cdn') || ''),
+                versionTs: String(root &&
+                    root.getAttribute('data-version-ts') || '').slice(0, 32),
+                buildNumber: String(root &&
+                    root.getAttribute('data-build-number') || '').slice(0, 32),
+                appContext: String(root &&
+                    root.getAttribute('data-app-context') || '').slice(0, 48)
+            };
+            if (loadFailure)
+                probe.lastStage = 'slack-load-failure';
+
+            try {
+                var scripts = documentRef.scripts || [];
+                var scriptPaths = [];
+                for (var scriptIndex = 0;
+                        scriptIndex < scripts.length && scriptIndex < 24;
+                        scriptIndex++) {
+                    if (scripts[scriptIndex].src)
+                        scriptPaths.push(safeResourceName(
+                            scripts[scriptIndex].src).slice(0, 180));
+                }
+                probe.scripts = scriptPaths;
+            } catch (ignore) {}
+
+            try {
+                var entries = performance.getEntriesByType('resource');
+                var slow = [];
+                for (var entryIndex = 0;
+                        entryIndex < entries.length; entryIndex++) {
+                    var entry = entries[entryIndex];
+                    var duration = Math.max(0,
+                        Math.round(entry.duration || 0));
+                    var resourceName = safeResourceName(entry.name);
+                    if (duration < 1000 &&
+                            !/(?:gantry|boot|client|slack-edge)/i.test(
+                                resourceName))
+                        continue;
+                    slow.push({
+                        name: resourceName.slice(0, 180),
+                        initiator: String(entry.initiatorType || '')
+                            .slice(0, 24),
+                        startMs: Math.max(0,
+                            Math.round(entry.startTime || 0)),
+                        durationMs: duration,
+                        transferBytes: Math.max(0,
+                            Math.round(entry.transferSize || 0))
+                    });
+                }
+                slow.sort(function (left, right) {
+                    return right.durationMs - left.durationMs;
+                });
+                probe.slowResources = slow.slice(0, 24);
+            } catch (ignore) {}
+
+            try {
+                var marks = performance.getEntriesByType('mark')
+                    .concat(performance.getEntriesByType('measure'));
+                var summaries = [];
+                for (var markIndex = 0;
+                        markIndex < marks.length && markIndex < 80;
+                        markIndex++) {
+                    var mark = marks[markIndex];
+                    if (!/(?:boot|gantry|fatal|error|client|load)/i.test(
+                            String(mark.name || '')))
+                        continue;
+                    summaries.push({
+                        name: safeDetail(mark.name).slice(0, 100),
+                        type: String(mark.entryType || '').slice(0, 16),
+                        startMs: Math.max(0,
+                            Math.round(mark.startTime || 0)),
+                        durationMs: Math.max(0,
+                            Math.round(mark.duration || 0))
+                    });
+                }
+                probe.performanceMarks = summaries.slice(-24);
+            } catch (ignore) {}
         }
         function sample() {
             probe.samples++;
@@ -759,6 +916,7 @@
                     probe.lastStage = 'response-present';
             } catch (ignore) {}
             classifyAlerts();
+            sampleBootstrap();
             try {
                 var entries = performance.getEntriesByType('resource');
                 for (var resourceIndex = 0; resourceIndex < entries.length; resourceIndex++) {
@@ -852,13 +1010,26 @@
             }
         }, false);
         window.addEventListener('error', function (event) {
+            var target = event && event.target;
+            if (target && target !== window) {
+                var elementUrl = target.src || target.href || '';
+                boundedPush(probe.failedElements, {
+                    tag: String(target.tagName || '').toLowerCase()
+                        .slice(0, 16),
+                    source: safeResourceName(elementUrl).slice(0, 180),
+                    atMs: Date.now() - probe.startedMs
+                }, 16);
+                probe.lastStage = 'resource-element-error';
+                return;
+            }
             boundedPush(probe.errors, {
                 kind: 'script-error',
                 source: safeResourceName(event && event.filename || '').slice(0, 180),
-                line: Math.max(0, Number(event && event.lineno) || 0)
+                line: Math.max(0, Number(event && event.lineno) || 0),
+                detail: safeDetail(event && event.message || '')
             }, 8);
             probe.lastStage = 'script-error';
-        }, false);
+        }, true);
         window.addEventListener('unhandledrejection', function (event) {
             var reason = event && event.reason;
             boundedPush(probe.errors, {
@@ -883,6 +1054,12 @@
                 frameOrigins: probe.frameOrigins.slice(-10),
                 frameEvents: probe.frameEvents.slice(-48),
                 resources: probe.resources.slice(-6),
+                consoleMessages: probe.consoleMessages.slice(-20),
+                failedElements: probe.failedElements.slice(-12),
+                slowResources: probe.slowResources.slice(0, 20),
+                scripts: probe.scripts.slice(0, 20),
+                performanceMarks: probe.performanceMarks.slice(-20),
+                boot: probe.boot,
                 compatibility: probe.compatibility
             });
         };
