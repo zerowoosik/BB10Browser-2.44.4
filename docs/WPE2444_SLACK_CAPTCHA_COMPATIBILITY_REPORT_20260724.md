@@ -21,7 +21,7 @@ Slack 가입 과정에서 사용하는 Google Enterprise reCAPTCHA는 이 포트
 
 실패 원인은 API 부재나 Worker 크래시가 아니라 **느린 ARM32 기동 중
 reCAPTCHA 내부 MessagePort가 도착하기 전에 15초 handshake timer가
-종료된 것**으로 좁혀졌다.
+종료된 것**으로 확인됐다.
 
 기록된 핵심 시점은 다음과 같다.
 
@@ -34,9 +34,22 @@ reCAPTCHA 내부 MessagePort가 도착하기 전에 15초 handshake timer가
 토큰을 만들거나 응답을 위조하지 않으며 CAPTCHA 검증 자체는 Google에
 그대로 맡긴다.
 
-다만 과거 실기기 캡처는 이 60초 패치가 커밋되기 약 6분 전에 끝났다.
-그러므로 **패치 방향은 코드와 로그로 검증됐지만, 현재 B127 설치본에서
-Slack 가입 완료까지 통과했다는 실기기 증거는 아직 없다.**
+2026-07-24 현재 B127 R3 설치본에서 실제 사용자가 CAPTCHA를 조작한
+실기기 시험도 통과했다.
+
+| 최종 R3 판정 항목 | 결과 |
+|---|---:|
+| 정확한 handshake timer 연장 | `15000 -> 60000ms` |
+| 실제 transferred `MessagePort` 도착 | 37.759초 |
+| `reCAPTCHA Timeout` rejection | 없음 |
+| 실제 CAPTCHA response | 생성됨, 2,276자 |
+| 앱/WebProcess/NetworkProcess | 모두 생존 |
+| 최종 site-test 판정 | `success=true` |
+
+첫 challenge는 사용자의 조작이 늦어 만료됐지만, 같은 세션에서 다시
+시도한 challenge는 `replaceimage`, `userverify` 응답을 거쳐 실제
+CAPTCHA response를 생성했다. 따라서 현재 결론은 **원인 확인, 수정,
+실기기 검증 모두 완료**다.
 
 ## 2. 복구한 증거
 
@@ -82,15 +95,16 @@ recaptcha__ko.js:657:423
 `/recaptcha/enterprise/pat` 요청의 HTTP 401은 선택적인
 Private Access Token 경로의 정상적인 fallback이며 현재 원인이 아니다.
 
-## 3. 현재 B127 패치
+## 3. 현재 B127 R3 패치
 
-패치 커밋:
+제품 패치 커밋:
 
 ```text
-0a6916f fix: extend reCAPTCHA MessagePort handshake wait
+26a14f6 Fix Telegram worker default and Slack handshake
+f98ab4f Narrow reCAPTCHA handshake timer match
 ```
 
-현재 HEAD 및 B127 BAR는 이 커밋을 포함한다.
+현재 B127 R3 Debug/Release BAR는 두 커밋을 포함한다.
 
 기본 설정:
 
@@ -104,11 +118,15 @@ slack-captcha-probe=off
 
 동작 범위:
 
-- Google 또는 `recaptcha.net`의 `/recaptcha/` frame에만 설치
-- 문서 시작 시점에 `window.setTimeout`을 감싼다.
-- 10초 이상 60초 미만 timer 중 callback 함수 소스에
-  `reCAPTCHA Timeout` 문자열이 직접 들어간 경우만 60초로 변경한다.
-- 나머지 timer와 Slack 최상위 페이지는 변경하지 않는다.
+- 모든 frame의 document-start에 wrapper를 준비한다. reCAPTCHA frame이
+  처음에는 `about:blank`로 시작한 뒤 Google URL로 바뀌는 경우를
+  놓치지 않기 위해서다.
+- 실제 timer를 예약할 때 Google 또는 `recaptcha.net`의
+  `/recaptcha/` 문서인지 다시 검사한다.
+- callback 함수 소스에 `reCAPTCHA Timeout`이 직접 들어간 경우, 또는
+  지연값이 정확히 15,000ms이고 stack이
+  `recaptcha__*.js:657`을 가리키는 경우만 60초로 변경한다.
+- Slack 최상위 페이지와 무관한 15초 timer는 변경하지 않는다.
 - extra callback arguments와 `this` 전달을 보존한다.
 
 캡처한 Google 스크립트에는 다음 구조가 실제 존재한다.
@@ -120,7 +138,10 @@ setTimeout(function () {
 }, v)
 ```
 
-현재 hook 정적 시험 결과:
+R2는 같은 15초 timer 여러 개를 함께 연장해 범위가 넓었으므로
+폐기했다. R3는 실제 실기기 로그에서 handshake timer 하나만 연장했다.
+
+hook 정적 시험 결과:
 
 ```json
 {
@@ -159,6 +180,8 @@ Runtime R2가 이미 포함돼 있다. 과거의 광범위한 JavaScript 우회�
 ```text
 702a3bf Capture Slack CAPTCHA site-test diagnostics
 238d4be Align CAPTCHA timeout test range
+7a59d14 Keep Slack CAPTCHA site tests interactive
+41d7e36 Preserve successful Slack CAPTCHA session
 ```
 
 `Run-WPE2444SiteTest.ps1`은 이제:
@@ -175,19 +198,27 @@ Runtime R2가 이미 포함돼 있다. 과거의 광범위한 JavaScript 우회�
 - handshake 연장, 실제 MessagePort, timeout rejection, response 길이를
   결과 JSON에 자동 기록
 - 결과 JSON에 지정 timeout을 기록
+- `-WaitForCaptchaResponse` 사용 시 한 개의 persistent device SSH
+  연결로 실제 response 생성까지 대기
+- 성공 시 기다린 시간과 `wait_outcome=captcha-response`를 기록
 - 시험 전 설정을 byte-identical하게 복원
+- response 성공 뒤에는 실행 중인 Slack 세션을 종료하지 않고 유지
+
+마지막 항목은 최초 성공 시험 직후 정리 루틴이 앱을 종료·재실행해
+사용자가 보고 있던 성공 화면을 닫은 workflow 오류를 수정한 것이다.
+디스크의 제품 설정은 원복하되, 현재 프로세스와 성공 세션은 유지한다.
+다음 자연스러운 앱 실행부터 원복된 제품 설정을 읽는다.
 
 이 도구 수정은 BAR 재빌드가 필요하지 않다.
 
-## 6. 다음 실기기 판정 절차
+## 6. 최종 실기기 판정
 
-기기 잠금이 풀리고 사용자가 이메일 입력 및 CAPTCHA를 조작할 수 있을 때
-현재 Debug B127을 다음 조건으로 실행한다.
+현재 Debug B127 R3을 다음 조건으로 실행했다.
 
 ```powershell
 Set-Location C:\bb10dev\BB10Browser44
 .\tools\windows\Run-WPE2444SiteTest.ps1 `
-  -Name b127-slack-captcha-handshake60 `
+  -Name b127-slack-handshake-r3-persistent `
   -StartUrl https://slack.com/get-started `
   -ExpectedHost slack.com `
   -Mode compat-js `
@@ -197,69 +228,87 @@ Set-Location C:\bb10dev\BB10Browser44
   -RecaptchaHandshakeTimeoutMs 60000 `
   -SlackCaptchaProbe `
   -RequireCaptchaResponse `
+  -WaitForCaptchaResponse `
   -DomProbe on `
-  -WaitSeconds 240
+  -CapabilityProbe off `
+  -TelegramWorkerStorageProbe off `
+  -WaitSeconds 900
 ```
 
-통과 판정:
+결과 보존 경로:
 
-- `handshake-timeout-extended` 이벤트가
-  `from=15000|to=60000`으로 기록
-- timeout 전에 `ports=1` MessagePort 도착
-- `frame-rejection ... reCAPTCHA Timeout` 없음
-- CAPTCHA response가 생성되고 Slack이 다음 단계로 이동
-- 앱, WebProcess, NetworkProcess 생존
+```text
+C:\bb10dev\BB10Browser44\.device\site-tests\20260724-194945-e27cb499-b127-slack-handshake-r3-persistent
+```
 
-분기:
+핵심 결과:
 
-1. 60초 안에 port가 도착하고 가입 단계가 진행되면 현재 패치를 유지한다.
-2. timeout 연장 이벤트는 있으나 60초 뒤에 port가 도착하면 설정만
-   90초, 필요 시 120초로 올려 재시험한다.
-3. 연장 이벤트 자체가 없으면 현재 Google 스크립트에서 timer owner가
-   바뀐 것이므로 그 callback을 다시 계측한다.
-4. port가 제한시간 안에 도착했는데 promise가 계속 reject되면
-   generic Worker 문제가 아니라 실제 reCAPTCHA multi-hop
-   MessagePort protocol을 분석한다.
+```text
+captcha_handshake_extended=true
+captcha_message_port_received=true
+captcha_timeout_rejected=false
+captcha_response_present=true
+captcha_response_length=2276
+captcha_clean_handshake=true
+captcha_evidence_satisfied=true
+wait_outcome=captcha-response
+waited_seconds_actual=875.229
+app_process_alive=true
+web_process_alive=true
+network_process_alive=true
+fatal_marker=false
+success=true
+```
+
+테스트 도구 최종 출력:
+
+```text
+WPE2444_SITE_TEST_OK name=b127-slack-handshake-r3-persistent
+```
 
 ## 7. 남은 제한
 
-현재 기기는 `passwordLocked` 상태에서 앱을 강제로 실행하면
-`bbutil_init_egl` 이전 단계에서 막힌다. 잠긴 상태의 강제 실행 결과는
-Slack 호환성 판정에 사용하지 않는다.
+다음 항목은 현재 수정의 제한이다.
 
-따라서 다음 실기기 CAPTCHA 조작 전까지 최종 상태는:
+- CAPTCHA 이미지 선택은 사용자 상호작용이 필요하다.
+- 첫 challenge를 오래 방치하면 Google 측에서 만료시킬 수 있으며,
+  같은 세션에서 다시 시도해야 한다.
+- Google이 난독화 스크립트 위치나 timeout 구현을 바꾸면 R3의
+  stack fallback을 다시 확인해야 한다.
+- `passwordLocked` 상태에서 강제 실행한 결과는 Slack 호환성 판정에
+  사용하지 않는다.
+- 이번 검증은 CAPTCHA response 생성과 프로세스 생존까지다. 새 Slack
+  계정 생성, 이메일 확인 등 CAPTCHA 이후의 전체 가입 절차를
+  자동화하거나 대신 검증한 것은 아니다.
+
+최종 상태:
 
 ```text
-원인: 느린 MessagePort handshake timeout으로 강하게 확인
-현재 수정: 정적 검증 완료
-실제 Slack 단계 통과: 미검증
+원인: 느린 MessagePort handshake timeout으로 확인
+현재 수정: R3 범위 축소 및 정적 검증 완료
+실제 CAPTCHA response 생성: 실기기 검증 완료
+프로세스 안정성: 검증 완료
 ```
 
-## 8. B127 증거 보존 R1 빌드·설치
+## 8. B127 R3 빌드·설치
 
-추가 커밋:
-
-```text
-2a50812 Preserve Slack CAPTCHA success evidence
-```
-
-이 변경은 app-only 진단 경로다. Telegram R12 호환 코드, WPE/JSC,
-dependency, 제품 기능 설정은 바꾸지 않았다.
+이 변경은 app-only 호환 및 진단 경로다. WPE/JSC와 dependency는
+다시 빌드하지 않았다.
 
 공통 입력:
 
 ```text
 BuildId=127
-artifact=bb10browser-2444-artifacts-input-gate-v20-r1
-dependencies=bb10browser-2444-deps-input-gate-v20-r1
-ENGINE_SHA256=DC72162BEC55C8CAE3AFDC849231125CC8C5DD21EA3CA4E162AD31D106CECA83
-SETTINGS_SHA256=A76EF7501C53F97DF321083163E0031301AC8A07528C6834E0818A50298B4BA0
+artifact=bb10browser-2444-artifacts-qnx-short-digest-v1-r1
+dependencies=bb10browser-2444-deps-qnx-short-digest-v1-r1
+ENGINE_SHA256=34440E489DEECB1FDF670CFB84CA634229CA6B6C79B53683ECCBED08402F584F
+SETTINGS_SHA256=0AEF2A2FD68E73DF1203FB41A1B5F79E6F0B22E44B7C031AE2B089395BA71971
 ```
 
 | Flavor | BAR | BAR SHA-256 | entry SHA-256 |
 |---|---|---|---|
-| Debug | `BB10Browser44-WPE2444-B127-SlackCaptchaEvidenceR1-Debug-Rooted.bar` | `68F7819980D452824C205B4BBCA1EAE510332F2CE947278A9E724BA7C1B74D81` | `49C374FDEE02C55E9EF5389DFFDCA005D2E3EA8333772C0A15B5EFFEEC89B563` |
-| Release | `BB10Browser44-WPE2444-B127-SlackCaptchaEvidenceR1-Release-Rooted.bar` | `0B1E27AC5DE1E691C631505CF240069834690C066F44603AF88C801924DE5EDB` | `2D707FB1C0BD511D6399B953215015825018BF7EF0068E4F2817D1A241E672B7` |
+| Debug | `BB10Browser44-WPE2444-B127-TelegramDedicated-SlackHandshakeR3-Debug-Rooted.bar` | `D89B61169E2522B6AF7491DE1ADFC581617BF90B96892E057352D4C398FB5568` | `06370AEBC95B1B5232BCBC9B03E4FA925FC88AB9E152D43B77D90CBC0BE3D2B6` |
+| Release | `BB10Browser44-WPE2444-B127-TelegramDedicated-SlackHandshakeR3-Release-Rooted.bar` | `326AF62517A1A3AA3D0C2C0BFCCD0D204FB3C15072EE3A9ED82FAC4FD5D913AD` | `C5A9C3A36E7B1D5A716FED7516C3343B718F84D54A52FFABFCD0264C648AC9F4` |
 
 두 BAR 모두:
 
