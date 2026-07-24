@@ -28,6 +28,7 @@ require_worker_microtask_fairness_v1=${BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1
 require_qnx_messageport_dispatch_v1=${BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1:-0}
 require_qnx_short_digest_v1=${BB10_REQUIRE_QNX_SHORT_DIGEST_V1:-0}
 require_qnx_flat_shm_cache_v1=${BB10_REQUIRE_QNX_FLAT_SHM_CACHE_V1:-0}
+require_jsc_o3_v1=${BB10_REQUIRE_JSC_O3_V1:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -89,6 +90,10 @@ case "$require_qnx_flat_shm_cache_v1" in
     0|1) ;;
     *) echo "QNX flat-shm cache V1 requirement must be 0 or 1" >&2; exit 90 ;;
 esac
+case "$require_jsc_o3_v1" in
+    0|1) ;;
+    *) echo "JSC O3 V1 requirement must be 0 or 1" >&2; exit 94 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -148,6 +153,11 @@ if [[ "$require_qnx_flat_shm_cache_v1" == 1 \
     && "$require_qnx_short_digest_v1" != 1 ]]; then
     echo "QNX flat-shm cache V1 requires the short-digest V1 lineage" >&2
     exit 90
+fi
+if [[ "$require_jsc_o3_v1" == 1 \
+    && "$require_qnx_flat_shm_cache_v1" != 1 ]]; then
+    echo "JSC O3 V1 requires the QNX flat-shm cache V1 lineage" >&2
+    exit 94
 fi
 
 export QNX_HOST="$qnx_host"
@@ -232,6 +242,7 @@ for manifest in \
     QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt \
     QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt \
     QNX_FLAT_SHM_CACHE_V1_BUILD_MANIFEST.txt \
+    JSC_O3_V1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -246,6 +257,7 @@ for manifest in \
     qnx-messageport-dispatch-v1-sha256.txt \
     qnx-short-digest-v1-sha256.txt \
     qnx-flat-shm-cache-v1-sha256.txt \
+    jsc-o3-v1-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -741,7 +753,8 @@ if [[ "$require_qnx_flat_shm_cache_v1" == 1 ]]; then
     )
     if [[ ${#flat_shm_cache_engine_hashes[@]} -ne 1 \
         || ! ${flat_shm_cache_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${flat_shm_cache_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        || ( "$require_jsc_o3_v1" != 1 \
+            && ${flat_shm_cache_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
         echo "QNX flat-shm cache V1 SHA256 does not identify the active engine" >&2
         exit 92
     fi
@@ -751,6 +764,39 @@ if [[ "$require_qnx_flat_shm_cache_v1" == 1 ]]; then
 elif [[ -f "$flat_shm_cache_manifest" || -f "$flat_shm_cache_source_hash" ]]; then
     echo "QNX flat-shm cache V1 provenance is present without an explicit requirement" >&2
     exit 93
+fi
+
+jsc_o3_manifest="$runtime/lib/build-provenance/JSC_O3_V1_BUILD_MANIFEST.txt"
+jsc_o3_source_hash="$runtime/lib/build-provenance/jsc-o3-v1-sha256.txt"
+if [[ "$require_jsc_o3_v1" == 1 ]]; then
+    test -f "$jsc_o3_manifest" \
+        || { echo "Required JSC O3 V1 manifest is missing" >&2; exit 95; }
+    test -f "$jsc_o3_source_hash" \
+        || { echo "Required JSC O3 V1 SHA256 manifest is missing" >&2; exit 95; }
+    grep -Fxq 'profile=bb10browser-2444-jsc-o3-v1' "$jsc_o3_manifest"
+    grep -Fxq 'parent=bb10browser-2444-qnx-flat-shm-cache-v1-r1' "$jsc_o3_manifest"
+    grep -Fxq 'scope=JavaScriptCore+LowLevelInterpreterLib-only' "$jsc_o3_manifest"
+    grep -Fxq 'jsc_optimization=-O3' "$jsc_o3_manifest"
+    grep -Fxq 'vectorization=-fno-vectorize,-fno-slp-vectorize' "$jsc_o3_manifest"
+    grep -Fxq 'webcore_optimization=unchanged-O2' "$jsc_o3_manifest"
+    grep -Fxq 'public_abi=must-match-parent' "$jsc_o3_manifest"
+    if [[ $(wc -l < "$jsc_o3_source_hash") -ne 2 ]]; then
+        echo "JSC O3 V1 SHA256 manifest must contain one source and one engine" >&2
+        exit 96
+    fi
+    mapfile -t jsc_o3_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$jsc_o3_source_hash"
+    )
+    if [[ ${#jsc_o3_engine_hashes[@]} -ne 1 \
+        || ! ${jsc_o3_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${jsc_o3_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "JSC O3 V1 SHA256 does not identify the active engine" >&2
+        exit 96
+    fi
+elif [[ -f "$jsc_o3_manifest" || -f "$jsc_o3_source_hash" ]]; then
+    echo "JSC O3 V1 provenance is present without an explicit requirement" >&2
+    exit 97
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

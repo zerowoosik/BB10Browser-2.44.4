@@ -17,7 +17,8 @@ param(
     [switch]$RequireWorkerMicrotaskFairnessV1,
     [switch]$RequireQnxMessagePortDispatchV1,
     [switch]$RequireQnxShortDigestV1,
-    [switch]$RequireQnxFlatShmCacheV1
+    [switch]$RequireQnxFlatShmCacheV1,
+    [switch]$RequireJscO3V1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,6 +57,9 @@ if ($RequireQnxShortDigestV1 -and -not $RequireQnxMessagePortDispatchV1) {
 }
 if ($RequireQnxFlatShmCacheV1 -and -not $RequireQnxShortDigestV1) {
     throw 'QNX flat-shm cache V1 requires -RequireQnxShortDigestV1.'
+}
+if ($RequireJscO3V1 -and -not $RequireQnxFlatShmCacheV1) {
+    throw 'JSC O3 V1 requires -RequireQnxFlatShmCacheV1.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -1379,6 +1383,68 @@ if ($RequireQnxFlatShmCacheV1) {
     $qnxFlatShmCacheV1ManifestSha256 = ''
     $qnxFlatShmCacheV1HashSha256 = ''
 }
+$jscO3V1ManifestName = 'JSC_O3_V1_BUILD_MANIFEST.txt'
+$jscO3V1HashName = 'jsc-o3-v1-sha256.txt'
+$jscO3V1Manifest = Join-Path $staging `
+    "lib\build-provenance\$jscO3V1ManifestName"
+$jscO3V1Hash = Join-Path $staging `
+    "lib\build-provenance\$jscO3V1HashName"
+if ($RequireJscO3V1) {
+    foreach ($requiredJscO3Evidence in @($jscO3V1Manifest, $jscO3V1Hash)) {
+        if (-not (Test-Path $requiredJscO3Evidence)) {
+            throw "Required JSC O3 V1 evidence is missing: $requiredJscO3Evidence"
+        }
+        $requiredJscO3EvidenceName = Split-Path $requiredJscO3Evidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredJscO3EvidenceName))") {
+            throw "BAR JSC O3 V1 evidence is missing: $requiredJscO3EvidenceName"
+        }
+    }
+    $jscO3V1ManifestText = [IO.File]::ReadAllText($jscO3V1Manifest)
+    foreach ($jscO3Gate in @(
+        'profile=bb10browser-2444-jsc-o3-v1',
+        'parent=bb10browser-2444-qnx-flat-shm-cache-v1-r1',
+        'scope=JavaScriptCore+LowLevelInterpreterLib-only',
+        'jsc_optimization=-O3',
+        'vectorization=-fno-vectorize,-fno-slp-vectorize',
+        'webcore_optimization=unchanged-O2',
+        'public_abi=must-match-parent'
+    )) {
+        if ($jscO3V1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($jscO3Gate))\s*$") {
+            throw "Required JSC O3 V1 gate is missing: $jscO3Gate"
+        }
+    }
+    $jscO3V1HashLines = @(Get-Content $jscO3V1Hash)
+    if ($jscO3V1HashLines.Count -ne 2 -or
+            @($jscO3V1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'JSC O3 V1 SHA256 manifest is malformed'
+    }
+    $jscO3V1EngineRows = @($jscO3V1HashLines | Where-Object {
+        $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+    })
+    if ($jscO3V1EngineRows.Count -ne 1) {
+        throw 'JSC O3 V1 SHA256 manifest must identify one engine DSO'
+    }
+    $jscO3V1EngineSha256 = ([regex]::Match(
+        $jscO3V1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $jscO3V1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $jscO3V1Manifest
+    ).Hash.ToLowerInvariant()
+    $jscO3V1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $jscO3V1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $jscO3V1Manifest) -or (Test-Path $jscO3V1Hash)) {
+        throw 'JSC O3 V1 evidence requires the explicit audit switch'
+    }
+    $jscO3V1EngineSha256 = ''
+    $jscO3V1ManifestSha256 = ''
+    $jscO3V1HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -1392,6 +1458,7 @@ $requiredWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1)
 $requiredQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
 $requiredQnxShortDigestV1Value = if ($RequireQnxShortDigestV1) { '1' } else { '0' }
 $requiredQnxFlatShmCacheV1Value = if ($RequireQnxFlatShmCacheV1) { '1' } else { '0' }
+$requiredJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1476,6 +1543,12 @@ foreach ($activePackageInput in @(
     "qnx_flat_shm_cache_v1_source_hash_manifest=$qnxFlatShmCacheV1HashName"
     "qnx_flat_shm_cache_v1_source_hash_manifest_sha256=$qnxFlatShmCacheV1HashSha256"
     "qnx_flat_shm_cache_v1_source_engine_sha256=$qnxFlatShmCacheV1EngineSha256"
+    "require_jsc_o3_v1=$requiredJscO3V1Value"
+    "jsc_o3_v1_manifest=$jscO3V1ManifestName"
+    "jsc_o3_v1_manifest_sha256=$jscO3V1ManifestSha256"
+    "jsc_o3_v1_source_hash_manifest=$jscO3V1HashName"
+    "jsc_o3_v1_source_hash_manifest_sha256=$jscO3V1HashSha256"
+    "jsc_o3_v1_source_engine_sha256=$jscO3V1EngineSha256"
     'ram_http_cache_default=on'
     'ram_http_cache_model_default=web-browser'
     'ram_http_cache_limit_mb_default=192'
