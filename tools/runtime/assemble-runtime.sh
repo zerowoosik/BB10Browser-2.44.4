@@ -24,6 +24,7 @@ require_input_priority_v17=${BB10_REQUIRE_INPUT_PRIORITY_V17:-0}
 require_motion_isolation_v18=${BB10_REQUIRE_MOTION_ISOLATION_V18:-0}
 require_scroll_queue_v19=${BB10_REQUIRE_SCROLL_QUEUE_V19:-0}
 require_input_gate_v20=${BB10_REQUIRE_INPUT_GATE_V20:-0}
+require_worker_microtask_fairness_v1=${BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -69,6 +70,10 @@ case "$require_input_gate_v20" in
     0|1) ;;
     *) echo "Input gate V20 requirement must be 0 or 1" >&2; exit 74 ;;
 esac
+case "$require_worker_microtask_fairness_v1" in
+    0|1) ;;
+    *) echo "Worker microtask fairness V1 requirement must be 0 or 1" >&2; exit 78 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -108,6 +113,11 @@ if [[ "$require_input_gate_v20" == 1 \
     && "$require_scroll_queue_v19" != 1 ]]; then
     echo "Input gate V20 requires the V19R2 scroll-queue lineage" >&2
     exit 74
+fi
+if [[ "$require_worker_microtask_fairness_v1" == 1 \
+    && "$require_input_gate_v20" != 1 ]]; then
+    echo "Worker microtask fairness V1 requires the V20 input-gate lineage" >&2
+    exit 78
 fi
 
 export QNX_HOST="$qnx_host"
@@ -188,6 +198,7 @@ for manifest in \
     SCROLL_PRIORITY_V18_BUILD_MANIFEST.txt \
     SCROLL_QUEUE_V19_BUILD_MANIFEST.txt \
     INPUT_GATE_V20_BUILD_MANIFEST.txt \
+    QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -198,6 +209,7 @@ for manifest in \
     scroll-priority-v18-sha256.txt \
     scroll-queue-v19-sha256.txt \
     input-gate-v20-sha256.txt \
+    qnx-worker-microtask-fairness-v1-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -263,7 +275,8 @@ if [[ -n "$active_scroll_priority_version" ]]; then
     fi
     active_artifact_engine_hash=$(sha256sum \
         "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" | awk '{ print tolower($1) }')
-    if [[ "$active_artifact_engine_hash" != "${active_source_engine_hashes[0]}" ]]; then
+    if [[ "$require_worker_microtask_fairness_v1" != 1 \
+        && "$active_artifact_engine_hash" != "${active_source_engine_hashes[0]}" ]]; then
         echo "Active V$active_scroll_priority_version artifact engine does not match its source SHA256 manifest" >&2
         exit 42
     fi
@@ -288,8 +301,8 @@ if [[ "$require_qnx_interactive_qos_v13" == 1 ]]; then
         exit 48
     fi
     if [[ ! ${v13_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v13_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "QNX interactive QoS V13 source SHA256 does not identify the active engine" >&2
+        || ${v13_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "QNX interactive QoS V13 source SHA256 does not identify the active lineage engine" >&2
         exit 48
     fi
 elif [[ -f "$v13_manifest" || -f "$v13_source_hash" ]]; then
@@ -318,8 +331,8 @@ if [[ "$require_kinetic_recovery_v14" == 1 ]]; then
         exit 52
     fi
     if [[ ! ${v14_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v14_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Kinetic recovery V14 source SHA256 does not identify the active engine" >&2
+        || ${v14_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Kinetic recovery V14 source SHA256 does not identify the active lineage engine" >&2
         exit 52
     fi
 elif [[ -f "$v14_manifest" || -f "$v14_source_hash" ]]; then
@@ -349,8 +362,8 @@ if [[ "$require_idle_compositor_v15" == 1 ]]; then
         exit 56
     fi
     if [[ ! ${v15_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v15_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Idle compositor V15 source SHA256 does not identify the active engine" >&2
+        || ${v15_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Idle compositor V15 source SHA256 does not identify the active lineage engine" >&2
         exit 56
     fi
 elif [[ -f "$v15_manifest" || -f "$v15_source_hash" ]]; then
@@ -381,8 +394,8 @@ if [[ "$require_kinetic_progress_v16" == 1 ]]; then
         exit 60
     fi
     if [[ ! ${v16_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v16_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Kinetic progress V16 source SHA256 does not identify the active engine" >&2
+        || ${v16_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Kinetic progress V16 source SHA256 does not identify the active lineage engine" >&2
         exit 60
     fi
 elif [[ -f "$v16_manifest" || -f "$v16_source_hash" ]]; then
@@ -418,8 +431,8 @@ if [[ "$require_input_priority_v17" == 1 ]]; then
         exit 64
     fi
     if [[ ! ${v17_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v17_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Input priority V17 source SHA256 does not identify the active engine" >&2
+        || ${v17_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Input priority V17 source SHA256 does not identify the active lineage engine" >&2
         exit 64
     fi
 elif [[ -f "$v17_manifest" || -f "$v17_source_hash" ]]; then
@@ -458,8 +471,8 @@ if [[ "$require_motion_isolation_v18" == 1 ]]; then
         exit 68
     fi
     if [[ ! ${v18_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v18_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Motion isolation V18 source SHA256 does not identify the active engine" >&2
+        || ${v18_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Motion isolation V18 source SHA256 does not identify the active lineage engine" >&2
         exit 68
     fi
 elif [[ -f "$v18_manifest" || -f "$v18_source_hash" ]]; then
@@ -494,8 +507,8 @@ if [[ "$require_scroll_queue_v19" == 1 ]]; then
         exit 72
     fi
     if [[ ! ${v19_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v19_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Scroll queue V19 source SHA256 does not identify the active engine" >&2
+        || ${v19_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Scroll queue V19 source SHA256 does not identify the active lineage engine" >&2
         exit 72
     fi
 elif [[ -f "$v19_manifest" || -f "$v19_source_hash" ]]; then
@@ -530,13 +543,50 @@ if [[ "$require_input_gate_v20" == 1 ]]; then
         exit 76
     fi
     if [[ ! ${v20_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${v20_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "Input gate V20 source SHA256 does not identify the active engine" >&2
+        || ${v20_engine_hashes[0]} != "${active_source_engine_hashes[0]}" ]]; then
+        echo "Input gate V20 source SHA256 does not identify the active lineage engine" >&2
         exit 76
     fi
 elif [[ -f "$v20_manifest" || -f "$v20_source_hash" ]]; then
     echo "Input gate V20 provenance is present without an explicit requirement" >&2
     exit 77
+fi
+
+worker_fairness_manifest="$runtime/lib/build-provenance/QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt"
+worker_fairness_source_hash="$runtime/lib/build-provenance/qnx-worker-microtask-fairness-v1-sha256.txt"
+if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
+    test -f "$worker_fairness_manifest" \
+        || { echo "Required Worker microtask fairness V1 manifest is missing" >&2; exit 79; }
+    test -f "$worker_fairness_source_hash" \
+        || { echo "Required Worker microtask fairness V1 SHA256 manifest is missing" >&2; exit 79; }
+    grep -Fxq 'profile=bb10browser-2444-qnx-worker-microtask-fairness-v1' "$worker_fairness_manifest"
+    grep -Fxq 'parent=bb10browser-2444-input-gate-v20-r1' "$worker_fairness_manifest"
+    grep -Fxq 'worker_only=1' "$worker_fairness_manifest"
+    grep -Fxq 'microtasks_per_turn=512' "$worker_fairness_manifest"
+    grep -Fxq 'document_microtasks=unchanged' "$worker_fairness_manifest"
+    if [[ $(wc -l < "$worker_fairness_source_hash") -ne 2 ]]; then
+        echo "Worker microtask fairness V1 SHA256 manifest must contain one source and one engine" >&2
+        exit 80
+    fi
+    mapfile -t worker_fairness_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$worker_fairness_source_hash"
+    )
+    if [[ ${#worker_fairness_engine_hashes[@]} -ne 1 ]]; then
+        echo "Worker microtask fairness V1 SHA256 must identify one engine" >&2
+        exit 80
+    fi
+    if [[ ! ${worker_fairness_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${worker_fairness_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Worker microtask fairness V1 SHA256 does not identify the active engine" >&2
+        exit 80
+    fi
+    grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "Worker microtask fairness V1 binary marker is missing" >&2; exit 80; }
+elif [[ -f "$worker_fairness_manifest" || -f "$worker_fairness_source_hash" ]]; then
+    echo "Worker microtask fairness V1 provenance is present without an explicit requirement" >&2
+    exit 81
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

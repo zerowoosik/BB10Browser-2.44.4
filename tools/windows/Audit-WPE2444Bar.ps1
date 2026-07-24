@@ -13,7 +13,8 @@ param(
     [switch]$RequireInputPriorityV17,
     [switch]$RequireMotionIsolationV18,
     [switch]$RequireScrollQueueV19,
-    [switch]$RequireInputGateV20
+    [switch]$RequireInputGateV20,
+    [switch]$RequireWorkerMicrotaskFairnessV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +41,9 @@ if ($RequireScrollQueueV19 -and -not $RequireMotionIsolationV18) {
 }
 if ($RequireInputGateV20 -and -not $RequireScrollQueueV19) {
     throw 'Input gate V20 requires -RequireScrollQueueV19.'
+}
+if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireInputGateV20) {
+    throw 'Worker microtask fairness V1 requires -RequireInputGateV20.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -1078,6 +1082,79 @@ if ($RequireInputGateV20) {
     $inputGateV20ManifestSha256 = ''
     $inputGateV20HashSha256 = ''
 }
+$workerMicrotaskFairnessV1ManifestName = 'QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt'
+$workerMicrotaskFairnessV1HashName = 'qnx-worker-microtask-fairness-v1-sha256.txt'
+$workerMicrotaskFairnessV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$workerMicrotaskFairnessV1ManifestName"
+$workerMicrotaskFairnessV1Hash = Join-Path $staging `
+    "lib\build-provenance\$workerMicrotaskFairnessV1HashName"
+if ($RequireWorkerMicrotaskFairnessV1) {
+    foreach ($requiredWorkerFairnessEvidence in @(
+        $workerMicrotaskFairnessV1Manifest,
+        $workerMicrotaskFairnessV1Hash
+    )) {
+        if (-not (Test-Path $requiredWorkerFairnessEvidence)) {
+            throw "Required Worker microtask fairness V1 evidence is missing: $requiredWorkerFairnessEvidence"
+        }
+        $requiredWorkerFairnessEvidenceName = Split-Path `
+            $requiredWorkerFairnessEvidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredWorkerFairnessEvidenceName))") {
+            throw "BAR Worker microtask fairness V1 evidence is missing: $requiredWorkerFairnessEvidenceName"
+        }
+    }
+    $workerMicrotaskFairnessV1ManifestText = [IO.File]::ReadAllText(
+        $workerMicrotaskFairnessV1Manifest)
+    foreach ($workerFairnessGate in @(
+        'profile=bb10browser-2444-qnx-worker-microtask-fairness-v1',
+        'parent=bb10browser-2444-input-gate-v20-r1',
+        'scope=WebCore.WorkerMicrotaskQueue',
+        'worker_only=1',
+        'microtasks_per_turn=512',
+        'continuation=already-scheduled-worker-event-loop-task',
+        'document_microtasks=unchanged',
+        'public_abi=must-match-parent'
+    )) {
+        if ($workerMicrotaskFairnessV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($workerFairnessGate))\s*$") {
+            throw "Required Worker microtask fairness V1 gate is missing: $workerFairnessGate"
+        }
+    }
+    $workerMicrotaskFairnessV1HashLines = @(Get-Content $workerMicrotaskFairnessV1Hash)
+    if ($workerMicrotaskFairnessV1HashLines.Count -ne 2 -or
+            @($workerMicrotaskFairnessV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Worker microtask fairness V1 SHA256 manifest is malformed'
+    }
+    $workerMicrotaskFairnessV1EngineRows = @(
+        $workerMicrotaskFairnessV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($workerMicrotaskFairnessV1EngineRows.Count -ne 1) {
+        throw 'Worker microtask fairness V1 SHA256 manifest must identify one engine DSO'
+    }
+    $workerMicrotaskFairnessV1EngineSha256 = ([regex]::Match(
+        $workerMicrotaskFairnessV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    # This row identifies the unstripped artifact checked during assembly.
+    # The packaged DSO is stripped; its runtime hash and retained fairness
+    # marker provide the independent BAR-side identity checks.
+    $workerMicrotaskFairnessV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $workerMicrotaskFairnessV1Manifest
+    ).Hash.ToLowerInvariant()
+    $workerMicrotaskFairnessV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $workerMicrotaskFairnessV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $workerMicrotaskFairnessV1Manifest) -or
+            (Test-Path $workerMicrotaskFairnessV1Hash)) {
+        throw 'Worker microtask fairness V1 evidence requires the explicit audit switch'
+    }
+    $workerMicrotaskFairnessV1EngineSha256 = ''
+    $workerMicrotaskFairnessV1ManifestSha256 = ''
+    $workerMicrotaskFairnessV1HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -1087,6 +1164,7 @@ $requiredInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0
 $requiredMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
 $requiredScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 $requiredInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
+$requiredWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1147,6 +1225,12 @@ foreach ($activePackageInput in @(
     "input_gate_v20_source_hash_manifest=$inputGateV20HashName"
     "input_gate_v20_source_hash_manifest_sha256=$inputGateV20HashSha256"
     "input_gate_v20_source_engine_sha256=$inputGateV20EngineSha256"
+    "require_worker_microtask_fairness_v1=$requiredWorkerMicrotaskFairnessV1Value"
+    "worker_microtask_fairness_v1_manifest=$workerMicrotaskFairnessV1ManifestName"
+    "worker_microtask_fairness_v1_manifest_sha256=$workerMicrotaskFairnessV1ManifestSha256"
+    "worker_microtask_fairness_v1_source_hash_manifest=$workerMicrotaskFairnessV1HashName"
+    "worker_microtask_fairness_v1_source_hash_manifest_sha256=$workerMicrotaskFairnessV1HashSha256"
+    "worker_microtask_fairness_v1_source_engine_sha256=$workerMicrotaskFairnessV1EngineSha256"
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -1155,7 +1239,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-worker-rpcdiag-r2',
+    'app_version=b127-worker-microtask-v1-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1250,6 +1334,11 @@ if ($RequireInputGateV20) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_INPUT_GATE_V20',
         'physical-wheel=preempts-refresh-v1'
+    )
+}
+if ($RequireWorkerMicrotaskFairnessV1) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {

@@ -24,7 +24,8 @@ param(
     [switch]$RequireInputPriorityV17 = $true,
     [switch]$RequireMotionIsolationV18 = $true,
     [switch]$RequireScrollQueueV19 = $true,
-    [switch]$RequireInputGateV20 = $true
+    [switch]$RequireInputGateV20 = $true,
+    [switch]$RequireWorkerMicrotaskFairnessV1 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,9 @@ if ($RequireScrollQueueV19 -and -not $RequireMotionIsolationV18) {
 }
 if ($RequireInputGateV20 -and -not $RequireScrollQueueV19) {
     throw 'Input gate V20 requires -RequireScrollQueueV19.'
+}
+if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireInputGateV20) {
+    throw 'Worker microtask fairness V1 requires -RequireInputGateV20.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -140,6 +144,7 @@ $requireInputPriorityV17Value = if ($RequireInputPriorityV17) { '1' } else { '0'
 $requireMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else { '0' }
 $requireScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 $requireInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
+$requireWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -155,6 +160,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_MOTION_ISOLATION_V18=$requireMotionIsolationV18Value" `
     --env "BB10_REQUIRE_SCROLL_QUEUE_V19=$requireScrollQueueV19Value" `
     --env "BB10_REQUIRE_INPUT_GATE_V20=$requireInputGateV20Value" `
+    --env "BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1=$requireWorkerMicrotaskFairnessV1Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -930,9 +936,76 @@ if ($RequireInputGateV20) {
     $inputGateV20ManifestSha256 = ''
     $inputGateV20HashSha256 = ''
 }
+$workerMicrotaskFairnessV1ManifestName = 'QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt'
+$workerMicrotaskFairnessV1HashName = 'qnx-worker-microtask-fairness-v1-sha256.txt'
+$workerMicrotaskFairnessV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$workerMicrotaskFairnessV1ManifestName"
+$workerMicrotaskFairnessV1Hash = Join-Path $staging `
+    "lib\build-provenance\$workerMicrotaskFairnessV1HashName"
+if ($RequireWorkerMicrotaskFairnessV1) {
+    foreach ($requiredWorkerFairnessEvidence in @(
+        $workerMicrotaskFairnessV1Manifest,
+        $workerMicrotaskFairnessV1Hash
+    )) {
+        if (-not (Test-Path $requiredWorkerFairnessEvidence)) {
+            throw "Required Worker microtask fairness V1 evidence is missing: $requiredWorkerFairnessEvidence"
+        }
+    }
+    $workerMicrotaskFairnessV1ManifestText = [IO.File]::ReadAllText(
+        $workerMicrotaskFairnessV1Manifest)
+    foreach ($workerFairnessGate in @(
+        'profile=bb10browser-2444-qnx-worker-microtask-fairness-v1',
+        'parent=bb10browser-2444-input-gate-v20-r1',
+        'scope=WebCore.WorkerMicrotaskQueue',
+        'worker_only=1',
+        'microtasks_per_turn=512',
+        'continuation=already-scheduled-worker-event-loop-task',
+        'document_microtasks=unchanged',
+        'public_abi=must-match-parent'
+    )) {
+        if ($workerMicrotaskFairnessV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($workerFairnessGate))\s*$") {
+            throw "Required Worker microtask fairness V1 gate is missing: $workerFairnessGate"
+        }
+    }
+    $workerMicrotaskFairnessV1HashLines = @(Get-Content $workerMicrotaskFairnessV1Hash)
+    if ($workerMicrotaskFairnessV1HashLines.Count -ne 2 -or
+            @($workerMicrotaskFairnessV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'Worker microtask fairness V1 SHA256 manifest is malformed'
+    }
+    $workerMicrotaskFairnessV1EngineRows = @(
+        $workerMicrotaskFairnessV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($workerMicrotaskFairnessV1EngineRows.Count -ne 1) {
+        throw 'Worker microtask fairness V1 SHA256 manifest must identify one engine DSO'
+    }
+    $workerMicrotaskFairnessV1EngineSha256 = ([regex]::Match(
+        $workerMicrotaskFairnessV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    # This row identifies the unstripped artifact and is checked against that
+    # DSO by assemble-runtime.sh. The BAR carries a stripped DSO, whose own
+    # runtime hash and retained fairness marker are audited below.
+    $workerMicrotaskFairnessV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $workerMicrotaskFairnessV1Manifest
+    ).Hash.ToLowerInvariant()
+    $workerMicrotaskFairnessV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $workerMicrotaskFairnessV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $workerMicrotaskFairnessV1Manifest) -or
+            (Test-Path $workerMicrotaskFairnessV1Hash)) {
+        throw 'Worker microtask fairness V1 evidence requires the explicit build switch'
+    }
+    $workerMicrotaskFairnessV1EngineSha256 = ''
+    $workerMicrotaskFairnessV1ManifestSha256 = ''
+    $workerMicrotaskFairnessV1HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b127-worker-rpcdiag-r2"
+    "app_version=b127-worker-microtask-v1-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -960,6 +1033,7 @@ if ($RequireInputGateV20) {
     "require_motion_isolation_v18=$requireMotionIsolationV18Value"
     "require_scroll_queue_v19=$requireScrollQueueV19Value"
     "require_input_gate_v20=$requireInputGateV20Value"
+    "require_worker_microtask_fairness_v1=$requireWorkerMicrotaskFairnessV1Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -1003,6 +1077,11 @@ if ($RequireInputGateV20) {
     "input_gate_v20_source_hash_manifest=$inputGateV20HashName"
     "input_gate_v20_source_hash_manifest_sha256=$inputGateV20HashSha256"
     "input_gate_v20_source_engine_sha256=$inputGateV20EngineSha256"
+    "worker_microtask_fairness_v1_manifest=$workerMicrotaskFairnessV1ManifestName"
+    "worker_microtask_fairness_v1_manifest_sha256=$workerMicrotaskFairnessV1ManifestSha256"
+    "worker_microtask_fairness_v1_source_hash_manifest=$workerMicrotaskFairnessV1HashName"
+    "worker_microtask_fairness_v1_source_hash_manifest_sha256=$workerMicrotaskFairnessV1HashSha256"
+    "worker_microtask_fairness_v1_source_engine_sha256=$workerMicrotaskFairnessV1EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "jsc_concurrent_gc_default=off"
@@ -1134,7 +1213,8 @@ try {
         -RequireInputPriorityV17:$RequireInputPriorityV17 `
         -RequireMotionIsolationV18:$RequireMotionIsolationV18 `
         -RequireScrollQueueV19:$RequireScrollQueueV19 `
-        -RequireInputGateV20:$RequireInputGateV20
+        -RequireInputGateV20:$RequireInputGateV20 `
+        -RequireWorkerMicrotaskFairnessV1:$RequireWorkerMicrotaskFairnessV1
 }
 finally {
     Pop-Location
@@ -1146,7 +1226,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b127-worker-rpcdiag-r2'
+    app_version = 'b127-worker-microtask-v1-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1174,6 +1254,7 @@ $provenance = [pscustomobject]@{
     require_motion_isolation_v18 = [bool]$RequireMotionIsolationV18
     require_scroll_queue_v19 = [bool]$RequireScrollQueueV19
     require_input_gate_v20 = [bool]$RequireInputGateV20
+    require_worker_microtask_fairness_v1 = [bool]$RequireWorkerMicrotaskFairnessV1
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1230,6 +1311,16 @@ $provenance = [pscustomobject]@{
         $inputGateV20HashSha256
     input_gate_v20_source_engine_sha256 = `
         $inputGateV20EngineSha256
+    worker_microtask_fairness_v1_manifest = `
+        $workerMicrotaskFairnessV1ManifestName
+    worker_microtask_fairness_v1_manifest_sha256 = `
+        $workerMicrotaskFairnessV1ManifestSha256
+    worker_microtask_fairness_v1_source_hash_manifest = `
+        $workerMicrotaskFairnessV1HashName
+    worker_microtask_fairness_v1_source_hash_manifest_sha256 = `
+        $workerMicrotaskFairnessV1HashSha256
+    worker_microtask_fairness_v1_source_engine_sha256 = `
+        $workerMicrotaskFairnessV1EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     jsc_concurrent_gc_default = 'off'
     jsc_gc_markers_default = 1
