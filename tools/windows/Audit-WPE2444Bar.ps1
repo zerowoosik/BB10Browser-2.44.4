@@ -1239,7 +1239,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-worker-microtask-v1-r3',
+    'app_version=b127-worker-microtask-v1-r4',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1381,8 +1381,8 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
 if ($backendText -notmatch 'BB10_BACKEND_MULTI_VIEW_CHROME_V2') {
     throw 'Packaged BB10 WPE backend must retain independent Site and Chrome renderer clients'
 }
-if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
-    throw 'Packaged settings must select the proven Telegram main-realm worker fallback'
+if ($settingsText -notmatch '(?m)^telegram-worker-mode=native\s*$') {
+    throw 'Packaged settings must select the device-proven Telegram native SharedWorker path'
 }
 if ($settingsText -notmatch '(?m)^telegram-legacy-idb-cleanup=auto\s*$') {
     throw 'Packaged settings must retain automatic Telegram legacy IndexedDB quarantine'

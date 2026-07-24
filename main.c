@@ -6539,14 +6539,14 @@ static bool browser_apply_youtube_mobile_compat(char *url, size_t url_size,
     return true;
 }
 
-/* Telegram K's SharedWorker and dedicated module-Worker paths both expose
- * their constructors on WPE 2.44/QNX but fail before returning the initial
- * authentication state. Telegram's own noWorker=1 mode runs that worker code
- * in the page realm and is the only device-proven login path. Keep it scoped
- * to web.telegram.org and leave an instant rollback knob:
- *   main (default) -> K + noWorker=1
- *   dedicated      -> K + noSharedWorker=1
- *   auto/off       -> untouched upstream URL
+/* The QNX Worker runtime R2 plus microtask wakeup engine makes Telegram K's
+ * native SharedWorker path device-proven. Keep the legacy page-realm and
+ * dedicated-Worker variants as instant rollback/diagnostic knobs, but do not
+ * rewrite Telegram's upstream URL in the product default:
+ *   native (default) -> untouched upstream SharedWorker path
+ *   main             -> K + noWorker=1 compatibility rollback
+ *   dedicated        -> K + noSharedWorker=1 diagnostic path
+ *   auto/off         -> untouched upstream URL
  */
 static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
         const char *reason)
@@ -6570,17 +6570,18 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
     if (!url || !url[0] || !browser_url_is_telegram_web(url))
         return false;
 
-    snprintf(mode, sizeof(mode), "main");
+    snprintf(mode, sizeof(mode), "native");
     if (!read_config_text(LOG_DIR "/telegram-worker-mode.txt",
                 "data/telegram-worker-mode.txt", mode, sizeof(mode), &source) ||
             !mode[0]) {
-        snprintf(mode, sizeof(mode), "main");
-        source = "default-main";
+        snprintf(mode, sizeof(mode), "native");
+        source = "default-native";
     }
     if (strcasecmp(mode, "off") == 0 || strcasecmp(mode, "auto") == 0 ||
             strcasecmp(mode, "native") == 0 || !strcmp(mode, "0")) {
-        app_log("GATE5_TELEGRAM_WORKER mode=auto action=unchanged reason=%s source=%s url=%s",
-                reason ? reason : "unknown", source ? source : "config", url);
+        app_log("GATE5_TELEGRAM_WORKER mode=%s action=unchanged reason=%s source=%s url=%s",
+                mode, reason ? reason : "unknown",
+                source ? source : "config", url);
         return false;
     }
 
@@ -6590,9 +6591,9 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
             strcasecmp(mode, "no-worker") != 0 &&
             strcasecmp(mode, "compat") != 0 &&
             strcasecmp(mode, "dedicated") != 0) {
-        app_log("GATE5_TELEGRAM_WORKER invalid=%s fallback=main source=%s",
+        app_log("GATE5_TELEGRAM_WORKER invalid=%s fallback=native source=%s",
                 mode, source ? source : "default");
-        parameter = "noWorker=1";
+        return false;
     }
 
     scheme = strstr(url, "://");
@@ -6641,7 +6642,7 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
         if (changed)
             app_log("GATE5_TELEGRAM_WORKER mode=%s action=route-k reason=%s source=%s url=%s",
                     mode, reason ? reason : "unknown",
-                    source ? source : "default-main", url);
+                    source ? source : "default-native", url);
         return changed;
     }
 
@@ -6659,7 +6660,7 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
     app_log("GATE5_TELEGRAM_WORKER mode=%s action=compat reason=%s source=%s url=%s",
             parameter[2] == 'S' ? "dedicated" : "main",
             reason ? reason : "unknown",
-            source ? source : "default-main", url);
+            source ? source : "default-native", url);
     return changed;
 }
 

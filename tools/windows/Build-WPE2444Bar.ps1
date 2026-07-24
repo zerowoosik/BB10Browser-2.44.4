@@ -1005,7 +1005,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b127-worker-microtask-v1-r3"
+    "app_version=b127-worker-microtask-v1-r4"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1226,7 +1226,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b127-worker-microtask-v1-r3'
+    app_version = 'b127-worker-microtask-v1-r4'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
