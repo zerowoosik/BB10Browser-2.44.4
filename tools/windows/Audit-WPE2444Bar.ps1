@@ -267,7 +267,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b127-worker-gc-r1',
+        'b127-worker-rpcdiag-r2',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -1155,7 +1155,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-worker-gc-r1',
+    'app_version=b127-worker-rpcdiag-r2',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1351,9 +1351,9 @@ if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
 if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
     throw 'Packaged product settings must keep diagnostic URL autostart disabled'
 }
-if ($settingsText -notmatch '(?m)^jsc-concurrent-gc=off\s*$' -or
-        $settingsText -notmatch '(?m)^jsc-gc-markers=1\s*$') {
-    throw 'Packaged settings must use the QNX Worker-safe serial JSC GC profile'
+if ($settingsText -notmatch '(?m)^jsc-concurrent-gc=auto\s*$' -or
+        $settingsText -notmatch '(?m)^jsc-gc-markers=auto\s*$') {
+    throw 'Packaged settings must preserve JSC platform GC defaults'
 }
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=160\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or

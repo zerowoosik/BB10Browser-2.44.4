@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b127-worker-gc-r1"
+#define APP_VERSION "b127-worker-rpcdiag-r2"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3397,30 +3397,32 @@ static void configure_wpe_child_environment(void)
     }
     {
         /*
-         * Q20/QNX dedicated Workers can stop making protocol progress while
-         * JSC's parallel marker remains inside SlotVisitor::drain. A live
-         * Telegram Web K capture showed the Worker message handler never
-         * reaching dispatch-end while one WebProcess thread stayed RUNNING
-         * in that marker with several later messages queued.
-         *
-         * Keep both controls explicit and reversible. The conservative
-         * product default serializes GC marking and disables background
-         * concurrent collection; site-test A/B runs can independently select
-         * concurrent-gc=on and markers=auto without rebuilding the engine.
+         * Keep GC controls explicit and reversible for Worker A/B tests, but
+         * preserve JSC's platform defaults unless the operator selects on/off
+         * or a marker count. Repeated Telegram captures proved that concurrent
+         * GC is already disabled by JSC on ARM32 and that forcing one marker
+         * does not release the stuck Worker dispatch. A product-wide override
+         * would therefore cost GC throughput without fixing the failure.
          */
         char concurrent_gc_buf[16];
         char gc_markers_buf[16];
         const char *concurrent_gc_source = NULL;
         const char *gc_markers_source = NULL;
         static char gc_markers_env[16];
+        bool concurrent_gc_override = false;
         bool concurrent_gc = false;
-        long gc_markers = 1;
+        long gc_markers = 0;
 
         if (read_config_text(LOG_DIR "/jsc-concurrent-gc.txt",
                     "data/jsc-concurrent-gc.txt",
                     concurrent_gc_buf, sizeof(concurrent_gc_buf),
-                    &concurrent_gc_source))
-            concurrent_gc = browser_text_is_true(concurrent_gc_buf);
+                    &concurrent_gc_source)) {
+            if (strcasecmp(concurrent_gc_buf, "auto") != 0 &&
+                    strcasecmp(concurrent_gc_buf, "default") != 0) {
+                concurrent_gc_override = true;
+                concurrent_gc = browser_text_is_true(concurrent_gc_buf);
+            }
+        }
         if (read_config_text(LOG_DIR "/jsc-gc-markers.txt",
                     "data/jsc-gc-markers.txt",
                     gc_markers_buf, sizeof(gc_markers_buf),
@@ -3435,14 +3437,18 @@ static void configure_wpe_child_environment(void)
                         parsed >= 1 && parsed <= 8) {
                     gc_markers = parsed;
                 } else {
-                    app_log("GATE8_JSC_GC_MARKERS_INVALID raw=%s fallback=1",
+                    app_log("GATE8_JSC_GC_MARKERS_INVALID raw=%s fallback=auto",
                             gc_markers_buf);
                 }
             }
         }
 
-        setenv("JSC_useConcurrentGC",
-                concurrent_gc ? "true" : "false", 1);
+        if (concurrent_gc_override) {
+            setenv("JSC_useConcurrentGC",
+                    concurrent_gc ? "true" : "false", 1);
+        } else {
+            unsetenv("JSC_useConcurrentGC");
+        }
         if (gc_markers > 0) {
             snprintf(gc_markers_env, sizeof(gc_markers_env), "%ld",
                     gc_markers);
@@ -3450,14 +3456,16 @@ static void configure_wpe_child_environment(void)
         } else {
             unsetenv("JSC_numberOfGCMarkers");
         }
-        app_log("GATE8_JSC_GC concurrent=%d markers=%s sources=%s,%s",
-                concurrent_gc ? 1 : 0,
+        app_log("GATE8_JSC_GC concurrent=%s markers=%s sources=%s,%s",
+                concurrent_gc_override ?
+                (concurrent_gc ? "on" : "off") : "auto",
                 gc_markers > 0 ? gc_markers_env : "auto",
-                concurrent_gc_source ? concurrent_gc_source : "default-off",
-                gc_markers_source ? gc_markers_source : "default-1");
+                concurrent_gc_source ? concurrent_gc_source : "default-auto",
+                gc_markers_source ? gc_markers_source : "default-auto");
         startup_timing_log(
-                "event=JSC_GC concurrent=%d markers=%s",
-                concurrent_gc ? 1 : 0,
+                "event=JSC_GC concurrent=%s markers=%s",
+                concurrent_gc_override ?
+                (concurrent_gc ? "on" : "off") : "auto",
                 gc_markers > 0 ? gc_markers_env : "auto");
     }
     {
@@ -8823,6 +8831,16 @@ static void browser_probe_dom(const char *reason)
         "browserChromeState:window.__bb10AddressBarState||'missing',"
         "capabilities:window.__bb10CapabilityProbe||null,"
         "workerDiagnostics:window.__bb10WorkerDiagnostics||null,"
+        "telegramRpcState:(function(){try{var names=['mtprotoMessagePort','cryptoMessagePort','serviceMessagePort'],out={};"
+        "for(var ni=0;ni<names.length;ni++){var name=names[ni],port=window[name];if(!port)continue;"
+        "var awaiting=port.awaiting||{},ids=Object.keys(awaiting),items=[];"
+        "for(var ri=0;ri<ids.length&&ri<32;ri++){var id=ids[ri],entry=awaiting[id]||{};"
+        "items.push({id:String(id).slice(0,40),taskType:String(entry.taskType||'').slice(0,80),"
+        "ageMs:Math.max(0,Date.now()-Number(entry.createdAt||Date.now())),hasPort:!!entry.port,warned:!!entry.warned});}"
+        "out[name]={awaiting:items,awaitingCount:ids.length,pendingSize:port.pending&&typeof port.pending.size==='number'?port.pending.size:-1,"
+        "listenPorts:port.listenPorts&&typeof port.listenPorts.length==='number'?port.listenPorts.length:-1,"
+        "sendPorts:port.sendPorts&&typeof port.sendPorts.length==='number'?port.sendPorts.length:-1};}"
+        "return out;}catch(x){return {error:String(x&&x.message||x).slice(0,160)};}})(),"
         "telegramWorkerStorage:window.__bb10TelegramWorkerStorageProbe||null,"
         "telegramStartupRaf:window.__bb10TelegramStartupRaf||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
