@@ -8831,6 +8831,7 @@ static void browser_probe_dom(const char *reason)
         "browserChromeState:window.__bb10AddressBarState||'missing',"
         "capabilities:window.__bb10CapabilityProbe||null,"
         "workerDiagnostics:window.__bb10WorkerDiagnostics||null,"
+        "telegramWorkerLogs:window.__bb10TelegramWorkerLogProbe||null,"
         "telegramRpcState:(function(){try{var names=['mtprotoMessagePort','cryptoMessagePort','serviceMessagePort'],out={};"
         "for(var ni=0;ni<names.length;ni++){var name=names[ni],port=window[name];if(!port)continue;"
         "var awaiting=port.awaiting||{},ids=Object.keys(awaiting),items=[];"
@@ -9469,6 +9470,41 @@ static void browser_install_document_start_policy(void)
         "Object.defineProperty(p,'postMessage',{configurable:d.configurable!==false,enumerable:!!d.enumerable,"
         "writable:d.writable!==false,value:post});s.hook=p.postMessage===post?'ok':'rejected';}"
         "catch(x){s.hook='error';push({kind:'hook-error',message:text(x&&x.message||x),time:Date.now()});}})();";
+    /* Debug-only, privacy-bounded pull of Telegram's own MTProto Worker log
+     * ring. This is also a protocol liveness probe: getLogs is a synchronous
+     * top-level Worker handler, so a timeout means messages posted after the
+     * manager stall are not reaching/completing on the peer. Retain only
+     * manager/port/bootstrap entries; object values are reduced to key names. */
+    static const char *diagnostic_telegram_worker_log_script =
+        "(function(){'use strict';if(window.top!==window||location.hostname!=='web.telegram.org'||"
+        "window.__bb10TelegramWorkerLogProbe)return;"
+        "var r={version:1,status:'scheduled',attempts:0,entries:[]};window.__bb10TelegramWorkerLogProbe=r;"
+        "function atom(v,n){try{return String(v==null?'':v).replace(/https?:\\/\\/[^\\s]+/g,'[url]')"
+        ".replace(/[^A-Za-z0-9_ .,:;()\\[\\]{}<>\\/=+!?@#-]+/g,'_').slice(0,n||180);}catch(x){return '[unprintable]';}}"
+        "function shape(v){try{if(v==null||typeof v==='number'||typeof v==='boolean')return v;"
+        "if(typeof v==='string')return atom(v,180);if(typeof v==='object')return {keys:Object.keys(v).slice(0,16)};"
+        "return atom(typeof v,40);}catch(x){return '[unprintable]';}}"
+        "function relevant(e){try{var p=String(e&&e.prefix||''),a=e&&Array.isArray(e.args)?e.args:[];"
+        "if(/MTPROTO|MP-MTPROTO|IDB|STORAGE/i.test(p))return true;"
+        "for(var i=0;i<a.length;i++)if(typeof a[i]==='string'&&"
+        "/STUCK|manager|task still|got state|PORT_|database|storage/i.test(a[i]))return true;"
+        "return false;}catch(x){return false;}}"
+        "function finish(status,detail){r.status=status;r.detail=atom(detail||'',180);r.finished=Date.now();}"
+        "function attempt(){r.attempts++;var p=window.mtprotoMessagePort;"
+        "if(!p||typeof p.invoke!=='function'){if(r.attempts<8){r.status='waiting-port';setTimeout(attempt,2000);}"
+        "else finish('missing-port','');return;}r.status='pending';var done=false,"
+        "timer=setTimeout(function(){if(done)return;done=true;finish('timeout','getLogs');},12000);"
+        "try{var q=p.invoke('getLogs',undefined);"
+        "if(!q||typeof q.then!=='function'){clearTimeout(timer);finish('bad-return',typeof q);return;}"
+        "q.then(function(v){if(done)return;done=true;clearTimeout(timer);var a=Array.isArray(v)?v:[],o=[];"
+        "for(var i=Math.max(0,a.length-512);i<a.length;i++){var e=a[i];if(!relevant(e))continue;"
+        "var args=[],ea=e&&Array.isArray(e.args)?e.args:[];for(var j=0;j<ea.length&&j<12;j++)args.push(shape(ea[j]));"
+        "o.push({t:Number(e&&e.t||0),src:atom(e&&e.src,24),level:Number(e&&e.level||0),"
+        "prefix:atom(e&&e.prefix,80),args:args});if(o.length>96)o.shift();}"
+        "r.entries=o;r.total=a.length;finish('ok','filtered:'+String(o.length));},"
+        "function(x){if(done)return;done=true;clearTimeout(timer);finish('error',x&&x.message||x);});}"
+        "catch(x){clearTimeout(timer);finish('throw',x&&x.message||x);}}"
+        "setTimeout(attempt,25000);})();";
     /* Diagnostics must prove that capability objects actually work. Telegram
      * exposes IndexedDB, ServiceWorker and WebCrypto feature objects even on
      * reduced ports, so `typeof` alone misclassified the empty login shell as
@@ -10020,6 +10056,15 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d errors=12 message_shapes=32 values=omitted frames=top scope=telegram",
+                content ? 1 : 0);
+
+        content = g_webkit_user_script_new_fn(
+                diagnostic_telegram_worker_log_script, 1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_TELEGRAM_WORKER_LOG_PROBE installed=%d mode=filtered-private-values-omitted timeout_ms=12000",
                 content ? 1 : 0);
 
         content = NULL;
