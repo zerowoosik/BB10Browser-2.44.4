@@ -25,7 +25,8 @@ param(
     [switch]$RequireMotionIsolationV18 = $true,
     [switch]$RequireScrollQueueV19 = $true,
     [switch]$RequireInputGateV20 = $true,
-    [switch]$RequireWorkerMicrotaskFairnessV1 = $true
+    [switch]$RequireWorkerMicrotaskFairnessV1 = $true,
+    [switch]$RequireQnxMessagePortDispatchV1 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,9 @@ if ($RequireInputGateV20 -and -not $RequireScrollQueueV19) {
 }
 if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireInputGateV20) {
     throw 'Worker microtask fairness V1 requires -RequireInputGateV20.'
+}
+if ($RequireQnxMessagePortDispatchV1 -and -not $RequireWorkerMicrotaskFairnessV1) {
+    throw 'QNX MessagePort dispatch V1 requires -RequireWorkerMicrotaskFairnessV1.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -145,6 +149,7 @@ $requireMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else {
 $requireScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 $requireInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 $requireWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
+$requireQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -161,6 +166,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_SCROLL_QUEUE_V19=$requireScrollQueueV19Value" `
     --env "BB10_REQUIRE_INPUT_GATE_V20=$requireInputGateV20Value" `
     --env "BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1=$requireWorkerMicrotaskFairnessV1Value" `
+    --env "BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1=$requireQnxMessagePortDispatchV1Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -1003,9 +1009,72 @@ if ($RequireWorkerMicrotaskFairnessV1) {
     $workerMicrotaskFairnessV1ManifestSha256 = ''
     $workerMicrotaskFairnessV1HashSha256 = ''
 }
+$qnxMessagePortDispatchV1ManifestName = 'QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt'
+$qnxMessagePortDispatchV1HashName = 'qnx-messageport-dispatch-v1-sha256.txt'
+$qnxMessagePortDispatchV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxMessagePortDispatchV1ManifestName"
+$qnxMessagePortDispatchV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxMessagePortDispatchV1HashName"
+if ($RequireQnxMessagePortDispatchV1) {
+    foreach ($requiredMessagePortEvidence in @(
+        $qnxMessagePortDispatchV1Manifest,
+        $qnxMessagePortDispatchV1Hash
+    )) {
+        if (-not (Test-Path $requiredMessagePortEvidence)) {
+            throw "Required QNX MessagePort dispatch V1 evidence is missing: $requiredMessagePortEvidence"
+        }
+    }
+    $qnxMessagePortDispatchV1ManifestText = [IO.File]::ReadAllText(
+        $qnxMessagePortDispatchV1Manifest)
+    foreach ($messagePortGate in @(
+        'profile=bb10browser-2444-qnx-messageport-dispatch-v1',
+        'parent=bb10browser-2444-qnx-worker-microtask-v1-r3',
+        'scope=WebCore.MessagePort+ScriptExecutionContext',
+        'dispatch=available-port-identifiers-only',
+        'resume_dispatch=all-started-ports',
+        'qnx_recovery_wakeup=every-post-coalesced',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxMessagePortDispatchV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($messagePortGate))\s*$") {
+            throw "Required QNX MessagePort dispatch V1 gate is missing: $messagePortGate"
+        }
+    }
+    $qnxMessagePortDispatchV1HashLines = @(Get-Content $qnxMessagePortDispatchV1Hash)
+    if ($qnxMessagePortDispatchV1HashLines.Count -ne 5 -or
+            @($qnxMessagePortDispatchV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX MessagePort dispatch V1 SHA256 manifest is malformed'
+    }
+    $qnxMessagePortDispatchV1EngineRows = @(
+        $qnxMessagePortDispatchV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxMessagePortDispatchV1EngineRows.Count -ne 1) {
+        throw 'QNX MessagePort dispatch V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxMessagePortDispatchV1EngineSha256 = ([regex]::Match(
+        $qnxMessagePortDispatchV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxMessagePortDispatchV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxMessagePortDispatchV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxMessagePortDispatchV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxMessagePortDispatchV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxMessagePortDispatchV1Manifest) -or
+            (Test-Path $qnxMessagePortDispatchV1Hash)) {
+        throw 'QNX MessagePort dispatch V1 evidence requires the explicit build switch'
+    }
+    $qnxMessagePortDispatchV1EngineSha256 = ''
+    $qnxMessagePortDispatchV1ManifestSha256 = ''
+    $qnxMessagePortDispatchV1HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b127-worker-microtask-v1-r4"
+    "app_version=b127-worker-messageport-v1-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1034,6 +1103,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
     "require_scroll_queue_v19=$requireScrollQueueV19Value"
     "require_input_gate_v20=$requireInputGateV20Value"
     "require_worker_microtask_fairness_v1=$requireWorkerMicrotaskFairnessV1Value"
+    "require_qnx_messageport_dispatch_v1=$requireQnxMessagePortDispatchV1Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -1082,6 +1152,11 @@ if ($RequireWorkerMicrotaskFairnessV1) {
     "worker_microtask_fairness_v1_source_hash_manifest=$workerMicrotaskFairnessV1HashName"
     "worker_microtask_fairness_v1_source_hash_manifest_sha256=$workerMicrotaskFairnessV1HashSha256"
     "worker_microtask_fairness_v1_source_engine_sha256=$workerMicrotaskFairnessV1EngineSha256"
+    "qnx_messageport_dispatch_v1_manifest=$qnxMessagePortDispatchV1ManifestName"
+    "qnx_messageport_dispatch_v1_manifest_sha256=$qnxMessagePortDispatchV1ManifestSha256"
+    "qnx_messageport_dispatch_v1_source_hash_manifest=$qnxMessagePortDispatchV1HashName"
+    "qnx_messageport_dispatch_v1_source_hash_manifest_sha256=$qnxMessagePortDispatchV1HashSha256"
+    "qnx_messageport_dispatch_v1_source_engine_sha256=$qnxMessagePortDispatchV1EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "jsc_concurrent_gc_default=off"
@@ -1095,7 +1170,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
     "memory_soft_suspend_mb_default=560"
     "memory_soft_resume_mb_default=620"
     "foreground_resume_grace_ms_default=30000"
-    "telegram_worker_mode_default=main"
+    "telegram_worker_mode_default=native"
     "telegram_legacy_idb_cleanup_default=auto"
     "telegram_cold_idb_retry_default=auto"
     "indexeddb_policy_default=known-sites"
@@ -1214,7 +1289,8 @@ try {
         -RequireMotionIsolationV18:$RequireMotionIsolationV18 `
         -RequireScrollQueueV19:$RequireScrollQueueV19 `
         -RequireInputGateV20:$RequireInputGateV20 `
-        -RequireWorkerMicrotaskFairnessV1:$RequireWorkerMicrotaskFairnessV1
+        -RequireWorkerMicrotaskFairnessV1:$RequireWorkerMicrotaskFairnessV1 `
+        -RequireQnxMessagePortDispatchV1:$RequireQnxMessagePortDispatchV1
 }
 finally {
     Pop-Location
@@ -1226,7 +1302,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b127-worker-microtask-v1-r4'
+    app_version = 'b127-worker-messageport-v1-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1255,6 +1331,7 @@ $provenance = [pscustomobject]@{
     require_scroll_queue_v19 = [bool]$RequireScrollQueueV19
     require_input_gate_v20 = [bool]$RequireInputGateV20
     require_worker_microtask_fairness_v1 = [bool]$RequireWorkerMicrotaskFairnessV1
+    require_qnx_messageport_dispatch_v1 = [bool]$RequireQnxMessagePortDispatchV1
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1321,6 +1398,16 @@ $provenance = [pscustomobject]@{
         $workerMicrotaskFairnessV1HashSha256
     worker_microtask_fairness_v1_source_engine_sha256 = `
         $workerMicrotaskFairnessV1EngineSha256
+    qnx_messageport_dispatch_v1_manifest = `
+        $qnxMessagePortDispatchV1ManifestName
+    qnx_messageport_dispatch_v1_manifest_sha256 = `
+        $qnxMessagePortDispatchV1ManifestSha256
+    qnx_messageport_dispatch_v1_source_hash_manifest = `
+        $qnxMessagePortDispatchV1HashName
+    qnx_messageport_dispatch_v1_source_hash_manifest_sha256 = `
+        $qnxMessagePortDispatchV1HashSha256
+    qnx_messageport_dispatch_v1_source_engine_sha256 = `
+        $qnxMessagePortDispatchV1EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     jsc_concurrent_gc_default = 'off'
     jsc_gc_markers_default = 1

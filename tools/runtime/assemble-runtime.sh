@@ -25,6 +25,7 @@ require_motion_isolation_v18=${BB10_REQUIRE_MOTION_ISOLATION_V18:-0}
 require_scroll_queue_v19=${BB10_REQUIRE_SCROLL_QUEUE_V19:-0}
 require_input_gate_v20=${BB10_REQUIRE_INPUT_GATE_V20:-0}
 require_worker_microtask_fairness_v1=${BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1:-0}
+require_qnx_messageport_dispatch_v1=${BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -74,6 +75,10 @@ case "$require_worker_microtask_fairness_v1" in
     0|1) ;;
     *) echo "Worker microtask fairness V1 requirement must be 0 or 1" >&2; exit 78 ;;
 esac
+case "$require_qnx_messageport_dispatch_v1" in
+    0|1) ;;
+    *) echo "QNX MessagePort dispatch V1 requirement must be 0 or 1" >&2; exit 82 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -118,6 +123,11 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 \
     && "$require_input_gate_v20" != 1 ]]; then
     echo "Worker microtask fairness V1 requires the V20 input-gate lineage" >&2
     exit 78
+fi
+if [[ "$require_qnx_messageport_dispatch_v1" == 1 \
+    && "$require_worker_microtask_fairness_v1" != 1 ]]; then
+    echo "QNX MessagePort dispatch V1 requires the Worker microtask fairness lineage" >&2
+    exit 82
 fi
 
 export QNX_HOST="$qnx_host"
@@ -199,6 +209,7 @@ for manifest in \
     SCROLL_QUEUE_V19_BUILD_MANIFEST.txt \
     INPUT_GATE_V20_BUILD_MANIFEST.txt \
     QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt \
+    QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -210,6 +221,7 @@ for manifest in \
     scroll-queue-v19-sha256.txt \
     input-gate-v20-sha256.txt \
     qnx-worker-microtask-fairness-v1-sha256.txt \
+    qnx-messageport-dispatch-v1-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -276,6 +288,7 @@ if [[ -n "$active_scroll_priority_version" ]]; then
     active_artifact_engine_hash=$(sha256sum \
         "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" | awk '{ print tolower($1) }')
     if [[ "$require_worker_microtask_fairness_v1" != 1 \
+        && "$require_qnx_messageport_dispatch_v1" != 1 \
         && "$active_artifact_engine_hash" != "${active_source_engine_hashes[0]}" ]]; then
         echo "Active V$active_scroll_priority_version artifact engine does not match its source SHA256 manifest" >&2
         exit 42
@@ -577,8 +590,12 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
         echo "Worker microtask fairness V1 SHA256 must identify one engine" >&2
         exit 80
     fi
-    if [[ ! ${worker_fairness_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${worker_fairness_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+    if [[ ! ${worker_fairness_engine_hashes[0]} =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Worker microtask fairness V1 SHA256 has an invalid engine hash" >&2
+        exit 80
+    fi
+    if [[ "$require_qnx_messageport_dispatch_v1" != 1 \
+        && ${worker_fairness_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
         echo "Worker microtask fairness V1 SHA256 does not identify the active engine" >&2
         exit 80
     fi
@@ -591,6 +608,45 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
 elif [[ -f "$worker_fairness_manifest" || -f "$worker_fairness_source_hash" ]]; then
     echo "Worker microtask fairness V1 provenance is present without an explicit requirement" >&2
     exit 81
+fi
+
+messageport_manifest="$runtime/lib/build-provenance/QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt"
+messageport_source_hash="$runtime/lib/build-provenance/qnx-messageport-dispatch-v1-sha256.txt"
+if [[ "$require_qnx_messageport_dispatch_v1" == 1 ]]; then
+    test -f "$messageport_manifest" \
+        || { echo "Required QNX MessagePort dispatch V1 manifest is missing" >&2; exit 83; }
+    test -f "$messageport_source_hash" \
+        || { echo "Required QNX MessagePort dispatch V1 SHA256 manifest is missing" >&2; exit 83; }
+    grep -Fxq 'profile=bb10browser-2444-qnx-messageport-dispatch-v1' "$messageport_manifest"
+    grep -Fxq 'parent=bb10browser-2444-qnx-worker-microtask-v1-r3' "$messageport_manifest"
+    grep -Fxq 'scope=WebCore.MessagePort+ScriptExecutionContext' "$messageport_manifest"
+    grep -Fxq 'dispatch=available-port-identifiers-only' "$messageport_manifest"
+    grep -Fxq 'resume_dispatch=all-started-ports' "$messageport_manifest"
+    grep -Fxq 'qnx_recovery_wakeup=every-post-coalesced' "$messageport_manifest"
+    grep -Fxq 'public_abi=must-match-parent' "$messageport_manifest"
+    if [[ $(wc -l < "$messageport_source_hash") -ne 5 ]]; then
+        echo "QNX MessagePort dispatch V1 SHA256 manifest must contain four sources and one engine" >&2
+        exit 84
+    fi
+    mapfile -t messageport_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$messageport_source_hash"
+    )
+    if [[ ${#messageport_engine_hashes[@]} -ne 1 ]]; then
+        echo "QNX MessagePort dispatch V1 SHA256 must identify one engine" >&2
+        exit 84
+    fi
+    if [[ ! ${messageport_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${messageport_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "QNX MessagePort dispatch V1 SHA256 does not identify the active engine" >&2
+        exit 84
+    fi
+    grep -aFq 'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "QNX MessagePort dispatch V1 binary marker is missing" >&2; exit 84; }
+elif [[ -f "$messageport_manifest" || -f "$messageport_source_hash" ]]; then
+    echo "QNX MessagePort dispatch V1 provenance is present without an explicit requirement" >&2
+    exit 85
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

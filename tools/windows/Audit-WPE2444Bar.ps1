@@ -14,7 +14,8 @@ param(
     [switch]$RequireMotionIsolationV18,
     [switch]$RequireScrollQueueV19,
     [switch]$RequireInputGateV20,
-    [switch]$RequireWorkerMicrotaskFairnessV1
+    [switch]$RequireWorkerMicrotaskFairnessV1,
+    [switch]$RequireQnxMessagePortDispatchV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,9 @@ if ($RequireInputGateV20 -and -not $RequireScrollQueueV19) {
 }
 if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireInputGateV20) {
     throw 'Worker microtask fairness V1 requires -RequireInputGateV20.'
+}
+if ($RequireQnxMessagePortDispatchV1 -and -not $RequireWorkerMicrotaskFairnessV1) {
+    throw 'QNX MessagePort dispatch V1 requires -RequireWorkerMicrotaskFairnessV1.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -1155,6 +1159,75 @@ if ($RequireWorkerMicrotaskFairnessV1) {
     $workerMicrotaskFairnessV1ManifestSha256 = ''
     $workerMicrotaskFairnessV1HashSha256 = ''
 }
+$qnxMessagePortDispatchV1ManifestName = 'QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt'
+$qnxMessagePortDispatchV1HashName = 'qnx-messageport-dispatch-v1-sha256.txt'
+$qnxMessagePortDispatchV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxMessagePortDispatchV1ManifestName"
+$qnxMessagePortDispatchV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxMessagePortDispatchV1HashName"
+if ($RequireQnxMessagePortDispatchV1) {
+    foreach ($requiredMessagePortEvidence in @(
+        $qnxMessagePortDispatchV1Manifest,
+        $qnxMessagePortDispatchV1Hash
+    )) {
+        if (-not (Test-Path $requiredMessagePortEvidence)) {
+            throw "Required QNX MessagePort dispatch V1 evidence is missing: $requiredMessagePortEvidence"
+        }
+        $requiredMessagePortEvidenceName = Split-Path `
+            $requiredMessagePortEvidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredMessagePortEvidenceName))") {
+            throw "BAR QNX MessagePort dispatch V1 evidence is missing: $requiredMessagePortEvidenceName"
+        }
+    }
+    $qnxMessagePortDispatchV1ManifestText = [IO.File]::ReadAllText(
+        $qnxMessagePortDispatchV1Manifest)
+    foreach ($messagePortGate in @(
+        'profile=bb10browser-2444-qnx-messageport-dispatch-v1',
+        'parent=bb10browser-2444-qnx-worker-microtask-v1-r3',
+        'scope=WebCore.MessagePort+ScriptExecutionContext',
+        'dispatch=available-port-identifiers-only',
+        'resume_dispatch=all-started-ports',
+        'qnx_recovery_wakeup=every-post-coalesced',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxMessagePortDispatchV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($messagePortGate))\s*$") {
+            throw "Required QNX MessagePort dispatch V1 gate is missing: $messagePortGate"
+        }
+    }
+    $qnxMessagePortDispatchV1HashLines = @(Get-Content $qnxMessagePortDispatchV1Hash)
+    if ($qnxMessagePortDispatchV1HashLines.Count -ne 5 -or
+            @($qnxMessagePortDispatchV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX MessagePort dispatch V1 SHA256 manifest is malformed'
+    }
+    $qnxMessagePortDispatchV1EngineRows = @(
+        $qnxMessagePortDispatchV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxMessagePortDispatchV1EngineRows.Count -ne 1) {
+        throw 'QNX MessagePort dispatch V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxMessagePortDispatchV1EngineSha256 = ([regex]::Match(
+        $qnxMessagePortDispatchV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxMessagePortDispatchV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxMessagePortDispatchV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxMessagePortDispatchV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxMessagePortDispatchV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxMessagePortDispatchV1Manifest) -or
+            (Test-Path $qnxMessagePortDispatchV1Hash)) {
+        throw 'QNX MessagePort dispatch V1 evidence requires the explicit audit switch'
+    }
+    $qnxMessagePortDispatchV1EngineSha256 = ''
+    $qnxMessagePortDispatchV1ManifestSha256 = ''
+    $qnxMessagePortDispatchV1HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -1165,6 +1238,7 @@ $requiredMotionIsolationV18Value = if ($RequireMotionIsolationV18) { '1' } else 
 $requiredScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 $requiredInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 $requiredWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
+$requiredQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1231,6 +1305,12 @@ foreach ($activePackageInput in @(
     "worker_microtask_fairness_v1_source_hash_manifest=$workerMicrotaskFairnessV1HashName"
     "worker_microtask_fairness_v1_source_hash_manifest_sha256=$workerMicrotaskFairnessV1HashSha256"
     "worker_microtask_fairness_v1_source_engine_sha256=$workerMicrotaskFairnessV1EngineSha256"
+    "require_qnx_messageport_dispatch_v1=$requiredQnxMessagePortDispatchV1Value"
+    "qnx_messageport_dispatch_v1_manifest=$qnxMessagePortDispatchV1ManifestName"
+    "qnx_messageport_dispatch_v1_manifest_sha256=$qnxMessagePortDispatchV1ManifestSha256"
+    "qnx_messageport_dispatch_v1_source_hash_manifest=$qnxMessagePortDispatchV1HashName"
+    "qnx_messageport_dispatch_v1_source_hash_manifest_sha256=$qnxMessagePortDispatchV1HashSha256"
+    "qnx_messageport_dispatch_v1_source_engine_sha256=$qnxMessagePortDispatchV1EngineSha256"
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -1239,7 +1319,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-worker-microtask-v1-r4',
+    'app_version=b127-worker-messageport-v1-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1340,6 +1420,11 @@ if ($RequireWorkerMicrotaskFairnessV1) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1',
         'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1'
+    )
+}
+if ($RequireQnxMessagePortDispatchV1) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {
