@@ -1351,6 +1351,10 @@ if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
 if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
     throw 'Packaged product settings must keep diagnostic URL autostart disabled'
 }
+if ($settingsText -notmatch '(?m)^jsc-concurrent-gc=off\s*$' -or
+        $settingsText -notmatch '(?m)^jsc-gc-markers=1\s*$') {
+    throw 'Packaged settings must use the QNX Worker-safe serial JSC GC profile'
+}
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=160\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-friction=2\.40\s*$' -or

@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b127-worker-runtime-r2"
+#define APP_VERSION "b127-worker-gc-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3394,6 +3394,71 @@ static void configure_wpe_child_environment(void)
         app_log("GATE8_JSC_COMPILE_REPORT baseline=%d dfg=%d source=%s",
                 report_baseline ? 1 : 0, report_dfg ? 1 : 0,
                 report_source ? report_source : "default-off");
+    }
+    {
+        /*
+         * Q20/QNX dedicated Workers can stop making protocol progress while
+         * JSC's parallel marker remains inside SlotVisitor::drain. A live
+         * Telegram Web K capture showed the Worker message handler never
+         * reaching dispatch-end while one WebProcess thread stayed RUNNING
+         * in that marker with several later messages queued.
+         *
+         * Keep both controls explicit and reversible. The conservative
+         * product default serializes GC marking and disables background
+         * concurrent collection; site-test A/B runs can independently select
+         * concurrent-gc=on and markers=auto without rebuilding the engine.
+         */
+        char concurrent_gc_buf[16];
+        char gc_markers_buf[16];
+        const char *concurrent_gc_source = NULL;
+        const char *gc_markers_source = NULL;
+        static char gc_markers_env[16];
+        bool concurrent_gc = false;
+        long gc_markers = 1;
+
+        if (read_config_text(LOG_DIR "/jsc-concurrent-gc.txt",
+                    "data/jsc-concurrent-gc.txt",
+                    concurrent_gc_buf, sizeof(concurrent_gc_buf),
+                    &concurrent_gc_source))
+            concurrent_gc = browser_text_is_true(concurrent_gc_buf);
+        if (read_config_text(LOG_DIR "/jsc-gc-markers.txt",
+                    "data/jsc-gc-markers.txt",
+                    gc_markers_buf, sizeof(gc_markers_buf),
+                    &gc_markers_source)) {
+            if (strcasecmp(gc_markers_buf, "auto") == 0 ||
+                    strcasecmp(gc_markers_buf, "default") == 0) {
+                gc_markers = 0;
+            } else {
+                char *end = NULL;
+                long parsed = strtol(gc_markers_buf, &end, 10);
+                if (end != gc_markers_buf && *end == '\0' &&
+                        parsed >= 1 && parsed <= 8) {
+                    gc_markers = parsed;
+                } else {
+                    app_log("GATE8_JSC_GC_MARKERS_INVALID raw=%s fallback=1",
+                            gc_markers_buf);
+                }
+            }
+        }
+
+        setenv("JSC_useConcurrentGC",
+                concurrent_gc ? "true" : "false", 1);
+        if (gc_markers > 0) {
+            snprintf(gc_markers_env, sizeof(gc_markers_env), "%ld",
+                    gc_markers);
+            setenv("JSC_numberOfGCMarkers", gc_markers_env, 1);
+        } else {
+            unsetenv("JSC_numberOfGCMarkers");
+        }
+        app_log("GATE8_JSC_GC concurrent=%d markers=%s sources=%s,%s",
+                concurrent_gc ? 1 : 0,
+                gc_markers > 0 ? gc_markers_env : "auto",
+                concurrent_gc_source ? concurrent_gc_source : "default-off",
+                gc_markers_source ? gc_markers_source : "default-1");
+        startup_timing_log(
+                "event=JSC_GC concurrent=%d markers=%s",
+                concurrent_gc ? 1 : 0,
+                gc_markers > 0 ? gc_markers_env : "auto");
     }
     {
         /* 100 is upstream policy. 75 and 50 compile hot code sooner; keep

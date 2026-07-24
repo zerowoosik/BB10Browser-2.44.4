@@ -16,6 +16,10 @@ param(
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscConcurrentJit = 'auto',
     [ValidateSet('auto', 'on', 'off')]
+    [string]$JscConcurrentGc = 'auto',
+    [ValidateRange(0, 8)]
+    [int]$JscGcMarkers = 0,
+    [ValidateSet('auto', 'on', 'off')]
     [string]$JscRegexpJit = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$RecaptchaMathCompat = 'auto',
@@ -259,6 +263,12 @@ try {
     }
     if ($JscConcurrentJit -ne 'auto') {
         $testSettings['jsc-concurrent-jit'] = $JscConcurrentJit
+    }
+    if ($JscConcurrentGc -ne 'auto') {
+        $testSettings['jsc-concurrent-gc'] = $JscConcurrentGc
+    }
+    if ($JscGcMarkers -gt 0) {
+        $testSettings['jsc-gc-markers'] = "$JscGcMarkers"
     }
     if ($JscRegexpJit -ne 'auto') {
         $testSettings['jsc-regexp-jit'] = $JscRegexpJit
@@ -548,6 +558,8 @@ $result = [ordered]@{
     html5_database = $Html5Database
     jsc_jit = $JscJit
     jsc_concurrent_jit = $JscConcurrentJit
+    jsc_concurrent_gc = $JscConcurrentGc
+    jsc_gc_markers = $JscGcMarkers
     jsc_regexp_jit = $JscRegexpJit
     recaptcha_math_compat = $RecaptchaMathCompat
     recaptcha_worker_mode = $RecaptchaWorkerMode

@@ -1005,6 +1005,8 @@ if ($RequireInputGateV20) {
     "input_gate_v20_source_engine_sha256=$inputGateV20EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
+    "jsc_concurrent_gc_default=off"
+    "jsc_gc_markers_default=1"
     "idle_frame_ms_default=33"
     "idle_animation_frame_ms_default=100"
     "page_animation_frame_ms_default=33"
@@ -1229,6 +1231,8 @@ $provenance = [pscustomobject]@{
     input_gate_v20_source_engine_sha256 = `
         $inputGateV20EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
+    jsc_concurrent_gc_default = 'off'
+    jsc_gc_markers_default = 1
     idle_frame_ms_default = 33
     idle_animation_frame_ms_default = 100
     page_animation_frame_ms_default = 33
