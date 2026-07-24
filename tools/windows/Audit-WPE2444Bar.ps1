@@ -15,7 +15,8 @@ param(
     [switch]$RequireScrollQueueV19,
     [switch]$RequireInputGateV20,
     [switch]$RequireWorkerMicrotaskFairnessV1,
-    [switch]$RequireQnxMessagePortDispatchV1
+    [switch]$RequireQnxMessagePortDispatchV1,
+    [switch]$RequireQnxShortDigestV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +49,9 @@ if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireInputGateV20) {
 }
 if ($RequireQnxMessagePortDispatchV1 -and -not $RequireWorkerMicrotaskFairnessV1) {
     throw 'QNX MessagePort dispatch V1 requires -RequireWorkerMicrotaskFairnessV1.'
+}
+if ($RequireQnxShortDigestV1 -and -not $RequireQnxMessagePortDispatchV1) {
+    throw 'QNX short-digest V1 requires -RequireQnxMessagePortDispatchV1.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -1228,6 +1232,75 @@ if ($RequireQnxMessagePortDispatchV1) {
     $qnxMessagePortDispatchV1ManifestSha256 = ''
     $qnxMessagePortDispatchV1HashSha256 = ''
 }
+$qnxShortDigestV1ManifestName = 'QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt'
+$qnxShortDigestV1HashName = 'qnx-short-digest-v1-sha256.txt'
+$qnxShortDigestV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxShortDigestV1ManifestName"
+$qnxShortDigestV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxShortDigestV1HashName"
+if ($RequireQnxShortDigestV1) {
+    foreach ($requiredShortDigestEvidence in @(
+        $qnxShortDigestV1Manifest,
+        $qnxShortDigestV1Hash
+    )) {
+        if (-not (Test-Path $requiredShortDigestEvidence)) {
+            throw "Required QNX short-digest V1 evidence is missing: $requiredShortDigestEvidence"
+        }
+        $requiredShortDigestEvidenceName = Split-Path `
+            $requiredShortDigestEvidence -Leaf
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($requiredShortDigestEvidenceName))") {
+            throw "BAR QNX short-digest V1 evidence is missing: $requiredShortDigestEvidenceName"
+        }
+    }
+    $qnxShortDigestV1ManifestText = [IO.File]::ReadAllText(
+        $qnxShortDigestV1Manifest)
+    foreach ($shortDigestGate in @(
+        'profile=bb10browser-2444-qnx-short-digest-v1',
+        'parent=bb10browser-2444-qnx-messageport-v1-r1',
+        'scope=WebCore.WebCrypto.SHA1+SHA256',
+        'qnx_inline_limit_bytes=65536',
+        'large_digest_path=existing-serial-crypto-workqueue',
+        'promise_reactions=existing-microtask-semantics',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxShortDigestV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($shortDigestGate))\s*$") {
+            throw "Required QNX short-digest V1 gate is missing: $shortDigestGate"
+        }
+    }
+    $qnxShortDigestV1HashLines = @(Get-Content $qnxShortDigestV1Hash)
+    if ($qnxShortDigestV1HashLines.Count -ne 4 -or
+            @($qnxShortDigestV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX short-digest V1 SHA256 manifest is malformed'
+    }
+    $qnxShortDigestV1EngineRows = @(
+        $qnxShortDigestV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxShortDigestV1EngineRows.Count -ne 1) {
+        throw 'QNX short-digest V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxShortDigestV1EngineSha256 = ([regex]::Match(
+        $qnxShortDigestV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxShortDigestV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxShortDigestV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxShortDigestV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxShortDigestV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxShortDigestV1Manifest) -or
+            (Test-Path $qnxShortDigestV1Hash)) {
+        throw 'QNX short-digest V1 evidence requires the explicit audit switch'
+    }
+    $qnxShortDigestV1EngineSha256 = ''
+    $qnxShortDigestV1ManifestSha256 = ''
+    $qnxShortDigestV1HashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -1239,6 +1312,7 @@ $requiredScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 $requiredInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 $requiredWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
 $requiredQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
+$requiredQnxShortDigestV1Value = if ($RequireQnxShortDigestV1) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1311,6 +1385,12 @@ foreach ($activePackageInput in @(
     "qnx_messageport_dispatch_v1_source_hash_manifest=$qnxMessagePortDispatchV1HashName"
     "qnx_messageport_dispatch_v1_source_hash_manifest_sha256=$qnxMessagePortDispatchV1HashSha256"
     "qnx_messageport_dispatch_v1_source_engine_sha256=$qnxMessagePortDispatchV1EngineSha256"
+    "require_qnx_short_digest_v1=$requiredQnxShortDigestV1Value"
+    "qnx_short_digest_v1_manifest=$qnxShortDigestV1ManifestName"
+    "qnx_short_digest_v1_manifest_sha256=$qnxShortDigestV1ManifestSha256"
+    "qnx_short_digest_v1_source_hash_manifest=$qnxShortDigestV1HashName"
+    "qnx_short_digest_v1_source_hash_manifest_sha256=$qnxShortDigestV1HashSha256"
+    "qnx_short_digest_v1_source_engine_sha256=$qnxShortDigestV1EngineSha256"
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -1319,7 +1399,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b127-worker-messageport-v1-r1',
+    'app_version=b127-qnx-short-digest-v1-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1425,6 +1505,11 @@ if ($RequireWorkerMicrotaskFairnessV1) {
 if ($RequireQnxMessagePortDispatchV1) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1'
+    )
+}
+if ($RequireQnxShortDigestV1) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_SHORT_DIGEST_V1'
     )
 }
 if ($RequireQnxInteractiveQoSV13) {

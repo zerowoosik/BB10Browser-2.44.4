@@ -26,7 +26,8 @@ param(
     [switch]$RequireScrollQueueV19 = $true,
     [switch]$RequireInputGateV20 = $true,
     [switch]$RequireWorkerMicrotaskFairnessV1 = $true,
-    [switch]$RequireQnxMessagePortDispatchV1 = $true
+    [switch]$RequireQnxMessagePortDispatchV1 = $true,
+    [switch]$RequireQnxShortDigestV1 = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +60,9 @@ if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireInputGateV20) {
 }
 if ($RequireQnxMessagePortDispatchV1 -and -not $RequireWorkerMicrotaskFairnessV1) {
     throw 'QNX MessagePort dispatch V1 requires -RequireWorkerMicrotaskFairnessV1.'
+}
+if ($RequireQnxShortDigestV1 -and -not $RequireQnxMessagePortDispatchV1) {
+    throw 'QNX short-digest V1 requires -RequireQnxMessagePortDispatchV1.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -150,6 +154,7 @@ $requireScrollQueueV19Value = if ($RequireScrollQueueV19) { '1' } else { '0' }
 $requireInputGateV20Value = if ($RequireInputGateV20) { '1' } else { '0' }
 $requireWorkerMicrotaskFairnessV1Value = if ($RequireWorkerMicrotaskFairnessV1) { '1' } else { '0' }
 $requireQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { '1' } else { '0' }
+$requireQnxShortDigestV1Value = if ($RequireQnxShortDigestV1) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -167,6 +172,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_INPUT_GATE_V20=$requireInputGateV20Value" `
     --env "BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1=$requireWorkerMicrotaskFairnessV1Value" `
     --env "BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1=$requireQnxMessagePortDispatchV1Value" `
+    --env "BB10_REQUIRE_QNX_SHORT_DIGEST_V1=$requireQnxShortDigestV1Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -1072,9 +1078,72 @@ if ($RequireQnxMessagePortDispatchV1) {
     $qnxMessagePortDispatchV1ManifestSha256 = ''
     $qnxMessagePortDispatchV1HashSha256 = ''
 }
+$qnxShortDigestV1ManifestName = 'QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt'
+$qnxShortDigestV1HashName = 'qnx-short-digest-v1-sha256.txt'
+$qnxShortDigestV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxShortDigestV1ManifestName"
+$qnxShortDigestV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxShortDigestV1HashName"
+if ($RequireQnxShortDigestV1) {
+    foreach ($requiredShortDigestEvidence in @(
+        $qnxShortDigestV1Manifest,
+        $qnxShortDigestV1Hash
+    )) {
+        if (-not (Test-Path $requiredShortDigestEvidence)) {
+            throw "Required QNX short-digest V1 evidence is missing: $requiredShortDigestEvidence"
+        }
+    }
+    $qnxShortDigestV1ManifestText = [IO.File]::ReadAllText(
+        $qnxShortDigestV1Manifest)
+    foreach ($shortDigestGate in @(
+        'profile=bb10browser-2444-qnx-short-digest-v1',
+        'parent=bb10browser-2444-qnx-messageport-v1-r1',
+        'scope=WebCore.WebCrypto.SHA1+SHA256',
+        'qnx_inline_limit_bytes=65536',
+        'large_digest_path=existing-serial-crypto-workqueue',
+        'promise_reactions=existing-microtask-semantics',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxShortDigestV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($shortDigestGate))\s*$") {
+            throw "Required QNX short-digest V1 gate is missing: $shortDigestGate"
+        }
+    }
+    $qnxShortDigestV1HashLines = @(Get-Content $qnxShortDigestV1Hash)
+    if ($qnxShortDigestV1HashLines.Count -ne 4 -or
+            @($qnxShortDigestV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX short-digest V1 SHA256 manifest is malformed'
+    }
+    $qnxShortDigestV1EngineRows = @(
+        $qnxShortDigestV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxShortDigestV1EngineRows.Count -ne 1) {
+        throw 'QNX short-digest V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxShortDigestV1EngineSha256 = ([regex]::Match(
+        $qnxShortDigestV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxShortDigestV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxShortDigestV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxShortDigestV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxShortDigestV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxShortDigestV1Manifest) -or
+            (Test-Path $qnxShortDigestV1Hash)) {
+        throw 'QNX short-digest V1 evidence requires the explicit build switch'
+    }
+    $qnxShortDigestV1EngineSha256 = ''
+    $qnxShortDigestV1ManifestSha256 = ''
+    $qnxShortDigestV1HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b127-worker-messageport-v1-r1"
+    "app_version=b127-qnx-short-digest-v1-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1104,6 +1173,7 @@ if ($RequireQnxMessagePortDispatchV1) {
     "require_input_gate_v20=$requireInputGateV20Value"
     "require_worker_microtask_fairness_v1=$requireWorkerMicrotaskFairnessV1Value"
     "require_qnx_messageport_dispatch_v1=$requireQnxMessagePortDispatchV1Value"
+    "require_qnx_short_digest_v1=$requireQnxShortDigestV1Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -1157,6 +1227,11 @@ if ($RequireQnxMessagePortDispatchV1) {
     "qnx_messageport_dispatch_v1_source_hash_manifest=$qnxMessagePortDispatchV1HashName"
     "qnx_messageport_dispatch_v1_source_hash_manifest_sha256=$qnxMessagePortDispatchV1HashSha256"
     "qnx_messageport_dispatch_v1_source_engine_sha256=$qnxMessagePortDispatchV1EngineSha256"
+    "qnx_short_digest_v1_manifest=$qnxShortDigestV1ManifestName"
+    "qnx_short_digest_v1_manifest_sha256=$qnxShortDigestV1ManifestSha256"
+    "qnx_short_digest_v1_source_hash_manifest=$qnxShortDigestV1HashName"
+    "qnx_short_digest_v1_source_hash_manifest_sha256=$qnxShortDigestV1HashSha256"
+    "qnx_short_digest_v1_source_engine_sha256=$qnxShortDigestV1EngineSha256"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
     "jsc_concurrent_gc_default=off"
@@ -1290,7 +1365,8 @@ try {
         -RequireScrollQueueV19:$RequireScrollQueueV19 `
         -RequireInputGateV20:$RequireInputGateV20 `
         -RequireWorkerMicrotaskFairnessV1:$RequireWorkerMicrotaskFairnessV1 `
-        -RequireQnxMessagePortDispatchV1:$RequireQnxMessagePortDispatchV1
+        -RequireQnxMessagePortDispatchV1:$RequireQnxMessagePortDispatchV1 `
+        -RequireQnxShortDigestV1:$RequireQnxShortDigestV1
 }
 finally {
     Pop-Location
@@ -1302,7 +1378,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b127-worker-messageport-v1-r1'
+    app_version = 'b127-qnx-short-digest-v1-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1332,6 +1408,7 @@ $provenance = [pscustomobject]@{
     require_input_gate_v20 = [bool]$RequireInputGateV20
     require_worker_microtask_fairness_v1 = [bool]$RequireWorkerMicrotaskFairnessV1
     require_qnx_messageport_dispatch_v1 = [bool]$RequireQnxMessagePortDispatchV1
+    require_qnx_short_digest_v1 = [bool]$RequireQnxShortDigestV1
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1408,6 +1485,12 @@ $provenance = [pscustomobject]@{
         $qnxMessagePortDispatchV1HashSha256
     qnx_messageport_dispatch_v1_source_engine_sha256 = `
         $qnxMessagePortDispatchV1EngineSha256
+    qnx_short_digest_v1_manifest = $qnxShortDigestV1ManifestName
+    qnx_short_digest_v1_manifest_sha256 = $qnxShortDigestV1ManifestSha256
+    qnx_short_digest_v1_source_hash_manifest = $qnxShortDigestV1HashName
+    qnx_short_digest_v1_source_hash_manifest_sha256 = `
+        $qnxShortDigestV1HashSha256
+    qnx_short_digest_v1_source_engine_sha256 = $qnxShortDigestV1EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     jsc_concurrent_gc_default = 'off'
     jsc_gc_markers_default = 1

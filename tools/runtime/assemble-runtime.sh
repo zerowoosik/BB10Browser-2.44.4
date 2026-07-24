@@ -26,6 +26,7 @@ require_scroll_queue_v19=${BB10_REQUIRE_SCROLL_QUEUE_V19:-0}
 require_input_gate_v20=${BB10_REQUIRE_INPUT_GATE_V20:-0}
 require_worker_microtask_fairness_v1=${BB10_REQUIRE_WORKER_MICROTASK_FAIRNESS_V1:-0}
 require_qnx_messageport_dispatch_v1=${BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1:-0}
+require_qnx_short_digest_v1=${BB10_REQUIRE_QNX_SHORT_DIGEST_V1:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -79,6 +80,10 @@ case "$require_qnx_messageport_dispatch_v1" in
     0|1) ;;
     *) echo "QNX MessagePort dispatch V1 requirement must be 0 or 1" >&2; exit 82 ;;
 esac
+case "$require_qnx_short_digest_v1" in
+    0|1) ;;
+    *) echo "QNX short-digest V1 requirement must be 0 or 1" >&2; exit 86 ;;
+esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -128,6 +133,11 @@ if [[ "$require_qnx_messageport_dispatch_v1" == 1 \
     && "$require_worker_microtask_fairness_v1" != 1 ]]; then
     echo "QNX MessagePort dispatch V1 requires the Worker microtask fairness lineage" >&2
     exit 82
+fi
+if [[ "$require_qnx_short_digest_v1" == 1 \
+    && "$require_qnx_messageport_dispatch_v1" != 1 ]]; then
+    echo "QNX short-digest V1 requires the MessagePort V1 lineage" >&2
+    exit 86
 fi
 
 export QNX_HOST="$qnx_host"
@@ -210,6 +220,7 @@ for manifest in \
     INPUT_GATE_V20_BUILD_MANIFEST.txt \
     QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt \
     QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt \
+    QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -222,6 +233,7 @@ for manifest in \
     input-gate-v20-sha256.txt \
     qnx-worker-microtask-fairness-v1-sha256.txt \
     qnx-messageport-dispatch-v1-sha256.txt \
+    qnx-short-digest-v1-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -289,6 +301,7 @@ if [[ -n "$active_scroll_priority_version" ]]; then
         "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" | awk '{ print tolower($1) }')
     if [[ "$require_worker_microtask_fairness_v1" != 1 \
         && "$require_qnx_messageport_dispatch_v1" != 1 \
+        && "$require_qnx_short_digest_v1" != 1 \
         && "$active_artifact_engine_hash" != "${active_source_engine_hashes[0]}" ]]; then
         echo "Active V$active_scroll_priority_version artifact engine does not match its source SHA256 manifest" >&2
         exit 42
@@ -636,8 +649,12 @@ if [[ "$require_qnx_messageport_dispatch_v1" == 1 ]]; then
         echo "QNX MessagePort dispatch V1 SHA256 must identify one engine" >&2
         exit 84
     fi
-    if [[ ! ${messageport_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${messageport_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+    if [[ ! ${messageport_engine_hashes[0]} =~ ^[0-9a-f]{64}$ ]]; then
+        echo "QNX MessagePort dispatch V1 SHA256 has an invalid engine hash" >&2
+        exit 84
+    fi
+    if [[ "$require_qnx_short_digest_v1" != 1 \
+        && ${messageport_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
         echo "QNX MessagePort dispatch V1 SHA256 does not identify the active engine" >&2
         exit 84
     fi
@@ -647,6 +664,42 @@ if [[ "$require_qnx_messageport_dispatch_v1" == 1 ]]; then
 elif [[ -f "$messageport_manifest" || -f "$messageport_source_hash" ]]; then
     echo "QNX MessagePort dispatch V1 provenance is present without an explicit requirement" >&2
     exit 85
+fi
+
+short_digest_manifest="$runtime/lib/build-provenance/QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt"
+short_digest_source_hash="$runtime/lib/build-provenance/qnx-short-digest-v1-sha256.txt"
+if [[ "$require_qnx_short_digest_v1" == 1 ]]; then
+    test -f "$short_digest_manifest" \
+        || { echo "Required QNX short-digest V1 manifest is missing" >&2; exit 87; }
+    test -f "$short_digest_source_hash" \
+        || { echo "Required QNX short-digest V1 SHA256 manifest is missing" >&2; exit 87; }
+    grep -Fxq 'profile=bb10browser-2444-qnx-short-digest-v1' "$short_digest_manifest"
+    grep -Fxq 'parent=bb10browser-2444-qnx-messageport-v1-r1' "$short_digest_manifest"
+    grep -Fxq 'scope=WebCore.WebCrypto.SHA1+SHA256' "$short_digest_manifest"
+    grep -Fxq 'qnx_inline_limit_bytes=65536' "$short_digest_manifest"
+    grep -Fxq 'large_digest_path=existing-serial-crypto-workqueue' "$short_digest_manifest"
+    grep -Fxq 'promise_reactions=existing-microtask-semantics' "$short_digest_manifest"
+    grep -Fxq 'public_abi=must-match-parent' "$short_digest_manifest"
+    if [[ $(wc -l < "$short_digest_source_hash") -ne 4 ]]; then
+        echo "QNX short-digest V1 SHA256 manifest must contain three sources and one engine" >&2
+        exit 88
+    fi
+    mapfile -t short_digest_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$short_digest_source_hash"
+    )
+    if [[ ${#short_digest_engine_hashes[@]} -ne 1 \
+        || ! ${short_digest_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${short_digest_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "QNX short-digest V1 SHA256 does not identify the active engine" >&2
+        exit 88
+    fi
+    grep -aFq 'BB10_WPE2444_QNX_SHORT_DIGEST_V1' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "QNX short-digest V1 binary marker is missing" >&2; exit 88; }
+elif [[ -f "$short_digest_manifest" || -f "$short_digest_source_hash" ]]; then
+    echo "QNX short-digest V1 provenance is present without an explicit requirement" >&2
+    exit 89
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \
