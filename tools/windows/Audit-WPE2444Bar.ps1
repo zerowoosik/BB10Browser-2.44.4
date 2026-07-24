@@ -279,7 +279,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b128-slack-bootstrap-diag-r1',
+        'b128-slack-cdn-watchdog-r2',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -292,6 +292,7 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s',
         'GATE9_WEBAPP_SCROLLBAR_RESET ok=%d reason=%s publication=%u host_policy=internal-scroll',
+        'GATE5_SLACK_CDN_WATCHDOG blocked=1 policy=after-client-title',
         'log_mode=%s max_samples=%d privacy=no-token-no-body-no-email',
         'log_mode=a reason=input-rearm previous_samples=%u',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
@@ -1568,6 +1569,9 @@ if ($settingsText -notmatch '(?m)^html5-database=known-sites\s*$') {
 }
 if ($settingsText -notmatch '(?m)^slack-ua=supported-safari\s*$') {
     throw 'Packaged settings must select the Slack-supported Safari UA'
+}
+if ($settingsText -notmatch '(?m)^slack-cdn-fallback=block-after-client-title\s*$') {
+    throw 'Packaged settings must block only late Slack CDN watchdog reloads after a client-owned title'
 }
 if ($settingsText -notmatch '(?m)^recaptcha-math-compat=off\s*$') {
     throw 'Packaged settings must use the root-fixed engine instead of the retired Math.max workaround'

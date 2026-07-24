@@ -1250,6 +1250,7 @@ if ($RequireQnxShortDigestV1) {
     "telegram_cold_idb_retry_default=auto"
     "indexeddb_policy_default=known-sites"
     "slack_ua_default=supported-safari"
+    "slack_cdn_fallback_default=block-after-client-title"
     "recaptcha_math_compat_default=off"
     "recaptcha_worker_mode_default=native"
     "recaptcha_handshake_timeout_ms_default=60000"
@@ -1508,6 +1509,7 @@ $provenance = [pscustomobject]@{
     telegram_cold_idb_retry_default = 'auto'
     indexeddb_policy_default = 'known-sites'
     slack_ua_default = 'supported-safari'
+    slack_cdn_fallback_default = 'block-after-client-title'
     recaptcha_math_compat_default = 'off'
     recaptcha_worker_mode_default = 'native'
     recaptcha_handshake_timeout_ms_default = 60000
