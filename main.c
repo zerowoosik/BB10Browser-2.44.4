@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b128-slack-cdn-watchdog-r3"
+#define APP_VERSION "b129-home-youtube-v1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -914,7 +914,7 @@ typedef struct {
 static const native_home_site_t g_native_home_sites[NATIVE_HOME_BUTTON_COUNT] = {
     { "NAVER", "https://m.naver.com/", 0.01f, 0.78f, 0.35f },
     { "Telegram", "https://web.telegram.org/k/", 0.13f, 0.62f, 0.89f },
-    { "Slack", "https://slack.com/", 0.38f, 0.18f, 0.43f },
+    { "YouTube", "https://m.youtube.com/", 1.0f, 0.0f, 0.0f },
     { NULL, NULL, 0.82f, 0.84f, 0.87f },
     { NULL, NULL, 0.82f, 0.84f, 0.87f },
     { NULL, NULL, 0.82f, 0.84f, 0.87f },
@@ -14900,14 +14900,9 @@ static void draw_native_home_logo(int site_index, int x, int y)
         draw_text_centered(g_font, "T", x, y, 44, 44,
                 1.0f, 1.0f, 1.0f);
     } else if (site_index == 2) {
-        draw_rounded_solid_rect(x + 16, y + 4, 10, 36,
-                0.22f, 0.72f, 0.58f);
-        draw_rounded_solid_rect(x + 4, y + 16, 36, 10,
-                0.86f, 0.22f, 0.39f);
-        draw_rounded_solid_rect(x + 8, y + 8, 10, 10,
-                0.25f, 0.63f, 0.85f);
-        draw_rounded_solid_rect(x + 26, y + 26, 10, 10,
-                0.93f, 0.70f, 0.16f);
+        draw_rounded_solid_rect(x, y + 5, 44, 34, 1.0f, 0.0f, 0.0f);
+        draw_text_centered(g_font, ">", x + 1, y + 5, 44, 34,
+                1.0f, 1.0f, 1.0f);
     }
 }
 

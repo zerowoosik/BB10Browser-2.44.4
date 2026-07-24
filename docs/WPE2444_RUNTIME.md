@@ -128,6 +128,9 @@ defaults.
 
 ## YouTube list-only compatibility
 
+- The native home screen links its third shortcut directly to
+  `https://m.youtube.com/`; it replaces the former Slack shortcut without
+  changing the separately supported Slack navigation path.
 - `youtube-mobile-mode=on` keeps explicit YouTube navigation on
   `m.youtube.com` and catches only root-level desktop-shell redirects.
 - The document-start compatibility layer supplies the omitted `Audio`,
