@@ -9524,8 +9524,9 @@ static void browser_install_document_start_policy(void)
     static const char *diagnostic_telegram_worker_log_script =
         "(function(){'use strict';if(window.top!==window||location.hostname!=='web.telegram.org'||"
         "window.__bb10TelegramWorkerLogProbe)return;"
-        "var r={version:3,status:'scheduled',attempts:0,enableAttempts:0,"
-        "enableStatus:'scheduled',entries:[],cryptoProbe:{status:'scheduled'}};"
+        "var r={version:4,status:'scheduled',attempts:0,enableAttempts:0,"
+        "enableStatus:'scheduled',entries:[],cryptoProbe:{"
+        "startup:{status:'scheduled'},idle:{status:'scheduled'}}};"
         "window.__bb10TelegramWorkerLogProbe=r;"
         "function atom(v,n){try{return String(v==null?'':v).replace(/https?:\\/\\/[^\\s]+/g,'[url]')"
         ".replace(/[^A-Za-z0-9_ .,:;()\\[\\]{}<>\\/=+!?@#-]+/g,'_').slice(0,n||180);}catch(x){return '[unprintable]';}}"
@@ -9569,7 +9570,7 @@ static void browser_install_document_start_policy(void)
         "return {base:base,total:list.length,completed:completed,notSent:unsent,"
         "sentWaiting:sentWaiting,wrapToSend:stats(wrapToSend),sendToRpc:stats(sendToRpc),"
         "active:active,completedTail:done,processingSeconds:processing};}"
-        "function probeCrypto(p){var c=r.cryptoProbe;if(c.status!=='scheduled')return;"
+        "function probeCrypto(p,c){if(!c||c.status!=='scheduled')return;"
         "c.status='running';c.started=Date.now();var input=new Uint8Array(1024),"
         "key=new Uint8Array(32),iv=new Uint8Array(32),shaStart=Date.now(),done=false,"
         "timer=setTimeout(function(){if(done)return;done=true;c.status='timeout';c.finished=Date.now();},12000);"
@@ -9598,8 +9599,8 @@ static void browser_install_document_start_policy(void)
         "for(var i=0;i<a.length;i++){var e=a[i];if(!relevant(e))continue;"
         "var args=[],ea=e&&Array.isArray(e.args)?e.args:[];for(var j=0;j<ea.length&&j<12;j++)args.push(shape(ea[j]));"
         "var item={t:Number(e&&e.t||0),src:atom(e&&e.src,24),level:Number(e&&e.level||0),"
-        "prefix:atom(e&&e.prefix,80),args:args};filtered++;if(first.length<64)first.push(item);"
-        "o.push(item);if(o.length>64)o.shift();}"
+        "prefix:atom(e&&e.prefix,80),args:args};filtered++;if(first.length<16)first.push(item);"
+        "o.push(item);if(o.length>16)o.shift();}"
         "r.firstEntries=first;r.entries=o;r.filteredTotal=filtered;r.total=a.length;"
         "finish('ok','filtered:'+String(filtered));},"
         "function(x){if(done)return;done=true;clearTimeout(timer);finish('error',x&&x.message||x);});}"
@@ -9609,9 +9610,11 @@ static void browser_install_document_start_policy(void)
         "setTimeout(enable,1000);}else{r.enableStatus='missing-port';setTimeout(collect,1000);}return;}"
         "r.enableStatus='pending';try{var q=p.invoke('setLogBufferEnabled',true);"
         "if(q&&typeof q.then==='function')q.then(function(){r.enableStatus='ok';r.enabledAt=Date.now();"
-        "setTimeout(function(){probeCrypto(p);},5000);setTimeout(collect,35000);},function(x){r.enableStatus='error';r.enableDetail=atom(x&&x.message||x,120);"
-        "setTimeout(collect,35000);});else{r.enableStatus='bad-return';setTimeout(collect,35000);}}"
-        "catch(x){r.enableStatus='throw';r.enableDetail=atom(x&&x.message||x,120);setTimeout(collect,35000);}}"
+        "setTimeout(function(){probeCrypto(p,r.cryptoProbe.startup);},5000);"
+        "setTimeout(function(){probeCrypto(p,r.cryptoProbe.idle);},40000);"
+        "setTimeout(collect,55000);},function(x){r.enableStatus='error';r.enableDetail=atom(x&&x.message||x,120);"
+        "setTimeout(collect,55000);});else{r.enableStatus='bad-return';setTimeout(collect,55000);}}"
+        "catch(x){r.enableStatus='throw';r.enableDetail=atom(x&&x.message||x,120);setTimeout(collect,55000);}}"
         "setTimeout(enable,1000);})();";
     /* Diagnostics must prove that capability objects actually work. Telegram
      * exposes IndexedDB, ServiceWorker and WebCrypto feature objects even on
@@ -10172,7 +10175,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_TELEGRAM_WORKER_LOG_PROBE installed=%d mode=enable-early-request-lifecycle-and-crypto-timing-private-values-omitted enable_retry_ms=1000 crypto_delay_ms=5000 collect_delay_ms=35000 timeout_ms=12000",
+        app_log("GATE6_TELEGRAM_WORKER_LOG_PROBE installed=%d mode=enable-early-request-lifecycle-and-startup-idle-crypto-timing-private-values-omitted enable_retry_ms=1000 startup_crypto_ms=5000 idle_crypto_ms=40000 collect_delay_ms=55000 timeout_ms=12000",
                 content ? 1 : 0);
 
         content = NULL;
