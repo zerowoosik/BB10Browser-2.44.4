@@ -38,7 +38,8 @@ param(
     [switch]$DiagnosticTrace,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
-    [ValidateRange(20, 240)]
+    [switch]$WaitForCaptchaResponse,
+    [ValidateRange(20, 1800)]
     [int]$WaitSeconds = 75,
     [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
     [string]$DeviceHost = '169.254.0.1',
@@ -89,6 +90,9 @@ if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
 }
 if ($RequireCaptchaResponse -and -not $SlackCaptchaProbe) {
     throw 'RequireCaptchaResponse requires SlackCaptchaProbe'
+}
+if ($WaitForCaptchaResponse -and -not $SlackCaptchaProbe) {
+    throw 'WaitForCaptchaResponse requires SlackCaptchaProbe'
 }
 
 function Invoke-Device {
@@ -222,6 +226,8 @@ $children = @()
 $processes = @()
 $launchAttempts = 0
 $launchDetectionSeconds = 0.0
+$waitOutcome = 'fixed-duration'
+$waitedSecondsActual = 0.0
 
 try {
     Invoke-Device "mkdir -p $remoteDir; test -f $remoteSettings; cp -p $remoteSettings $remoteBackup; sync" | Out-Null
@@ -318,8 +324,47 @@ try {
     }
     $testStarted = $true
     "SITE_TEST_LAUNCH_OK name=$Name attempts=$launchAttempts detection_seconds=$launchDetectionSeconds dname=$DName"
-    "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds url=$StartUrl"
-    Start-Sleep -Seconds $WaitSeconds
+    "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds wait_for_captcha_response=$([bool]$WaitForCaptchaResponse) url=$StartUrl"
+    $waitWatch = [Diagnostics.Stopwatch]::StartNew()
+    if ($WaitForCaptchaResponse) {
+        $waitOutcome = 'wait-limit'
+        $pollCount = [Math]::Ceiling($WaitSeconds / 5.0)
+        # Keep a single device SSH session open instead of spawning two PLINK
+        # processes every few seconds. The latter measurably contends with
+        # reCAPTCHA on the Q20. The dot in responsePresent.:true matches the
+        # JSON quote without embedding awkward nested quotes in PowerShell.
+        $remoteCaptchaWait = (
+            'i=0; while [ "$i" -lt {0} ]; do ' +
+            'if grep -q ''responsePresent.:true'' {1} 2>/dev/null; then ' +
+            'echo CAPTCHA_RESPONSE_PRESENT; exit 0; fi; ' +
+            'if ! pidin ar 2>/dev/null | grep -q ''{2}''; then ' +
+            'echo CAPTCHA_PROCESS_EXITED; exit 0; fi; ' +
+            'sleep 5; i=$(expr "$i" + 1); done; ' +
+            'echo CAPTCHA_RESPONSE_WAIT_LIMIT; exit 0'
+        ) -f $pollCount, $remoteSlackCaptchaLog, $DName
+        $probeState = Invoke-Device $remoteCaptchaWait -AllowFailure
+        if (@($probeState | Where-Object {
+                    ("$($_)").Trim() -eq 'CAPTCHA_RESPONSE_PRESENT'
+                }).Count -gt 0) {
+            $waitOutcome = 'captcha-response'
+            "SITE_TEST_CAPTCHA_RESPONSE name=$Name elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+            # Preserve a short post-response window so Slack's own
+            # navigation/API result is captured before settings restore.
+            Start-Sleep -Seconds 10
+        } elseif (@($probeState | Where-Object {
+                    ("$($_)").Trim() -eq 'CAPTCHA_PROCESS_EXITED'
+                }).Count -gt 0) {
+            $waitOutcome = 'process-exited'
+            "SITE_TEST_PROCESS_EXITED name=$Name elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+        } else {
+            "SITE_TEST_CAPTCHA_WAIT_LIMIT name=$Name elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+        }
+    } else {
+        Start-Sleep -Seconds $WaitSeconds
+    }
+    $waitWatch.Stop()
+    $waitedSecondsActual = [Math]::Round(
+        $waitWatch.Elapsed.TotalSeconds, 3)
 
     $debug = Invoke-Device "cat $remoteDir/debug.log 2>/dev/null" -AllowFailure
     $stderr = Invoke-Device "cat $remoteDir/stderr.log 2>/dev/null" -AllowFailure
@@ -571,6 +616,8 @@ $result = [ordered]@{
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
     require_captcha_response = [bool]$RequireCaptchaResponse
+    wait_for_captcha_response = [bool]$WaitForCaptchaResponse
+    wait_outcome = $waitOutcome
     captcha_probe_log_present = [bool]$captchaProbeLogPresent
     captcha_handshake_extended = [bool]$captchaHandshakeExtended
     captcha_message_port_received = [bool]$captchaMessagePortReceived
@@ -582,6 +629,7 @@ $result = [ordered]@{
     launch_attempts = $launchAttempts
     launch_detection_seconds = $launchDetectionSeconds
     waited_seconds = $WaitSeconds
+    waited_seconds_actual = $waitedSecondsActual
     committed = $committed
     load_finished = $loadFinished
     dom_probe_count = $domLines.Count
