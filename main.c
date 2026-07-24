@@ -9463,7 +9463,7 @@ static void browser_install_document_start_policy(void)
         "s.managerPending[t.id]={id:t.id,name:t.manager.name,method:t.manager.method,"
         "accountNumber:t.manager.accountNumber,direction:direction,channel:id,createdAt:Date.now()};"
         "s.managerCounts.started++;var ks=Object.keys(s.managerPending);"
-        "while(ks.length>128){delete s.managerPending[ks.shift()];}}"
+        "while(ks.length>512){delete s.managerPending[ks.shift()];}}"
         "else if(t.replyTo&&(direction==='from-worker'||direction==='from-port')){"
         "var q=s.managerPending[t.replyTo];if(q){q.completedAt=Date.now();"
         "q.latencyMs=Math.max(0,q.completedAt-q.createdAt);q.resultDirection=direction;"
@@ -9532,7 +9532,7 @@ static void browser_install_document_start_policy(void)
         "if(typeof v==='string')return atom(v,180);if(typeof v==='object')return {keys:Object.keys(v).slice(0,16)};"
         "return atom(typeof v,40);}catch(x){return '[unprintable]';}}"
         "function relevant(e){try{var p=String(e&&e.prefix||''),a=e&&Array.isArray(e.args)?e.args:[];"
-        "if(/MTPROTO|MP-MTPROTO|IDB|STORAGE|API|TRANSPORT|SOCKET|NETWORK|CONNECTION|AUTH|DC/i.test(p))return true;"
+        "if(/MTPROTO|MP-MTPROTO|IDB|STORAGE|API|TRANSPORT|SOCKET|NET|CONNECTION|AUTH|DC|PING|SESSION/i.test(p))return true;"
         "for(var i=0;i<a.length;i++)if(typeof a[i]==='string'&&"
         "/STUCK|manager|task still|got state|PORT_|database|storage|transport|socket|network|connect|reconnect|timeout|flood/i.test(a[i]))return true;"
         "return false;}catch(x){return false;}}"
@@ -9544,7 +9544,7 @@ static void browser_install_document_start_policy(void)
         "try{var q=p.invoke('getLogs',undefined);"
         "if(!q||typeof q.then!=='function'){clearTimeout(timer);finish('bad-return',typeof q);return;}"
         "q.then(function(v){if(done)return;done=true;clearTimeout(timer);var a=Array.isArray(v)?v:[],o=[];"
-        "for(var i=Math.max(0,a.length-512);i<a.length;i++){var e=a[i];if(!relevant(e))continue;"
+        "for(var i=0;i<a.length;i++){var e=a[i];if(!relevant(e))continue;"
         "var args=[],ea=e&&Array.isArray(e.args)?e.args:[];for(var j=0;j<ea.length&&j<12;j++)args.push(shape(ea[j]));"
         "o.push({t:Number(e&&e.t||0),src:atom(e&&e.src,24),level:Number(e&&e.level||0),"
         "prefix:atom(e&&e.prefix,80),args:args});if(o.length>96)o.shift();}"
@@ -10110,7 +10110,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d errors=12 message_shapes=32 manager_pending=128 messageport=1 values=omitted frames=top scope=telegram",
+        app_log("GATE6_WORKER_ERROR_CAPTURE installed=%d errors=12 message_shapes=32 manager_pending=512 messageport=1 values=omitted frames=top scope=telegram",
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(
