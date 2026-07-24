@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b128-slack-cdn-watchdog-r2"
+#define APP_VERSION "b128-slack-cdn-watchdog-r3"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -5648,14 +5648,16 @@ static bool browser_url_is_slack_web(const char *url)
  * resulting reload destroys the usable client that just appeared and repeats
  * the expensive boot against the next CDN.
  *
- * Do not suppress a real initial CDN fallback. Block only a late, same-view
- * watchdog reload after WebKit reported load-finished and Slack changed the
- * generic "Slack" title to a client-owned title. The packaged knob remains an
- * immediate rollback for future Slack changes. */
+ * Do not suppress an initial navigation. Block only a late, same-view
+ * watchdog reload at least five seconds after WebKit reported load-finished.
+ * The policy callback arrives a few hundred milliseconds before Slack changes
+ * the generic title to its mounted client title, so title state cannot be a
+ * reliable gate. The packaged knob remains an immediate rollback for future
+ * Slack changes or a genuine CDN outage. */
 static bool browser_should_block_slack_cdn_watchdog_reload(const char *url,
         const char **source_out)
 {
-    char policy[40] = "block-after-client-title";
+    char policy[40] = "block-after-load-finished";
     const char *source = NULL;
     const char *query;
     long long since_finish;
@@ -5685,18 +5687,15 @@ static bool browser_should_block_slack_cdn_watchdog_reload(const char *url,
             return false;
         }
     } else {
-        source = "default-block-after-client-title";
+        source = "default-block-after-load-finished";
     }
 
     if (g_state.browser_load_in_progress ||
-            g_state.browser_last_load_finish_ms <= 0 ||
-            !g_state.browser_title[0] ||
-            strcasecmp(g_state.browser_title, "Slack") == 0 ||
-            !strstr(g_state.browser_title, "Slack"))
+            g_state.browser_last_load_finish_ms <= 0)
         return false;
 
     since_finish = now_ms() - g_state.browser_last_load_finish_ms;
-    if (since_finish < 0 || since_finish > 90000)
+    if (since_finish < 5000 || since_finish > 90000)
         return false;
 
     if (source_out)
@@ -12830,7 +12829,7 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
                     &slack_fallback_source)) {
             if (g_webkit_policy_decision_ignore_fn)
                 g_webkit_policy_decision_ignore_fn(decision);
-            app_log("GATE5_SLACK_CDN_WATCHDOG blocked=1 policy=after-client-title source=%s since_finish_ms=%lld title=%s from=%s to=%s",
+            app_log("GATE5_SLACK_CDN_WATCHDOG blocked=1 policy=after-load-finished source=%s since_finish_ms=%lld title=%s from=%s to=%s",
                     slack_fallback_source ? slack_fallback_source : "unknown",
                     now_ms() - g_state.browser_last_load_finish_ms,
                     g_state.browser_title[0] ?
