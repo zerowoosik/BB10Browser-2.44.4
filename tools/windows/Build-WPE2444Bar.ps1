@@ -29,7 +29,9 @@ param(
     [switch]$RequireQnxMessagePortDispatchV1 = $true,
     [switch]$RequireQnxShortDigestV1 = $true,
     [switch]$RequireQnxFlatShmCacheV1 = $true,
-    [switch]$RequireJscO3V1
+    [switch]$RequireJscO3V1,
+    [switch]$RequireQnxArmJitGateV1,
+    [switch]$RequireQnxLaunchFailureV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +73,12 @@ if ($RequireQnxFlatShmCacheV1 -and -not $RequireQnxShortDigestV1) {
 }
 if ($RequireJscO3V1 -and -not $RequireQnxFlatShmCacheV1) {
     throw 'JSC O3 V1 requires -RequireQnxFlatShmCacheV1.'
+}
+if ($RequireQnxArmJitGateV1 -and -not $RequireQnxFlatShmCacheV1) {
+    throw 'QNX ARM JIT gate V1 requires -RequireQnxFlatShmCacheV1.'
+}
+if ($RequireQnxLaunchFailureV1 -and -not $RequireQnxFlatShmCacheV1) {
+    throw 'QNX launch-failure V1 requires -RequireQnxFlatShmCacheV1.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -165,6 +173,8 @@ $requireQnxMessagePortDispatchV1Value = if ($RequireQnxMessagePortDispatchV1) { 
 $requireQnxShortDigestV1Value = if ($RequireQnxShortDigestV1) { '1' } else { '0' }
 $requireQnxFlatShmCacheV1Value = if ($RequireQnxFlatShmCacheV1) { '1' } else { '0' }
 $requireJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
+$requireQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
+$requireQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -1278,9 +1288,144 @@ if ($RequireJscO3V1) {
     $jscO3V1ManifestSha256 = ''
     $jscO3V1HashSha256 = ''
 }
+$qnxArmJitGateV1ManifestName = 'QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt'
+$qnxArmJitGateV1HashName = 'qnx-arm-jit-gate-v1-sha256.txt'
+$qnxArmJitGateV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxArmJitGateV1ManifestName"
+$qnxArmJitGateV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxArmJitGateV1HashName"
+if ($RequireQnxArmJitGateV1) {
+    foreach ($requiredArmJitEvidence in @(
+        $qnxArmJitGateV1Manifest,
+        $qnxArmJitGateV1Hash
+    )) {
+        if (-not (Test-Path $requiredArmJitEvidence)) {
+            throw "Required QNX ARM JIT gate V1 evidence is missing: $requiredArmJitEvidence"
+        }
+    }
+    $qnxArmJitGateV1ManifestText = [IO.File]::ReadAllText(
+        $qnxArmJitGateV1Manifest)
+    foreach ($armJitGate in @(
+        'profile=bb10browser-2444-qnx-arm-jit-v1',
+        'parent=bb10browser-2444-qnx-flat-shm-cache-v1-r1',
+        'scope=WTF.PlatformEnable.32bit-jit-gate',
+        'jit_tiers=llint+baseline+dfg',
+        'ftl=off',
+        'cloop=off',
+        'float_abi=softfp',
+        'qnx_icache_flush=msync_invalid_icache',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxArmJitGateV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($armJitGate))\s*$") {
+            throw "Required QNX ARM JIT gate V1 gate is missing: $armJitGate"
+        }
+    }
+    foreach ($armJitMeasuredGate in @(
+        'measured_jsc_jit_symbols=[1-9][0-9]*',
+        'measured_jsc_dfg_symbols=[1-9][0-9]*',
+        'measured_llint_entry_symbols=[1-9][0-9]*'
+    )) {
+        if ($qnxArmJitGateV1ManifestText -notmatch
+                "(?m)^$armJitMeasuredGate\s*$") {
+            throw "Required QNX ARM JIT gate V1 measured symbol row is missing: $armJitMeasuredGate"
+        }
+    }
+    $qnxArmJitGateV1HashLines = @(Get-Content $qnxArmJitGateV1Hash)
+    if ($qnxArmJitGateV1HashLines.Count -ne 2 -or
+            @($qnxArmJitGateV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX ARM JIT gate V1 SHA256 manifest is malformed'
+    }
+    $qnxArmJitGateV1EngineRows = @(
+        $qnxArmJitGateV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxArmJitGateV1EngineRows.Count -ne 1) {
+        throw 'QNX ARM JIT gate V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxArmJitGateV1EngineSha256 = ([regex]::Match(
+        $qnxArmJitGateV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxArmJitGateV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxArmJitGateV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxArmJitGateV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxArmJitGateV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxArmJitGateV1Manifest) -or
+            (Test-Path $qnxArmJitGateV1Hash)) {
+        throw 'QNX ARM JIT gate V1 evidence requires the explicit build switch'
+    }
+    $qnxArmJitGateV1EngineSha256 = ''
+    $qnxArmJitGateV1ManifestSha256 = ''
+    $qnxArmJitGateV1HashSha256 = ''
+}
+$qnxLaunchFailureV1ManifestName = 'QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt'
+$qnxLaunchFailureV1HashName = 'qnx-launch-failure-v1-sha256.txt'
+$qnxLaunchFailureV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxLaunchFailureV1ManifestName"
+$qnxLaunchFailureV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxLaunchFailureV1HashName"
+if ($RequireQnxLaunchFailureV1) {
+    foreach ($requiredLaunchFailureEvidence in @(
+        $qnxLaunchFailureV1Manifest,
+        $qnxLaunchFailureV1Hash
+    )) {
+        if (-not (Test-Path $requiredLaunchFailureEvidence)) {
+            throw "Required QNX launch-failure V1 evidence is missing: $requiredLaunchFailureEvidence"
+        }
+    }
+    $qnxLaunchFailureV1ManifestText = [IO.File]::ReadAllText(
+        $qnxLaunchFailureV1Manifest)
+    foreach ($launchFailureGate in @(
+        'profile=bb10browser-2444-qnx-arm-jit-v1',
+        'scope=WebKit.UIProcess.Launcher.glib',
+        'fatal_g_error_paths=3-converted-to-failed-launch',
+        'recovery=WebProcessProxy.processDidTerminateOrFailedToLaunch+NetworkProcessProxy.networkProcessDidTerminate'
+    )) {
+        if ($qnxLaunchFailureV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($launchFailureGate))\s*$") {
+            throw "Required QNX launch-failure V1 gate is missing: $launchFailureGate"
+        }
+    }
+    $qnxLaunchFailureV1HashLines = @(Get-Content $qnxLaunchFailureV1Hash)
+    if ($qnxLaunchFailureV1HashLines.Count -ne 2 -or
+            @($qnxLaunchFailureV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX launch-failure V1 SHA256 manifest is malformed'
+    }
+    $qnxLaunchFailureV1EngineRows = @(
+        $qnxLaunchFailureV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxLaunchFailureV1EngineRows.Count -ne 1) {
+        throw 'QNX launch-failure V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxLaunchFailureV1EngineSha256 = ([regex]::Match(
+        $qnxLaunchFailureV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxLaunchFailureV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxLaunchFailureV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxLaunchFailureV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxLaunchFailureV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxLaunchFailureV1Manifest) -or
+            (Test-Path $qnxLaunchFailureV1Hash)) {
+        throw 'QNX launch-failure V1 evidence requires the explicit build switch'
+    }
+    $qnxLaunchFailureV1EngineSha256 = ''
+    $qnxLaunchFailureV1ManifestSha256 = ''
+    $qnxLaunchFailureV1HashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b132-glib-fatal-capture-r1"
+    "app_version=b133-arm-jit-v1-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1315,6 +1460,8 @@ if ($RequireJscO3V1) {
     "require_qnx_short_digest_v1=$requireQnxShortDigestV1Value"
     "require_qnx_flat_shm_cache_v1=$requireQnxFlatShmCacheV1Value"
     "require_jsc_o3_v1=$requireJscO3V1Value"
+    "require_qnx_arm_jit_gate_v1=$requireQnxArmJitGateV1Value"
+    "require_qnx_launch_failure_v1=$requireQnxLaunchFailureV1Value"
     "qnx_interactive_qos_default=on"
     "qnx_interactive_priority_default=11"
     "qnx_interactive_fifo_default=on"
@@ -1383,6 +1530,16 @@ if ($RequireJscO3V1) {
     "jsc_o3_v1_source_hash_manifest=$jscO3V1HashName"
     "jsc_o3_v1_source_hash_manifest_sha256=$jscO3V1HashSha256"
     "jsc_o3_v1_source_engine_sha256=$jscO3V1EngineSha256"
+    "qnx_arm_jit_gate_v1_manifest=$qnxArmJitGateV1ManifestName"
+    "qnx_arm_jit_gate_v1_manifest_sha256=$qnxArmJitGateV1ManifestSha256"
+    "qnx_arm_jit_gate_v1_source_hash_manifest=$qnxArmJitGateV1HashName"
+    "qnx_arm_jit_gate_v1_source_hash_manifest_sha256=$qnxArmJitGateV1HashSha256"
+    "qnx_arm_jit_gate_v1_source_engine_sha256=$qnxArmJitGateV1EngineSha256"
+    "qnx_launch_failure_v1_manifest=$qnxLaunchFailureV1ManifestName"
+    "qnx_launch_failure_v1_manifest_sha256=$qnxLaunchFailureV1ManifestSha256"
+    "qnx_launch_failure_v1_source_hash_manifest=$qnxLaunchFailureV1HashName"
+    "qnx_launch_failure_v1_source_hash_manifest_sha256=$qnxLaunchFailureV1HashSha256"
+    "qnx_launch_failure_v1_source_engine_sha256=$qnxLaunchFailureV1EngineSha256"
     "ram_http_cache_default=on"
     "ram_http_cache_model_default=web-browser"
     "ram_http_cache_limit_mb_default=192"
@@ -1523,7 +1680,9 @@ try {
         -RequireQnxMessagePortDispatchV1:$RequireQnxMessagePortDispatchV1 `
         -RequireQnxShortDigestV1:$RequireQnxShortDigestV1 `
         -RequireQnxFlatShmCacheV1:$RequireQnxFlatShmCacheV1 `
-        -RequireJscO3V1:$RequireJscO3V1
+        -RequireJscO3V1:$RequireJscO3V1 `
+        -RequireQnxArmJitGateV1:$RequireQnxArmJitGateV1 `
+        -RequireQnxLaunchFailureV1:$RequireQnxLaunchFailureV1
 }
 finally {
     Pop-Location
@@ -1535,7 +1694,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b132-glib-fatal-capture-r1'
+    app_version = 'b133-arm-jit-v1-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1570,6 +1729,8 @@ $provenance = [pscustomobject]@{
     require_qnx_short_digest_v1 = [bool]$RequireQnxShortDigestV1
     require_qnx_flat_shm_cache_v1 = [bool]$RequireQnxFlatShmCacheV1
     require_jsc_o3_v1 = [bool]$RequireJscO3V1
+    require_qnx_arm_jit_gate_v1 = [bool]$RequireQnxArmJitGateV1
+    require_qnx_launch_failure_v1 = [bool]$RequireQnxLaunchFailureV1
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'
@@ -1663,6 +1824,19 @@ $provenance = [pscustomobject]@{
     jsc_o3_v1_source_hash_manifest = $jscO3V1HashName
     jsc_o3_v1_source_hash_manifest_sha256 = $jscO3V1HashSha256
     jsc_o3_v1_source_engine_sha256 = $jscO3V1EngineSha256
+    qnx_arm_jit_gate_v1_manifest = $qnxArmJitGateV1ManifestName
+    qnx_arm_jit_gate_v1_manifest_sha256 = $qnxArmJitGateV1ManifestSha256
+    qnx_arm_jit_gate_v1_source_hash_manifest = $qnxArmJitGateV1HashName
+    qnx_arm_jit_gate_v1_source_hash_manifest_sha256 = `
+        $qnxArmJitGateV1HashSha256
+    qnx_arm_jit_gate_v1_source_engine_sha256 = $qnxArmJitGateV1EngineSha256
+    qnx_launch_failure_v1_manifest = $qnxLaunchFailureV1ManifestName
+    qnx_launch_failure_v1_manifest_sha256 = $qnxLaunchFailureV1ManifestSha256
+    qnx_launch_failure_v1_source_hash_manifest = $qnxLaunchFailureV1HashName
+    qnx_launch_failure_v1_source_hash_manifest_sha256 = `
+        $qnxLaunchFailureV1HashSha256
+    qnx_launch_failure_v1_source_engine_sha256 = `
+        $qnxLaunchFailureV1EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     jsc_concurrent_gc_default = 'off'
     jsc_gc_markers_default = 1
