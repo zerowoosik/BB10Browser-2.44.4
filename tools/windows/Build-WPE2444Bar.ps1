@@ -1280,7 +1280,7 @@ if ($RequireJscO3V1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b131-telegram-cache-watchdog-r4"
+    "app_version=b132-glib-fatal-capture-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1535,7 +1535,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b131-telegram-cache-watchdog-r4'
+    app_version = 'b132-glib-fatal-capture-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'

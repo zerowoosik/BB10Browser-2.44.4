@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b131-telegram-cache-watchdog-r4"
+#define APP_VERSION "b132-glib-fatal-capture-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -1329,6 +1329,100 @@ static void install_crash_signal_handlers(void)
     sigaction(SIGTERM, &action, NULL);
 }
 
+/* b132: four launch-time aborts (raise(SIGTRAP) out of _g_log_abort, all in
+ * the Release flavor) left no message anywhere - g_error() prints only to
+ * stderr and aborts before any buffered log flush, and Release did not even
+ * redirect stderr. Mirror every GLib warning-or-worse into the always-open
+ * crash sinks so the next abort names its call site. This is not signal
+ * context: the structured writer runs before _g_log_abort raises. */
+static GLogWriterOutput app_glib_log_writer(GLogLevelFlags log_level,
+        const GLogField *fields, gsize n_fields, gpointer user_data)
+{
+    (void)user_data;
+
+    if (log_level & (G_LOG_LEVEL_ERROR | G_LOG_LEVEL_CRITICAL |
+                G_LOG_LEVEL_WARNING)) {
+        /* Unbounded warning mirroring could turn a warning storm into flash
+         * wear; fatals must never be dropped. Races on the budget between
+         * logging threads only cost a few extra lines. */
+        static int warning_budget = 32;
+        bool fatal = (log_level &
+                (G_LOG_LEVEL_ERROR | G_LOG_FLAG_FATAL)) != 0;
+        bool warning_only = (log_level & G_LOG_LEVEL_WARNING) != 0 &&
+                (log_level &
+                        (G_LOG_LEVEL_ERROR | G_LOG_LEVEL_CRITICAL)) == 0;
+        const char *message = NULL;
+        const char *domain = NULL;
+        int message_len = 0;
+        int domain_len = 0;
+        gsize i;
+
+        for (i = 0; i < n_fields; ++i) {
+            const char *value = (const char *)fields[i].value;
+
+            if (!value) {
+                continue;
+            }
+            if (strcmp(fields[i].key, "MESSAGE") == 0) {
+                message = value;
+                message_len = fields[i].length < 0 ? (int)strlen(value)
+                        : (int)fields[i].length;
+            } else if (strcmp(fields[i].key, "GLIB_DOMAIN") == 0) {
+                domain = value;
+                domain_len = fields[i].length < 0 ? (int)strlen(value)
+                        : (int)fields[i].length;
+            }
+        }
+        if (!message) {
+            message = "-";
+            message_len = 1;
+        }
+        if (!domain) {
+            domain = "-";
+            domain_len = 1;
+        }
+        if (message_len > 380) {
+            message_len = 380;
+        }
+        if (domain_len > 64) {
+            domain_len = 64;
+        }
+        if (!warning_only || warning_budget-- > 0) {
+            char line[512];
+            int len = snprintf(line, sizeof(line),
+                    "APP GLIB_%s domain=%.*s message=%.*s\n",
+                    fatal ? "FATAL" :
+                    (log_level & G_LOG_LEVEL_CRITICAL) ? "CRITICAL" :
+                    "WARNING",
+                    domain_len, domain, message_len, message);
+
+            if (len > 0) {
+                if (len > (int)sizeof(line) - 1) {
+                    len = (int)sizeof(line) - 1;
+                }
+                if (g_crash_shared_fd >= 0) {
+                    write(g_crash_shared_fd, line, (size_t)len);
+                    if (fatal) {
+                        fsync(g_crash_shared_fd);
+                    }
+                }
+                if (g_crash_sandbox_fd >= 0) {
+                    write(g_crash_sandbox_fd, line, (size_t)len);
+                    if (fatal) {
+                        fsync(g_crash_sandbox_fd);
+                    }
+                }
+            }
+            if (g_app_diagnostics_enabled && !fatal) {
+                app_log("GLIB_LOG level=0x%x domain=%.*s message=%.*s",
+                        (unsigned)log_level, domain_len, domain,
+                        message_len, message);
+            }
+        }
+    }
+    return g_log_writer_default(log_level, fields, n_fields, user_data);
+}
+
 static long long now_ms(void)
 {
     struct timespec ts;
@@ -2185,8 +2279,10 @@ static void touch_log(const char *format, ...)
 static void reset_wpe_child_logs(void)
 {
     /* b78: child logs may live in g_child_log_dir (default /dev/shmem) or,
-     * historically, on flash - clean both so stale sessions never confuse
-     * the poisoned/storm detectors. */
+     * historically, on flash - the live names must be cleared so stale
+     * sessions never confuse the poisoned/storm detectors. b132: rotate
+     * instead of unlink so a child that died before the previous run
+     * crashed still has its last words available post-mortem. */
     static const char *const names[] = {
         "wpe-child-0-9.stdout.log",
         "wpe-child-0-9.stderr.log",
@@ -2196,15 +2292,18 @@ static void reset_wpe_child_logs(void)
     };
     const char *const *name;
     char path[256];
+    char previous[280];
 
     for (name = names; *name; ++name) {
         snprintf(path, sizeof(path), "%s/%s", g_child_log_dir, *name);
-        if (unlink(path) == 0) {
-            app_log("wpe child log reset path=%s", path);
+        snprintf(previous, sizeof(previous), "%s.previous", path);
+        if (rename(path, previous) == 0) {
+            app_log("wpe child log rotated path=%s", path);
         }
         snprintf(path, sizeof(path), SANDBOX_LOG_DIR "/%s", *name);
-        if (unlink(path) == 0) {
-            app_log("wpe child log reset path=%s", path);
+        snprintf(previous, sizeof(previous), "%s.previous", path);
+        if (rename(path, previous) == 0) {
+            app_log("wpe child log rotated path=%s", path);
         }
     }
 }
@@ -2257,6 +2356,8 @@ static void open_app_logs(void)
      * Normal app stderr, debug.log FILE buffering and touch.log stay closed,
      * so routine navigation and input cause no persistent log I/O. */
     if (!g_app_diagnostics_enabled) {
+        int release_stderr_fd;
+
         mkdir_if_needed("/accounts/1000/shared/misc");
         mkdir_if_needed(LOG_DIR);
         mkdir_if_needed("data");
@@ -2265,6 +2366,20 @@ static void open_app_logs(void)
                 O_WRONLY | O_CREAT | O_APPEND, 0666);
         g_crash_sandbox_fd = open(SANDBOX_DEBUG_LOG_FILE,
                 O_WRONLY | O_CREAT | O_APPEND, 0666);
+        /* b132: engine fatals print their only copy to stderr, and the four
+         * SIGTRAP launch aborts died with stderr still on /dev/null. Keep one
+         * rotated generation in the sandbox; engine stderr output is rare
+         * enough that this adds no routine flash I/O. */
+        rename(SANDBOX_LOG_DIR "/stderr.log",
+                SANDBOX_LOG_DIR "/stderr.log.previous");
+        release_stderr_fd = open(SANDBOX_LOG_DIR "/stderr.log",
+                O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (release_stderr_fd >= 0) {
+            if (release_stderr_fd != STDERR_FILENO) {
+                dup2(release_stderr_fd, STDERR_FILENO);
+                close(release_stderr_fd);
+            }
+        }
         return;
     }
 
@@ -2272,6 +2387,9 @@ static void open_app_logs(void)
     if (mkdir_if_needed(LOG_DIR) != 0) {
         fprintf(stderr, "APP: failed to create log dir %s: %s\n", LOG_DIR, strerror(errno));
     }
+    /* b132: the truncate-on-open lost the g_error text of a crashed run the
+     * moment the next run started. Keep exactly one previous generation. */
+    rename(STDERR_LOG_FILE, STDERR_LOG_FILE ".previous");
     stderr_fd = open(STDERR_LOG_FILE,
             O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (stderr_fd >= 0) {
@@ -20119,6 +20237,9 @@ int main(int argc, char *argv[])
     configure_startup_timing();
     open_app_logs();
     open_startup_timing_log();
+    /* b132: must precede the first WPE/GLib call so a launch-time g_error
+     * (child spawn failure family) is captured before _g_log_abort. */
+    g_log_set_writer_func(app_glib_log_writer, NULL, NULL);
     app_log("GATE0_APP_DIAGNOSTICS enabled=%d source=%s performance_probe_requires_master=1",
             g_app_diagnostics_enabled ? 1 : 0,
             g_app_diagnostics_source ? g_app_diagnostics_source : "default-off");
