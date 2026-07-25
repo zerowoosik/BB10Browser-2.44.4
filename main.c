@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b131-telegram-cache-watchdog-r3"
+#define APP_VERSION "b131-telegram-cache-watchdog-r4"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -144,8 +144,11 @@
 #define TELEGRAM_COLD_RETRY_BOOTSTRAP_PENDING_AGE_MS 30000
 #define TELEGRAM_COLD_RETRY_PROBE_TIMEOUT_MS 20000
 #define TELEGRAM_COLD_RECOVERY_SETTLE_MS 2500
-#define TELEGRAM_DOM_CACHE_CLEAR_TIMEOUT_MS 10000
+#define TELEGRAM_CACHE_CLEAR_TIMEOUT_MS 10000
+#define WEBKIT_WEBSITE_DATA_DISK_CACHE_API2 (1u << 1)
 #define WEBKIT_WEBSITE_DATA_DOM_CACHE_API2 (1u << 11)
+#define TELEGRAM_WEBSITE_DATA_CACHE_TYPES_API2 \
+    (WEBKIT_WEBSITE_DATA_DISK_CACHE_API2 | WEBKIT_WEBSITE_DATA_DOM_CACHE_API2)
 /* BB10 exposes the real font repository below /base. The old /usr path made
  * the dedicated Hangul atlas fail and then rendered the DEL fallback glyph. */
 #define BB10_INDICATOR_FONT "/base/usr/fonts/font_repository/monotype/malgun.ttf"
@@ -779,9 +782,9 @@ typedef struct {
     bool browser_telegram_retry_pending;
     long long browser_telegram_retry_pending_started_ms;
     bool browser_telegram_retry_attempted;
-    bool browser_telegram_dom_cache_clear_pending;
-    long long browser_telegram_dom_cache_clear_due_ms;
-    unsigned browser_telegram_dom_cache_clear_generation;
+    bool browser_telegram_cache_clear_pending;
+    long long browser_telegram_cache_clear_due_ms;
+    unsigned browser_telegram_cache_clear_generation;
     bool browser_telegram_recovery_pending;
     long long browser_telegram_recovery_due_ms;
     char browser_telegram_recovery_url[BROWSER_URL_LEN];
@@ -3028,40 +3031,82 @@ static uint64_t browser_flat_shm_cache_size_capped(const char *prefix,
     return total;
 }
 
+static bool browser_remove_tree_bounded(const char *path, unsigned depth,
+        unsigned *files_removed, unsigned *directories_removed,
+        int *first_error);
+
 static bool browser_clear_flat_shm_cache(const char *prefix)
 {
-    DIR *directory;
-    struct dirent *entry;
-    bool success = true;
+    unsigned mutations = 0;
+    unsigned transient_scan_failures = 0;
 
     if (!prefix || !prefix[0])
         return false;
-    directory = opendir("/dev/shmem");
-    if (!directory)
-        return false;
-    while ((entry = readdir(directory)) != NULL) {
+    while (mutations < 65536) {
+        DIR *directory = opendir("/dev/shmem");
+        struct dirent *entry;
         char path[768];
-        int written;
+        bool found = false;
+        int scan_error = 0;
 
-        if (!browser_name_starts_with(entry->d_name, prefix))
-            continue;
-        written = snprintf(path, sizeof(path), "/dev/shmem/%s",
-                entry->d_name);
-        if (written < 0 || (size_t)written >= sizeof(path)) {
-            success = false;
+        if (!directory)
+            return false;
+        errno = 0;
+        while ((entry = readdir(directory)) != NULL) {
+            int written;
+
+            if (!browser_name_starts_with(entry->d_name, prefix))
+                continue;
+            written = snprintf(path, sizeof(path), "/dev/shmem/%s",
+                    entry->d_name);
+            if (written < 0 || (size_t)written >= sizeof(path))
+                scan_error = ENAMETOOLONG;
+            else
+                found = true;
+            break;
+        }
+        if (!entry && errno != 0)
+            scan_error = errno;
+        if (closedir(directory) != 0 && !scan_error)
+            scan_error = errno;
+
+        if (found) {
+            struct stat metadata;
+            bool removed;
+
+            if (lstat(path, &metadata) != 0) {
+                removed = errno == ENOENT;
+            } else if (S_ISDIR(metadata.st_mode) &&
+                    !S_ISLNK(metadata.st_mode)) {
+                int remove_error = 0;
+                removed = browser_remove_tree_bounded(path, 0,
+                        NULL, NULL, &remove_error);
+            } else {
+                removed = unlink(path) == 0 || errno == ENOENT;
+            }
+            if (!removed)
+                return false;
+            mutations++;
+            transient_scan_failures = 0;
             continue;
         }
-        if (unlink(path) != 0 && errno != ENOENT)
-            success = false;
+        if (scan_error == EBADF && transient_scan_failures < 8) {
+            transient_scan_failures++;
+            continue;
+        }
+        if (scan_error)
+            return false;
+        return true;
     }
-    closedir(directory);
-    return success;
+    errno = E2BIG;
+    return false;
 }
 
-/* CacheStorage is directory-backed even when the custom API2 cache root lives
- * below /dev/shmem. Never follow symlinks and keep a hard recursion bound: the
- * startup guard is allowed to remove only the volatile DOM Cache subtree, not
- * cookies, localStorage, or IndexedDB in the persistent data directory. */
+/* CacheStorage and the hard-linked side of NetworkCache are directory-backed
+ * even when the custom API2 cache root lives below /dev/shmem. Never follow
+ * symlinks and keep a hard recursion bound: the startup guard may remove only
+ * this volatile HTTP/DOM cache namespace, never cookies, localStorage, or
+ * IndexedDB in the persistent data directory. */
 static bool browser_remove_tree_bounded(const char *path, unsigned depth,
         unsigned *files_removed, unsigned *directories_removed,
         int *first_error)
@@ -3184,17 +3229,17 @@ static bool browser_remove_tree_bounded(const char *path, unsigned depth,
  * shared memory. QNX exposes /dev/shmem as a flat POSIX shared-memory
  * namespace, so the matching engine maps WebKit's nested NetworkCache files
  * to prefixed objects. This avoids the vm_pageio/eMMC write risk that forced
- * cache-model=document-viewer, but allows large Naver/Telegram bundles to be
- * reused across app restarts until the device reboots.
+ * cache-model=document-viewer, while allowing large Naver/Telegram bundles to
+ * be reused during the current app session.
  *
- * API2 also places DOM Cache / CacheStorage below the supplied cache directory.
- * A partially written Telegram Worker bootstrap cache survived ordinary app
- * restarts and left its initial MessagePort RPCs pending indefinitely; reboot
- * appeared to fix it only because /dev/shmem was erased. Keep the reusable HTTP
- * objects, but make only CacheStorage session-scoped by deleting that subtree
- * before NetworkProcess creation. ram-dom-cache-persist=on is an A/B escape
- * hatch. Failure disables this RAM session for the launch rather than feeding
- * known-stale CacheStorage to WebKit.
+ * The QNX flat-cache experiment proved that both CacheStorage and even freshly
+ * written flat HTTP records can poison Telegram's next process: first launch
+ * reaches #page-chats, immediate cache reuse leaves the Worker bootstrap RPCs
+ * pending. Reboot appeared to fix it only because /dev/shmem was erased.
+ * Therefore the complete volatile namespace is session-scoped by default and
+ * is pruned before NetworkProcess creation. ram-http-cache-persist=on remains
+ * an explicit A/B escape hatch. Cookies/localStorage/IndexedDB stay in the
+ * separate persistent data directory and are never touched.
  *
  * WebKit 2.40+ requires the custom NetworkSession to be supplied as a
  * construct-only WebView property.  If API2, the constructor symbol, or the
@@ -3207,20 +3252,19 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
     char enabled_buf[24];
     char model_buf[32];
     char limit_buf[32];
-    char dom_cache_persist_buf[24];
+    char cache_persist_buf[24];
     char cache_prefix[128];
-    char dom_cache_path[384];
     char capacity_env[32];
     const char *enabled_source = NULL;
     const char *model_source = NULL;
     const char *limit_source = NULL;
-    const char *dom_cache_persist_source = NULL;
+    const char *cache_persist_source = NULL;
     int model = 1;
     int limit_mb = 192;
     uint64_t limit_bytes;
     uint64_t initial_bytes;
     bool namespace_available = false;
-    bool dom_cache_persist = false;
+    bool cache_persist = false;
 
     g_webkit_requested_network_session = NULL;
     g_browser_ram_http_cache_active = false;
@@ -3289,53 +3333,36 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
         g_browser_ram_http_cache_path[0] = '\0';
         return;
     }
-    if (read_config_text(LOG_DIR "/ram-dom-cache-persist.txt",
-                "data/ram-dom-cache-persist.txt",
-                dom_cache_persist_buf, sizeof(dom_cache_persist_buf),
-                &dom_cache_persist_source)) {
-        dom_cache_persist = browser_text_is_true(dom_cache_persist_buf);
+    if (read_config_text(LOG_DIR "/ram-http-cache-persist.txt",
+                "data/ram-http-cache-persist.txt",
+                cache_persist_buf, sizeof(cache_persist_buf),
+                &cache_persist_source)) {
+        cache_persist = browser_text_is_true(cache_persist_buf);
     }
-    if (!dom_cache_persist) {
-        struct stat metadata;
-        unsigned files_removed = 0;
-        unsigned directories_removed = 0;
-        int clear_error = 0;
-        bool existed;
-        bool cleared;
-        int written = snprintf(dom_cache_path, sizeof(dom_cache_path),
-                "%s/CacheStorage", g_browser_ram_http_cache_path);
+    if (!cache_persist) {
+        uint64_t bytes_before = initial_bytes;
+        bool cleared = browser_clear_flat_shm_cache(cache_prefix);
+        uint64_t bytes_after = browser_flat_shm_cache_size_capped(
+                cache_prefix, limit_bytes, NULL);
 
-        if (written < 0 || (size_t)written >= sizeof(dom_cache_path)) {
-            app_log("GATE20_RAM_DOM_CACHE_RESET persist=0 existed=-1 cleared=0 files=0 directories=0 errno=%d path=(too-long) source=%s durable_data=cookies+localStorage+IndexedDB-preserved",
-                    ENAMETOOLONG,
-                    dom_cache_persist_source ?
-                    dom_cache_persist_source : "default-off");
-            g_browser_ram_http_cache_path[0] = '\0';
-            return;
-        }
-        existed = lstat(dom_cache_path, &metadata) == 0;
-        cleared = browser_remove_tree_bounded(dom_cache_path, 0,
-                &files_removed, &directories_removed, &clear_error);
-        app_log("GATE20_RAM_DOM_CACHE_RESET persist=0 existed=%d cleared=%d files=%u directories=%u errno=%d path=%s source=%s durable_data=cookies+localStorage+IndexedDB-preserved",
-                existed ? 1 : 0, cleared ? 1 : 0,
-                files_removed, directories_removed, clear_error,
-                dom_cache_path,
-                dom_cache_persist_source ?
-                dom_cache_persist_source : "default-off");
+        app_log("GATE20_RAM_HTTP_CACHE_RESET persist=0 initial_bytes=%llu cleared=%d remaining_bytes=%llu source=%s scope=http+dom-cache scanner=qnx-reopen-per-mutation durable_data=cookies+localStorage+IndexedDB-preserved",
+                (unsigned long long)bytes_before, cleared ? 1 : 0,
+                (unsigned long long)bytes_after,
+                cache_persist_source ?
+                cache_persist_source : "default-off");
         if (!cleared) {
-            app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=dom-cache-reset-failed path=%s fallback_model=%d/%s",
-                    dom_cache_path, g_browser_cache_model,
+            app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=session-reset-failed path=%s fallback_model=%d/%s",
+                    g_browser_ram_http_cache_path, g_browser_cache_model,
                     browser_cache_model_name(g_browser_cache_model));
             g_browser_ram_http_cache_path[0] = '\0';
             return;
         }
-        initial_bytes = browser_flat_shm_cache_size_capped(
-                cache_prefix, limit_bytes, NULL);
+        initial_bytes = bytes_after;
     } else {
-        app_log("GATE20_RAM_DOM_CACHE_RESET persist=1 existed=-1 cleared=0 files=0 directories=0 errno=0 path=%s/CacheStorage source=%s durable_data=unchanged",
-                g_browser_ram_http_cache_path,
-                dom_cache_persist_source ?
-                dom_cache_persist_source : "config-on");
+        app_log("GATE20_RAM_HTTP_CACHE_RESET persist=1 initial_bytes=%llu cleared=0 remaining_bytes=%llu source=%s scope=none durable_data=unchanged",
+                (unsigned long long)initial_bytes,
+                (unsigned long long)initial_bytes,
+                cache_persist_source ? cache_persist_source : "config-on");
     }
     if (initial_bytes > limit_bytes) {
         bool cleared = browser_clear_flat_shm_cache(cache_prefix);
@@ -7597,11 +7624,11 @@ static void browser_load_url(app_state_t *state, const char *input)
         state->browser_telegram_recovery_url[0] = '\0';
         app_log("GATE5_TELEGRAM_COLD_RECOVERY action=cancel reason=user-navigation");
     }
-    if (state->browser_telegram_dom_cache_clear_pending) {
-        state->browser_telegram_dom_cache_clear_pending = false;
-        state->browser_telegram_dom_cache_clear_due_ms = 0;
-        app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=cancel reason=user-navigation generation=%u",
-                state->browser_telegram_dom_cache_clear_generation);
+    if (state->browser_telegram_cache_clear_pending) {
+        state->browser_telegram_cache_clear_pending = false;
+        state->browser_telegram_cache_clear_due_ms = 0;
+        app_log("GATE5_TELEGRAM_CACHE_CLEAR action=cancel reason=user-navigation generation=%u",
+                state->browser_telegram_cache_clear_generation);
     }
     browser_normalize_url(input, normalized, sizeof(normalized));
     browser_leave_native_home(state, "load-url");
@@ -7659,11 +7686,11 @@ static void browser_reload(app_state_t *state)
         state->browser_telegram_recovery_url[0] = '\0';
         app_log("GATE5_TELEGRAM_COLD_RECOVERY action=cancel reason=user-reload");
     }
-    if (state->browser_telegram_dom_cache_clear_pending) {
-        state->browser_telegram_dom_cache_clear_pending = false;
-        state->browser_telegram_dom_cache_clear_due_ms = 0;
-        app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=cancel reason=user-reload generation=%u",
-                state->browser_telegram_dom_cache_clear_generation);
+    if (state->browser_telegram_cache_clear_pending) {
+        state->browser_telegram_cache_clear_pending = false;
+        state->browser_telegram_cache_clear_due_ms = 0;
+        app_log("GATE5_TELEGRAM_CACHE_CLEAR action=cancel reason=user-reload generation=%u",
+                state->browser_telegram_cache_clear_generation);
     }
     browser_collapse_large_to_small(state, "reload-loading");
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
@@ -7742,16 +7769,16 @@ static void browser_finish_telegram_cold_recovery(app_state_t *state)
     if (!state)
         return;
     now = now_ms();
-    if (state->browser_telegram_dom_cache_clear_pending &&
-            state->browser_telegram_dom_cache_clear_due_ms > 0 &&
-            now >= state->browser_telegram_dom_cache_clear_due_ms) {
-        state->browser_telegram_dom_cache_clear_pending = false;
-        state->browser_telegram_dom_cache_clear_due_ms = 0;
-        app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=timeout generation=%u timeout_ms=%d fallback=soft-recovery",
-                state->browser_telegram_dom_cache_clear_generation,
-                TELEGRAM_DOM_CACHE_CLEAR_TIMEOUT_MS);
+    if (state->browser_telegram_cache_clear_pending &&
+            state->browser_telegram_cache_clear_due_ms > 0 &&
+            now >= state->browser_telegram_cache_clear_due_ms) {
+        state->browser_telegram_cache_clear_pending = false;
+        state->browser_telegram_cache_clear_due_ms = 0;
+        app_log("GATE5_TELEGRAM_CACHE_CLEAR action=timeout generation=%u timeout_ms=%d fallback=soft-recovery",
+                state->browser_telegram_cache_clear_generation,
+                TELEGRAM_CACHE_CLEAR_TIMEOUT_MS);
         browser_start_telegram_soft_recovery(state,
-                "dom-cache-clear-timeout");
+                "cache-clear-timeout");
     }
 
     if (!state->browser_telegram_recovery_pending ||
@@ -7771,7 +7798,7 @@ static void browser_finish_telegram_cold_recovery(app_state_t *state)
     browser_load_url(state, url);
 }
 
-static void browser_telegram_dom_cache_cleared_cb(void *source_object,
+static void browser_telegram_cache_cleared_cb(void *source_object,
         void *result, void *user_data)
 {
     app_state_t *state = &g_state;
@@ -7784,13 +7811,13 @@ static void browser_telegram_dom_cache_cleared_cb(void *source_object,
         cleared = g_webkit_website_data_manager_clear_finish_fn(
                 source_object, result, &error) != 0;
     }
-    active = state->browser_telegram_dom_cache_clear_pending &&
-        generation == state->browser_telegram_dom_cache_clear_generation;
+    active = state->browser_telegram_cache_clear_pending &&
+        generation == state->browser_telegram_cache_clear_generation;
     if (active) {
-        state->browser_telegram_dom_cache_clear_pending = false;
-        state->browser_telegram_dom_cache_clear_due_ms = 0;
+        state->browser_telegram_cache_clear_pending = false;
+        state->browser_telegram_cache_clear_due_ms = 0;
     }
-    app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=finished generation=%u active=%d cleared=%d error_code=%d message=%s recovery=%s",
+    app_log("GATE5_TELEGRAM_CACHE_CLEAR action=finished generation=%u active=%d cleared=%d error_code=%d message=%s recovery=%s",
             generation, active ? 1 : 0, cleared ? 1 : 0,
             error ? error->code : 0,
             (error && error->message) ? error->message : "(null)",
@@ -7802,12 +7829,12 @@ static void browser_telegram_dom_cache_cleared_cb(void *source_object,
         return;
     if (generation != g_browser_navigation_generation ||
             !browser_url_is_telegram_web(state->browser_committed_url)) {
-        app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=skip-recovery reason=navigation-changed generation=%u current=%u",
+        app_log("GATE5_TELEGRAM_CACHE_CLEAR action=skip-recovery reason=navigation-changed generation=%u current=%u",
                 generation, g_browser_navigation_generation);
         return;
     }
     browser_start_telegram_soft_recovery(state,
-            cleared ? "dom-cache-cleared" : "dom-cache-clear-failed");
+            cleared ? "http-dom-cache-cleared" : "http-dom-cache-clear-failed");
 }
 
 /* Telegram Web K can finish its top-level navigation while an authenticated
@@ -7868,28 +7895,28 @@ static void browser_execute_telegram_stall_recovery(app_state_t *state,
         }
     }
     if (manager) {
-        state->browser_telegram_dom_cache_clear_pending = true;
-        state->browser_telegram_dom_cache_clear_due_ms =
-            now_ms() + TELEGRAM_DOM_CACHE_CLEAR_TIMEOUT_MS;
-        state->browser_telegram_dom_cache_clear_generation =
+        state->browser_telegram_cache_clear_pending = true;
+        state->browser_telegram_cache_clear_due_ms =
+            now_ms() + TELEGRAM_CACHE_CLEAR_TIMEOUT_MS;
+        state->browser_telegram_cache_clear_generation =
             g_browser_navigation_generation;
-        app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=begin type=0x%x generation=%u timeout_ms=%d scope=dom-cache-only durable_data=cookies+localStorage+IndexedDB-preserved",
-                WEBKIT_WEBSITE_DATA_DOM_CACHE_API2,
-                state->browser_telegram_dom_cache_clear_generation,
-                TELEGRAM_DOM_CACHE_CLEAR_TIMEOUT_MS);
+        app_log("GATE5_TELEGRAM_CACHE_CLEAR action=begin type=0x%x generation=%u timeout_ms=%d scope=ram-http+dom-cache durable_data=cookies+localStorage+IndexedDB-preserved",
+                TELEGRAM_WEBSITE_DATA_CACHE_TYPES_API2,
+                state->browser_telegram_cache_clear_generation,
+                TELEGRAM_CACHE_CLEAR_TIMEOUT_MS);
         g_webkit_website_data_manager_clear_fn(manager,
-                WEBKIT_WEBSITE_DATA_DOM_CACHE_API2, 0, NULL,
-                browser_telegram_dom_cache_cleared_cb,
+                TELEGRAM_WEBSITE_DATA_CACHE_TYPES_API2, 0, NULL,
+                browser_telegram_cache_cleared_cb,
                 (void *)(uintptr_t)
-                    state->browser_telegram_dom_cache_clear_generation);
+                    state->browser_telegram_cache_clear_generation);
         return;
     }
-    app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=skip reason=api-unavailable-or-ram-cache-inactive active=%d manager=%p clear=%p finish=%p fallback=soft-recovery",
+    app_log("GATE5_TELEGRAM_CACHE_CLEAR action=skip reason=api-unavailable-or-ram-cache-inactive active=%d manager=%p clear=%p finish=%p fallback=soft-recovery",
             g_browser_ram_http_cache_active ? 1 : 0, manager,
             (void *)g_webkit_website_data_manager_clear_fn,
             (void *)g_webkit_website_data_manager_clear_finish_fn);
     browser_start_telegram_soft_recovery(state,
-            "dom-cache-clear-unavailable");
+            "http-dom-cache-clear-unavailable");
 }
 
 static void browser_telegram_retry_finished_cb(void *source_object,
@@ -11049,7 +11076,7 @@ static void browser_install_document_start_policy(void)
     } else {
         app_log("GATE5_SLACK_CAPTCHA_PROBE_JS_GATE enabled=0 installed=0 frames=none");
     }
-    app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d healthy_monitor_ms=%d stall_samples=%d worker_stall_samples=%d worker_pending_min=%d worker_pending_age_ms=%d bootstrap_pending_min=%d bootstrap_pending_age_ms=%d probe_timeout_ms=%d dom_cache_clear_timeout_ms=%d max_samples=%d",
+    app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d healthy_monitor_ms=%d stall_samples=%d worker_stall_samples=%d worker_pending_min=%d worker_pending_age_ms=%d bootstrap_pending_min=%d bootstrap_pending_age_ms=%d probe_timeout_ms=%d cache_clear_timeout_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
             telegram_retry_source ? telegram_retry_source : "default-auto",
             TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS,
@@ -11062,7 +11089,7 @@ static void browser_install_document_start_policy(void)
             TELEGRAM_COLD_RETRY_BOOTSTRAP_PENDING_MIN,
             TELEGRAM_COLD_RETRY_BOOTSTRAP_PENDING_AGE_MS,
             TELEGRAM_COLD_RETRY_PROBE_TIMEOUT_MS,
-            TELEGRAM_DOM_CACHE_CLEAR_TIMEOUT_MS,
+            TELEGRAM_CACHE_CLEAR_TIMEOUT_MS,
             TELEGRAM_COLD_RETRY_MAX_SAMPLES);
 
     input_bridge_script = read_text_file_allocated(INPUT_BRIDGE_SCRIPT_FILE,
@@ -11404,11 +11431,11 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             browser_stop_kinetic_scroll(&g_state, false);
             g_state.browser_last_web_point_valid = false;
             g_browser_navigation_generation++;
-            if (g_state.browser_telegram_dom_cache_clear_pending) {
-                g_state.browser_telegram_dom_cache_clear_pending = false;
-                g_state.browser_telegram_dom_cache_clear_due_ms = 0;
-                app_log("GATE5_TELEGRAM_DOM_CACHE_CLEAR action=cancel reason=navigation-start generation=%u",
-                        g_state.browser_telegram_dom_cache_clear_generation);
+            if (g_state.browser_telegram_cache_clear_pending) {
+                g_state.browser_telegram_cache_clear_pending = false;
+                g_state.browser_telegram_cache_clear_due_ms = 0;
+                app_log("GATE5_TELEGRAM_CACHE_CLEAR action=cancel reason=navigation-start generation=%u",
+                        g_state.browser_telegram_cache_clear_generation);
             }
             browser_reset_slack_captcha_probe(&g_state, "navigation-start");
             g_state.browser_telegram_retry_due_ms = 0;
