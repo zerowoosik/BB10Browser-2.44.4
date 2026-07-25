@@ -29,6 +29,8 @@ require_qnx_messageport_dispatch_v1=${BB10_REQUIRE_QNX_MESSAGEPORT_DISPATCH_V1:-
 require_qnx_short_digest_v1=${BB10_REQUIRE_QNX_SHORT_DIGEST_V1:-0}
 require_qnx_flat_shm_cache_v1=${BB10_REQUIRE_QNX_FLAT_SHM_CACHE_V1:-0}
 require_jsc_o3_v1=${BB10_REQUIRE_JSC_O3_V1:-0}
+require_qnx_arm_jit_gate_v1=${BB10_REQUIRE_QNX_ARM_JIT_GATE_V1:-0}
+require_qnx_launch_failure_v1=${BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -754,6 +756,7 @@ if [[ "$require_qnx_flat_shm_cache_v1" == 1 ]]; then
     if [[ ${#flat_shm_cache_engine_hashes[@]} -ne 1 \
         || ! ${flat_shm_cache_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
         || ( "$require_jsc_o3_v1" != 1 \
+            && "$require_qnx_arm_jit_gate_v1" != 1 \
             && ${flat_shm_cache_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
         echo "QNX flat-shm cache V1 SHA256 does not identify the active engine" >&2
         exit 92
@@ -797,6 +800,91 @@ if [[ "$require_jsc_o3_v1" == 1 ]]; then
 elif [[ -f "$jsc_o3_manifest" || -f "$jsc_o3_source_hash" ]]; then
     echo "JSC O3 V1 provenance is present without an explicit requirement" >&2
     exit 97
+fi
+
+arm_jit_gate_manifest="$runtime/lib/build-provenance/QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt"
+arm_jit_gate_source_hash="$runtime/lib/build-provenance/qnx-arm-jit-gate-v1-sha256.txt"
+if [[ "$require_qnx_arm_jit_gate_v1" == 1 ]]; then
+    test -f "$arm_jit_gate_manifest" \
+        || { echo "Required QNX ARM JIT gate V1 manifest is missing" >&2; exit 98; }
+    test -f "$arm_jit_gate_source_hash" \
+        || { echo "Required QNX ARM JIT gate V1 SHA256 manifest is missing" >&2; exit 98; }
+    grep -Fxq 'profile=bb10browser-2444-qnx-arm-jit-v1' "$arm_jit_gate_manifest"
+    grep -Fxq 'parent=bb10browser-2444-qnx-flat-shm-cache-v1-r1' "$arm_jit_gate_manifest"
+    grep -Fxq 'scope=WTF.PlatformEnable.32bit-jit-gate' "$arm_jit_gate_manifest"
+    grep -Fxq 'jit_tiers=llint+baseline+dfg' "$arm_jit_gate_manifest"
+    grep -Fxq 'ftl=off' "$arm_jit_gate_manifest"
+    grep -Fxq 'cloop=off' "$arm_jit_gate_manifest"
+    grep -Fxq 'float_abi=softfp' "$arm_jit_gate_manifest"
+    grep -Fxq 'qnx_icache_flush=msync_invalid_icache' "$arm_jit_gate_manifest"
+    grep -Fxq 'public_abi=must-match-parent' "$arm_jit_gate_manifest"
+    grep -Eq '^measured_jsc_jit_symbols=[1-9][0-9]*$' "$arm_jit_gate_manifest" \
+        || { echo "QNX ARM JIT gate V1 manifest lacks a measured JIT symbol count" >&2; exit 98; }
+    grep -Eq '^measured_jsc_dfg_symbols=[1-9][0-9]*$' "$arm_jit_gate_manifest" \
+        || { echo "QNX ARM JIT gate V1 manifest lacks a measured DFG symbol count" >&2; exit 98; }
+    grep -Eq '^measured_llint_entry_symbols=[1-9][0-9]*$' "$arm_jit_gate_manifest" \
+        || { echo "QNX ARM JIT gate V1 manifest lacks a measured LLInt symbol count" >&2; exit 98; }
+    if [[ $(wc -l < "$arm_jit_gate_source_hash") -ne 2 ]]; then
+        echo "QNX ARM JIT gate V1 SHA256 manifest must contain one source and one engine" >&2
+        exit 98
+    fi
+    mapfile -t arm_jit_gate_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$arm_jit_gate_source_hash"
+    )
+    if [[ ${#arm_jit_gate_engine_hashes[@]} -ne 1 \
+        || ! ${arm_jit_gate_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${arm_jit_gate_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "QNX ARM JIT gate V1 SHA256 does not identify the active engine" >&2
+        exit 98
+    fi
+    # The JIT worklist thread only exists when ENABLE(JIT) code was compiled;
+    # its name string is the cheapest truthful binary witness here (symbol
+    # counts were enforced at engine build time against this exact hash).
+    grep -aFq 'JIT Worklist Helper Thread' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "QNX ARM JIT gate V1 binary witness is missing" >&2; exit 98; }
+elif [[ -f "$arm_jit_gate_manifest" || -f "$arm_jit_gate_source_hash" ]]; then
+    echo "QNX ARM JIT gate V1 provenance is present without an explicit requirement" >&2
+    exit 99
+fi
+
+launch_failure_manifest="$runtime/lib/build-provenance/QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt"
+launch_failure_source_hash="$runtime/lib/build-provenance/qnx-launch-failure-v1-sha256.txt"
+if [[ "$require_qnx_launch_failure_v1" == 1 ]]; then
+    test -f "$launch_failure_manifest" \
+        || { echo "Required QNX launch-failure V1 manifest is missing" >&2; exit 100; }
+    test -f "$launch_failure_source_hash" \
+        || { echo "Required QNX launch-failure V1 SHA256 manifest is missing" >&2; exit 100; }
+    grep -Fxq 'profile=bb10browser-2444-qnx-arm-jit-v1' "$launch_failure_manifest"
+    grep -Fxq 'scope=WebKit.UIProcess.Launcher.glib' "$launch_failure_manifest"
+    grep -Fxq 'fatal_g_error_paths=3-converted-to-failed-launch' "$launch_failure_manifest"
+    grep -Fxq 'recovery=WebProcessProxy.processDidTerminateOrFailedToLaunch+NetworkProcessProxy.networkProcessDidTerminate' "$launch_failure_manifest"
+    if [[ $(wc -l < "$launch_failure_source_hash") -ne 2 ]]; then
+        echo "QNX launch-failure V1 SHA256 manifest must contain one source and one engine" >&2
+        exit 100
+    fi
+    mapfile -t launch_failure_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$launch_failure_source_hash"
+    )
+    if [[ ${#launch_failure_engine_hashes[@]} -ne 1 \
+        || ! ${launch_failure_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${launch_failure_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "QNX launch-failure V1 SHA256 does not identify the active engine" >&2
+        exit 100
+    fi
+    grep -aFq 'Spawned child process died immediately after launch' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "QNX launch-failure V1 binary witness is missing" >&2; exit 100; }
+    if grep -aFq 'Spawned process died immediately. This should not happen.' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1"; then
+        echo "QNX launch-failure V1 fatal path is still present in the engine" >&2
+        exit 100
+    fi
+elif [[ -f "$launch_failure_manifest" || -f "$launch_failure_source_hash" ]]; then
+    echo "QNX launch-failure V1 provenance is present without an explicit requirement" >&2
+    exit 101
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

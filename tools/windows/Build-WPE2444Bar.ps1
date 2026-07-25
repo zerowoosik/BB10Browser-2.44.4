@@ -195,6 +195,8 @@ docker create --name $container `
     --env "BB10_REQUIRE_QNX_SHORT_DIGEST_V1=$requireQnxShortDigestV1Value" `
     --env "BB10_REQUIRE_QNX_FLAT_SHM_CACHE_V1=$requireQnxFlatShmCacheV1Value" `
     --env "BB10_REQUIRE_JSC_O3_V1=$requireJscO3V1Value" `
+    --env "BB10_REQUIRE_QNX_ARM_JIT_GATE_V1=$requireQnxArmJitGateV1Value" `
+    --env "BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1=$requireQnxLaunchFailureV1Value" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
