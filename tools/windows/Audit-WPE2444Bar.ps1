@@ -287,7 +287,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b131-telegram-cache-watchdog-r2',
+        'b131-telegram-cache-watchdog-r3',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -1555,7 +1555,7 @@ foreach ($activePackageInput in @(
     'ram_http_cache_default=on'
     'ram_http_cache_model_default=web-browser'
     'ram_http_cache_limit_mb_default=192'
-    'ram_dom_cache_policy=session-only+clear-on-telegram-stall-r1'
+    'ram_dom_cache_policy=session-only+qnx-reopen-scan+clear-on-telegram-stall-r1'
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -1564,7 +1564,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b131-telegram-cache-watchdog-r2',
+    'app_version=b131-telegram-cache-watchdog-r3',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1573,7 +1573,7 @@ foreach ($v12PackageSetting in @(
     'foreground_wake=lifecycle-four-pass-idle-activity-only-r5',
     'standard_fd_guard=navigator-stdio-ebadf-r1',
     'telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2',
-    'ram_dom_cache_policy=session-only+clear-on-telegram-stall-r1',
+    'ram_dom_cache_policy=session-only+qnx-reopen-scan+clear-on-telegram-stall-r1',
     'idle_frame_ms_default=33',
     'idle_animation_frame_ms_default=100',
     'page_animation_frame_ms_default=33',

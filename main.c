@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b131-telegram-cache-watchdog-r2"
+#define APP_VERSION "b131-telegram-cache-watchdog-r3"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -3094,38 +3094,77 @@ static bool browser_remove_tree_bounded(const char *path, unsigned depth,
     }
 
     {
-        DIR *directory = opendir(path);
-        struct dirent *entry;
         bool success = true;
+        unsigned mutations = 0;
+        unsigned transient_scan_failures = 0;
 
-        if (!directory) {
-            if (first_error && !*first_error)
-                *first_error = errno;
-            return false;
-        }
-        while ((entry = readdir(directory)) != NULL) {
+        /*
+         * QNX /dev/shmem invalidates a directory stream when a descendant is
+         * removed; continuing the same readdir() can return EBADF early and
+         * leave unseen entries behind (then rmdir reports ENOTEMPTY=93).
+         * Close the stream before every mutation and reopen it to select one
+         * next child. This is slower than a normal filesystem walk but bounded,
+         * runs only at startup, and is reliable for the dev/shmem resource
+         * manager.
+         */
+        while (mutations < 65536) {
+            DIR *directory = opendir(path);
+            struct dirent *entry;
             char child[1024];
-            int written;
+            bool child_found = false;
+            int scan_error = 0;
 
-            if (strcmp(entry->d_name, ".") == 0 ||
-                    strcmp(entry->d_name, "..") == 0)
-                continue;
-            written = snprintf(child, sizeof(child), "%s/%s",
-                    path, entry->d_name);
-            if (written < 0 || (size_t)written >= sizeof(child)) {
+            if (!directory) {
                 if (first_error && !*first_error)
-                    *first_error = ENAMETOOLONG;
+                    *first_error = errno;
                 success = false;
+                break;
+            }
+            errno = 0;
+            while ((entry = readdir(directory)) != NULL) {
+                int written;
+
+                if (strcmp(entry->d_name, ".") == 0 ||
+                        strcmp(entry->d_name, "..") == 0)
+                    continue;
+                written = snprintf(child, sizeof(child), "%s/%s",
+                        path, entry->d_name);
+                if (written < 0 || (size_t)written >= sizeof(child)) {
+                    scan_error = ENAMETOOLONG;
+                } else {
+                    child_found = true;
+                }
+                break;
+            }
+            if (!entry && errno != 0)
+                scan_error = errno;
+            if (closedir(directory) != 0 && !scan_error)
+                scan_error = errno;
+
+            if (child_found) {
+                if (!browser_remove_tree_bounded(child, depth + 1,
+                            files_removed, directories_removed, first_error)) {
+                    success = false;
+                    break;
+                }
+                mutations++;
+                transient_scan_failures = 0;
                 continue;
             }
-            if (!browser_remove_tree_bounded(child, depth + 1,
-                        files_removed, directories_removed, first_error)) {
+            if (scan_error == EBADF && transient_scan_failures < 8) {
+                transient_scan_failures++;
+                continue;
+            }
+            if (scan_error) {
+                if (first_error && !*first_error)
+                    *first_error = scan_error;
                 success = false;
             }
+            break;
         }
-        if (closedir(directory) != 0) {
+        if (mutations >= 65536) {
             if (first_error && !*first_error)
-                *first_error = errno;
+                *first_error = E2BIG;
             success = false;
         }
         if (rmdir(path) != 0 && errno != ENOENT) {
