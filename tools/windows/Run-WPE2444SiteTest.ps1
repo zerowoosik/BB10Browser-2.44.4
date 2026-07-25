@@ -35,6 +35,10 @@ param(
     [string]$CapabilityProbe = 'on',
     [ValidateSet('on', 'off')]
     [string]$TelegramWorkerStorageProbe = 'on',
+    [ValidateSet('on', 'off')]
+    [string]$ContentFilter = 'off',
+    [ValidateSet('on', 'off')]
+    [string]$WebfontBlock = 'off',
     [switch]$DiagnosticTrace,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
@@ -250,8 +254,8 @@ try {
         'slack-captcha-probe' = $slackCaptchaProbeValue
         'network-trace' = 'off'
         'webkit-ipc-trace' = 'off'
-        'content-filter' = 'off'
-        'webfont-block' = 'off'
+        'content-filter' = $ContentFilter
+        'webfont-block' = $WebfontBlock
         'webassembly' = $webAssemblyValue
         'auto-recover' = 'off'
         'keep-awake' = 'on'
