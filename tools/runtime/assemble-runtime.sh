@@ -245,6 +245,8 @@ for manifest in \
     QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt \
     QNX_FLAT_SHM_CACHE_V1_BUILD_MANIFEST.txt \
     JSC_O3_V1_BUILD_MANIFEST.txt \
+    QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt \
+    QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -260,6 +262,8 @@ for manifest in \
     qnx-short-digest-v1-sha256.txt \
     qnx-flat-shm-cache-v1-sha256.txt \
     jsc-o3-v1-sha256.txt \
+    qnx-arm-jit-gate-v1-sha256.txt \
+    qnx-launch-failure-v1-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
