@@ -31,6 +31,7 @@ require_qnx_flat_shm_cache_v1=${BB10_REQUIRE_QNX_FLAT_SHM_CACHE_V1:-0}
 require_jsc_o3_v1=${BB10_REQUIRE_JSC_O3_V1:-0}
 require_qnx_arm_jit_gate_v1=${BB10_REQUIRE_QNX_ARM_JIT_GATE_V1:-0}
 require_qnx_launch_failure_v1=${BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1:-0}
+require_qnx_softfp_jit_abi_v1=${BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -247,6 +248,7 @@ for manifest in \
     JSC_O3_V1_BUILD_MANIFEST.txt \
     QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt \
     QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt \
+    QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -264,6 +266,7 @@ for manifest in \
     jsc-o3-v1-sha256.txt \
     qnx-arm-jit-gate-v1-sha256.txt \
     qnx-launch-failure-v1-sha256.txt \
+    qnx-softfp-jit-abi-v1-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -838,7 +841,8 @@ if [[ "$require_qnx_arm_jit_gate_v1" == 1 ]]; then
     )
     if [[ ${#arm_jit_gate_engine_hashes[@]} -ne 1 \
         || ! ${arm_jit_gate_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${arm_jit_gate_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        || ( "$require_qnx_softfp_jit_abi_v1" != 1 \
+            && ${arm_jit_gate_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
         echo "QNX ARM JIT gate V1 SHA256 does not identify the active engine" >&2
         exit 98
     fi
@@ -874,7 +878,8 @@ if [[ "$require_qnx_launch_failure_v1" == 1 ]]; then
     )
     if [[ ${#launch_failure_engine_hashes[@]} -ne 1 \
         || ! ${launch_failure_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${launch_failure_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        || ( "$require_qnx_softfp_jit_abi_v1" != 1 \
+            && ${launch_failure_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
         echo "QNX launch-failure V1 SHA256 does not identify the active engine" >&2
         exit 100
     fi
@@ -889,6 +894,43 @@ if [[ "$require_qnx_launch_failure_v1" == 1 ]]; then
 elif [[ -f "$launch_failure_manifest" || -f "$launch_failure_source_hash" ]]; then
     echo "QNX launch-failure V1 provenance is present without an explicit requirement" >&2
     exit 101
+fi
+
+softfp_jit_manifest="$runtime/lib/build-provenance/QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt"
+softfp_jit_source_hash="$runtime/lib/build-provenance/qnx-softfp-jit-abi-v1-sha256.txt"
+if [[ "$require_qnx_softfp_jit_abi_v1" == 1 ]]; then
+    test -f "$softfp_jit_manifest" \
+        || { echo "Required QNX softfp JIT ABI V1 manifest is missing" >&2; exit 102; }
+    test -f "$softfp_jit_source_hash" \
+        || { echo "Required QNX softfp JIT ABI V1 SHA256 manifest is missing" >&2; exit 102; }
+    grep -Fxq 'profile=bb10browser-2444-qnx-softfp-jit-v1' "$softfp_jit_manifest"
+    grep -Fxq 'parent=bb10browser-2444-qnx-arm-jit-v1-r1' "$softfp_jit_manifest"
+    grep -Fxq 'double_arguments=even-aligned-gpr-pairs' "$softfp_jit_manifest"
+    grep -Fxq 'double_returns=r0r1-republished-to-returnValueFPR' "$softfp_jit_manifest"
+    grep -Fxq 'emitter=setupSoftfpCrossArgs-moveDoubleToInts' "$softfp_jit_manifest"
+    grep -Fxq 'float_abi=softfp' "$softfp_jit_manifest"
+    grep -Eq '^measured_jsc_dfg_symbols=[1-9][0-9]*$' "$softfp_jit_manifest" \
+        || { echo "QNX softfp JIT ABI V1 manifest lacks a measured DFG symbol count" >&2; exit 102; }
+    if [[ $(wc -l < "$softfp_jit_source_hash") -ne 3 ]]; then
+        echo "QNX softfp JIT ABI V1 SHA256 manifest must contain two sources and one engine" >&2
+        exit 102
+    fi
+    mapfile -t softfp_jit_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$softfp_jit_source_hash"
+    )
+    if [[ ${#softfp_jit_engine_hashes[@]} -ne 1 \
+        || ! ${softfp_jit_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${softfp_jit_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "QNX softfp JIT ABI V1 SHA256 does not identify the active engine" >&2
+        exit 102
+    fi
+    grep -aFq 'JIT Worklist Helper Thread' \
+        "$runtime/lib/libWPEWebKit-2.0.so.1" \
+        || { echo "QNX softfp JIT ABI V1 binary witness is missing" >&2; exit 102; }
+elif [[ -f "$softfp_jit_manifest" || -f "$softfp_jit_source_hash" ]]; then
+    echo "QNX softfp JIT ABI V1 provenance is present without an explicit requirement" >&2
+    exit 103
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

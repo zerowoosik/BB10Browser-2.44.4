@@ -20,7 +20,8 @@ param(
     [switch]$RequireQnxFlatShmCacheV1,
     [switch]$RequireJscO3V1,
     [switch]$RequireQnxArmJitGateV1,
-    [switch]$RequireQnxLaunchFailureV1
+    [switch]$RequireQnxLaunchFailureV1,
+    [switch]$RequireQnxSoftfpJitAbiV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +66,9 @@ if ($RequireJscO3V1 -and -not $RequireQnxFlatShmCacheV1) {
 }
 if ($RequireQnxArmJitGateV1 -and -not $RequireQnxFlatShmCacheV1) {
     throw 'QNX ARM JIT gate V1 requires -RequireQnxFlatShmCacheV1.'
+}
+if ($RequireQnxSoftfpJitAbiV1 -and -not $RequireQnxArmJitGateV1) {
+    throw 'QNX softfp JIT ABI V1 requires -RequireQnxArmJitGateV1.'
 }
 if ($RequireQnxLaunchFailureV1 -and -not $RequireQnxFlatShmCacheV1) {
     throw 'QNX launch-failure V1 requires -RequireQnxFlatShmCacheV1.'
@@ -295,7 +299,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b133-arm-jit-v1-r1',
+        'b134-softfp-jit-v1-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -1456,6 +1460,73 @@ if ($RequireJscO3V1) {
     $jscO3V1ManifestSha256 = ''
     $jscO3V1HashSha256 = ''
 }
+$qnxSoftfpJitV1ManifestName = 'QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt'
+$qnxSoftfpJitV1HashName = 'qnx-softfp-jit-abi-v1-sha256.txt'
+$qnxSoftfpJitV1Manifest = Join-Path $staging `
+    "lib\build-provenance\$qnxSoftfpJitV1ManifestName"
+$qnxSoftfpJitV1Hash = Join-Path $staging `
+    "lib\build-provenance\$qnxSoftfpJitV1HashName"
+if ($RequireQnxSoftfpJitAbiV1) {
+    foreach ($requiredSoftfpEvidence in @(
+        $qnxSoftfpJitV1Manifest,
+        $qnxSoftfpJitV1Hash
+    )) {
+        if (-not (Test-Path $requiredSoftfpEvidence)) {
+            throw "Required QNX softfp JIT ABI V1 evidence is missing: $requiredSoftfpEvidence"
+        }
+    }
+    $qnxSoftfpJitV1ManifestText = [IO.File]::ReadAllText($qnxSoftfpJitV1Manifest)
+    foreach ($softfpGate in @(
+        'profile=bb10browser-2444-qnx-softfp-jit-v1',
+        'parent=bb10browser-2444-qnx-arm-jit-v1-r1',
+        'scope=JavaScriptCore.CCallHelpers+DFGSpeculativeJIT',
+        'double_arguments=even-aligned-gpr-pairs',
+        'double_returns=r0r1-republished-to-returnValueFPR',
+        'emitter=setupSoftfpCrossArgs-moveDoubleToInts',
+        'float_abi=softfp',
+        'hardfp_path=preserved-under-else',
+        'public_abi=must-match-parent'
+    )) {
+        if ($qnxSoftfpJitV1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($softfpGate))\s*$") {
+            throw "Required QNX softfp JIT ABI V1 gate is missing: $softfpGate"
+        }
+    }
+    if ($qnxSoftfpJitV1ManifestText -notmatch '(?m)^measured_jsc_dfg_symbols=[1-9][0-9]*\s*$') {
+        throw 'QNX softfp JIT ABI V1 manifest lacks a measured DFG symbol count'
+    }
+    $qnxSoftfpJitV1HashLines = @(Get-Content $qnxSoftfpJitV1Hash)
+    if ($qnxSoftfpJitV1HashLines.Count -ne 3 -or
+            @($qnxSoftfpJitV1HashLines | Where-Object {
+                $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+            }).Count -gt 0) {
+        throw 'QNX softfp JIT ABI V1 SHA256 manifest is malformed'
+    }
+    $qnxSoftfpJitV1EngineRows = @(
+        $qnxSoftfpJitV1HashLines | Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($qnxSoftfpJitV1EngineRows.Count -ne 1) {
+        throw 'QNX softfp JIT ABI V1 SHA256 manifest must identify one engine DSO'
+    }
+    $qnxSoftfpJitV1EngineSha256 = ([regex]::Match(
+        $qnxSoftfpJitV1EngineRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $qnxSoftfpJitV1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxSoftfpJitV1Manifest
+    ).Hash.ToLowerInvariant()
+    $qnxSoftfpJitV1HashSha256 = (
+        Get-FileHash -Algorithm SHA256 $qnxSoftfpJitV1Hash
+    ).Hash.ToLowerInvariant()
+} else {
+    if ((Test-Path $qnxSoftfpJitV1Manifest) -or
+            (Test-Path $qnxSoftfpJitV1Hash)) {
+        throw 'QNX softfp JIT ABI V1 evidence requires the explicit audit switch'
+    }
+    $qnxSoftfpJitV1EngineSha256 = ''
+    $qnxSoftfpJitV1ManifestSha256 = ''
+    $qnxSoftfpJitV1HashSha256 = ''
+}
 $qnxArmJitGateV1ManifestName = 'QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt'
 $qnxArmJitGateV1HashName = 'qnx-arm-jit-gate-v1-sha256.txt'
 $qnxArmJitGateV1Manifest = Join-Path $staging `
@@ -1617,6 +1688,7 @@ $requiredQnxFlatShmCacheV1Value = if ($RequireQnxFlatShmCacheV1) { '1' } else { 
 $requiredJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
 $requiredQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
 $requiredQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
+$requiredQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1714,6 +1786,12 @@ foreach ($activePackageInput in @(
     "qnx_arm_jit_gate_v1_source_hash_manifest_sha256=$qnxArmJitGateV1HashSha256"
     "qnx_arm_jit_gate_v1_source_engine_sha256=$qnxArmJitGateV1EngineSha256"
     "require_qnx_launch_failure_v1=$requiredQnxLaunchFailureV1Value"
+    "require_qnx_softfp_jit_abi_v1=$requiredQnxSoftfpJitAbiV1Value"
+    "qnx_softfp_jit_abi_v1_manifest=$qnxSoftfpJitV1ManifestName"
+    "qnx_softfp_jit_abi_v1_manifest_sha256=$qnxSoftfpJitV1ManifestSha256"
+    "qnx_softfp_jit_abi_v1_source_hash_manifest=$qnxSoftfpJitV1HashName"
+    "qnx_softfp_jit_abi_v1_source_hash_manifest_sha256=$qnxSoftfpJitV1HashSha256"
+    "qnx_softfp_jit_abi_v1_source_engine_sha256=$qnxSoftfpJitV1EngineSha256"
     "qnx_launch_failure_v1_manifest=$qnxLaunchFailureV1ManifestName"
     "qnx_launch_failure_v1_manifest_sha256=$qnxLaunchFailureV1ManifestSha256"
     "qnx_launch_failure_v1_source_hash_manifest=$qnxLaunchFailureV1HashName"
@@ -1731,7 +1809,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b133-arm-jit-v1-r1',
+    'app_version=b134-softfp-jit-v1-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
