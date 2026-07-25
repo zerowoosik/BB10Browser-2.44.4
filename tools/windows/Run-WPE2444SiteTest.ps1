@@ -39,6 +39,8 @@ param(
     [string]$ContentFilter = 'off',
     [ValidateSet('on', 'off')]
     [string]$WebfontBlock = 'off',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$RamHttpCache = 'auto',
     [switch]$DiagnosticTrace,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
@@ -259,6 +261,9 @@ try {
         'webassembly' = $webAssemblyValue
         'auto-recover' = 'off'
         'keep-awake' = 'on'
+    }
+    if ($RamHttpCache -ne 'auto') {
+        $testSettings['ram-http-cache'] = $RamHttpCache
     }
     # Preserve the operator's exact pre-test storage policy when auto is
     # requested. Explicit on/off is useful for site compatibility A/B runs,
@@ -628,6 +633,7 @@ $result = [ordered]@{
     dom_probe = $DomProbe
     capability_probe = $CapabilityProbe
     telegram_worker_storage_probe = $TelegramWorkerStorageProbe
+    ram_http_cache = $RamHttpCache
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
     require_captcha_response = [bool]$RequireCaptchaResponse
