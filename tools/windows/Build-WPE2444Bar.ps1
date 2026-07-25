@@ -1280,7 +1280,7 @@ if ($RequireJscO3V1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b131-telegram-stall-watchdog-r1"
+    "app_version=b131-telegram-cache-watchdog-r2"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1288,7 +1288,8 @@ if ($RequireJscO3V1) {
     "compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1"
     "foreground_wake=lifecycle-four-pass-idle-activity-only-r5"
     "standard_fd_guard=navigator-stdio-ebadf-r1"
-    "telegram_stall_watchdog=ui8+worker2x60s+probe20s-r1"
+    "telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2"
+    "ram_dom_cache_policy=session-only+clear-on-telegram-stall-r1"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
     "runtime_volume=$RuntimeVolume"
@@ -1534,14 +1535,15 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b131-telegram-stall-watchdog-r1'
+    app_version = 'b131-telegram-cache-watchdog-r2'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
     input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r2+internal-webapp-overlay-r1'
     foreground_wake = 'lifecycle-four-pass-idle-activity-only-r5'
-    telegram_stall_watchdog = 'ui8+worker2x60s+probe20s-r1'
+    telegram_stall_watchdog = 'ui8+bootstrap3x30s+worker2x60s+probe20s-r2'
+    ram_dom_cache_policy = 'session-only+clear-on-telegram-stall-r1'
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume

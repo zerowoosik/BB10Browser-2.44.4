@@ -287,7 +287,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b131-telegram-stall-watchdog-r1',
+        'b131-telegram-cache-watchdog-r2',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -298,7 +298,9 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
         'GATE20_RAM_HTTP_CACHE enabled=1 path=%s prefix=%s initial_bytes=%llu limit_mb=%d model=%d/%s data_directory=default-persistent engine=qnx-flat-shm-v1 sources=%s,%s,%s',
         'GATE20_RAM_HTTP_CACHE_ATTACHED requested=%p actual=%p match=%d path=%s',
+        'GATE20_RAM_DOM_CACHE_RESET persist=0 existed=%d cleared=%d files=%u directories=%u errno=%d path=%s source=%s durable_data=cookies+localStorage+IndexedDB-preserved',
         'GATE5_TELEGRAM_STALL_RECOVERY action=recover reason=%s generation=%u samples=%u fault_checks=%u stall_checks=%u worker_stall_checks=%u',
+        'GATE5_TELEGRAM_DOM_CACHE_CLEAR action=begin type=0x%x generation=%u timeout_ms=%d scope=dom-cache-only durable_data=cookies+localStorage+IndexedDB-preserved',
         'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s',
@@ -1553,6 +1555,7 @@ foreach ($activePackageInput in @(
     'ram_http_cache_default=on'
     'ram_http_cache_model_default=web-browser'
     'ram_http_cache_limit_mb_default=192'
+    'ram_dom_cache_policy=session-only+clear-on-telegram-stall-r1'
     'scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12'
 )) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -1561,7 +1564,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b131-telegram-stall-watchdog-r1',
+    'app_version=b131-telegram-cache-watchdog-r2',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1569,7 +1572,8 @@ foreach ($v12PackageSetting in @(
     'compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1',
     'foreground_wake=lifecycle-four-pass-idle-activity-only-r5',
     'standard_fd_guard=navigator-stdio-ebadf-r1',
-    'telegram_stall_watchdog=ui8+worker2x60s+probe20s-r1',
+    'telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2',
+    'ram_dom_cache_policy=session-only+clear-on-telegram-stall-r1',
     'idle_frame_ms_default=33',
     'idle_animation_frame_ms_default=100',
     'page_animation_frame_ms_default=33',
@@ -1826,8 +1830,9 @@ if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
 if ($settingsText -notmatch '(?m)^cache-model=document-viewer\s*$' -or
         $settingsText -notmatch '(?m)^ram-http-cache=on\s*$' -or
         $settingsText -notmatch '(?m)^ram-http-cache-model=web-browser\s*$' -or
-        $settingsText -notmatch '(?m)^ram-http-cache-limit-mb=192\s*$') {
-    throw 'Packaged settings must keep flash caching off and enable the bounded RAM HTTP cache'
+        $settingsText -notmatch '(?m)^ram-http-cache-limit-mb=192\s*$' -or
+        $settingsText -notmatch '(?m)^ram-dom-cache-persist=off\s*$') {
+    throw 'Packaged settings must keep flash caching off, enable bounded RAM HTTP cache, and keep DOM Cache session-only'
 }
 if ($settingsText -notmatch '(?m)^webapp-overlay-chrome=on\s*$') {
     throw 'Packaged settings must overlay compact chrome on internal-scroll web apps'
