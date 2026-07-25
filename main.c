@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b130-ram-http-cache-v1"
+#define APP_VERSION "b131-telegram-stall-watchdog-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -134,7 +134,13 @@
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
 #define TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS 2000
 #define TELEGRAM_COLD_RETRY_MONITOR_MS 5000
+#define TELEGRAM_COLD_RETRY_HEALTHY_MONITOR_MS 15000
 #define TELEGRAM_COLD_RETRY_MAX_SAMPLES 120
+#define TELEGRAM_COLD_RETRY_STALL_SAMPLES 8
+#define TELEGRAM_COLD_RETRY_WORKER_STALL_SAMPLES 2
+#define TELEGRAM_COLD_RETRY_WORKER_PENDING_MIN 8
+#define TELEGRAM_COLD_RETRY_WORKER_PENDING_AGE_MS 60000
+#define TELEGRAM_COLD_RETRY_PROBE_TIMEOUT_MS 20000
 #define TELEGRAM_COLD_RECOVERY_SETTLE_MS 2500
 /* BB10 exposes the real font repository below /base. The old /usr path made
  * the dedicated Hangul atlas fail and then rendered the DEL fallback glyph. */
@@ -761,8 +767,11 @@ typedef struct {
     long long browser_telegram_retry_due_ms;
     unsigned browser_telegram_retry_generation;
     unsigned browser_telegram_retry_fault_checks;
+    unsigned browser_telegram_retry_stall_checks;
+    unsigned browser_telegram_retry_worker_stall_checks;
     unsigned browser_telegram_retry_samples;
     bool browser_telegram_retry_pending;
+    long long browser_telegram_retry_pending_started_ms;
     bool browser_telegram_retry_attempted;
     bool browser_telegram_recovery_pending;
     long long browser_telegram_recovery_due_ms;
@@ -7496,6 +7505,7 @@ static bool browser_begin_telegram_cold_recovery(app_state_t *state)
         now_ms() + TELEGRAM_COLD_RECOVERY_SETTLE_MS;
     state->browser_telegram_retry_due_ms = 0;
     state->browser_telegram_retry_pending = false;
+    state->browser_telegram_retry_pending_started_ms = 0;
     browser_prepare_navigation_cover("telegram-idb-settle", true);
     set_browser_status(state, "Resetting Telegram storage connection");
     app_log("GATE5_TELEGRAM_COLD_RECOVERY action=detach settle_ms=%d url=%s",
@@ -7554,6 +7564,31 @@ static bool browser_telegram_cold_retry_enabled(const char **source_path)
     return enabled;
 }
 
+static void browser_execute_telegram_stall_recovery(app_state_t *state,
+        const char *reason)
+{
+    if (!state || state->browser_telegram_retry_attempted)
+        return;
+
+    /* Arm the one-shot guard before starting a navigation. load_html() may
+     * synchronously enter load-start and must never create a recovery loop. */
+    state->browser_telegram_retry_attempted = true;
+    state->browser_telegram_retry_due_ms = 0;
+    state->browser_telegram_retry_pending = false;
+    state->browser_telegram_retry_pending_started_ms = 0;
+    app_log("GATE5_TELEGRAM_STALL_RECOVERY action=recover reason=%s generation=%u samples=%u fault_checks=%u stall_checks=%u worker_stall_checks=%u",
+            reason ? reason : "unknown",
+            state->browser_telegram_retry_generation,
+            state->browser_telegram_retry_samples,
+            state->browser_telegram_retry_fault_checks,
+            state->browser_telegram_retry_stall_checks,
+            state->browser_telegram_retry_worker_stall_checks);
+    if (!browser_begin_telegram_cold_recovery(state)) {
+        app_log("GATE5_TELEGRAM_COLD_RECOVERY action=fallback-reload reason=detach-unavailable");
+        browser_reload(state);
+    }
+}
+
 static void browser_telegram_retry_finished_cb(void *source_object,
         void *result, void *user_data)
 {
@@ -7564,9 +7599,12 @@ static void browser_telegram_retry_finished_cb(void *source_object,
     char *text = NULL;
     unsigned generation = (unsigned)(uintptr_t)user_data;
     bool should_recover = false;
+    const char *recovery_reason = NULL;
 
-    if (state->browser_telegram_retry_generation == generation)
+    if (state->browser_telegram_retry_generation == generation) {
         state->browser_telegram_retry_pending = false;
+        state->browser_telegram_retry_pending_started_ms = 0;
+    }
 
     if (!g_webkit_web_view_run_javascript_finish_fn ||
             !g_webkit_javascript_result_get_js_value_fn ||
@@ -7590,11 +7628,28 @@ static void browser_telegram_retry_finished_cb(void *source_object,
         app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=stale generation=%u current=%u",
                 generation, g_browser_navigation_generation);
     } else if (!javascript_result || !text || !text[0]) {
-        app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=probe-failed generation=%u error_code=%d message=%s",
+        state->browser_telegram_retry_fault_checks = 0;
+        state->browser_telegram_retry_worker_stall_checks = 0;
+        state->browser_telegram_retry_stall_checks++;
+        if (!state->browser_telegram_retry_attempted &&
+                state->browser_telegram_retry_stall_checks >=
+                    TELEGRAM_COLD_RETRY_STALL_SAMPLES) {
+            should_recover = true;
+            recovery_reason = "probe-failed-stall";
+        } else if (state->browser_telegram_retry_samples <
+                TELEGRAM_COLD_RETRY_MAX_SAMPLES) {
+            state->browser_telegram_retry_due_ms =
+                now_ms() + TELEGRAM_COLD_RETRY_MONITOR_MS;
+        }
+        app_log("GATE5_TELEGRAM_COLD_RETRY action=%s reason=probe-failed stall_checks=%u generation=%u error_code=%d message=%s",
+                should_recover ? "recover" : "monitor",
+                state->browser_telegram_retry_stall_checks,
                 generation, error ? error->code : 0,
                 (error && error->message) ? error->message : "(null)");
     } else if (strcmp(text, "fault") == 0 &&
             !state->browser_telegram_retry_attempted) {
+        state->browser_telegram_retry_stall_checks = 0;
+        state->browser_telegram_retry_worker_stall_checks = 0;
         state->browser_telegram_retry_fault_checks++;
         if (state->browser_telegram_retry_fault_checks < 2) {
             state->browser_telegram_retry_due_ms =
@@ -7602,26 +7657,55 @@ static void browser_telegram_retry_finished_cb(void *source_object,
             app_log("GATE5_TELEGRAM_COLD_RETRY action=resample fault_checks=%u generation=%u",
                     state->browser_telegram_retry_fault_checks, generation);
         } else {
-            /* Set the guard before detaching so a synchronous load-start can
-             * never re-enter the recovery path. */
-            state->browser_telegram_retry_attempted = true;
             should_recover = true;
-            app_log("GATE5_TELEGRAM_COLD_RETRY action=recover fault_checks=%u generation=%u",
-                    state->browser_telegram_retry_fault_checks, generation);
+            recovery_reason = "indexeddb-fault";
+        }
+    } else if (strcmp(text, "worker-stall") == 0 &&
+            !state->browser_telegram_retry_attempted) {
+        state->browser_telegram_retry_fault_checks = 0;
+        state->browser_telegram_retry_stall_checks = 0;
+        state->browser_telegram_retry_worker_stall_checks++;
+        if (state->browser_telegram_retry_worker_stall_checks <
+                TELEGRAM_COLD_RETRY_WORKER_STALL_SAMPLES) {
+            state->browser_telegram_retry_due_ms =
+                now_ms() + TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS;
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=resample state=worker-stall worker_stall_checks=%u generation=%u",
+                    state->browser_telegram_retry_worker_stall_checks,
+                    generation);
+        } else {
+            should_recover = true;
+            recovery_reason = "worker-rpc-stall";
         }
     } else if ((strcmp(text, "ready-auth") == 0 ||
-                strcmp(text, "wait") == 0 ||
-                strcmp(text, "unknown") == 0) &&
+                strcmp(text, "ready-chat") == 0) &&
             state->browser_telegram_retry_samples <
                 TELEGRAM_COLD_RETRY_MAX_SAMPLES) {
-        /* Login -> chats is a same-document SPA transition. Continue a very
-         * low-rate bounded watch so a fault after authentication is covered
-         * without requiring another top-level load-finished event. */
         state->browser_telegram_retry_fault_checks = 0;
+        state->browser_telegram_retry_stall_checks = 0;
+        state->browser_telegram_retry_worker_stall_checks = 0;
         state->browser_telegram_retry_due_ms =
-            now_ms() + TELEGRAM_COLD_RETRY_MONITOR_MS;
+            now_ms() + TELEGRAM_COLD_RETRY_HEALTHY_MONITOR_MS;
         app_log("GATE5_TELEGRAM_COLD_RETRY action=monitor state=%s samples=%u generation=%u",
                 text, state->browser_telegram_retry_samples, generation);
+    } else if ((strcmp(text, "wait") == 0 ||
+                strcmp(text, "unknown") == 0) &&
+            !state->browser_telegram_retry_attempted) {
+        state->browser_telegram_retry_fault_checks = 0;
+        state->browser_telegram_retry_worker_stall_checks = 0;
+        state->browser_telegram_retry_stall_checks++;
+        if (state->browser_telegram_retry_stall_checks >=
+                TELEGRAM_COLD_RETRY_STALL_SAMPLES) {
+            should_recover = true;
+            recovery_reason = strcmp(text, "wait") == 0 ?
+                "ui-wait-stall" : "ui-unknown-stall";
+        } else if (state->browser_telegram_retry_samples <
+                TELEGRAM_COLD_RETRY_MAX_SAMPLES) {
+            state->browser_telegram_retry_due_ms =
+                now_ms() + TELEGRAM_COLD_RETRY_MONITOR_MS;
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=monitor state=%s stall_checks=%u samples=%u generation=%u",
+                    text, state->browser_telegram_retry_stall_checks,
+                    state->browser_telegram_retry_samples, generation);
+        }
     } else {
         app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=%s generation=%u",
                 text, generation);
@@ -7634,10 +7718,8 @@ static void browser_telegram_retry_finished_cb(void *source_object,
     if (error)
         g_error_free(error);
 
-    if (should_recover && !browser_begin_telegram_cold_recovery(state)) {
-        app_log("GATE5_TELEGRAM_COLD_RECOVERY action=fallback-reload reason=detach-unavailable");
-        browser_reload(state);
-    }
+    if (should_recover)
+        browser_execute_telegram_stall_recovery(state, recovery_reason);
 }
 
 static void browser_probe_telegram_cold_retry(app_state_t *state)
@@ -7646,8 +7728,15 @@ static void browser_probe_telegram_cold_retry(app_state_t *state)
         "(function(){try{"
         "function visible(n){if(!n)return false;var s=getComputedStyle(n),r=n.getBoundingClientRect();"
         "return s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0;}"
+        "function workerStalled(){var p=window.mtprotoMessagePort,a=p&&p.awaiting;"
+        "if(!a)return false;var ids=Object.keys(a),n=0,oldest=0,now=Date.now();"
+        "for(var i=0;i<ids.length;i++){var e=a[ids[i]]||{},t=String(e.taskType||e.type||'');"
+        "if(t==='manager'||/manager/i.test(t)){n++;var c=Number(e.createdAt||0);"
+        "if(c>0)oldest=Math.max(oldest,now-c);}}"
+        "return n>=8&&oldest>=60000;}"
         "var chats=document.getElementById('page-chats'),"
         "authFlow=document.getElementById('auth-flow-root'),authPages=document.getElementById('auth-pages');"
+        "if(workerStalled())return 'worker-stall';"
         "if(visible(chats)){window.__bb10TelegramColdIdbFault=0;return 'ready-chat';}"
         "if(visible(authFlow)||visible(authPages)){window.__bb10TelegramColdIdbFault=0;return 'ready-auth';}"
         "if(chats){var s=getComputedStyle(chats),r=chats.getBoundingClientRect();"
@@ -7655,11 +7744,41 @@ static void browser_probe_telegram_cold_retry(app_state_t *state)
         "return window.__bb10TelegramColdIdbFault?'fault':'wait';}"
         "return 'unknown';}catch(e){return 'unknown';}})()";
 
+    long long now;
+
     if (!state || !state->browser_ready ||
-            state->browser_telegram_retry_attempted ||
-            state->browser_telegram_retry_pending ||
-            state->browser_telegram_retry_due_ms <= 0 ||
-            now_ms() < state->browser_telegram_retry_due_ms)
+            state->browser_telegram_retry_attempted)
+        return;
+
+    now = now_ms();
+    if (state->browser_telegram_retry_pending) {
+        if (state->browser_telegram_retry_generation !=
+                    g_browser_navigation_generation ||
+                state->browser_load_in_progress ||
+                !browser_url_is_telegram_web(
+                    state->browser_committed_url)) {
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=stop reason=pending-navigation-changed generation=%u current=%u",
+                    state->browser_telegram_retry_generation,
+                    g_browser_navigation_generation);
+            state->browser_telegram_retry_pending = false;
+            state->browser_telegram_retry_pending_started_ms = 0;
+        } else if (!state->browser_navigator_active) {
+            /* Time spent backgrounded or with the display off is not a page
+             * main-thread timeout. Start a fresh foreground interval. */
+            state->browser_telegram_retry_pending_started_ms = now;
+        } else if (
+                state->browser_telegram_retry_pending_started_ms > 0 &&
+                now - state->browser_telegram_retry_pending_started_ms >=
+                    TELEGRAM_COLD_RETRY_PROBE_TIMEOUT_MS) {
+            app_log("GATE5_TELEGRAM_COLD_RETRY action=recover reason=probe-timeout pending_ms=%lld generation=%u",
+                    now - state->browser_telegram_retry_pending_started_ms,
+                    state->browser_telegram_retry_generation);
+            browser_execute_telegram_stall_recovery(state, "probe-timeout");
+        }
+        return;
+    }
+    if (state->browser_telegram_retry_due_ms <= 0 ||
+            now < state->browser_telegram_retry_due_ms)
         return;
 
     state->browser_telegram_retry_due_ms = 0;
@@ -7686,9 +7805,12 @@ static void browser_probe_telegram_cold_retry(app_state_t *state)
     }
 
     state->browser_telegram_retry_pending = true;
+    state->browser_telegram_retry_pending_started_ms = now;
     state->browser_telegram_retry_samples++;
-    app_log("GATE5_TELEGRAM_COLD_RETRY action=probe fault_checks=%u samples=%u generation=%u",
+    app_log("GATE5_TELEGRAM_COLD_RETRY action=probe fault_checks=%u stall_checks=%u worker_stall_checks=%u samples=%u generation=%u",
             state->browser_telegram_retry_fault_checks,
+            state->browser_telegram_retry_stall_checks,
+            state->browser_telegram_retry_worker_stall_checks,
             state->browser_telegram_retry_samples,
             state->browser_telegram_retry_generation);
     g_webkit_web_view_run_javascript_fn(g_webkit_view,
@@ -10619,11 +10741,17 @@ static void browser_install_document_start_policy(void)
     } else {
         app_log("GATE5_SLACK_CAPTCHA_PROBE_JS_GATE enabled=0 installed=0 frames=none");
     }
-    app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d max_samples=%d",
+    app_log("GATE5_TELEGRAM_COLD_RETRY enabled=%d source=%s fault_samples=2 fault_interval_ms=%d monitor_ms=%d healthy_monitor_ms=%d stall_samples=%d worker_stall_samples=%d worker_pending_min=%d worker_pending_age_ms=%d probe_timeout_ms=%d max_samples=%d",
             telegram_retry_enabled ? 1 : 0,
             telegram_retry_source ? telegram_retry_source : "default-auto",
             TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS,
             TELEGRAM_COLD_RETRY_MONITOR_MS,
+            TELEGRAM_COLD_RETRY_HEALTHY_MONITOR_MS,
+            TELEGRAM_COLD_RETRY_STALL_SAMPLES,
+            TELEGRAM_COLD_RETRY_WORKER_STALL_SAMPLES,
+            TELEGRAM_COLD_RETRY_WORKER_PENDING_MIN,
+            TELEGRAM_COLD_RETRY_WORKER_PENDING_AGE_MS,
+            TELEGRAM_COLD_RETRY_PROBE_TIMEOUT_MS,
             TELEGRAM_COLD_RETRY_MAX_SAMPLES);
 
     input_bridge_script = read_text_file_allocated(INPUT_BRIDGE_SCRIPT_FILE,
@@ -10970,8 +11098,11 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_telegram_retry_generation =
                 g_browser_navigation_generation;
             g_state.browser_telegram_retry_fault_checks = 0;
+            g_state.browser_telegram_retry_stall_checks = 0;
+            g_state.browser_telegram_retry_worker_stall_checks = 0;
             g_state.browser_telegram_retry_samples = 0;
             g_state.browser_telegram_retry_pending = false;
+            g_state.browser_telegram_retry_pending_started_ms = 0;
             g_timing_navigation_started_ms = now_ms();
             startup_timing_log("event=NAV_START generation=%u uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
@@ -11107,7 +11238,11 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_state.browser_telegram_retry_generation =
                         g_browser_navigation_generation;
                     g_state.browser_telegram_retry_fault_checks = 0;
+                    g_state.browser_telegram_retry_stall_checks = 0;
+                    g_state.browser_telegram_retry_worker_stall_checks = 0;
                     g_state.browser_telegram_retry_samples = 0;
+                    g_state.browser_telegram_retry_pending = false;
+                    g_state.browser_telegram_retry_pending_started_ms = 0;
                     g_state.browser_telegram_retry_due_ms =
                         now_ms() + TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS;
                     app_log("GATE5_TELEGRAM_COLD_RETRY action=armed generation=%u source=%s",
