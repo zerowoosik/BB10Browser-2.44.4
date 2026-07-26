@@ -113,6 +113,7 @@ $isE1Experiment = $PSCmdlet.ParameterSetName -eq 'E1'
 $e1SelectedWinners = @()
 $e1EffectiveWinners = @()
 $e1SourceEngineHash = ''
+$effectiveExperiment = "$Experiment"
 
 if ($StartupOnly -and $KeyboardTypingPhase) {
     throw '-StartupOnly and -KeyboardTypingPhase are mutually exclusive.'
@@ -149,9 +150,9 @@ if ($isE1Experiment) {
         throw 'E1 C1 keyboard typing requires T1 or T2 in -E1C1Winners.'
     }
 
-    # Reuse the established result/summary fields without weakening the
-    # original Legacy parameter contract.
-    $Experiment = "e1-$($E1Experiment.ToLowerInvariant())"
+    # Reuse the established result/summary fields without assigning an E1
+    # label to the Legacy-only ValidateSet parameter variable.
+    $effectiveExperiment = "e1-$($E1Experiment.ToLowerInvariant())"
     $AValue = if ($E1Experiment -eq 'T2') {
         'keyboard-core'
     } else {
@@ -209,7 +210,7 @@ $remoteRestoreStage = "$remoteSharedDir/.interaction-ab-$token-stage"
 $remoteRestoreJournal = "$remoteSharedDir/.interaction-ab-$token-journal"
 $remoteLaunch = "/var/tmp/bb10browser44-interaction-ab-$token.pps"
 $resultRoot = Join-Path $root "device-results\$ResultSet"
-$work = Join-Path $resultRoot "$token-$Experiment-$Order"
+$work = Join-Path $resultRoot "$token-$effectiveExperiment-$Order"
 $snapshotLocal = Join-Path $work 'settings-snapshot'
 $launchLocal = Join-Path $work 'launch.pps'
 $installedSettingsLocal = Join-Path $work 'installed-settings.conf'
@@ -879,7 +880,7 @@ function Set-ExperimentValue {
     )
 
     $trimmed = $Value.Trim().ToLowerInvariant()
-    switch ($Experiment) {
+    switch ($effectiveExperiment) {
         'prefault-libs' {
             if ($trimmed -notin @('on', 'off', 'default')) {
                 throw "prefault-libs value must be on, off, or default: $Value"
@@ -938,7 +939,7 @@ function Get-CanonicalExperimentValue {
     if ($isE1Experiment) {
         return $trimmed
     }
-    switch ($Experiment) {
+    switch ($effectiveExperiment) {
         'prefault-libs' {
             if ($trimmed -notin @('on', 'off', 'default')) {
                 throw "prefault-libs value must be on, off, or default: $Value"
@@ -981,7 +982,7 @@ function Get-CanonicalExperimentValue {
             return $(if ($trimmed -in @('on', 'naver')) { 'naver' } else { 'off' })
         }
     }
-    throw "Unknown experiment: $Experiment"
+    throw "Unknown experiment: $effectiveExperiment"
 }
 
 function Get-ConfigMap {
@@ -1009,7 +1010,7 @@ function Assert-OneVariableDifference {
     $allowed = if ($isE1Experiment) {
         @(Get-E1ExpectedDifferenceKeys)
     } else {
-        @(switch ($Experiment) {
+        @(switch ($effectiveExperiment) {
             'prefault-libs' { @('prefault-libs') }
             'connection-limits' {
                 @('max-connections-per-host', 'max-connections-total')
@@ -1033,7 +1034,7 @@ function Assert-OneVariableDifference {
     }
     $unexpected = @($different | Where-Object { $_ -notin $allowed })
     if ($unexpected.Count -gt 0) {
-        throw "A/B profiles differ outside experiment=$Experiment`: $($unexpected -join ',')"
+        throw "A/B profiles differ outside experiment=$effectiveExperiment`: $($unexpected -join ',')"
     }
     if ($different.Count -eq 0) {
         throw 'AValue and BValue produce identical effective settings'
@@ -1997,7 +1998,7 @@ $provenancePath = Resolve-ProjectRelativeFile -RelativePath $ProvenanceRel -Labe
 $canonicalAValue = Get-CanonicalExperimentValue -Value $AValue
 $canonicalBValue = Get-CanonicalExperimentValue -Value $BValue
 if ($canonicalAValue -ceq $canonicalBValue) {
-    throw "AValue and BValue are behaviorally identical for experiment=$Experiment canonical=$canonicalAValue"
+    throw "AValue and BValue are behaviorally identical for experiment=$effectiveExperiment canonical=$canonicalAValue"
 }
 $expected = [ordered]@{
     bar = Normalize-Sha256 $ExpectedBarSha256
@@ -2344,7 +2345,7 @@ try {
             run = $runNumber
             sequence = $Order
             variant = $variant
-            experiment = $Experiment
+            experiment = $effectiveExperiment
             startup_only = [bool]$StartupOnly
             startup_attempt = $startupAttempt
             value = $variantValue
@@ -2461,7 +2462,7 @@ try {
     }
     $summary = [ordered]@{
         created_utc = [DateTime]::UtcNow.ToString('o')
-        experiment = $Experiment
+        experiment = $effectiveExperiment
         experiment_mode = if ($isE1Experiment) { 'e1' } else { 'legacy' }
         e1_experiment = if ($isE1Experiment) { $E1Experiment } else { '' }
         e1_c1_selected_winners = $e1SelectedWinners
@@ -2729,7 +2730,7 @@ if (-not $restoreVerified) {
 }
 
 if ($StartupOnly) {
-    "STARTUP_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
+    "STARTUP_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) result=$work"
 }
 elseif ($KeyboardTypingPhase) {
     $keyboardComparisonValid = @($runRows | Where-Object {
@@ -2738,7 +2739,7 @@ elseif ($KeyboardTypingPhase) {
         [int]$_.keyboard_sample_count -ne
             [int]$_.keyboard_requested_samples
     }).Count -eq 0
-    "KEYBOARD_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) comparison_valid=$keyboardComparisonValid result=$work"
+    "KEYBOARD_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) comparison_valid=$keyboardComparisonValid result=$work"
     foreach ($row in $runRows) {
         "KEYBOARD_RUN run=$($row.run) variant=$($row.variant) status=$($row.keyboard_metrics_status) analyzed_samples=$($row.keyboard_sample_count) raw_samples=$($row.keyboard_raw_sample_count) discarded_after_target=$($row.keyboard_samples_after_target_discarded) physical_input_count_verified=$($row.keyboard_physical_input_count_verified) input_to_swap_p50_ms=$($row.keyboard_input_to_swap_p50_ms) input_to_swap_p95_ms=$($row.keyboard_input_to_swap_p95_ms) visible_upload_percent=$($row.keyboard_visible_upload_percent)"
     }
@@ -2747,7 +2748,7 @@ elseif ($KeyboardTypingPhase) {
     }
 }
 else {
-    "INTERACTION_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
+    "INTERACTION_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) result=$work"
     $variantOrdinals = @{ A = 0; B = 0 }
     $analyzerInputs = @()
     foreach ($row in $runRows) {
