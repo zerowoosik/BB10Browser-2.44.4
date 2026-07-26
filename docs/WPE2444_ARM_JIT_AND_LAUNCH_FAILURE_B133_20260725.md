@@ -283,9 +283,68 @@ Debug BAR `EA089AF61217A97D5F9FA6DE3593A5AA426A2E72C8B0AA8CDB0773DAD5C84092`.
 DFG 컴파일 비용만 물고 이득이 없는 것으로 보인다. 듀얼코어에서 concurrent JIT가
 메인 스레드 CPU를 잠식하는 영향도 의심된다.
 
+**왜 페이지 로드에서는 느려지는가 (메커니즘 정리):**
+
+1. **번역 비용 자체** — 페이지 로드 JS는 대부분 1회 실행 코드라 DFG 컴파일
+   비용을 회수할 재실행이 없다. 벤치마크의 첫 실행이 2247ms(인터프리터
+   1598ms보다 느림)였다가 2회차에 305ms로 떨어진 것이 이 구조의 축소판 —
+   페이지 로드는 본질적으로 "전부 첫 실행"이다.
+2. **듀얼코어 자리 다툼** — `jsc-concurrent-jit=on`의 컴파일 스레드가
+   메인 스레드 + nicosia 페인팅 스레드 2개 + NetworkProcess와 코어 2개를
+   나눠 쓴다. 다코어에서 공짜인 동시 컴파일이 여기서는 레이아웃/페인트의
+   CPU를 뺏는다.
+3. **프로파일링(감시) 오버헤드** — 티어업 판단용 실행 카운터·값 프로파일
+   기록이 아직 번역되지 않은 코드 전체에 붙는다.
+4. **메모리/GC 압박** — JIT 코드·프로파일 메타데이터·컴파일 IR 할당이
+   GC 빈도를 올린다. 할당 많은 문자열 벤치가 571→745ms로 악화된 것과 정합.
+
 **결론: 제품 기본은 `jsc-jit=off` 유지.** 정확도는 이제 보장되므로 JS 연산이 무거운
 웹앱에서는 `dfg`를 켤 수 있다. 또한 이 실험은 "naver 40초의 원인이 JS 실행 속도"라는
 가설을 **반증**한다 — 병목은 다른 곳에 있다.
+
+## 7-B. 후속: naver 로드 시간 배분 실측 (같은 날)
+
+JS 실행이 배제된 뒤 "그럼 40초는 어디로 가나"를 앱 내장 `GATE6_WATERFALL`
+프로브(진단 ON이면 load+10초 자동 실행)로 측정했다. B134 Debug, `jsc-jit=off`.
+
+| 측정 | 요청수 | span | gap(네트워크 무활동) | netBusy | DOMContent | load |
+|---|---:|---:|---:|---:|---:|---:|
+| ab-off-m1 | 43 | 57.1s | **39.7s (70%)** | 17.4s | 43.5s | 47.4s |
+| ab-off-m2 | 35 | 47.0s | **32.4s (69%)** | 14.5s | 33.8s | 37.6s |
+
+- **시간의 약 70%는 네트워크가 아무것도 안 하는 CPU 구간.** 요청 35~43개로
+  대역폭 병목도 아님. 초기 자원은 ~8초에 수신 완료, 이후 30초+ 요청 0건.
+- 그 구간 동안 freemem이 1086→1045MB로 꾸준히 감소(지속 할당 = WebProcess가
+  계속 일하는 중), LOAD_PROGRESS는 90%에서 13초 정지.
+- **재프레이밍: 화면은 20초에 준비된다** — `GATE0_LOADING_COVER_RETIRE_ARM
+  reason=document-visual-ready`가 19.9초. 37초 중 뒤 17초는 load 이벤트
+  꼬리(백그라운드 완료)다. 체감 개선 목표는 "37초→"가 아니라 "20초→".
+- 남은 용의자: JS 파싱/바이트코드 생성, 스타일·레이아웃, 이미지 디코드.
+  (JS *실행*은 §7-A로 배제됨.)
+- 계측 함정: `transferKB`는 cross-origin 리소스에서 과소집계(Timing-Allow-Origin
+  부재 시 0), WPE에 paint timing 미구현이라 FCP는 -1 — `document-visual-ready`
+  로그로 대체.
+
+## 7-C. 후속: 샘플링 프로파일러 엔진 (B135, 2026-07-26)
+
+위 CPU 구간의 내역을 가르기 위해 `-DENABLE_SAMPLING_PROFILER=ON` 엔진을
+빌드했다. 계보 `sampling-profiler-v1-r1`(부모 `qnx-softfp-jit-v1-r1`), B135
+Debug 설치됨(1.0.0.135). Release는 계속 B132.
+
+- 포팅 불필요: `HAVE_MACHINE_CONTEXT`가 QNX+ARM에 이미 정의됨
+  (PlatformHave.h:232). cmake가 명시적으로 OFF였을 뿐. 전체 재빌드(1692
+  타깃, 약 1.5시간 — 이 정의가 WebCore까지 전파).
+- **크기 실측: unstripped 67,022,920 → 67,080,052 = +57,132 bytes(56KB,
+  0.085%).** 프로파일러 심볼 78개. 기존 수정(JIT/softfp/런처) 전부 유지.
+- 진단 전용 계보 — 제품 BAR에는 넣지 않는다.
+- **미완(다음 작업 시작점)**: ①앱에 `JSC_useSamplingProfiler`를 켜는 노브가
+  없음(main.c/wrapper에 0건) — `sampling-profiler` 노브 추가 필요(앱-only).
+  ②JSC 프로파일러는 **VM 정상 소멸 시에만 덤프**하는데 site-test 하네스는
+  SIGTERM으로 종료시킴 — `jsc-compile-report`가 출력 0건이었던 것과 같은
+  함정. 주기 덤프 또는 종료 훅을 함께 구현해야 결과가 남는다.
+- 빌드 스크립트 함정 추가: 러너 verify에서 `arm-blackberry-qnx8eabi-nm` 사용
+  시 `LD_LIBRARY_PATH=/toolchain/qnx800/x86_64-linux/arm-blackberry-qnx8eabi/lib64`
+  누락 → libbfd 로드 실패로 무언 종료(커밋 `bbdee09`에서 수정).
 
 ## 8. 남은 것
 
