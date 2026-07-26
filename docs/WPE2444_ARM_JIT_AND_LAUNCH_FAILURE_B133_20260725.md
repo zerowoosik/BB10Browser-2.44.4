@@ -346,6 +346,11 @@ Debug 설치됨(1.0.0.135). Release는 계속 B132.
   시 `LD_LIBRARY_PATH=/toolchain/qnx800/x86_64-linux/arm-blackberry-qnx8eabi/lib64`
   누락 → libbfd 로드 실패로 무언 종료(커밋 `bbdee09`에서 수정).
 
+**→ 후속 조사(2026-07-26)는 별도 문서로 이어진다:**
+`WPE2444_LOAD_BOTTLENECK_DEAD_ENDS_B135_B138_20260726.md` —
+프로파일러 채집 실패(대조실험), mimalloc LD_PRELOAD 3중 차단(TLS),
+커버 조기 해제 무의미 판정, B136~B138 빌드 이력과 남은 엔진급 경로.
+
 ## 8. 남은 것
 
 **다음 작업 = JSC ARMv7 JIT를 softfp 호출 규약으로 포팅.** 범위는 좁고 명확하다:
