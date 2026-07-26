@@ -8,7 +8,7 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
-    [int]$BuildId = 139,
+    [int]$BuildId = 140,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
@@ -1500,7 +1500,7 @@ if ($RequireQnxLaunchFailureV1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b139-clean-baseline-r1"
+    "app_version=b140-webapp-safety-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1781,7 +1781,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b139-clean-baseline-r1'
+    app_version = 'b140-webapp-safety-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'

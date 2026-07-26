@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b139-clean-baseline-r1"
+#define APP_VERSION "b140-webapp-safety-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -100,6 +100,7 @@
 #define STARTUP_TIMING_LOG_FILE "/dev/shmem/bb10browser44-timing.log"
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
+#define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 98304
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
@@ -391,6 +392,8 @@ typedef void *(*WebKitUserScriptNewFn)(const char *source,
         const char *const *allow_list, const char *const *block_list);
 typedef void (*WebKitUserScriptUnrefFn)(void *script);
 typedef void (*WebKitUserContentManagerAddScriptFn)(void *manager, void *script);
+typedef int (*WebKitUserContentManagerRegisterScriptMessageHandlerFn)(
+        void *manager, const char *name, const char *world_name);
 typedef void (*GAsyncReadyCallbackCompatFn)(void *source_object, void *result, void *user_data);
 typedef void *(*WebKitUserContentFilterStoreNewFn)(const char *storage_path);
 typedef void (*WebKitUserContentFilterStoreLoadFn)(void *store,
@@ -449,10 +452,8 @@ typedef void *(*WebKitWebViewEvaluateJavascriptFinishFn)(void *view,
 typedef void *(*WebKitJavascriptResultGetJSValueFn)(void *javascript_result);
 typedef void (*WebKitJavascriptResultUnrefFn)(void *javascript_result);
 typedef char *(*JSCValueToStringFn)(void *value);
-typedef const char *(*WebKitConsoleMessageGetTextFn)(void *message);
-typedef const char *(*WebKitConsoleMessageGetSourceIdFn)(void *message);
-typedef unsigned int (*WebKitConsoleMessageGetLineFn)(void *message);
-typedef int (*WebKitConsoleMessageGetLevelFn)(void *message);
+typedef int (*JSCValueIsNumberFn)(void *value);
+typedef int32_t (*JSCValueToInt32Fn)(void *value);
 typedef const char * const *(*WebKitFileChooserRequestGetMimeTypesFn)(void *request);
 typedef int (*WebKitFileChooserRequestGetSelectMultipleFn)(void *request);
 typedef void (*WebKitFileChooserRequestSelectFilesFn)(void *request,
@@ -1027,6 +1028,8 @@ static WebKitUserContentManagerAddStyleSheetFn
 static WebKitUserScriptNewFn g_webkit_user_script_new_fn;
 static WebKitUserScriptUnrefFn g_webkit_user_script_unref_fn;
 static WebKitUserContentManagerAddScriptFn g_webkit_user_content_manager_add_script_fn;
+static WebKitUserContentManagerRegisterScriptMessageHandlerFn
+    g_webkit_user_content_manager_register_script_message_handler_fn;
 static WebKitUserContentFilterStoreNewFn g_webkit_user_content_filter_store_new_fn;
 static WebKitUserContentFilterStoreLoadFn g_webkit_user_content_filter_store_load_fn;
 static WebKitUserContentFilterStoreLoadFinishFn
@@ -1065,10 +1068,8 @@ static WebKitWebViewEvaluateJavascriptFinishFn
 static WebKitJavascriptResultGetJSValueFn g_webkit_javascript_result_get_js_value_fn;
 static WebKitJavascriptResultUnrefFn g_webkit_javascript_result_unref_fn;
 static JSCValueToStringFn g_jsc_value_to_string_fn;
-static WebKitConsoleMessageGetTextFn g_webkit_console_message_get_text_fn;
-static WebKitConsoleMessageGetSourceIdFn g_webkit_console_message_get_source_id_fn;
-static WebKitConsoleMessageGetLineFn g_webkit_console_message_get_line_fn;
-static WebKitConsoleMessageGetLevelFn g_webkit_console_message_get_level_fn;
+static JSCValueIsNumberFn g_jsc_value_is_number_fn;
+static JSCValueToInt32Fn g_jsc_value_to_int32_fn;
 static WebKitFileChooserRequestGetMimeTypesFn
     g_webkit_file_chooser_request_get_mime_types_fn;
 static WebKitFileChooserRequestGetSelectMultipleFn
@@ -1082,8 +1083,6 @@ static bool g_native_input_context_focused;
 static GQuark g_native_input_context_data_quark;
 static unsigned int g_input_bridge_sequence;
 static GFreeFn g_g_free_fn;
-static long long g_console_last_log_ms;
-static unsigned int g_console_suppressed;
 static bool g_browser_dom_probe_pending;
 static bool g_slack_captcha_probe_enabled;
 static const char *g_slack_captcha_probe_source = "default-off";
@@ -5692,7 +5691,9 @@ static void set_browser_status(app_state_t *state, const char *format, ...)
     va_end(args);
 
     g_native_overlay_dirty = true;
-    app_log("BROWSER_STATUS: %s", state->browser_status);
+    if (g_app_diagnostics_enabled)
+        app_log("BROWSER_STATUS updated=1 length=%u",
+                (unsigned int)strlen(state->browser_status));
 }
 
 static int browser_profile_size(int profile)
@@ -6213,6 +6214,97 @@ static void browser_set_bool_setting(void *settings,
     app_log("GATE5_SETTING name=%s enabled=%d", name, enabled);
 }
 
+static bool browser_uri_scheme_is(const char *uri, const char *scheme)
+{
+    size_t scheme_length;
+    size_t uri_length;
+
+    if (!uri || !scheme || !scheme[0])
+        return false;
+    while (*uri == ' ' || *uri == '\t' || *uri == '\r' || *uri == '\n')
+        uri++;
+    scheme_length = strlen(scheme);
+    uri_length = strlen(uri);
+    return uri_length > scheme_length &&
+        strncasecmp(uri, scheme, scheme_length) == 0 &&
+        uri[scheme_length] == ':';
+}
+
+/* Navigation URIs can carry credentials in userinfo, path segments, query
+ * parameters or fragments. Logs need only the origin for web navigation and
+ * the scheme for everything else, so never persist the rest. */
+static const char *browser_uri_for_log(const char *uri,
+        char *output, size_t output_size)
+{
+    const char *scheme_end;
+    const char *host_start;
+    const char *authority_end;
+    const char *cursor;
+    const char *last_at = NULL;
+    size_t scheme_length;
+    size_t host_length;
+
+    if (!output || output_size == 0)
+        return "(redacted)";
+    if (!uri || !uri[0]) {
+        snprintf(output, output_size, "%s", "(empty)");
+        return output;
+    }
+    while (*uri == ' ' || *uri == '\t' || *uri == '\r' || *uri == '\n')
+        uri++;
+    if (!strcmp(uri, "about:blank")) {
+        snprintf(output, output_size, "%s", "about:blank");
+        return output;
+    }
+
+    scheme_end = strstr(uri, "://");
+    if (scheme_end &&
+            ((((size_t)(scheme_end - uri) == 4) &&
+              strncasecmp(uri, "http", 4) == 0) ||
+             (((size_t)(scheme_end - uri) == 5) &&
+              strncasecmp(uri, "https", 5) == 0))) {
+        host_start = scheme_end + 3;
+        authority_end = strpbrk(host_start, "/?#");
+        if (!authority_end)
+            authority_end = host_start + strlen(host_start);
+        for (cursor = host_start; cursor < authority_end; cursor++) {
+            if (*cursor == '@')
+                last_at = cursor;
+        }
+        if (last_at)
+            host_start = last_at + 1;
+        scheme_length = (size_t)(scheme_end - uri);
+        host_length = (size_t)(authority_end - host_start);
+        for (cursor = host_start; cursor < authority_end; cursor++) {
+            unsigned char ch = (unsigned char)*cursor;
+            if (ch <= 0x20 || ch == 0x7f) {
+                host_length = 0;
+                break;
+            }
+        }
+        if (host_length > 0) {
+            snprintf(output, output_size, "%.*s://%.*s",
+                    (int)scheme_length, uri, (int)host_length, host_start);
+            return output;
+        }
+    }
+
+    if (browser_uri_scheme_is(uri, "slack"))
+        snprintf(output, output_size, "%s", "slack:[redacted]");
+    else if (browser_uri_scheme_is(uri, "file"))
+        snprintf(output, output_size, "%s", "file:[redacted]");
+    else if (browser_uri_scheme_is(uri, "data"))
+        snprintf(output, output_size, "%s", "data:[redacted]");
+    else if (browser_uri_scheme_is(uri, "blob"))
+        snprintf(output, output_size, "%s", "blob:[redacted]");
+    else
+        snprintf(output, output_size, "%s", "custom:[redacted]");
+    return output;
+}
+
+#define BROWSER_LOG_URI(uri) \
+    browser_uri_for_log((uri), (char[BROWSER_URL_LEN]){ 0 }, BROWSER_URL_LEN)
+
 static bool browser_url_host_matches_domain(const char *url,
         const char *domain, bool allow_subdomains)
 {
@@ -6668,7 +6760,8 @@ static void browser_show_small_top_tab(app_state_t *state, bool animate,
     app_log("GATE9_TOP_TAB visible=1 editing=0 reveal=%d target=%d animate=%d reason=%s url=%s",
             state->browser_top_tab_reveal_px,
             state->browser_top_tab_target_px, animate ? 1 : 0,
-            reason ? reason : "unknown", state->browser_url);
+            reason ? reason : "unknown",
+            BROWSER_LOG_URI(state->browser_url));
 }
 
 static void browser_ensure_loading_small_tab(app_state_t *state,
@@ -6906,7 +6999,7 @@ static void browser_apply_indexeddb_policy_for_url(const char *policy_url,
                 database_scope ? database_scope : "unknown",
                 database_source ? database_source : "unknown",
                 reason ? reason : "unknown",
-                policy_url && policy_url[0] ? policy_url : "(empty)");
+                BROWSER_LOG_URI(policy_url));
         return;
     }
     browser_set_bool_setting(settings,
@@ -6917,7 +7010,7 @@ static void browser_apply_indexeddb_policy_for_url(const char *policy_url,
             database_scope ? database_scope : "unknown",
             database_source ? database_source : "unknown",
             reason ? reason : "unknown",
-            policy_url && policy_url[0] ? policy_url : "(empty)");
+            BROWSER_LOG_URI(policy_url));
 }
 
 static bool browser_slack_user_agent_for_url(const char *url,
@@ -6973,7 +7066,7 @@ static void browser_apply_user_agent_for_url(void *settings,
     if (!settings || !g_webkit_settings_set_user_agent_fn) {
         app_log("GATE5_UA_UNAVAILABLE reason=%s url=%s",
                 reason ? reason : "unknown",
-                policy_url && policy_url[0] ? policy_url : "(empty)");
+                BROWSER_LOG_URI(policy_url));
         return;
     }
     slack_user_agent[0] = '\0';
@@ -6983,18 +7076,18 @@ static void browser_apply_user_agent_for_url(void *settings,
         app_log("GATE5_UA_OK scope=slack source=%s reason=%s url=%s user_agent=%s",
                 slack_source ? slack_source : "unknown",
                 reason ? reason : "unknown",
-                policy_url && policy_url[0] ? policy_url : "(empty)",
+                BROWSER_LOG_URI(policy_url),
                 slack_user_agent);
     } else if (g_browser_use_webkit_default_ua) {
         g_webkit_settings_set_user_agent_fn(settings, NULL);
         app_log("GATE5_UA_OK scope=base source=webkit-default reason=%s url=%s override=0",
                 reason ? reason : "unknown",
-                policy_url && policy_url[0] ? policy_url : "(empty)");
+                BROWSER_LOG_URI(policy_url));
     } else {
         g_webkit_settings_set_user_agent_fn(settings, base_user_agent);
         app_log("GATE5_UA_OK scope=base source=config reason=%s url=%s user_agent=%s",
                 reason ? reason : "unknown",
-                policy_url && policy_url[0] ? policy_url : "(empty)",
+                BROWSER_LOG_URI(policy_url),
                 base_user_agent);
     }
 }
@@ -7120,7 +7213,7 @@ static void browser_apply_site_mode_for_url(app_state_t *state, const char *url)
                 BROWSER_LEGACY_BB10_UA);
         site_ua_changed = true;
         app_log("GATE6_SITE_UA url=%s ua=legacy-bb10 reason=known-heavy-site",
-                url && url[0] ? url : "(empty)");
+                BROWSER_LOG_URI(url));
     }
 
     force_safe_mode = browser_url_prefers_safe_mode(url) &&
@@ -7136,7 +7229,7 @@ static void browser_apply_site_mode_for_url(app_state_t *state, const char *url)
         BROWSER_MODE_SAFE_JS_OFF : BROWSER_MODE_COMPAT_JS;
     if (state->browser_mode == desired_mode) {
         app_log("GATE6_SITE_MODE_KEEP url=%s mode=%s reason=%s",
-                url && url[0] ? url : "(empty)",
+                BROWSER_LOG_URI(url),
                 browser_mode_name(state->browser_mode),
                 force_safe_mode ? "known-heavy-site-reboot-guard" :
                 "auto-js-compatible");
@@ -7149,7 +7242,7 @@ static void browser_apply_site_mode_for_url(app_state_t *state, const char *url)
     state->browser_mode = desired_mode;
     state->browser_auto_safe_attempted = false;
     app_log("GATE5_SITE_MODE url=%s mode=%s reason=%s",
-            url && url[0] ? url : "(empty)",
+            BROWSER_LOG_URI(url),
             browser_mode_name(state->browser_mode),
             force_safe_mode ? "known-heavy-site-reboot-guard" :
             desired_mode == BROWSER_MODE_SAFE_JS_OFF ?
@@ -7269,7 +7362,7 @@ static bool browser_apply_youtube_mobile_compat(char *url, size_t url_size,
         return false;
     app_log("GATE5_YOUTUBE_MOBILE action=rewrite reason=%s source=%s from=%s to=%s",
             reason ? reason : "unknown", source ? source : "default-on",
-            url, rewritten);
+            BROWSER_LOG_URI(url), BROWSER_LOG_URI(rewritten));
     snprintf(url, url_size, "%s", rewritten);
     return true;
 }
@@ -7316,7 +7409,7 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
             strcasecmp(mode, "native") == 0 || !strcmp(mode, "0")) {
         app_log("GATE5_TELEGRAM_WORKER mode=%s action=unchanged reason=%s source=%s url=%s",
                 mode, reason ? reason : "unknown",
-                source ? source : "config", url);
+                source ? source : "config", BROWSER_LOG_URI(url));
         return false;
     }
 
@@ -7377,7 +7470,8 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
         if (changed)
             app_log("GATE5_TELEGRAM_WORKER mode=%s action=route-k reason=%s source=%s url=%s",
                     mode, reason ? reason : "unknown",
-                    source ? source : "default-native", url);
+                    source ? source : "default-native",
+                    BROWSER_LOG_URI(url));
         return changed;
     }
 
@@ -7395,7 +7489,7 @@ static bool browser_apply_telegram_worker_compat(char *url, size_t url_size,
     app_log("GATE5_TELEGRAM_WORKER mode=%s action=compat reason=%s source=%s url=%s",
             parameter[2] == 'S' ? "dedicated" : "main",
             reason ? reason : "unknown",
-            source ? source : "default-native", url);
+            source ? source : "default-native", BROWSER_LOG_URI(url));
     return changed;
 }
 
@@ -7798,6 +7892,7 @@ static void browser_prepare_navigation_cover(const char *reason, bool force)
 static void browser_load_url(app_state_t *state, const char *input)
 {
     char normalized[BROWSER_URL_LEN];
+    char log_uri[BROWSER_URL_LEN];
     bool was_parked;
 
     if (state->browser_telegram_recovery_pending) {
@@ -7813,6 +7908,12 @@ static void browser_load_url(app_state_t *state, const char *input)
                 state->browser_telegram_cache_clear_generation);
     }
     browser_normalize_url(input, normalized, sizeof(normalized));
+    if (browser_uri_scheme_is(normalized, "slack")) {
+        set_browser_status(state, "Slack app link kept in the current web page");
+        app_log("GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack source=load-url");
+        return;
+    }
+    browser_uri_for_log(normalized, log_uri, sizeof(log_uri));
     browser_leave_native_home(state, "load-url");
     snprintf(state->browser_url, sizeof(state->browser_url), "%s", normalized);
     snprintf(state->browser_committed_url, sizeof(state->browser_committed_url), "%s", normalized);
@@ -7831,7 +7932,7 @@ static void browser_load_url(app_state_t *state, const char *input)
                 state->browser_ready ? 1 : 0,
                 g_webkit_view,
                 (void *)g_webkit_web_view_load_uri_fn,
-                normalized);
+                log_uri);
         return;
     }
 
@@ -7855,7 +7956,7 @@ static void browser_load_url(app_state_t *state, const char *input)
     browser_ensure_loading_small_tab(state, "load-url");
     browser_reserve_loading_chrome_inset(state, "load-url-small-tab");
     set_browser_status(state, "Loading %s", normalized);
-    app_log("GATE5_LOAD_URL url=%s load_count=%u", normalized, state->browser_loads);
+    app_log("GATE5_LOAD_URL url=%s load_count=%u", log_uri, state->browser_loads);
     browser_chrome_sync();
     g_webkit_web_view_load_uri_fn(g_webkit_view, normalized);
 }
@@ -7923,7 +8024,7 @@ static bool browser_begin_telegram_cold_recovery(app_state_t *state)
     set_browser_status(state, "Resetting Telegram storage connection");
     app_log("GATE5_TELEGRAM_COLD_RECOVERY action=detach settle_ms=%d url=%s",
             TELEGRAM_COLD_RECOVERY_SETTLE_MS,
-            state->browser_telegram_recovery_url);
+            BROWSER_LOG_URI(state->browser_telegram_recovery_url));
     g_webkit_web_view_load_html_fn(g_webkit_view,
             "<!doctype html><meta charset='utf-8'>"
             "<meta name='color-scheme' content='light'>"
@@ -7976,7 +8077,8 @@ static void browser_finish_telegram_cold_recovery(app_state_t *state)
     state->browser_telegram_recovery_pending = false;
     state->browser_telegram_recovery_due_ms = 0;
     state->browser_telegram_recovery_url[0] = '\0';
-    app_log("GATE5_TELEGRAM_COLD_RECOVERY action=return url=%s", url);
+    app_log("GATE5_TELEGRAM_COLD_RECOVERY action=return url=%s",
+            BROWSER_LOG_URI(url));
     browser_load_url(state, url);
 }
 
@@ -8684,7 +8786,7 @@ static void browser_start_gate5(app_state_t *state)
     if (browser_test_auto_start_url_enabled()) {
         browser_start_url(test_start_url, sizeof(test_start_url));
         app_log("GATE5_TEST_AUTOSTART action=load url=%s",
-                test_start_url[0] ? test_start_url : "(empty)");
+                BROWSER_LOG_URI(test_start_url));
         browser_load_url(state, test_start_url);
         return;
     }
@@ -9173,7 +9275,8 @@ static bool browser_refresh_title(app_state_t *state)
         return false;
 
     snprintf(state->browser_title, sizeof(state->browser_title), "%s", displayed_title);
-    app_log("GATE5_TITLE_CHANGED title=%s", state->browser_title);
+    app_log("GATE5_TITLE_CHANGED title_length=%zu",
+            strlen(state->browser_title));
     return true;
 }
 
@@ -9242,6 +9345,7 @@ static void browser_chrome_sync(void)
 static bool browser_refresh_uri(app_state_t *state, void *view)
 {
     const char *uri;
+    char log_uri[BROWSER_URL_LEN];
     bool old_internal_scroll_app;
     bool new_internal_scroll_app;
 
@@ -9250,6 +9354,10 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     uri = g_webkit_web_view_get_uri_fn(view);
     if (!uri || !uri[0] || strcmp(uri, state->browser_committed_url) == 0)
         return false;
+    if (browser_uri_scheme_is(uri, "slack")) {
+        app_log("GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack source=uri-notify");
+        return false;
+    }
 
     old_internal_scroll_app = browser_url_uses_internal_scroll_web_app(
             state->browser_committed_url);
@@ -9272,8 +9380,10 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     if (new_internal_scroll_app)
         browser_reset_internal_webapp_scrollbar(uri, "uri-changed");
     g_native_overlay_dirty = true;
+    browser_uri_for_log(state->browser_committed_url,
+            log_uri, sizeof(log_uri));
     app_log("GATE5_URI_CHANGED uri=%s editing=%d internal_scroll_app=%d site_y=%d",
-            state->browser_committed_url, state->url_editing ? 1 : 0,
+            log_uri, state->url_editing ? 1 : 0,
             new_internal_scroll_app ? 1 : 0,
             state->browser_webview_destination_y);
     browser_chrome_sync();
@@ -9838,8 +9948,7 @@ static void browser_probe_dom(const char *reason)
             !browser_remote_dom_probe_enabled()) {
         app_log("GATE6_DOM_DIAG_REMOTE_SKIPPED reason=%s url=%s enable_with=%s",
                 reason,
-                g_state.browser_committed_url[0] ?
-                g_state.browser_committed_url : "(unknown)",
+                BROWSER_LOG_URI(g_state.browser_committed_url),
                 SANDBOX_DOM_PROBE_FILE);
         return;
     }
@@ -9859,11 +9968,11 @@ static void browser_probe_dom(const char *reason)
 
     snprintf(g_browser_dom_probe_reason, sizeof(g_browser_dom_probe_reason), "%s", reason);
     g_browser_dom_probe_pending = true;
-    app_log("GATE6_DOM_DIAG_START reason=%s mode=%s url=%s title=%s",
+    app_log("GATE6_DOM_DIAG_START reason=%s mode=%s url=%s title_length=%zu",
             g_browser_dom_probe_reason,
             browser_mode_name(g_state.browser_mode),
-            g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
-            g_state.browser_title[0] ? g_state.browser_title : "(null)");
+            BROWSER_LOG_URI(g_state.browser_committed_url),
+            strlen(g_state.browser_title));
     g_webkit_web_view_run_javascript_fn(g_webkit_view,
             script,
             NULL,
@@ -10025,12 +10134,12 @@ static void browser_log_loading_heartbeat(app_state_t *state)
 
     state->browser_last_heartbeat_ms = now;
     elapsed = now - state->browser_load_started_ms;
-    app_log("GATE6_LOADING_HEARTBEAT elapsed_ms=%lld committed=%d timed_out=%d probes=%u title=%s mode=%s freemem_mb=%lld",
+    app_log("GATE6_LOADING_HEARTBEAT elapsed_ms=%lld committed=%d timed_out=%d probes=%u title_length=%zu mode=%s freemem_mb=%lld",
             elapsed,
             state->browser_load_committed ? 1 : 0,
             state->browser_load_timed_out ? 1 : 0,
             state->browser_dom_probes,
-            state->browser_title[0] ? state->browser_title : "(null)",
+            strlen(state->browser_title),
             browser_mode_name(state->browser_mode),
             device_free_memory_mb());
 }
@@ -11575,6 +11684,8 @@ static void browser_probe_startup_timing(void)
 
 static void webkit_load_changed_cb(void *web_view, int load_event, void *user_data)
 {
+    char log_uri[BROWSER_URL_LEN];
+
     (void)user_data;
     app_log("webkit load-changed view=%p event=%d", web_view, load_event);
 
@@ -11594,6 +11705,8 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
     if (g_state.browser_ready && web_view == g_webkit_view) {
         browser_refresh_uri(&g_state, web_view);
         browser_refresh_title(&g_state);
+        browser_uri_for_log(g_state.browser_committed_url,
+                log_uri, sizeof(log_uri));
         if (load_event == 0) {
             browser_end_input_streams(&g_state, false, "navigation-start");
             /* A stale Screen source crop from pinch zoom must never survive
@@ -11637,8 +11750,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_timing_navigation_started_ms = now_ms();
             startup_timing_log("event=NAV_START generation=%u uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
-                    g_state.browser_committed_url[0] ?
-                    g_state.browser_committed_url : "(unknown)",
+                    log_uri,
                     device_free_memory_mb());
             g_idle_prepaint_ready = false;
             g_loading_surface_ready = false;
@@ -11684,8 +11796,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_browser_navigation_generation,
                     g_timing_navigation_started_ms > 0 ?
                     now_ms() - g_timing_navigation_started_ms : -1,
-                    g_state.browser_committed_url[0] ?
-                    g_state.browser_committed_url : "(unknown)",
+                    log_uri,
                     device_free_memory_mb());
             if (g_state.browser_load_progress_pct < 50) {
                 g_state.browser_load_progress_pct = 50;
@@ -11693,9 +11804,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             }
             set_browser_status(&g_state, "Committed");
             if (g_app_diagnostics_enabled) {
-                app_log("GATE8_COMMIT_BEGIN url=%s title=%s freemem_mb=%lld mode=%s",
-                        g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
-                        g_state.browser_title[0] ? g_state.browser_title : "(null)",
+                app_log("GATE8_COMMIT_BEGIN url=%s title_length=%zu freemem_mb=%lld mode=%s",
+                        log_uri,
+                        strlen(g_state.browser_title),
                         device_free_memory_mb(),
                         browser_mode_name(g_state.browser_mode));
             }
@@ -11703,9 +11814,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             browser_arm_slack_captcha_probe(&g_state);
             browser_chrome_sync();
             if (g_app_diagnostics_enabled) {
-                app_log("GATE8_COMMIT_PROBE_DEFERRED url=%s title=%s freemem_mb=%lld",
-                        g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)",
-                        g_state.browser_title[0] ? g_state.browser_title : "(null)",
+                app_log("GATE8_COMMIT_PROBE_DEFERRED url=%s title_length=%zu freemem_mb=%lld",
+                        log_uri,
+                        strlen(g_state.browser_title),
                         device_free_memory_mb());
             }
         } else if (load_event == 3) {
@@ -11738,15 +11849,14 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             browser_request_loading_cover_retire("load-finished", 0);
             set_browser_status(&g_state, "Loaded %s",
                     g_state.browser_title[0] ? g_state.browser_title : "(untitled)");
-            app_log("GATE5_LOAD_FINISHED title=%s url=%s",
-                    g_state.browser_title[0] ? g_state.browser_title : "(untitled)",
-                    g_state.browser_committed_url[0] ? g_state.browser_committed_url : "(unknown)");
+            app_log("GATE5_LOAD_FINISHED title_length=%zu url=%s",
+                    strlen(g_state.browser_title),
+                    log_uri);
             startup_timing_log("event=NAV_LOAD_FINISHED generation=%u nav_ms=%lld uri=%s free_mb=%lld",
                     g_browser_navigation_generation,
                     g_timing_navigation_started_ms > 0 ?
                     now_ms() - g_timing_navigation_started_ms : -1,
-                    g_state.browser_committed_url[0] ?
-                    g_state.browser_committed_url : "(unknown)",
+                    log_uri,
                     device_free_memory_mb());
             app_log("GATE9_POST_LOAD_GRACE ms=%d soft_suspend_mb=%d hard_guard_mb=%d",
                     BROWSER_GOV_POST_LOAD_GRACE_MS, browser_governor_suspend_mb(),
@@ -11795,27 +11905,28 @@ static int webkit_load_failed_cb(void *web_view,
         void *user_data)
 {
     bool cancelled = error && error->code == 302;
+    char log_uri[BROWSER_URL_LEN];
 
     (void)user_data;
-    app_log("webkit load-failed view=%p event=%d uri=%s error_domain=%u error_code=%d message=%s",
+    browser_uri_for_log(failing_uri, log_uri, sizeof(log_uri));
+    app_log("webkit load-failed view=%p event=%d uri=%s error_domain=%u error_code=%d message_present=%d",
             web_view,
             load_event,
-            failing_uri ? failing_uri : "(null)",
+            log_uri,
             error ? error->domain : 0,
             error ? error->code : 0,
-            (error && error->message) ? error->message : "(null)");
+            error && error->message && error->message[0] ? 1 : 0);
     if (web_view == g_chrome_webkit_view) {
         g_chrome_view_ready = false;
-        app_log("GATE9_CHROME_VIEW_FAILED uri=%s message=%s",
-                failing_uri ? failing_uri : "(null)",
-                (error && error->message) ? error->message : "(null)");
+        app_log("GATE9_CHROME_VIEW_FAILED uri=%s message_present=%d",
+                log_uri,
+                error && error->message && error->message[0] ? 1 : 0);
         return 0;
     }
     if (cancelled) {
         /* A superseded navigation emits load-failed before the replacement
          * starts. It must not retire the replacement's opaque cover. */
-        app_log("GATE5_LOAD_CANCELLED_IGNORED uri=%s",
-                failing_uri ? failing_uri : "(null)");
+        app_log("GATE5_LOAD_CANCELLED_IGNORED uri=%s", log_uri);
         return 0;
     }
     startup_timing_log("event=NAV_FAILED generation=%u nav_ms=%lld load_event=%d error_code=%d uri=%s",
@@ -11823,7 +11934,7 @@ static int webkit_load_failed_cb(void *web_view,
             g_timing_navigation_started_ms > 0 ?
             now_ms() - g_timing_navigation_started_ms : -1,
             load_event, error ? error->code : 0,
-            failing_uri ? failing_uri : "(null)");
+            log_uri);
     if (g_state.browser_ready && web_view == g_webkit_view) {
         /* A real failure has no valid replacement surface. Keep the native
          * white cover and its status text above the child rather than
@@ -11843,9 +11954,9 @@ static int webkit_load_failed_cb(void *web_view,
         g_native_overlay_dirty = true;
         set_browser_status(&g_state, "Load failed: %s",
                 (error && error->message) ? error->message : "unknown");
-        app_log("GATE5_LOAD_FAILED uri=%s message=%s",
-                failing_uri ? failing_uri : "(null)",
-                (error && error->message) ? error->message : "(null)");
+        app_log("GATE5_LOAD_FAILED uri=%s message_present=%d",
+                log_uri,
+                error && error->message && error->message[0] ? 1 : 0);
     }
     return 0;
 }
@@ -11856,16 +11967,19 @@ static int webkit_load_failed_with_tls_errors_cb(void *web_view,
         unsigned int tls_errors,
         void *user_data)
 {
+    char log_uri[BROWSER_URL_LEN];
+
     (void)user_data;
+    browser_uri_for_log(failing_uri, log_uri, sizeof(log_uri));
     app_log("webkit load-failed-with-tls-errors view=%p uri=%s certificate=%p tls_errors=0x%x returning_ignore=1",
             web_view,
-            failing_uri ? failing_uri : "(null)",
+            log_uri,
             certificate,
             tls_errors);
     if (g_state.browser_ready && web_view == g_webkit_view) {
         set_browser_status(&g_state, "TLS warning ignored: 0x%x", tls_errors);
         app_log("GATE5_TLS_WARNING uri=%s tls_errors=0x%x",
-                failing_uri ? failing_uri : "(null)", tls_errors);
+                log_uri, tls_errors);
     }
     return 1;
 }
@@ -11888,10 +12002,10 @@ static void browser_check_load_timeout(app_state_t *state)
     set_browser_status(state, "Still loading after %ds: %s",
             BROWSER_LOAD_TIMEOUT_MS / 1000,
             state->browser_committed_url[0] ? state->browser_committed_url : "(unknown)");
-    app_log("GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE elapsed_ms=%lld url=%s title=%s committed=%d mode=%s",
+    app_log("GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE elapsed_ms=%lld url=%s title_length=%zu committed=%d mode=%s",
             elapsed,
-            state->browser_committed_url[0] ? state->browser_committed_url : "(unknown)",
-            state->browser_title[0] ? state->browser_title : "(null)",
+            BROWSER_LOG_URI(state->browser_committed_url),
+            strlen(state->browser_title),
             state->browser_load_committed ? 1 : 0,
             browser_mode_name(state->browser_mode));
     browser_probe_dom("timeout-nondestructive");
@@ -11932,7 +12046,7 @@ static void browser_recover_after_web_process_death(const char *cause)
 
     set_browser_status(state, "WebProcess died (%s)", cause);
     app_log("WEB_PROCESS_DEAD_FINAL cause=%s url=%s mode=%s freemem_mb=%lld recover_count=%d",
-            cause, url, browser_mode_name(state->browser_mode),
+            cause, BROWSER_LOG_URI(url), browser_mode_name(state->browser_mode),
             device_free_memory_mb(), state->browser_recover_count);
 
     if (state->browser_recover_count > BROWSER_RECOVER_MAX_PER_WINDOW) {
@@ -13345,7 +13459,7 @@ static void browser_check_memory_guard(app_state_t *state)
                 state->browser_mem_guard_mb,
                 browser_mode_name(state->browser_mode),
                 state->browser_load_in_progress ? 1 : 0,
-                state->browser_committed_url[0] ? state->browser_committed_url : "(none)");
+                BROWSER_LOG_URI(state->browser_committed_url));
     }
 
     /* The hard emergency path must win without first hiding the page,
@@ -13418,7 +13532,7 @@ static void browser_check_memory_guard(app_state_t *state)
             free_mb,
             state->browser_mem_guard_mb,
             browser_mode_name(state->browser_mode),
-            state->browser_committed_url[0] ? state->browser_committed_url : "(none)");
+            BROWSER_LOG_URI(state->browser_committed_url));
 
     if (g_webkit_view && g_webkit_web_view_terminate_web_process_fn) {
         /* The web-process-terminated callback performs the safe-mode reload. */
@@ -13429,69 +13543,47 @@ static void browser_check_memory_guard(app_state_t *state)
     }
 }
 
-/* BB10_INPUT_FOCUS is a low-frequency functional bridge used to distinguish
- * basic and rich editors across frames. Keep that channel alive even when
- * diagnostics are off; ordinary page console traffic is ignored unless the
- * operator explicitly enables diagnostics. */
-static int webkit_console_message_cb(void *web_view, void *message, void *user_data)
+/* The WebKitWebView console-message signal is not part of WPE 2.44. Use the
+ * supported UserContentManager message channel for low-frequency focus state.
+ * This engine enables the 2022 GLib API, whose signal passes JSCValue
+ * directly. The message is a bounded integer and never contains typed text. */
+static void webkit_input_focus_message_cb(void *manager,
+        void *message_value, void *user_data)
 {
     long long now;
-    const char *text = g_webkit_console_message_get_text_fn ?
-        g_webkit_console_message_get_text_fn(message) : NULL;
-    const char *source;
-    unsigned int line;
-    int level;
-    int active = 0;
-    char kind[16] = "none";
+    void *value = message_value;
+    int focus_kind;
+    bool was_active;
+    bool was_rich;
 
-    (void)web_view;
+    (void)manager;
     (void)user_data;
-    if (text && strncmp(text, "BB10_INPUT_FOCUS ", 17) == 0 &&
-            sscanf(text, "BB10_INPUT_FOCUS active=%d kind=%15s", &active, kind) >= 2) {
-        bool was_active;
-        bool was_rich;
+    if (!value || !g_jsc_value_is_number_fn ||
+            !g_jsc_value_is_number_fn(value) ||
+            !g_jsc_value_to_int32_fn)
+        return;
+    focus_kind = (int)g_jsc_value_to_int32_fn(value);
+    if (focus_kind < 0 || focus_kind > 2)
+        return;
 
-        now = now_ms();
-        was_active = g_state.browser_editor_active;
-        was_rich = g_state.browser_editor_rich;
-        g_state.browser_editor_active = active != 0;
-        g_state.browser_editor_rich = active != 0 && strcmp(kind, "rich") == 0;
-        if (g_state.browser_editor_active) {
-            g_state.browser_editor_last_activity_ms = now;
-            g_state.browser_governor_interaction_grace_until_ms =
-                now + BROWSER_GOV_INTERACTION_GRACE_MS;
-        }
-        if (g_app_diagnostics_enabled &&
-                (was_active != g_state.browser_editor_active ||
-                 was_rich != g_state.browser_editor_rich)) {
-            app_log("GATE9_INPUT_FOCUS active=%d rich=%d native_ime=%d message=%.*s",
-                    g_state.browser_editor_active ? 1 : 0,
-                    g_state.browser_editor_rich ? 1 : 0,
-                    g_native_input_context_focused ? 1 : 0,
-                    220, text);
-        }
-        return 1;
-    }
-    if (!g_app_diagnostics_enabled)
-        return 1;
     now = now_ms();
-    source = g_webkit_console_message_get_source_id_fn ?
-        g_webkit_console_message_get_source_id_fn(message) : NULL;
-    line = g_webkit_console_message_get_line_fn ?
-        g_webkit_console_message_get_line_fn(message) : 0;
-    level = g_webkit_console_message_get_level_fn ?
-        g_webkit_console_message_get_level_fn(message) : -1;
-    if (g_console_last_log_ms > 0 && now - g_console_last_log_ms < 1000) {
-        g_console_suppressed++;
-        return 1;
+    was_active = g_state.browser_editor_active;
+    was_rich = g_state.browser_editor_rich;
+    g_state.browser_editor_active = focus_kind != 0;
+    g_state.browser_editor_rich = focus_kind == 2;
+    if (g_state.browser_editor_active) {
+        g_state.browser_editor_last_activity_ms = now;
+        g_state.browser_governor_interaction_grace_until_ms =
+            now + BROWSER_GOV_INTERACTION_GRACE_MS;
     }
-
-    app_log("GATE6_CONSOLE_1HZ level=%d source=%s line=%u suppressed=%u message=%.*s",
-            level, source ? source : "(unknown)", line,
-            g_console_suppressed, 360, text ? text : "(empty)");
-    g_console_last_log_ms = now;
-    g_console_suppressed = 0;
-    return 1;
+    if (g_app_diagnostics_enabled &&
+            (was_active != g_state.browser_editor_active ||
+             was_rich != g_state.browser_editor_rich)) {
+        app_log("GATE9_INPUT_FOCUS active=%d rich=%d native_ime=%d transport=script-message",
+                g_state.browser_editor_active ? 1 : 0,
+                g_state.browser_editor_rich ? 1 : 0,
+                g_native_input_context_focused ? 1 : 0);
+    }
 }
 
 #define BROWSER_FILE_CHOOSER_MAX_FILES 8
@@ -13662,9 +13754,9 @@ static bool browser_handle_file_picker_event(bps_event_t *event)
         g_webkit_file_chooser_request_cancel_fn(g_webkit_file_chooser_request);
         set_browser_status(&g_state, "File selection canceled");
     }
-    app_log("GATE9_FILE_CHOOSER_CLOSE reason=%s type=%s selected=%d data=%.*s",
+    app_log("GATE9_FILE_CHOOSER_CLOSE reason=%s type=%s selected=%d data_length=%zu",
             reason ? reason : "(null)", data_type ? data_type : "(null)",
-            count, 300, data ? data : "(null)");
+            count, data ? strlen(data) : 0);
     g_object_unref(g_webkit_file_chooser_request);
     g_webkit_file_chooser_request = NULL;
     browser_governor_resume_page(&g_state, "file-picker-closed");
@@ -13684,6 +13776,7 @@ static bool browser_load_new_window_action_in_current_view(void *navigation_acti
     void *request;
     const char *uri;
     char uri_copy[BROWSER_URL_LEN];
+    char log_uri[BROWSER_URL_LEN];
     long long now;
 
     if (!navigation_action || !g_webkit_navigation_action_get_request_fn ||
@@ -13696,19 +13789,27 @@ static bool browser_load_new_window_action_in_current_view(void *navigation_acti
                 reason ? reason : "unknown");
         return false;
     }
+    if (browser_uri_scheme_is(uri, "slack")) {
+        set_browser_status(&g_state,
+                "Slack app link kept in the current web page");
+        app_log("GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack source=%s",
+                reason ? reason : "new-window");
+        return true;
+    }
     snprintf(uri_copy, sizeof(uri_copy), "%s", uri);
+    browser_uri_for_log(uri_copy, log_uri, sizeof(log_uri));
     now = now_ms();
     if (last_uri[0] && !strcmp(last_uri, uri_copy) &&
             last_load_ms > 0 && now - last_load_ms < 750) {
         app_log("GATE5_SINGLE_VIEW_NEW_WINDOW duplicate=1 reason=%s uri=%s",
-                reason ? reason : "unknown", uri_copy);
+                reason ? reason : "unknown", log_uri);
         return true;
     }
     snprintf(last_uri, sizeof(last_uri), "%s", uri_copy);
     last_load_ms = now;
     browser_load_url(&g_state, uri_copy);
     app_log("GATE5_SINGLE_VIEW_NEW_WINDOW redirected=1 reason=%s uri=%s view=%p",
-            reason ? reason : "unknown", uri_copy, g_webkit_view);
+            reason ? reason : "unknown", log_uri, g_webkit_view);
     return true;
 }
 
@@ -13719,6 +13820,8 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
     void *request = NULL;
     const char *uri = NULL;
     char compat_uri[BROWSER_URL_LEN];
+    char log_uri[BROWSER_URL_LEN];
+    char log_compat_uri[BROWSER_URL_LEN];
 
     (void)user_data;
     if (!decision || (decision_type != 0 && decision_type != 1))
@@ -13750,18 +13853,29 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
         return 0;
     if (uri && uri[0]) {
         const char *slack_fallback_source = NULL;
+        if (browser_uri_scheme_is(uri, "slack")) {
+            if (g_webkit_policy_decision_ignore_fn)
+                g_webkit_policy_decision_ignore_fn(decision);
+            set_browser_status(&g_state,
+                    "Slack app link kept in the current web page");
+            app_log("GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack source=decide-policy decision_type=%d",
+                    decision_type);
+            return 1;
+        }
         if (browser_should_block_slack_cdn_watchdog_reload(uri,
                     &slack_fallback_source)) {
             if (g_webkit_policy_decision_ignore_fn)
                 g_webkit_policy_decision_ignore_fn(decision);
-            app_log("GATE5_SLACK_CDN_WATCHDOG blocked=1 policy=after-load-finished source=%s since_finish_ms=%lld title=%s from=%s to=%s",
+            browser_uri_for_log(g_state.browser_committed_url,
+                    log_uri, sizeof(log_uri));
+            browser_uri_for_log(uri,
+                    log_compat_uri, sizeof(log_compat_uri));
+            app_log("GATE5_SLACK_CDN_WATCHDOG blocked=1 policy=after-load-finished source=%s since_finish_ms=%lld title_length=%zu from=%s to=%s",
                     slack_fallback_source ? slack_fallback_source : "unknown",
                     now_ms() - g_state.browser_last_load_finish_ms,
-                    g_state.browser_title[0] ?
-                    g_state.browser_title : "(empty)",
-                    g_state.browser_committed_url[0] ?
-                    g_state.browser_committed_url : "(empty)",
-                    uri);
+                    strlen(g_state.browser_title),
+                    log_uri,
+                    log_compat_uri);
             return 1;
         }
         snprintf(compat_uri, sizeof(compat_uri), "%s", uri);
@@ -13770,8 +13884,11 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
                 strcmp(compat_uri, uri) != 0) {
             if (g_webkit_policy_decision_ignore_fn)
                 g_webkit_policy_decision_ignore_fn(decision);
+            browser_uri_for_log(uri, log_uri, sizeof(log_uri));
+            browser_uri_for_log(compat_uri,
+                    log_compat_uri, sizeof(log_compat_uri));
             app_log("GATE5_YOUTUBE_MOBILE redirected=1 from=%s to=%s",
-                    uri, compat_uri);
+                    log_uri, log_compat_uri);
             browser_load_url(&g_state, compat_uri);
             return 1;
         }
@@ -13781,8 +13898,11 @@ static int webkit_decide_policy_cb(void *web_view, void *decision,
                 strcmp(compat_uri, uri) != 0) {
             if (g_webkit_policy_decision_ignore_fn)
                 g_webkit_policy_decision_ignore_fn(decision);
+            browser_uri_for_log(uri, log_uri, sizeof(log_uri));
+            browser_uri_for_log(compat_uri,
+                    log_compat_uri, sizeof(log_compat_uri));
             app_log("GATE5_TELEGRAM_WORKER redirected=1 from=%s to=%s",
-                    uri, compat_uri);
+                    log_uri, log_compat_uri);
             browser_load_url(&g_state, compat_uri);
             return 1;
         }
@@ -13821,7 +13941,7 @@ static void *webkit_create_cb(void *web_view, void *navigation_action,
 static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
-    unsigned long console_signal_id = 0;
+    unsigned long input_focus_signal_id = 0;
     unsigned long policy_signal_id = 0;
     unsigned long create_signal_id = 0;
 
@@ -13908,18 +14028,34 @@ static void connect_webkit_load_diagnostics(void *view)
     } else {
         app_log("GATE9_FILE_CHOOSER connected=0 reason=api-missing");
     }
-    if (g_webkit_console_message_get_text_fn) {
-        console_signal_id = g_signal_connect_data_fn(view,
-                "console-message",
-                (void *)webkit_console_message_cb,
-                NULL,
-                NULL,
-                0);
-        app_log("GATE6_CONSOLE_BRIDGE connected=%d signal_id=%lu functional=input-focus diagnostics=%d interval_ms=1000",
-                console_signal_id ? 1 : 0, console_signal_id,
-                g_app_diagnostics_enabled ? 1 : 0);
-    } else {
-        app_log("GATE6_CONSOLE_BRIDGE unavailable reason=message-api-missing");
+    if (view == g_webkit_view &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_is_number_fn &&
+            g_jsc_value_to_int32_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            input_focus_signal_id = g_signal_connect_data_fn(manager,
+                    "script-message-received::" INPUT_FOCUS_MESSAGE_HANDLER,
+                    (void *)webkit_input_focus_message_cb,
+                    NULL,
+                    NULL,
+                    0);
+            if (input_focus_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager, INPUT_FOCUS_MESSAGE_HANDLER, NULL);
+            }
+        }
+        app_log("GATE9_INPUT_FOCUS_BRIDGE registered=%d connected=%d signal_id=%lu transport=script-message value_api=direct-jsc payload=int",
+                registered ? 1 : 0,
+                input_focus_signal_id ? 1 : 0,
+                input_focus_signal_id);
+    } else if (view == g_webkit_view) {
+        app_log("GATE9_INPUT_FOCUS_BRIDGE registered=0 connected=0 reason=api-missing");
     }
     app_log("webkit load diagnostics connected view=%p", view);
 }
@@ -14242,6 +14378,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_user_content_manager_add_script_fn,
             WebKitUserContentManagerAddScriptFn,
             "webkit_user_content_manager_add_script");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(
+            g_webkit_user_content_manager_register_script_message_handler_fn,
+            WebKitUserContentManagerRegisterScriptMessageHandlerFn,
+            "webkit_user_content_manager_register_script_message_handler");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_user_content_filter_store_new_fn,
             WebKitUserContentFilterStoreNewFn,
             "webkit_user_content_filter_store_new");
@@ -14381,18 +14521,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_jsc_value_to_string_fn,
             JSCValueToStringFn,
             "jsc_value_to_string");
-    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_console_message_get_text_fn,
-            WebKitConsoleMessageGetTextFn,
-            "webkit_console_message_get_text");
-    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_console_message_get_source_id_fn,
-            WebKitConsoleMessageGetSourceIdFn,
-            "webkit_console_message_get_source_id");
-    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_console_message_get_line_fn,
-            WebKitConsoleMessageGetLineFn,
-            "webkit_console_message_get_line");
-    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_console_message_get_level_fn,
-            WebKitConsoleMessageGetLevelFn,
-            "webkit_console_message_get_level");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_jsc_value_is_number_fn,
+            JSCValueIsNumberFn,
+            "jsc_value_is_number");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_jsc_value_to_int32_fn,
+            JSCValueToInt32Fn,
+            "jsc_value_to_int32");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_file_chooser_request_get_mime_types_fn,
             WebKitFileChooserRequestGetMimeTypesFn,
             "webkit_file_chooser_request_get_mime_types");

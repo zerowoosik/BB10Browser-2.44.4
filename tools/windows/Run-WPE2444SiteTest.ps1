@@ -2,6 +2,7 @@ param(
     [string]$Name = 'telegram-baseline',
     [string]$StartUrl = 'https://web.telegram.org/k/',
     [string]$ExpectedHost = 'web.telegram.org',
+    [string[]]$AllowedHttpsRedirectHosts = @(),
     [string]$RequiredDomText = '',
     [switch]$RequireWebAssembly,
     [ValidateSet('compat-js', 'full-js')]
@@ -52,6 +53,7 @@ param(
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
     [switch]$WaitForCaptchaResponse,
+    [switch]$PrivacySelfTest,
     [ValidateRange(20, 1800)]
     [int]$WaitSeconds = 75,
     [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
@@ -92,11 +94,6 @@ $remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
 $remoteSlackCaptchaLog = '/dev/shmem/bb10browser44-slack-captcha.log'
 $resultJson = Join-Path $work 'result.json'
 
-foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
-    if (-not (Test-Path $required)) { throw "Required path not found: $required" }
-}
-New-Item -ItemType Directory -Force $work | Out-Null
-. $settingsHelper
 if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
     $RecaptchaHandshakeTimeoutMs -lt 30000) {
     throw 'RecaptchaHandshakeTimeoutMs must be 0 (preserve current setting) or at least 30000'
@@ -124,7 +121,7 @@ function Invoke-Device {
     $output = & $plink -batch -ssh $target -i $KeyPath $Command 2>&1
     $rc = $LASTEXITCODE
     if (-not $AllowFailure -and $rc -ne 0) {
-        throw "Device command failed rc=$rc command=$Command output=$($output -join ' | ')"
+        throw "Device command failed rc=$rc"
     }
     return @($output | ForEach-Object { "$_" })
 }
@@ -146,17 +143,222 @@ function Copy-FromDevice {
         $ErrorActionPreference = $oldPreference
     }
     if (-not $AllowFailure -and $rc -ne 0) {
-        throw "Could not copy device file: $Remote output=$($copyOutput -join ' | ')"
+        throw 'Could not copy requested device file'
     }
     return $rc -eq 0
+}
+
+function Protect-SensitiveText {
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+
+    # Result artifacts are diagnostic evidence, not a URL archive. Preserve
+    # only the scheme and HTTPS authority needed for host-level assertions.
+    # All custom-scheme payloads and every URL path/query/fragment are removed
+    # before text can reach a result file, JSON object, or console message.
+    $uriPattern =
+        '(?i)(?<![A-Za-z0-9+.-])(?<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31})://(?<tail>[^\s"''<>]+)'
+    $uriEvaluator = [Text.RegularExpressions.MatchEvaluator]{
+        param([Text.RegularExpressions.Match]$match)
+        $scheme = $match.Groups['scheme'].Value.ToLowerInvariant()
+        if ($scheme -ne 'http' -and $scheme -ne 'https') {
+            return "${scheme}://redacted.invalid"
+        }
+
+        $tail = $match.Groups['tail'].Value
+        $authorityEnd = $tail.Length
+        foreach ($delimiter in @('/', '?', '#')) {
+            $index = $tail.IndexOf($delimiter)
+            if ($index -ge 0 -and $index -lt $authorityEnd) {
+                $authorityEnd = $index
+            }
+        }
+        $authority = $tail.Substring(0, $authorityEnd)
+        $at = $authority.LastIndexOf('@')
+        if ($at -ge 0 -and $at + 1 -lt $authority.Length) {
+            $authority = $authority.Substring($at + 1)
+        }
+        if ([string]::IsNullOrWhiteSpace($authority)) {
+            return "${scheme}://redacted.invalid"
+        }
+        return "${scheme}://$authority"
+    }
+    $safe = [regex]::Replace($Text, $uriPattern, $uriEvaluator)
+    $opaqueUriPattern =
+        '(?i)(?<![A-Za-z0-9+.-])(?<scheme>[A-Za-z][A-Za-z0-9+.-]{1,31}):(?!//)[^\s"''<>]+'
+    $opaqueUriEvaluator = [Text.RegularExpressions.MatchEvaluator]{
+        param([Text.RegularExpressions.Match]$match)
+        $scheme = $match.Groups['scheme'].Value.ToLowerInvariant()
+        return "${scheme}:[redacted]"
+    }
+    $safe = [regex]::Replace(
+        $safe,
+        $opaqueUriPattern,
+        $opaqueUriEvaluator)
+
+    # Also remove credentials emitted as standalone structured fields rather
+    # than as part of a URI. Keep field names so a diagnostic still explains
+    # which class of data was intentionally omitted.
+    $authorizationPattern =
+        '(?i)(?<prefix>\bauthorization\s*[:=]\s*)(?:bearer\s+)?[^\s,"''<>]+'
+    $safe = [regex]::Replace(
+        $safe,
+        $authorizationPattern,
+        '${prefix}redacted')
+    $secretFieldPattern =
+        '(?i)(?<prefix>"?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|oauth[_-]?code|password|passwd|secret|credential|cookie|set-cookie)"?\s*[:=]\s*)(?<quote>["'']?)[^"''\s,;}\]]+'
+    return [regex]::Replace(
+        $safe,
+        $secretFieldPattern,
+        '${prefix}${quote}redacted')
+}
+
+function Protect-SensitiveLines {
+    param([AllowNull()][AllowEmptyCollection()][object[]]$Lines)
+    if ($null -eq $Lines) { return @() }
+    return @($Lines | ForEach-Object {
+            Protect-SensitiveText -Text "$_"
+        })
+}
+
+function Protect-SensitiveFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path $Path -PathType Leaf)) { return }
+    $text = [IO.File]::ReadAllText($Path)
+    $safe = Protect-SensitiveText -Text $text
+    [IO.File]::WriteAllText($Path, $safe, [Text.Encoding]::UTF8)
 }
 
 function Write-Lines {
     param([Parameter(Mandatory = $true)][string]$Path,
           [AllowNull()][AllowEmptyCollection()][object[]]$Lines)
     if ($null -eq $Lines) { $Lines = @() }
-    [IO.File]::WriteAllLines($Path, [string[]]@($Lines), [Text.Encoding]::UTF8)
+    $safeLines = Protect-SensitiveLines -Lines $Lines
+    [IO.File]::WriteAllLines(
+        $Path, [string[]]@($safeLines), [Text.Encoding]::UTF8)
 }
+
+function Get-TimingNavigationEvents {
+    param([AllowNull()][AllowEmptyCollection()][object[]]$Lines,
+          [Parameter(Mandatory = $true)][string]$Event)
+    $records = @()
+    $index = 0
+    foreach ($lineObject in @($Lines)) {
+        $line = "$lineObject"
+        $eventPattern = '\bevent=' + [Regex]::Escape($Event) + '\b'
+        if ($line -notmatch $eventPattern) {
+            $index++
+            continue
+        }
+        if ($line -notmatch '\bgeneration=([0-9]+)\b') {
+            $index++
+            continue
+        }
+        $generation = [int64]$Matches[1]
+        if ($line -notmatch
+                '\buri=(?<scheme>[A-Za-z][A-Za-z0-9+.-]*):(?://(?<authority>[^/?#\s]+))?') {
+            $index++
+            continue
+        }
+        $scheme = $Matches['scheme'].ToLowerInvariant()
+        $authority = "$($Matches['authority'])"
+        $host = $authority
+        if ($host -match '^(?<name>[^:]+):[0-9]+$') {
+            $host = $Matches['name']
+        }
+        $records += [pscustomobject]@{
+            Index = $index
+            Generation = $generation
+            Scheme = $scheme
+            Host = $host.ToLowerInvariant()
+        }
+        $index++
+    }
+    return @($records)
+}
+
+$ExpectedHost = $ExpectedHost.Trim().ToLowerInvariant()
+$requestedHttpsHosts = @($ExpectedHost) +
+    @($AllowedHttpsRedirectHosts | ForEach-Object {
+            if ($null -eq $_) { '' } else { "$_".Trim().ToLowerInvariant() }
+        })
+$slackPublicRedirectMode = $ExpectedHost -eq 'app.slack.com'
+if ($slackPublicRedirectMode) {
+    # app.slack.com currently performs an ordinary HTTPS redirect to Slack's
+    # public locale page before it may offer a native slack:// deep link.
+    $requestedHttpsHosts += 'slack.com'
+}
+foreach ($hostName in $requestedHttpsHosts) {
+    if ([string]::IsNullOrWhiteSpace($hostName) -or
+            $hostName -notmatch '^[a-z0-9.-]+$' -or
+            $hostName.StartsWith('.') -or $hostName.EndsWith('.') -or
+            $hostName.Contains('..')) {
+        throw "Invalid exact HTTPS host: $hostName"
+    }
+}
+$acceptedHttpsHosts = @($requestedHttpsHosts | Sort-Object -Unique)
+$acceptedHostPattern = '(?:' +
+    (@($acceptedHttpsHosts | ForEach-Object {
+                [Regex]::Escape($_)
+            }) -join '|') + ')'
+$acceptedHttpsUriPattern =
+    "https://$acceptedHostPattern(?=[:/?#\s]|$)"
+$safeStartUrl = Protect-SensitiveText -Text $StartUrl
+$safeOutputName = $safeName
+
+if ($PrivacySelfTest) {
+    $privacyCases = @(
+        [pscustomobject]@{
+            Input = 'uri=https://example.test/path?q=dummy#fragment'
+            Expected = 'uri=https://example.test'
+        },
+        [pscustomobject]@{
+            Input = 'uri=slack://workspace/magic-login/dummy'
+            Expected = 'uri=slack://redacted.invalid'
+        },
+        [pscustomobject]@{
+            Input = 'uri=https://user:dummy@example.test/private'
+            Expected = 'uri=https://example.test'
+        },
+        [pscustomobject]@{
+            Input = '{"token":"dummy"}'
+            Expected = '{"token":"redacted"}'
+        },
+        [pscustomobject]@{
+            Input = 'GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack'
+            Expected = 'GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack'
+        },
+        [pscustomobject]@{
+            Input = 'uri=https://example.test/path(dummy)?token=dummy'
+            Expected = 'uri=https://example.test'
+        },
+        [pscustomobject]@{
+            Input = 'uri=slack:workspace/magic-login/dummy'
+            Expected = 'uri=slack:[redacted]'
+        },
+        [pscustomobject]@{
+            Input = 'uri=x://single-letter/dummy'
+            Expected = 'uri=x://redacted.invalid'
+        }
+    )
+    foreach ($privacyCase in $privacyCases) {
+        $actual = Protect-SensitiveText -Text $privacyCase.Input
+        if ($actual -cne $privacyCase.Expected) {
+            throw 'Privacy self-test output mismatch'
+        }
+        if ((Protect-SensitiveText -Text $actual) -cne $actual) {
+            throw 'Privacy self-test idempotency mismatch'
+        }
+    }
+    "WPE2444_SITE_TEST_PRIVACY_SELF_TEST_OK cases=$($privacyCases.Count)"
+    exit 0
+}
+
+foreach ($required in @($settingsHelper, $plink, $pscp, $KeyPath)) {
+    if (-not (Test-Path $required)) { throw "Required path not found: $required" }
+}
+New-Item -ItemType Directory -Force $work | Out-Null
+. $settingsHelper
 
 function Test-AppProcessPresent {
     param([Parameter(Mandatory = $true)][string]$ProcessDName)
@@ -316,11 +518,17 @@ $launchDetectionSeconds = 0.0
 $waitOutcome = 'fixed-duration'
 $waitedSecondsActual = 0.0
 $sessionPreserved = $false
+$settingsBeforeSha256 = ''
+$settingsTestSha256 = ''
+$requiredTextFoundInRawEvidence =
+    [string]::IsNullOrWhiteSpace($RequiredDomText)
 
 try {
     Invoke-Device "mkdir -p $remoteDir; test -f $remoteSettings; cp -p $remoteSettings $remoteBackup; sync" | Out-Null
     $backupCreated = $true
     Copy-FromDevice $remoteBackup $settingsBefore | Out-Null
+    $settingsBeforeSha256 =
+        (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash.ToLowerInvariant()
 
     $testSettings = @{
         'start-url' = $StartUrl
@@ -418,9 +626,11 @@ try {
     if ($TelegramWorkerMode -ne 'auto') {
         $testSettings['telegram-worker-mode'] = $TelegramWorkerMode
     }
-    Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost -Values $testSettings |
-        Write-Output
+    Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost `
+        -Values $testSettings | Out-Null
     Copy-FromDevice $remoteSettings $settingsTest | Out-Null
+    $settingsTestSha256 =
+        (Get-FileHash -Algorithm SHA256 $settingsTest).Hash.ToLowerInvariant()
 
     & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not upload navigator launch payload' }
@@ -439,7 +649,7 @@ try {
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
     if (-not $launchCheck.Detected) {
-        "SITE_TEST_LAUNCH_RETRY name=$Name attempt=2 dname=$DName"
+        "SITE_TEST_LAUNCH_RETRY name=$safeOutputName attempt=2 dname=$DName"
         Invoke-Device "cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
         $launchAttempts = 2
         $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
@@ -449,8 +659,8 @@ try {
         throw "Site test app launch not detected after initial Navigator request and one resend dname=$DName elapsed_seconds=$launchDetectionSeconds"
     }
     $testStarted = $true
-    "SITE_TEST_LAUNCH_OK name=$Name attempts=$launchAttempts detection_seconds=$launchDetectionSeconds dname=$DName"
-    "SITE_TEST_WAIT name=$Name seconds=$WaitSeconds wait_for_captcha_response=$([bool]$WaitForCaptchaResponse) url=$StartUrl"
+    "SITE_TEST_LAUNCH_OK name=$safeOutputName attempts=$launchAttempts detection_seconds=$launchDetectionSeconds dname=$DName"
+    "SITE_TEST_WAIT name=$safeOutputName seconds=$WaitSeconds wait_for_captcha_response=$([bool]$WaitForCaptchaResponse) url=$safeStartUrl"
     $waitWatch = [Diagnostics.Stopwatch]::StartNew()
     if ($WaitForCaptchaResponse) {
         $waitOutcome = 'wait-limit'
@@ -473,7 +683,7 @@ try {
                     ("$($_)").Trim() -eq 'CAPTCHA_RESPONSE_PRESENT'
                 }).Count -gt 0) {
             $waitOutcome = 'captcha-response'
-            "SITE_TEST_CAPTCHA_RESPONSE name=$Name elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+            "SITE_TEST_CAPTCHA_RESPONSE name=$safeOutputName elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
             # Preserve a short post-response window so Slack's own
             # navigation/API result is captured before settings restore.
             Start-Sleep -Seconds 10
@@ -481,9 +691,9 @@ try {
                     ("$($_)").Trim() -eq 'CAPTCHA_PROCESS_EXITED'
                 }).Count -gt 0) {
             $waitOutcome = 'process-exited'
-            "SITE_TEST_PROCESS_EXITED name=$Name elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+            "SITE_TEST_PROCESS_EXITED name=$safeOutputName elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
         } else {
-            "SITE_TEST_CAPTCHA_WAIT_LIMIT name=$Name elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+            "SITE_TEST_CAPTCHA_WAIT_LIMIT name=$safeOutputName elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
         }
     } else {
         Start-Sleep -Seconds $WaitSeconds
@@ -497,20 +707,43 @@ try {
     $timing = Invoke-Device 'cat /dev/shmem/bb10browser44-timing.log 2>/dev/null' -AllowFailure
     $children = Invoke-Device 'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure
     $processes = Invoke-Device 'pidin ar 2>/dev/null | grep BB10Browser44' -AllowFailure
+    if (-not $requiredTextFoundInRawEvidence -and
+            -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
+        $requiredTextFoundInRawEvidence =
+            (($debug -join "`n").Contains($RequiredDomText))
+    }
+    $debug = Protect-SensitiveLines -Lines $debug
+    $stderr = Protect-SensitiveLines -Lines $stderr
+    $timing = Protect-SensitiveLines -Lines $timing
+    $children = Protect-SensitiveLines -Lines $children
+    $processes = Protect-SensitiveLines -Lines $processes
     Write-Lines $debugLog $debug
     Write-Lines $stderrLog $stderr
     Write-Lines $timingLog $timing
     Write-Lines $childLog $children
     Write-Lines $processLog $processes
     Copy-FromDevice $remoteProcessMap $processMapLog -AllowFailure | Out-Null
-    Copy-FromDevice $remoteDomDump $domDump -AllowFailure | Out-Null
+    $domDumpCopied =
+        Copy-FromDevice $remoteDomDump $domDump -AllowFailure
+    if ($domDumpCopied) {
+        if (-not $requiredTextFoundInRawEvidence -and
+                -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
+            $requiredTextFoundInRawEvidence =
+                [IO.File]::ReadAllText($domDump).Contains($RequiredDomText)
+        }
+        Protect-SensitiveFile -Path $domDump
+    }
+    Protect-SensitiveFile -Path $processMapLog
     if ($SlackCaptchaProbe) {
-        Copy-FromDevice $remoteSlackCaptchaLog $slackCaptchaLog -AllowFailure |
-            Out-Null
+        $slackCaptchaCopied = Copy-FromDevice $remoteSlackCaptchaLog `
+            $slackCaptchaLog -AllowFailure
+        if ($slackCaptchaCopied) {
+            Protect-SensitiveFile -Path $slackCaptchaLog
+        }
     }
 }
 catch {
-    $testError = $_
+    $testError = Protect-SensitiveText -Text $_.Exception.Message
 }
 finally {
     if ($backupCreated) {
@@ -527,7 +760,8 @@ finally {
             }
         }
         catch {
-            $primaryRestoreFailure = $_.Exception.Message
+            $primaryRestoreFailure =
+                Protect-SensitiveText -Text $_.Exception.Message
             try {
                 & $pscp -batch -scp -i $KeyPath $settingsBefore "${target}:$remoteRestoreTemp" | Out-Null
                 if ($LASTEXITCODE -ne 0) { throw 'Could not upload local settings backup for restore fallback' }
@@ -540,7 +774,10 @@ finally {
                 }
             }
             catch {
-                $restoreFailure = "primary=$primaryRestoreFailure fallback=$($_.Exception.Message)"
+                $fallbackRestoreFailure =
+                    Protect-SensitiveText -Text $_.Exception.Message
+                $restoreFailure =
+                    "primary=$primaryRestoreFailure fallback=$fallbackRestoreFailure"
             }
         }
         if ($WaitForCaptchaResponse -and
@@ -550,7 +787,7 @@ finally {
             # inspect the page reached after CAPTCHA. The next natural app
             # launch will read the restored production settings.
             $sessionPreserved = $true
-            "SITE_TEST_SESSION_PRESERVED name=$Name reason=captcha-response"
+            "SITE_TEST_SESSION_PRESERVED name=$safeOutputName reason=captcha-response"
         } else {
             try {
                 # Re-upload the known launch payload so relaunch never depends
@@ -562,7 +799,8 @@ finally {
                 Start-Sleep -Seconds 8
             }
             catch {
-                $relaunchFailure = $_.Exception.Message
+                $relaunchFailure =
+                    Protect-SensitiveText -Text $_.Exception.Message
             }
         }
         Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
@@ -578,6 +816,35 @@ finally {
     }
 }
 
+$artifactSanitizationFailures = @()
+foreach ($artifactPath in @(
+        $settingsBefore,
+        $settingsTest,
+        $settingsRestored,
+        $debugLog,
+        $stderrLog,
+        $timingLog,
+        $childLog,
+        $processLog,
+        $processMapLog,
+        $domDump,
+        $slackCaptchaLog,
+        (Join-Path $work 'restore.log'))) {
+    if (-not (Test-Path $artifactPath -PathType Leaf)) { continue }
+    try {
+        Protect-SensitiveFile -Path $artifactPath
+    }
+    catch {
+        # A generated evidence file must never survive in raw form if the
+        # privacy boundary cannot rewrite it successfully.
+        Remove-Item -Force $artifactPath -ErrorAction SilentlyContinue
+        $artifactSanitizationFailures +=
+            "$(Split-Path $artifactPath -Leaf):$($_.Exception.Message)"
+    }
+}
+if ($artifactSanitizationFailures.Count -gt 0) {
+    throw "Site-test artifact sanitization failed: $($artifactSanitizationFailures -join ' | ')"
+}
 if ($restoreError) {
     throw "Site test restore failed: $restoreError"
 }
@@ -590,14 +857,66 @@ if (-not $testStarted) {
 
 $debugText = $debug -join "`n"
 $timingText = $timing -join "`n"
-$hostPattern = [Regex]::Escape($ExpectedHost)
+$hostPattern = $acceptedHostPattern
 $fatalPattern = 'APP CRASH_SIGNAL|GATE7_WEB_PROCESS_TERMINATED|event=WEB_PROCESS_TERMINATED|WEB_PROCESS_DEAD_FINAL|GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE|webkit load-failed|ASSERTION FAILED|Segmentation fault|SIG(?:SEGV|BUS|ABRT)|signal=0?(?:6|7|11)\b|Abort trap'
-$committed = $debugText -match "GATE5_URI_CHANGED uri=https?://$hostPattern" -or
-    $debugText -match "GATE8_COMMIT_BEGIN url=https?://$hostPattern" -or
-    $timingText -match "event=NAV_COMMIT\b[^\r\n]*\buri=https?://$hostPattern"
-$loadFinished = $debugText -match "GATE5_LOAD_FINISHED .*url=https?://$hostPattern" -or
-    $timingText -match "event=NAV_LOAD_FINISHED\b[^\r\n]*\buri=https?://$hostPattern"
-$domLines = @($debug | Where-Object { $_ -match 'GATE6_DOM_DIAG_OK' -and $_ -match $hostPattern })
+$genericCommitted =
+    $debugText -match "GATE5_URI_CHANGED uri=$acceptedHttpsUriPattern" -or
+    $debugText -match "GATE8_COMMIT_BEGIN url=$acceptedHttpsUriPattern" -or
+    $timingText -match
+        "event=NAV_COMMIT\b[^\r\n]*\buri=$acceptedHttpsUriPattern"
+$genericLoadFinished =
+    $debugText -match
+        "GATE5_LOAD_FINISHED [^\r\n]*url=$acceptedHttpsUriPattern" -or
+    $timingText -match
+        "event=NAV_LOAD_FINISHED\b[^\r\n]*\buri=$acceptedHttpsUriPattern"
+
+$navCommitEvents =
+    @(Get-TimingNavigationEvents -Lines $timing -Event 'NAV_COMMIT')
+$navLoadEvents =
+    @(Get-TimingNavigationEvents -Lines $timing -Event 'NAV_LOAD_FINISHED')
+$navStartEvents =
+    @(Get-TimingNavigationEvents -Lines $timing -Event 'NAV_START')
+$lastStartEvent = $navStartEvents | Select-Object -Last 1
+$lastCommitEvent = $navCommitEvents | Select-Object -Last 1
+$lastLoadEvent = $navLoadEvents | Select-Object -Last 1
+$finalHttpsHost = ''
+$finalHttpsGeneration = -1
+$finalHttpsNavigationReady = $false
+if ($lastStartEvent -and $lastCommitEvent -and $lastLoadEvent -and
+        $lastStartEvent.Generation -eq $lastCommitEvent.Generation -and
+        $lastCommitEvent.Generation -eq $lastLoadEvent.Generation -and
+        $lastStartEvent.Index -lt $lastCommitEvent.Index -and
+        $lastCommitEvent.Index -lt $lastLoadEvent.Index -and
+        $lastStartEvent.Scheme -eq 'https' -and
+        $lastCommitEvent.Scheme -eq 'https' -and
+        $lastLoadEvent.Scheme -eq 'https' -and
+        $lastStartEvent.Host -eq $lastCommitEvent.Host -and
+        $lastCommitEvent.Host -eq $lastLoadEvent.Host -and
+        $acceptedHttpsHosts -contains $lastLoadEvent.Host) {
+    $finalHttpsHost = $lastLoadEvent.Host
+    $finalHttpsGeneration = $lastLoadEvent.Generation
+    $finalHttpsNavigationReady = $true
+}
+$httpsRedirectObserved = $finalHttpsNavigationReady -and
+    $finalHttpsHost -ne $ExpectedHost
+$slackCustomSchemeBlocked =
+    $debugText -match
+        'GATE5_CUSTOM_SCHEME_BLOCKED\b[^\r\n]*\bscheme=slack\b'
+
+if ($slackPublicRedirectMode) {
+    # For the app.slack.com shell test, the terminal evidence must be one
+    # matched HTTPS commit/load generation. An earlier good Slack page cannot
+    # mask a later about:blank or custom-scheme navigation.
+    $committed = $finalHttpsNavigationReady
+    $loadFinished = $finalHttpsNavigationReady
+} else {
+    $committed = $genericCommitted
+    $loadFinished = $genericLoadFinished
+}
+$domLines = @($debug | Where-Object {
+        $_ -match 'GATE6_DOM_DIAG_OK' -and
+        $_ -match $acceptedHttpsUriPattern
+    })
 $domSubstantial = $false
 $latestDom = $null
 foreach ($line in $domLines) {
@@ -633,13 +952,7 @@ $processAlive = $appProcessAlive -and $webProcessAlive -and
     $networkProcessAlive
 $allLogText = @($debug + $stderr + $children + $timing) -join "`n"
 $fatal = $allLogText -match $fatalPattern
-$requiredTextFound = $true
-if (-not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
-    $requiredTextFound = $debugText.Contains($RequiredDomText)
-    if (-not $requiredTextFound -and (Test-Path $domDump)) {
-        $requiredTextFound = [IO.File]::ReadAllText($domDump).Contains($RequiredDomText)
-    }
-}
+$requiredTextFound = $requiredTextFoundInRawEvidence
 $visibleAuthValue = if ($latestDom -and
         $null -ne $latestDom.visibleAuthCandidates) {
     [int]$latestDom.visibleAuthCandidates
@@ -729,19 +1042,31 @@ $captchaCleanHandshake =
     $captchaResponsePresent -and -not $captchaTimeoutRejected
 $captchaEvidenceSatisfied = -not $RequireCaptchaResponse -or
     ($captchaProbeLogPresent -and $captchaResponsePresent)
-$domEvidenceSatisfied = $effectiveDomProbe -eq 'off' -or $domSubstantial
-$cleanTimingReady = -not $CleanPerformance -or
-    ($timingText -match 'event=NAV_COMMIT\b' -and
-     $timingText -match 'event=NAV_LOAD_FINISHED\b')
+$domEvidenceSatisfied = $slackPublicRedirectMode -or
+    $effectiveDomProbe -eq 'off' -or $domSubstantial
+$cleanTimingReady = if ($slackPublicRedirectMode) {
+    $finalHttpsNavigationReady
+} else {
+    -not $CleanPerformance -or
+        ($timingText -match 'event=NAV_COMMIT\b' -and
+         $timingText -match 'event=NAV_LOAD_FINISHED\b')
+}
 $success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
     $captchaEvidenceSatisfied -and $cleanTimingReady -and
     $processAlive -and -not $fatal
 
 $result = [ordered]@{
-    name = $Name
-    url = $StartUrl
+    name = $safeName
+    url = $safeStartUrl
     expected_host = $ExpectedHost
+    accepted_https_hosts = @($acceptedHttpsHosts)
+    slack_public_redirect_mode = [bool]$slackPublicRedirectMode
+    https_redirect_observed = [bool]$httpsRedirectObserved
+    final_https_host = $finalHttpsHost
+    final_https_generation = $finalHttpsGeneration
+    final_https_navigation_ready = [bool]$finalHttpsNavigationReady
+    slack_custom_scheme_blocked = [bool]$slackCustomSchemeBlocked
     mode = $Mode
     ua = $effectiveUa
     ua_preset = $Ua
@@ -789,7 +1114,8 @@ $result = [ordered]@{
     dom_probe_count = $domLines.Count
     dom_substantial = $domSubstantial
     telegram_ui_ready = $telegramReady
-    required_dom_text = $RequiredDomText
+    required_dom_text =
+        (Protect-SensitiveText -Text $RequiredDomText)
     required_dom_text_found = $requiredTextFound
     require_webassembly = [bool]$RequireWebAssembly
     webassembly_ready = $wasmReady
@@ -808,11 +1134,15 @@ $result = [ordered]@{
     process_alive = $processAlive
     fatal_marker = $fatal
     success = $success
-    settings_before_sha256 = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash.ToLowerInvariant()
-    settings_test_sha256 = (Get-FileHash -Algorithm SHA256 $settingsTest).Hash.ToLowerInvariant()
+    settings_before_sha256 = $settingsBeforeSha256
+    settings_test_sha256 = $settingsTestSha256
     result_dir = "$work"
 }
-$result | ConvertTo-Json -Depth 8 | Set-Content -Encoding ASCII $resultJson
-$result | ConvertTo-Json -Depth 8 -Compress | Write-Output
+$prettyResultJson = Protect-SensitiveText -Text (
+    $result | ConvertTo-Json -Depth 8)
+$compactResultJson = Protect-SensitiveText -Text (
+    $result | ConvertTo-Json -Depth 8 -Compress)
+$prettyResultJson | Set-Content -Encoding ASCII $resultJson
+$compactResultJson | Write-Output
 if (-not $success) { exit 2 }
-"WPE2444_SITE_TEST_OK name=$Name result=$work"
+"WPE2444_SITE_TEST_OK name=$safeOutputName result=$work"

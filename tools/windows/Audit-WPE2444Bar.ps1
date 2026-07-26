@@ -210,6 +210,9 @@ if ($manifestText -notmatch 'native/BB10Browser44') {
 if ($manifestText -notmatch 'native/assets/browser-integration.js') {
     throw 'BAR browser integration script is missing from manifest'
 }
+if ($manifestText -notmatch 'native/assets/input-bridge.js') {
+    throw 'BAR input bridge script is missing from manifest'
+}
 if ($manifestText -notmatch 'native/assets/chrome-view.html') {
     throw 'BAR local Chrome View asset is missing from manifest'
 }
@@ -302,7 +305,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b139-clean-baseline-r1',
+        'b140-webapp-safety-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -320,6 +323,11 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE9_MAIN_LOOP_GLIB_BUDGET normal_ms=%d interaction_ms=2 source=%s',
         'GATE9_WEBAPP_LAYOUT_POLICY overlay_chrome=%d scope=telegram,app-slack source=%s',
         'GATE9_WEBAPP_SCROLLBAR_RESET ok=%d reason=%s publication=%u host_policy=internal-scroll',
+        'GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack source=%s',
+        'GATE9_INPUT_FOCUS_BRIDGE registered=%d connected=%d signal_id=%lu transport=script-message value_api=direct-jsc payload=int',
+        'GATE9_INPUT_FOCUS active=%d rich=%d native_ime=%d transport=script-message',
+        'GATE5_LOAD_FINISHED title_length=%zu url=%s',
+        'GATE9_FILE_CHOOSER_CLOSE reason=%s type=%s selected=%d data_length=%zu',
         'GATE5_SLACK_CDN_WATCHDOG blocked=1 policy=after-load-finished',
         'log_mode=%s max_samples=%d privacy=no-token-no-body-no-email',
         'log_mode=a reason=input-rearm previous_samples=%u',
@@ -333,6 +341,8 @@ if (-not $backendText.Contains('GATE6_WEBVIEW_RESIZE_SKIP role=%s target=%p size
 }
 $integrationText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\browser-integration.js'))
+$inputBridgeText = [IO.File]::ReadAllText(
+    (Join-Path $root 'assets\input-bridge.js'))
 $chromeText = [IO.File]::ReadAllText(
     (Join-Path $root 'assets\chrome-view.html'))
 $scrollV10Manifest = Join-Path $staging `
@@ -1812,7 +1822,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b139-clean-baseline-r1',
+    'app_version=b140-webapp-safety-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -2148,6 +2158,14 @@ if ($integrationText -notmatch 'id="loadTrack"' -or
 }
 if ($integrationText -match '!documentRef\.documentElement\s*\|\|\s*!documentRef\.body') {
     throw 'Packaged Site View chrome must not wait for document.body before installing the physical top-edge control'
+}
+if ($inputBridgeText -notmatch
+        'window\.webkit\.messageHandlers\.bb10InputFocus' -or
+        $inputBridgeText -notmatch 'handler\.postMessage\(encoded\)' -or
+        $inputBridgeText -notmatch 'seenOrder\.length\s*>\s*512' -or
+        $inputBridgeText -match
+            'console\.(?:log|debug|info|warn|error)\s*\(') {
+    throw 'Packaged input bridge must use the bounded, payload-free UserContentManager focus channel without console transport'
 }
 if ($chromeText -notmatch 'width:720px' -or
         $chromeText -notmatch 'height:50px' -or

@@ -10,6 +10,7 @@
     var seenOrder = [];
     var preedit = null;
     var focusTimer = 0;
+    var lastFocusKind = window === window.top ? -1 : 0;
 
     function tagName(node) {
         return node && node.tagName ? String(node.tagName).toLowerCase() : 'none';
@@ -467,10 +468,23 @@
 
     function reportFocus() {
         var target = currentEditable();
+        var handler;
+        var kind;
+        var encoded;
         focusTimer = 0;
-        console.info('BB10_INPUT_FOCUS active=' + (target ? 1 : 0) +
-            ' kind=' + (target ? editorKind(target) : 'none') +
-            ' tag=' + tagName(target));
+        try {
+            handler = window.webkit && window.webkit.messageHandlers &&
+                window.webkit.messageHandlers.bb10InputFocus;
+            if (!handler || typeof handler.postMessage !== 'function')
+                return;
+            kind = target ? editorKind(target) : 'none';
+            encoded = kind === 'rich' ? 2 : (target ? 1 : 0);
+            if (encoded === lastFocusKind)
+                return;
+            handler.postMessage(encoded);
+            lastFocusKind = encoded;
+        } catch (error) {
+        }
     }
 
     function queueFocusReport() {
