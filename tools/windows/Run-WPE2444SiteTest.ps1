@@ -41,10 +41,10 @@ param(
     [string]$CapabilityProbe = 'on',
     [ValidateSet('on', 'off')]
     [string]$TelegramWorkerStorageProbe = 'on',
-    [ValidateSet('on', 'off')]
-    [string]$ContentFilter = 'off',
-    [ValidateSet('on', 'off')]
-    [string]$WebfontBlock = 'off',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$ContentFilter = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$WebfontBlock = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$RamHttpCache = 'auto',
     [switch]$CleanPerformance,
@@ -113,6 +113,10 @@ if ($CleanPerformance -and
          $RequireWebAssembly -or
          -not [string]::IsNullOrWhiteSpace($RequiredDomText))) {
     throw 'CleanPerformance cannot be combined with DOM, capability, trace, or CAPTCHA diagnostics'
+}
+if ($CleanPerformance -and
+        $DName -notmatch '^com\.example\.BB10Browser44Debug\.') {
+    throw 'CleanPerformance requires the Debug package because Release forces startup timing off'
 }
 
 function Invoke-Device {
@@ -239,6 +243,18 @@ $webAssemblyValue = if ($RequireWebAssembly) { 'on' } else { 'off' }
 $diagnosticTraceValue = if ($DiagnosticTrace) { 'on' } else { 'off' }
 $slackCaptchaProbeValue = if ($SlackCaptchaProbe) { 'on' } else { 'off' }
 $effectiveUa = if ([string]::IsNullOrWhiteSpace($CustomUa)) { $Ua } else { $CustomUa.Trim() }
+$effectiveContentFilter = if ($CleanPerformance -and
+        $ContentFilter -eq 'auto') {
+    'on'
+} else {
+    $ContentFilter
+}
+$effectiveWebfontBlock = if ($CleanPerformance -and
+        $WebfontBlock -eq 'auto') {
+    'on'
+} else {
+    $WebfontBlock
+}
 $effectiveDomProbe = if ($CleanPerformance) { 'off' } else { $DomProbe }
 $effectiveCapabilityProbe = if ($CleanPerformance) { 'off' } else { $CapabilityProbe }
 $effectiveTelegramWorkerStorageProbe = if ($CleanPerformance) {
@@ -321,11 +337,15 @@ try {
         'slack-captcha-probe' = $slackCaptchaProbeValue
         'network-trace' = 'off'
         'webkit-ipc-trace' = 'off'
-        'content-filter' = $ContentFilter
-        'webfont-block' = $WebfontBlock
         'webassembly' = $webAssemblyValue
         'auto-recover' = 'off'
         'keep-awake' = 'on'
+    }
+    if ($effectiveContentFilter -ne 'auto') {
+        $testSettings['content-filter'] = $effectiveContentFilter
+    }
+    if ($effectiveWebfontBlock -ne 'auto') {
+        $testSettings['webfont-block'] = $effectiveWebfontBlock
     }
     if ($CleanPerformance) {
         foreach ($quietSetting in @(
@@ -742,6 +762,8 @@ $result = [ordered]@{
     dom_probe = $effectiveDomProbe
     capability_probe = $effectiveCapabilityProbe
     telegram_worker_storage_probe = $effectiveTelegramWorkerStorageProbe
+    content_filter = $effectiveContentFilter
+    webfont_block = $effectiveWebfontBlock
     ram_http_cache = $RamHttpCache
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
