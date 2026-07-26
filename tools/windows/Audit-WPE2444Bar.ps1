@@ -1212,8 +1212,8 @@ if ($RequireWorkerMicrotaskFairnessV1) {
         $workerMicrotaskFairnessV1EngineRows[0],
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
     # This row identifies the unstripped artifact checked during assembly.
-    # The packaged DSO is stripped; its runtime hash and retained fairness
-    # marker provide the independent BAR-side identity checks.
+    # The packaged DSO is stripped; its runtime hash and mode-appropriate
+    # Worker witness provide the independent BAR-side identity checks.
     $workerMicrotaskFairnessV1ManifestSha256 = (
         Get-FileHash -Algorithm SHA256 $workerMicrotaskFairnessV1Manifest
     ).Hash.ToLowerInvariant()
@@ -1837,6 +1837,7 @@ if ($RequireE1Integrated) {
     }
     foreach ($e1ComponentContract in @(
         @('QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt',
+            'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1',
             'worker_microtask_budget=self-replenishing-chain-env-0-128-256-512-default-0',
             'messageport_handler_coalescing=default-off-env-1-opt-in'),
         @('QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt',
@@ -2181,13 +2182,13 @@ if ($RequireInputGateV20) {
         'physical-wheel=preempts-refresh-v1'
     )
 }
-if ($RequireWorkerMicrotaskFairnessV1) {
+if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireE1Integrated) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1',
         'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1'
     )
 }
-if ($RequireQnxMessagePortDispatchV1) {
+if ($RequireQnxMessagePortDispatchV1 -and -not $RequireE1Integrated) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1'
     )

@@ -704,12 +704,20 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
         echo "Worker microtask fairness V1 SHA256 does not identify the active engine" >&2
         exit 80
     fi
-    grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1' \
-        "$runtime/lib/libWPEWebKit-2.0.so.1" \
-        || { echo "Worker microtask fairness V1 binary marker is missing" >&2; exit 80; }
-    grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1' \
-        "$runtime/lib/libWPEWebKit-2.0.so.1" \
-        || { echo "Worker microtask wakeup V1 binary marker is missing" >&2; exit 80; }
+    # E1 preserves the inherited V1 provenance but intentionally removes its
+    # hot-path log strings, so validate the active replacement witness.
+    if [[ "$require_e1_integrated" == 1 ]]; then
+        grep -aFq 'BB10_WPE_WORKER_MICROTASK_BUDGET' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "E1 Worker microtask budget binary marker is missing" >&2; exit 80; }
+    else
+        grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "Worker microtask fairness V1 binary marker is missing" >&2; exit 80; }
+        grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "Worker microtask wakeup V1 binary marker is missing" >&2; exit 80; }
+    fi
 elif [[ -f "$worker_fairness_manifest" || -f "$worker_fairness_source_hash" ]]; then
     echo "Worker microtask fairness V1 provenance is present without an explicit requirement" >&2
     exit 81
@@ -750,9 +758,16 @@ if [[ "$require_qnx_messageport_dispatch_v1" == 1 ]]; then
         echo "QNX MessagePort dispatch V1 SHA256 does not identify the active engine" >&2
         exit 84
     fi
-    grep -aFq 'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1' \
-        "$runtime/lib/libWPEWebKit-2.0.so.1" \
-        || { echo "QNX MessagePort dispatch V1 binary marker is missing" >&2; exit 84; }
+    # E1 removes the V1 recovery log while retaining the dispatch behavior.
+    if [[ "$require_e1_integrated" == 1 ]]; then
+        grep -aFq 'BB10_WPE_MESSAGEPORT_HANDLER_COALESCING' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "E1 MessagePort coalescing binary marker is missing" >&2; exit 84; }
+    else
+        grep -aFq 'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "QNX MessagePort dispatch V1 binary marker is missing" >&2; exit 84; }
+    fi
 elif [[ -f "$messageport_manifest" || -f "$messageport_source_hash" ]]; then
     echo "QNX MessagePort dispatch V1 provenance is present without an explicit requirement" >&2
     exit 85
@@ -1036,6 +1051,8 @@ if [[ "$require_e1_integrated" == 1 ]]; then
     grep -Fxq 'mimalloc_generic_constructor=absent' "$e1_manifest"
     grep -Fxq 'mimalloc_guarded_destructor=present' "$e1_manifest"
     grep -Fxq 'mimalloc_device_probe=rooted-unsigned-pass' "$e1_manifest"
+    grep -Fxq 'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1' \
+        "$runtime/lib/build-provenance/QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt"
 
     for e1_gate in \
         'profile=bb10browser-2444-e1-integrated-r1' \

@@ -1038,7 +1038,7 @@ if ($RequireWorkerMicrotaskFairnessV1) {
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
     # This row identifies the unstripped artifact and is checked against that
     # DSO by assemble-runtime.sh. The BAR carries a stripped DSO, whose own
-    # runtime hash and retained fairness marker are audited below.
+    # runtime hash and mode-appropriate Worker witness are audited below.
     $workerMicrotaskFairnessV1ManifestSha256 = (
         Get-FileHash -Algorithm SHA256 $workerMicrotaskFairnessV1Manifest
     ).Hash.ToLowerInvariant()
@@ -1632,6 +1632,7 @@ if ($RequireE1Integrated) {
         [pscustomobject]@{
             Name = 'QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt'
             Gates = @(
+                'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1',
                 'worker_microtask_budget=self-replenishing-chain-env-0-128-256-512-default-0',
                 'messageport_handler_coalescing=default-off-env-1-opt-in'
             )
