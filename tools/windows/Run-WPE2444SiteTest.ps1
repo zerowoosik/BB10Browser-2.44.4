@@ -118,8 +118,19 @@ if ($CleanPerformance -and
 
 function Invoke-Device {
     param([Parameter(Mandatory = $true)][string]$Command, [switch]$AllowFailure)
-    $output = & $plink -batch -ssh $target -i $KeyPath $Command 2>&1
-    $rc = $LASTEXITCODE
+    # PowerShell 5.1 promotes PLINK stderr to a terminating ErrorRecord while
+    # the script-wide preference is Stop. Capture the native exit status first
+    # so AllowFailure works and the outer finally block can always restore the
+    # pre-test settings after a transient USB-network disconnect.
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $plink -batch -ssh $target -i $KeyPath $Command 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
     if (-not $AllowFailure -and $rc -ne 0) {
         throw "Device command failed rc=$rc"
     }
