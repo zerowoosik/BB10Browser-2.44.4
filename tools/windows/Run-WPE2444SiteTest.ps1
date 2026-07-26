@@ -262,15 +262,15 @@ function Get-TimingNavigationEvents {
         }
         $scheme = $Matches['scheme'].ToLowerInvariant()
         $authority = "$($Matches['authority'])"
-        $host = $authority
-        if ($host -match '^(?<name>[^:]+):[0-9]+$') {
-            $host = $Matches['name']
+        $eventHost = $authority
+        if ($eventHost -match '^(?<name>[^:]+):[0-9]+$') {
+            $eventHost = $Matches['name']
         }
         $records += [pscustomobject]@{
             Index = $index
             Generation = $generation
             Scheme = $scheme
-            Host = $host.ToLowerInvariant()
+            Host = $eventHost.ToLowerInvariant()
         }
         $index++
     }
