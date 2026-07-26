@@ -1,3 +1,4 @@
+[CmdletBinding(DefaultParameterSetName = 'Legacy')]
 param(
     [Parameter(Mandatory = $true)]
     [string]$BarRel,
@@ -21,15 +22,15 @@ param(
     [ValidatePattern('^[0-9A-Fa-f]{64}$')]
     [string]$ExpectedInstalledSettingsSha256,
 
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = 'Legacy')]
     [ValidateSet('prefault-libs', 'connection-limits', 'ram-cache',
         'dns-prefetch', 'preconnect')]
     [string]$Experiment,
 
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = 'Legacy')]
     [string]$AValue,
 
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ParameterSetName = 'Legacy')]
     [string]$BValue,
 
     [ValidateSet('ABBA', 'BAAB')]
@@ -78,11 +79,117 @@ param(
     [string]$DeviceUser = 'root',
 
     [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
-    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk',
+
+    # E1 profiles always start from the complete packaged-off vector and then
+    # apply only the named candidate override. C1 combines only explicitly
+    # selected winners from completed isolated runs. These new parameters are
+    # appended so every original positional invocation keeps its old meaning.
+    [Parameter(Mandatory = $true, ParameterSetName = 'E1')]
+    [ValidateSet('N1', 'N2', 'N3', 'N4', 'T1', 'T2', 'C1')]
+    [string]$E1Experiment,
+
+    [Parameter(ParameterSetName = 'E1')]
+    [ValidateSet('N1', 'N2', 'N3', 'N4', 'T1', 'T2')]
+    [string[]]$E1C1Winners = @(),
+
+    # E1 always pins both JSC and RegExp JIT off. This switch provides the
+    # same fixed-JIT control to the original experiments without changing
+    # their default behavior.
+    [switch]$ForceJscJitOff,
+
+    # Physical keyboard input is never injected. This explicit phase pauses
+    # at a Read-Host gate, gathers only the RAM-backed E1 keyboard timing file,
+    # and is separate from the existing pointer/trackpad gesture phase.
+    [switch]$KeyboardTypingPhase,
+
+    [ValidateRange(5, 200)]
+    [int]$KeyboardSamplesPerPhase = 30
 )
 
 $ErrorActionPreference = 'Stop'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$isE1Experiment = $PSCmdlet.ParameterSetName -eq 'E1'
+$e1SelectedWinners = @()
+$e1EffectiveWinners = @()
+$e1SourceEngineHash = ''
+
+if ($StartupOnly -and $KeyboardTypingPhase) {
+    throw '-StartupOnly and -KeyboardTypingPhase are mutually exclusive.'
+}
+if ($KeyboardTypingPhase -and -not $isE1Experiment) {
+    throw '-KeyboardTypingPhase is available only with -E1Experiment.'
+}
+if ($isE1Experiment) {
+    # Release hard-forces startup-timing and keyboard-metrics off. Keep the
+    # legacy default untouched, but make a new E1 invocation select the known
+    # installed Debug package unless the caller explicitly names a dname.
+    if (-not $PSBoundParameters.ContainsKey('DName')) {
+        $DName =
+            'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b'
+    }
+    $e1SelectedWinners = @($E1C1Winners | Sort-Object -Unique)
+    if ($E1Experiment -eq 'C1' -and $e1SelectedWinners.Count -eq 0) {
+        throw 'E1 C1 requires at least one explicit -E1C1Winners value.'
+    }
+    if ($E1Experiment -ne 'C1' -and $e1SelectedWinners.Count -gt 0) {
+        throw '-E1C1Winners is valid only when -E1Experiment C1 is selected.'
+    }
+    $e1EffectiveWinners = @($e1SelectedWinners)
+    if ($e1EffectiveWinners -contains 'T2' -and
+            $e1EffectiveWinners -notcontains 'T1') {
+        $e1EffectiveWinners += 'T1'
+    }
+    $e1EffectiveWinners = @($e1EffectiveWinners | Sort-Object -Unique)
+    if ($KeyboardTypingPhase -and $E1Experiment -notin @('T1', 'T2', 'C1')) {
+        throw '-KeyboardTypingPhase is restricted to E1 T1, T2, or C1.'
+    }
+    if ($KeyboardTypingPhase -and $E1Experiment -eq 'C1' -and
+            $e1EffectiveWinners -notcontains 'T1') {
+        throw 'E1 C1 keyboard typing requires T1 or T2 in -E1C1Winners.'
+    }
+
+    # Reuse the established result/summary fields without weakening the
+    # original Legacy parameter contract.
+    $Experiment = "e1-$($E1Experiment.ToLowerInvariant())"
+    $AValue = if ($E1Experiment -eq 'T2') {
+        'keyboard-core'
+    } else {
+        'full-e1-baseline'
+    }
+    $BValue = if ($E1Experiment -eq 'C1') {
+        "winner-combination:$($e1SelectedWinners -join '+')"
+    } else {
+        "candidate:$E1Experiment"
+    }
+}
+
+$e1BaselineVector = [ordered]@{
+    'webprocess-allocator' = 'system'
+    'mimalloc-collect' = 'off'
+    'worker-microtask-budget' = '0'
+    'messageport-handler-coalescing' = 'off'
+    'style-dedup-cache-entries' = '1024'
+    'selector-query-cache-entries' = '512'
+    'dom-cache-preserve-hits' = 'off'
+    'large-image-async-visible' = 'off'
+    'loading-visible-tiles-only' = 'off'
+    'loading-style-frame-coalesce' = 'off'
+    'qnx-render-timer-fallback' = 'off'
+    'keyboard-priority' = 'off'
+    'keyboard-event-match-ms' = '32'
+    'keyboard-present-max-age-ms' = '1500'
+    'keyboard-visible-paint' = 'off'
+    'keyboard-force-render' = 'off'
+    'keyboard-metrics' = 'off'
+    'keyboard-visible-tile-budget' = '2'
+    'keyboard-page-animation-frame-ms' = '16'
+    'webcore-phase-telemetry' = 'off'
+    'webcore-phase-report-ms' = '5000'
+    'jsc-jit' = 'off'
+    'jsc-regexp-jit' = 'off'
+    'webassembly' = 'off'
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
@@ -558,7 +665,11 @@ function Set-CommonMeasurementProfile {
     # They are RAM-backed. Heavy DOM, waterfall, per-frame, IPC, network, JSC,
     # GL, memory-pressure and startup-smoke diagnostics are forced off equally
     # in A and B, so they cannot become a hidden second experimental variable.
-    $interactionMetricsValue = if ($StartupOnly) { 'off' } else { 'on' }
+    $interactionMetricsValue = if ($StartupOnly -or $KeyboardTypingPhase) {
+        'off'
+    } else {
+        'on'
+    }
     $values = [ordered]@{
         'interaction-scheduling' = 'on'
         'interaction-metrics' = $interactionMetricsValue
@@ -581,6 +692,184 @@ function Set-CommonMeasurementProfile {
     foreach ($entry in $values.GetEnumerator()) {
         Set-ConfigValue -Path $Path -Name $entry.Key -Value $entry.Value
     }
+}
+
+function Add-E1CandidateOverrides {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$Vector,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('N1', 'N2', 'N3', 'N4', 'T1', 'T2')]
+        [string]$Candidate
+    )
+
+    switch ($Candidate) {
+        'N1' {
+            # Use the engine's bounded maxima. The device has RAM headroom and
+            # the isolated run decides whether fewer repeated parses outweigh
+            # the additional cache footprint.
+            $Vector['style-dedup-cache-entries'] = '4096'
+            $Vector['selector-query-cache-entries'] = '2048'
+        }
+        'N2' {
+            $Vector['dom-cache-preserve-hits'] = 'on'
+        }
+        'N3' {
+            $Vector['loading-style-frame-coalesce'] = 'on'
+        }
+        'N4' {
+            $Vector['webprocess-allocator'] = 'mimalloc'
+            # Collection remains fixed off in both variants. This keeps the
+            # allocator selector as the only changed runtime policy.
+            $Vector['mimalloc-collect'] = 'off'
+        }
+        'T1' {
+            $Vector['keyboard-priority'] = 'on'
+            $Vector['keyboard-metrics'] = 'on'
+        }
+        'T2' {
+            # T2 is incremental over the T1 core so the A/B changes only the
+            # visible-paint and immediate-render policies.
+            Add-E1CandidateOverrides -Vector $Vector -Candidate T1
+            $Vector['keyboard-visible-paint'] = 'on'
+            $Vector['keyboard-force-render'] = 'on'
+        }
+    }
+}
+
+function Get-E1VariantVector {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('A', 'B')]
+        [string]$Variant
+    )
+
+    $vector = [ordered]@{}
+    foreach ($entry in $e1BaselineVector.GetEnumerator()) {
+        $vector[$entry.Key] = $entry.Value
+    }
+
+    switch ($E1Experiment) {
+        'N1' {
+            if ($Variant -eq 'B') {
+                Add-E1CandidateOverrides -Vector $vector -Candidate N1
+            }
+        }
+        'N2' {
+            if ($Variant -eq 'B') {
+                Add-E1CandidateOverrides -Vector $vector -Candidate N2
+            }
+        }
+        'N3' {
+            if ($Variant -eq 'B') {
+                Add-E1CandidateOverrides -Vector $vector -Candidate N3
+            }
+        }
+        'N4' {
+            if ($Variant -eq 'B') {
+                Add-E1CandidateOverrides -Vector $vector -Candidate N4
+            }
+        }
+        'T1' {
+            if ($Variant -eq 'B') {
+                Add-E1CandidateOverrides -Vector $vector -Candidate T1
+            }
+        }
+        'T2' {
+            Add-E1CandidateOverrides -Vector $vector -Candidate T1
+            if ($Variant -eq 'B') {
+                Add-E1CandidateOverrides -Vector $vector -Candidate T2
+            }
+        }
+        'C1' {
+            if ($Variant -eq 'B') {
+                foreach ($winner in $e1EffectiveWinners) {
+                    Add-E1CandidateOverrides -Vector $vector `
+                        -Candidate $winner
+                }
+            }
+        }
+        default {
+            throw "Unknown E1 experiment: $E1Experiment"
+        }
+    }
+    return $vector
+}
+
+function Set-E1VariantProfile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('A', 'B')]
+        [string]$Variant
+    )
+
+    # Write every E1 control into both files. No inherited packaged/shared
+    # value is allowed to become an accidental second variable.
+    $vector = Get-E1VariantVector -Variant $Variant
+    foreach ($entry in $vector.GetEnumerator()) {
+        Set-ConfigValue -Path $Path -Name $entry.Key -Value $entry.Value
+    }
+    return $vector
+}
+
+function Assert-E1VariantProfile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('A', 'B')]
+        [string]$Variant
+    )
+
+    $actual = Get-ConfigMap -Path $Path
+    $expectedVector = Get-E1VariantVector -Variant $Variant
+    foreach ($entry in $expectedVector.GetEnumerator()) {
+        if (-not $actual.ContainsKey($entry.Key) -or
+                $actual[$entry.Key] -cne $entry.Value) {
+            $actualValue = if ($actual.ContainsKey($entry.Key)) {
+                $actual[$entry.Key]
+            } else {
+                '<missing>'
+            }
+            throw "Incomplete E1 vector variant=$Variant key=$($entry.Key) expected=$($entry.Value) actual=$actualValue"
+        }
+    }
+}
+
+function Get-E1ExpectedDifferenceKeys {
+    $keys = switch ($E1Experiment) {
+        'N1' {
+            @('style-dedup-cache-entries',
+                'selector-query-cache-entries')
+        }
+        'N2' { @('dom-cache-preserve-hits') }
+        'N3' { @('loading-style-frame-coalesce') }
+        'N4' { @('webprocess-allocator') }
+        'T1' { @('keyboard-priority', 'keyboard-metrics') }
+        'T2' { @('keyboard-visible-paint', 'keyboard-force-render') }
+        'C1' {
+            $combined = @()
+            foreach ($winner in $e1EffectiveWinners) {
+                $winnerKeys = switch ($winner) {
+                    'N1' {
+                        @('style-dedup-cache-entries',
+                            'selector-query-cache-entries')
+                    }
+                    'N2' { @('dom-cache-preserve-hits') }
+                    'N3' { @('loading-style-frame-coalesce') }
+                    'N4' { @('webprocess-allocator') }
+                    'T1' { @('keyboard-priority', 'keyboard-metrics') }
+                    'T2' {
+                        @('keyboard-visible-paint',
+                            'keyboard-force-render')
+                    }
+                }
+                $combined += @($winnerKeys)
+            }
+            @($combined | Sort-Object -Unique)
+        }
+    }
+    return @($keys | Sort-Object -Unique)
 }
 
 function Set-ExperimentValue {
@@ -646,6 +935,9 @@ function Get-CanonicalExperimentValue {
     param([Parameter(Mandatory = $true)][string]$Value)
 
     $trimmed = $Value.Trim().ToLowerInvariant()
+    if ($isE1Experiment) {
+        return $trimmed
+    }
     switch ($Experiment) {
         'prefault-libs' {
             if ($trimmed -notin @('on', 'off', 'default')) {
@@ -714,12 +1006,18 @@ function Assert-OneVariableDifference {
         [Parameter(Mandatory = $true)][string]$BPath
     )
 
-    $allowed = switch ($Experiment) {
-        'prefault-libs' { @('prefault-libs') }
-        'connection-limits' { @('max-connections-per-host', 'max-connections-total') }
-        'ram-cache' { @('memory-resource-cache-mb') }
-        'dns-prefetch' { @('dns-prefetch') }
-        'preconnect' { @('preconnect') }
+    $allowed = if ($isE1Experiment) {
+        @(Get-E1ExpectedDifferenceKeys)
+    } else {
+        @(switch ($Experiment) {
+            'prefault-libs' { @('prefault-libs') }
+            'connection-limits' {
+                @('max-connections-per-host', 'max-connections-total')
+            }
+            'ram-cache' { @('memory-resource-cache-mb') }
+            'dns-prefetch' { @('dns-prefetch') }
+            'preconnect' { @('preconnect') }
+        })
     }
     $a = Get-ConfigMap $APath
     $b = Get-ConfigMap $BPath
@@ -739,6 +1037,12 @@ function Assert-OneVariableDifference {
     }
     if ($different.Count -eq 0) {
         throw 'AValue and BValue produce identical effective settings'
+    }
+    if ($isE1Experiment) {
+        $missing = @($allowed | Where-Object { $_ -notin $different })
+        if ($missing.Count -gt 0) {
+            throw "E1 A/B profiles do not differ on every declared key experiment=$E1Experiment missing=$($missing -join ',')"
+        }
     }
     return $different
 }
@@ -987,7 +1291,352 @@ function Wait-StableRemoteSize {
         Start-Sleep -Milliseconds 500
     } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     $watch.Stop()
-    throw "Remote file size did not stabilize after app stop: $Path"
+    throw "Remote file size did not stabilize after writer quiesce: $Path"
+}
+
+function Test-E1KeyboardMetricsExpected {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('A', 'B')]
+        [string]$Variant
+    )
+
+    $vector = Get-E1VariantVector -Variant $Variant
+    return $vector['keyboard-priority'] -eq 'on' -and
+        $vector['keyboard-metrics'] -eq 'on'
+}
+
+function Get-KeyboardMetricSampleCount {
+    param([Parameter(Mandatory = $true)][string]$MetricPath)
+
+    $command = "if [ -f '$MetricPath' ]; then grep -c '^WPE_KEY_PRESENT_PROXY feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1 ' '$MetricPath' 2>/dev/null || true; else echo 0; fi"
+    $lines = @(Invoke-Device $command -AllowFailure)
+    foreach ($line in @($lines | Select-Object -Last 3)) {
+        $count = -1
+        if ([int]::TryParse($line.Trim(), [ref]$count) -and $count -ge 0) {
+            return $count
+        }
+    }
+    throw "Could not count E1 keyboard metrics: $MetricPath output=$($lines -join ' | ')"
+}
+
+function Reset-KeyboardMetricWindow {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricPath,
+        [Parameter(Mandatory = $true)][int]$AppProcessId
+    )
+
+    Assert-AppPidAlive -AppProcessId $AppProcessId
+    # Keep the inode: WebProcess already owns an O_APPEND descriptor. Removing
+    # and recreating the pathname would strand its writer on an unlinked inode.
+    $output = Invoke-Device `
+        "set -e; : > '$MetricPath'; sync; echo KEYBOARD_WINDOW_ZEROED"
+    if ($output -notcontains 'KEYBOARD_WINDOW_ZEROED') {
+        throw "Keyboard metric window was not zeroed: $($output -join ' | ')"
+    }
+    $bytes = Wait-StableRemoteSize -Path $MetricPath -StableSamples 2
+    $count = Get-KeyboardMetricSampleCount -MetricPath $MetricPath
+    Assert-AppPidAlive -AppProcessId $AppProcessId
+    if ($bytes -ne 0 -or $count -ne 0) {
+        throw "Keyboard metric window did not start empty bytes=$bytes samples=$count"
+    }
+}
+
+function Get-LatencyPercentile {
+    param(
+        [Parameter(Mandatory = $true)][long[]]$Values,
+        [Parameter(Mandatory = $true)]
+        [ValidateRange(0.0, 1.0)]
+        [double]$Quantile
+    )
+
+    if ($Values.Count -eq 0) {
+        throw 'Cannot calculate a percentile from an empty value set.'
+    }
+    $sorted = @($Values | Sort-Object)
+    # Match tools/device/analyze-interaction-metrics.py nearest-rank output.
+    $rank = [Math]::Max(1,
+        [int][Math]::Ceiling($Quantile * $sorted.Count))
+    $index = [Math]::Min($sorted.Count - 1, $rank - 1)
+    return [long]$sorted[$index]
+}
+
+function Get-LatencyStats {
+    param([Parameter(Mandatory = $true)][long[]]$Values)
+
+    $sorted = @($Values | Sort-Object)
+    if ($sorted.Count -eq 0) {
+        throw 'Cannot summarize an empty latency value set.'
+    }
+    return [pscustomobject][ordered]@{
+        count = $sorted.Count
+        p50_ms = Get-LatencyPercentile -Values $sorted -Quantile 0.50
+        p95_ms = Get-LatencyPercentile -Values $sorted -Quantile 0.95
+        max_ms = [long]$sorted[-1]
+    }
+}
+
+function Get-KeyboardMetricSummary {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricFile,
+        [Parameter(Mandatory = $true)]
+        [ValidateRange(1, 200)]
+        [int]$ExpectedSampleCount
+    )
+
+    $records = @()
+    $seen = @{}
+    $requiredLongFields = @(
+        'token', 'seq', 'nav', 'kind', 'input_ms', 'dispatch_ms',
+        'handled_ms', 'scene_ms', 'scene_id', 'frame_begin_ms',
+        'apply_done_ms', 'paint_done_ms', 'swap_done_ms', 'did_ms',
+        'visible_upload', 'input_to_swap_ms', 'dispatch_to_swap_ms',
+        'handled_to_swap_ms', 'scene_to_swap_ms'
+    )
+    foreach ($line in [IO.File]::ReadAllLines($MetricFile)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line -notmatch
+                '^WPE_KEY_PRESENT_PROXY feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1 ') {
+            throw "Unexpected line in keyboard metric file: $line"
+        }
+        $fields = Get-MetricFields -Line $line
+        $values = @{}
+        foreach ($field in $requiredLongFields) {
+            $parsed = 0L
+            if (-not $fields.ContainsKey($field) -or
+                    -not [long]::TryParse("$($fields[$field])",
+                        [ref]$parsed)) {
+                throw "Malformed keyboard metric field=$field line=$line"
+            }
+            $values[$field] = $parsed
+        }
+        $identity = "{0}:{1}" -f $values.nav, $values.seq
+        if ($seen.ContainsKey($identity)) {
+            throw "Duplicate keyboard metric navigation/sequence: $identity"
+        }
+        $seen[$identity] = $true
+
+        if ($values.token -le 0 -or $values.seq -le 0 -or
+                $values.nav -le 0 -or $values.scene_id -le 0 -or
+                $values.kind -lt 1 -or $values.kind -gt 8 -or
+                $values.visible_upload -notin @(0, 1) -or
+                $values.input_ms -le 0 -or
+                $values.dispatch_ms -lt $values.input_ms -or
+                $values.handled_ms -lt $values.dispatch_ms -or
+                $values.scene_ms -lt $values.handled_ms -or
+                $values.frame_begin_ms -lt $values.scene_ms -or
+                $values.apply_done_ms -lt $values.frame_begin_ms -or
+                $values.paint_done_ms -lt $values.apply_done_ms -or
+                $values.swap_done_ms -lt $values.paint_done_ms -or
+                $values.did_ms -lt $values.swap_done_ms) {
+            throw "Non-monotonic/invalid E1 keyboard metric: $line"
+        }
+        $deltaSources = [ordered]@{
+            'input_to_swap_ms' = 'input_ms'
+            'dispatch_to_swap_ms' = 'dispatch_ms'
+            'handled_to_swap_ms' = 'handled_ms'
+            'scene_to_swap_ms' = 'scene_ms'
+        }
+        foreach ($delta in $deltaSources.GetEnumerator()) {
+            $expectedDelta =
+                $values.swap_done_ms - $values[$delta.Value]
+            if ($values[$delta.Key] -ne $expectedDelta -or
+                    $expectedDelta -lt 0) {
+                throw "Invalid keyboard metric delta=$($delta.Key) line=$line"
+            }
+        }
+        $records += [pscustomobject]$values
+    }
+    $rawSampleCount = $records.Count
+    if ($rawSampleCount -lt $ExpectedSampleCount) {
+        throw "Keyboard metric file contains only $rawSampleCount/$ExpectedSampleCount complete records: $MetricFile"
+    }
+    # The window is zeroed before the prompt. Analyze the predetermined first
+    # N complete presentations; disclose, but never cherry-pick, later records
+    # produced when the user finishes typing before returning to the console.
+    $records = @($records | Select-Object -First $ExpectedSampleCount)
+
+    $visibleCount = @($records | Where-Object {
+        [long]$_.visible_upload -eq 1
+    }).Count
+    return [pscustomobject][ordered]@{
+        raw_sample_count = $rawSampleCount
+        sample_count = $records.Count
+        samples_after_target_discarded =
+            $rawSampleCount - $records.Count
+        visible_upload_count = $visibleCount
+        visible_upload_percent = [Math]::Round(
+            100.0 * $visibleCount / $records.Count, 1)
+        input_to_swap = Get-LatencyStats -Values @(
+            $records | ForEach-Object { [long]$_.input_to_swap_ms })
+        dispatch_to_swap = Get-LatencyStats -Values @(
+            $records | ForEach-Object { [long]$_.dispatch_to_swap_ms })
+        handled_to_swap = Get-LatencyStats -Values @(
+            $records | ForEach-Object { [long]$_.handled_to_swap_ms })
+        scene_to_swap = Get-LatencyStats -Values @(
+            $records | ForEach-Object { [long]$_.scene_to_swap_ms })
+    }
+}
+
+function New-KeyboardMeasurementResult {
+    param(
+        [bool]$PhysicalInputRequired = $false,
+        [bool]$MetricsExpected = $false
+    )
+
+    return [pscustomobject][ordered]@{
+        requested_samples = if ($PhysicalInputRequired) {
+            $KeyboardSamplesPerPhase
+        } else {
+            0
+        }
+        physical_input_required = $PhysicalInputRequired
+        # Presentation records prove complete engine samples, not the total
+        # number of physical keydowns. Keep that stronger claim false.
+        physical_input_count_verified = $false
+        complete_metric_sample_count_verified = $false
+        injected_input = $false
+        metrics_expected = $MetricsExpected
+        metrics_available = $false
+        comparison_eligible = $false
+        status = if ($PhysicalInputRequired) {
+            'policy-disabled'
+        } else {
+            'not-requested'
+        }
+        file = ''
+        bytes = 0L
+        sha256 = ''
+        raw_sample_count = 0
+        sample_count = 0
+        samples_after_target_discarded = 0
+        visible_upload_count = 0
+        visible_upload_percent = 0.0
+        input_to_swap_p50_ms = -1L
+        input_to_swap_p95_ms = -1L
+        dispatch_to_swap_p50_ms = -1L
+        dispatch_to_swap_p95_ms = -1L
+        handled_to_swap_p50_ms = -1L
+        handled_to_swap_p95_ms = -1L
+        scene_to_swap_p50_ms = -1L
+        scene_to_swap_p95_ms = -1L
+    }
+}
+
+function Invoke-KeyboardTypingMeasurement {
+    param(
+        [Parameter(Mandatory = $true)][int]$AppProcessId,
+        [Parameter(Mandatory = $true)][int]$RunNumber,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('A', 'B')]
+        [string]$Variant,
+        [Parameter(Mandatory = $true)][string]$RunDirectory,
+        [Parameter(Mandatory = $true)][bool]$MetricsExpected
+    )
+
+    $result = New-KeyboardMeasurementResult `
+        -PhysicalInputRequired $true -MetricsExpected $MetricsExpected
+
+    if (-not $MetricsExpected) {
+        Write-Warning "E1 keyboard RAM metrics are disabled by variant=$Variant. Physical typing is retained for equal manual coverage, but this run cannot provide latency percentiles."
+        Read-Host "[$RunNumber/4 $Variant keyboard] On the PHONE, focus the same text field and type exactly $KeyboardSamplesPerPhase distinct ASCII keys (IME/JS bridge input is outside E1 coverage). Stop typing, then press Enter in this Windows console" | Out-Null
+        Assert-AppPidAlive -AppProcessId $AppProcessId
+        $result.status = 'manual-uninstrumented-policy-off'
+        return $result
+    }
+
+    $metricPath = "/dev/shmem/bb10browser-keyboard-$AppProcessId.metrics"
+    $statePath = "/dev/shmem/bb10browser-keyboard-$AppProcessId.state"
+    $stagePath = "/dev/shmem/bb10browser-keyboard-ab-$token-$RunNumber.metrics"
+    [void]$remoteKeyboardPaths.Add($metricPath)
+    [void]$remoteKeyboardPaths.Add($statePath)
+    [void]$remoteKeyboardPaths.Add($stagePath)
+    Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45 `
+        -AppProcessId $AppProcessId
+    Reset-KeyboardMetricWindow -MetricPath $metricPath `
+        -AppProcessId $AppProcessId
+
+    $completed = 0
+    do {
+        $remaining = [Math]::Max(0,
+            $KeyboardSamplesPerPhase - $completed)
+        Read-Host "[$RunNumber/4 $Variant keyboard] On the PHONE, focus the same text field and type $remaining more distinct ASCII key(s). Wait for each visible update, stop typing, then press Enter in this Windows console" | Out-Null
+        Start-Sleep -Milliseconds 750
+        Assert-AppPidAlive -AppProcessId $AppProcessId
+        $completed = Get-KeyboardMetricSampleCount -MetricPath $metricPath
+        if ($completed -lt $KeyboardSamplesPerPhase) {
+            Write-Warning "variant=$Variant has $completed/$KeyboardSamplesPerPhase complete input-to-swap record(s); repeat only the missing physical inputs"
+        }
+    } while ($completed -lt $KeyboardSamplesPerPhase)
+
+    # The app removes its PID-scoped RAM file during graceful shutdown. Copy
+    # a byte-identical RAM snapshot while the user is no longer typing, prove
+    # source/stage equality, then transfer and hash only the immutable stage.
+    $stableBytes = Wait-StableRemoteSize -Path $metricPath
+    $stableSampleCount =
+        Get-KeyboardMetricSampleCount -MetricPath $metricPath
+    if ($stableSampleCount -lt $KeyboardSamplesPerPhase) {
+        throw "Keyboard metric source lost complete records after quiesce samples=$stableSampleCount required=$KeyboardSamplesPerPhase"
+    }
+    $stageOutput = Invoke-Device `
+        "set -e; rm -f '$stagePath'; cp '$metricPath' '$stagePath'; sync; echo KEYBOARD_STAGE_CREATED"
+    if ($stageOutput -notcontains 'KEYBOARD_STAGE_CREATED') {
+        throw "Keyboard metric stage was not created: $($stageOutput -join ' | ')"
+    }
+    $sourceBytesAfterStage = Wait-StableRemoteSize -Path $metricPath `
+        -StableSamples 2
+    $stageBytes = Wait-StableRemoteSize -Path $stagePath -StableSamples 2
+    if ($stableBytes -ne $sourceBytesAfterStage -or
+            $stableBytes -ne $stageBytes) {
+        throw "Keyboard metric changed during snapshot source_before=$stableBytes source_after=$sourceBytesAfterStage stage=$stageBytes"
+    }
+
+    $sourceHash = Get-DeviceSha256 $metricPath
+    $remoteHash = Get-DeviceSha256 $stagePath
+    if ($sourceHash -ne $remoteHash) {
+        throw "Keyboard metric stage content mismatch source_sha=$sourceHash stage_sha=$remoteHash"
+    }
+    $sourceBytesAfterHash = Wait-StableRemoteSize -Path $metricPath `
+        -StableSamples 2
+    if ($sourceBytesAfterHash -ne $stableBytes) {
+        throw "Keyboard metric source grew during hash verification before=$stableBytes after=$sourceBytesAfterHash"
+    }
+    $local = Join-Path $RunDirectory 'keyboard.metrics'
+    Copy-FromDevice -Remote $stagePath -Local $local
+    $localHash = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $local).Hash.ToLowerInvariant()
+    $localBytes = (Get-Item -LiteralPath $local).Length
+    if ($localBytes -ne $stageBytes -or $localHash -ne $remoteHash) {
+        throw "Keyboard metric copy mismatch remote_bytes=$stageBytes local_bytes=$localBytes remote_sha=$remoteHash local_sha=$localHash"
+    }
+
+    $summary = Get-KeyboardMetricSummary -MetricFile $local `
+        -ExpectedSampleCount $KeyboardSamplesPerPhase
+    if ($summary.sample_count -ne $KeyboardSamplesPerPhase) {
+        throw "Keyboard metric parser window mismatch actual=$($summary.sample_count) expected=$KeyboardSamplesPerPhase"
+    }
+    $result.metrics_available = $true
+    $result.comparison_eligible = $true
+    $result.complete_metric_sample_count_verified = $true
+    $result.status = 'verified-first-n-window'
+    $result.file = $local
+    $result.bytes = $localBytes
+    $result.sha256 = $localHash
+    $result.raw_sample_count = $summary.raw_sample_count
+    $result.sample_count = $summary.sample_count
+    $result.samples_after_target_discarded =
+        $summary.samples_after_target_discarded
+    $result.visible_upload_count = $summary.visible_upload_count
+    $result.visible_upload_percent = $summary.visible_upload_percent
+    $result.input_to_swap_p50_ms = $summary.input_to_swap.p50_ms
+    $result.input_to_swap_p95_ms = $summary.input_to_swap.p95_ms
+    $result.dispatch_to_swap_p50_ms = $summary.dispatch_to_swap.p50_ms
+    $result.dispatch_to_swap_p95_ms = $summary.dispatch_to_swap.p95_ms
+    $result.handled_to_swap_p50_ms = $summary.handled_to_swap.p50_ms
+    $result.handled_to_swap_p95_ms = $summary.handled_to_swap.p95_ms
+    $result.scene_to_swap_p50_ms = $summary.scene_to_swap.p50_ms
+    $result.scene_to_swap_p95_ms = $summary.scene_to_swap.p95_ms
+    return $result
 }
 
 function Get-PhaseCounts {
@@ -1384,6 +2033,34 @@ foreach ($name in $expected.Keys) {
         throw "Explicit/provenance SHA mismatch component=$name explicit=$($expected[$name]) provenance=$($provenanceHashes[$name])"
     }
 }
+if ($isE1Experiment) {
+    foreach ($property in @('require_e1_integrated',
+            'e1_runtime_defaults',
+            'e1_integrated_source_engine_sha256',
+            'build_flavor',
+            'diagnostic_profile')) {
+        if (-not ($provenance.PSObject.Properties.Name -contains $property)) {
+            throw "E1 provenance is missing mandatory property: $property"
+        }
+    }
+    if ($provenance.require_e1_integrated -isnot [bool] -or
+            $provenance.require_e1_integrated -ne $true) {
+        throw 'E1 A/B refuses a BAR not packaged with require_e1_integrated=true.'
+    }
+    if ("$($provenance.build_flavor)" -cne 'Debug' -or
+            "$($provenance.diagnostic_profile)" -cne 'debug-opt-in') {
+        throw "E1 A/B requires the Debug diagnostic package because Release forces startup/keyboard metrics off: flavor=$($provenance.build_flavor) profile=$($provenance.diagnostic_profile)"
+    }
+    if ("$($provenance.e1_runtime_defaults)" -cne
+            'baseline-opt-in-process-restart') {
+        throw "Unexpected E1 runtime contract: $($provenance.e1_runtime_defaults)"
+    }
+    # This is the unstripped artifact hash. expected.engine is the independently
+    # verified installed/staged DSO after assemble-runtime.sh strips its copy,
+    # so those two hashes must not be equated.
+    $e1SourceEngineHash = Normalize-Sha256 `
+        "$($provenance.e1_integrated_source_engine_sha256)"
+}
 
 New-Item -ItemType Directory -Force $snapshotLocal | Out-Null
 Copy-Item -LiteralPath $provenancePath `
@@ -1402,6 +2079,8 @@ $settingsWasPresent = $false
 $snapshotKnobNames = @()
 $snapshotHashes = @{}
 $remoteMetricPaths = New-Object 'System.Collections.Generic.List[string]'
+$remoteKeyboardPaths = New-Object 'System.Collections.Generic.List[string]'
+$e1VariantVectors = [ordered]@{}
 $runRows = @()
 $activeRunDirectory = ''
 $activeAppPid = 0
@@ -1509,14 +2188,33 @@ try {
     foreach ($variant in @('A', 'B')) {
         Copy-Item -LiteralPath $baseSettingsLocal -Destination $variantFiles[$variant]
         Set-CommonMeasurementProfile -Path $variantFiles[$variant]
-        $value = if ($variant -eq 'A') { $AValue } else { $BValue }
-        Set-ExperimentValue -Path $variantFiles[$variant] -Value $value
+        if ($isE1Experiment) {
+            $e1VariantVectors[$variant] = Set-E1VariantProfile `
+                -Path $variantFiles[$variant] -Variant $variant
+            Assert-E1VariantProfile -Path $variantFiles[$variant] `
+                -Variant $variant
+        }
+        else {
+            $value = if ($variant -eq 'A') { $AValue } else { $BValue }
+            Set-ExperimentValue -Path $variantFiles[$variant] -Value $value
+            if ($ForceJscJitOff) {
+                Set-ConfigValue -Path $variantFiles[$variant] `
+                    -Name 'jsc-jit' -Value 'off'
+                Set-ConfigValue -Path $variantFiles[$variant] `
+                    -Name 'jsc-regexp-jit' -Value 'off'
+            }
+        }
     }
     $differentKeys = @(Assert-OneVariableDifference `
         -APath $variantFiles.A -BPath $variantFiles.B)
 
     Copy-ToDevice -Local $launchLocal -Remote $remoteLaunch
     $sequence = @($Order.ToCharArray() | ForEach-Object { "$_" })
+    $collectInteractionMetrics =
+        -not $StartupOnly -and -not $KeyboardTypingPhase
+    if ($KeyboardTypingPhase) {
+        Write-Host "PHYSICAL_KEYBOARD_PHASE mode=manual-phone-input injection=none samples_per_run=$KeyboardSamplesPerPhase metrics=ram-backed"
+    }
     for ($index = 0; $index -lt $sequence.Count; $index++) {
         $runNumber = $index + 1
         $variant = $sequence[$index]
@@ -1559,13 +2257,14 @@ try {
         $metricLocal = ''
         $metricLocalBytes = 0L
         $metricLocalHash = ''
+        $keyboardMeasurement = New-KeyboardMeasurementResult
         $phaseCounts = [pscustomobject][ordered]@{
             'loading-vertical' = 0
             'loaded-vertical' = 0
             trackpad = 0
             horizontal = 0
         }
-        if (-not $StartupOnly) {
+        if ($collectInteractionMetrics) {
             $metricPath = "/dev/shmem/bb10browser-interaction-$appPid.log"
             [void]$remoteMetricPaths.Add($metricPath)
             Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45 `
@@ -1578,7 +2277,7 @@ try {
                 -TimeoutSeconds $CommitTimeoutSeconds -AppProcessId $appPid
         }
 
-        if (-not $StartupOnly) {
+        if ($collectInteractionMetrics) {
             Invoke-GesturePhase -MetricPath $metricPath -Phase loading-vertical `
                 -Instruction 'While the page is loading, make one vertical finger drag at a time' `
                 -RunNumber $runNumber -Variant $variant | Out-Null
@@ -1587,7 +2286,7 @@ try {
             $load = Wait-NavigationLoad -Generation $commit.Generation `
                 -TimeoutSeconds $LoadTimeoutSeconds -AppProcessId $appPid
         }
-        if (-not $StartupOnly) {
+        if ($collectInteractionMetrics) {
             Start-Sleep -Seconds 2
             Invoke-GesturePhase -MetricPath $metricPath -Phase loaded-vertical `
                 -Instruction 'On the loaded page, make one vertical finger drag at a time' `
@@ -1603,11 +2302,20 @@ try {
             $pageTiming = Wait-PageTiming -Generation $commit.Generation `
                 -AppProcessId $appPid
         }
+        if ($KeyboardTypingPhase) {
+            Start-Sleep -Seconds 2
+            $metricsExpected = Test-E1KeyboardMetricsExpected `
+                -Variant $variant
+            $keyboardMeasurement = Invoke-KeyboardTypingMeasurement `
+                -AppProcessId $appPid -RunNumber $runNumber `
+                -Variant $variant -RunDirectory $runDir `
+                -MetricsExpected $metricsExpected
+        }
 
         # Stop only this package and all children rooted under its /apps path.
         # Copy only after no writer remains and three size samples agree.
         Stop-DNameProcesses
-        if (-not $StartupOnly) {
+        if ($collectInteractionMetrics) {
             $metricBytes = Wait-StableRemoteSize -Path $metricPath
             $metricRemoteHash = Get-DeviceSha256 $metricPath
             $metricLocal = Join-Path $runDir 'interaction.log'
@@ -1654,6 +2362,50 @@ try {
             loaded_vertical_inputs = $phaseCounts.'loaded-vertical'
             trackpad_inputs = $phaseCounts.trackpad
             horizontal_inputs = $phaseCounts.horizontal
+            keyboard_typing_phase = [bool]$KeyboardTypingPhase
+            keyboard_requested_samples = `
+                $keyboardMeasurement.requested_samples
+            keyboard_physical_input_required = `
+                $keyboardMeasurement.physical_input_required
+            keyboard_physical_input_count_verified = `
+                $keyboardMeasurement.physical_input_count_verified
+            keyboard_complete_metric_sample_count_verified = `
+                $keyboardMeasurement.complete_metric_sample_count_verified
+            keyboard_injected_input = $keyboardMeasurement.injected_input
+            keyboard_metrics_expected = $keyboardMeasurement.metrics_expected
+            keyboard_metrics_available = `
+                $keyboardMeasurement.metrics_available
+            keyboard_comparison_eligible = `
+                $keyboardMeasurement.comparison_eligible
+            keyboard_metrics_status = $keyboardMeasurement.status
+            keyboard_metrics_file = $keyboardMeasurement.file
+            keyboard_metrics_bytes = $keyboardMeasurement.bytes
+            keyboard_metrics_sha256 = $keyboardMeasurement.sha256
+            keyboard_raw_sample_count = `
+                $keyboardMeasurement.raw_sample_count
+            keyboard_sample_count = $keyboardMeasurement.sample_count
+            keyboard_samples_after_target_discarded = `
+                $keyboardMeasurement.samples_after_target_discarded
+            keyboard_visible_upload_count = `
+                $keyboardMeasurement.visible_upload_count
+            keyboard_visible_upload_percent = `
+                $keyboardMeasurement.visible_upload_percent
+            keyboard_input_to_swap_p50_ms = `
+                $keyboardMeasurement.input_to_swap_p50_ms
+            keyboard_input_to_swap_p95_ms = `
+                $keyboardMeasurement.input_to_swap_p95_ms
+            keyboard_dispatch_to_swap_p50_ms = `
+                $keyboardMeasurement.dispatch_to_swap_p50_ms
+            keyboard_dispatch_to_swap_p95_ms = `
+                $keyboardMeasurement.dispatch_to_swap_p95_ms
+            keyboard_handled_to_swap_p50_ms = `
+                $keyboardMeasurement.handled_to_swap_p50_ms
+            keyboard_handled_to_swap_p95_ms = `
+                $keyboardMeasurement.handled_to_swap_p95_ms
+            keyboard_scene_to_swap_p50_ms = `
+                $keyboardMeasurement.scene_to_swap_p50_ms
+            keyboard_scene_to_swap_p95_ms = `
+                $keyboardMeasurement.scene_to_swap_p95_ms
             prefault_ms = $timing.prefault_ms
             nav_commit_ms = $timing.nav_commit_ms
             nav_load_finished_ms = $timing.nav_load_finished_ms
@@ -1672,11 +2424,11 @@ try {
         $runRows += [pscustomobject]$row
         [pscustomobject]$row | ConvertTo-Json -Depth 5 |
             Set-Content -Encoding ASCII (Join-Path $runDir 'run.json')
-        if ($StartupOnly) {
-            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+        if ($collectInteractionMetrics) {
+            Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
         }
         else {
-            Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
+            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
         }
         $activeRunDirectory = ''
         $activeAppPid = 0
@@ -1697,15 +2449,45 @@ try {
     $fcpComparisonValid = @($runRows | Where-Object {
         -not [bool]$_.fcp_complete
     }).Count -eq 0
+    $keyboardComparisonValid = $false
+    if ($KeyboardTypingPhase) {
+        $keyboardComparisonValid =
+            @($runRows | Where-Object {
+                -not [bool]$_.keyboard_metrics_available -or
+                -not [bool]$_.keyboard_complete_metric_sample_count_verified -or
+                [int]$_.keyboard_sample_count -ne
+                    [int]$_.keyboard_requested_samples
+            }).Count -eq 0
+    }
     $summary = [ordered]@{
         created_utc = [DateTime]::UtcNow.ToString('o')
         experiment = $Experiment
+        experiment_mode = if ($isE1Experiment) { 'e1' } else { 'legacy' }
+        e1_experiment = if ($isE1Experiment) { $E1Experiment } else { '' }
+        e1_c1_selected_winners = $e1SelectedWinners
+        e1_c1_effective_winners = $e1EffectiveWinners
+        e1_full_baseline_vector = if ($isE1Experiment) {
+            $e1BaselineVector
+        } else {
+            $null
+        }
+        e1_variant_vectors = if ($isE1Experiment) {
+            $e1VariantVectors
+        } else {
+            $null
+        }
         a_value = $AValue
         b_value = $BValue
         a_canonical_value = $canonicalAValue
         b_canonical_value = $canonicalBValue
         order = $Order
         startup_only = [bool]$StartupOnly
+        interaction_metrics_collected = [bool]$collectInteractionMetrics
+        keyboard_typing_phase = [bool]$KeyboardTypingPhase
+        keyboard_samples_per_phase = $KeyboardSamplesPerPhase
+        keyboard_comparison_valid = $keyboardComparisonValid
+        jsc_jit_fixed_off = [bool]($isE1Experiment -or
+            $ForceJscJitOff)
         allow_missing_fcp = [bool]$AllowMissingFcp
         startup_navigation_retries = $StartupNavigationRetries
         inter_run_cooldown_seconds = $InterRunCooldownSeconds
@@ -1725,6 +2507,11 @@ try {
         installed_settings_sha256 = $expected.settings
         app_commit = "$($provenance.app_commit)"
         artifact_volume = "$($provenance.artifact_volume)"
+        e1_integrated_source_engine_sha256 = if ($isE1Experiment) {
+            $e1SourceEngineHash
+        } else {
+            ''
+        }
         settings_was_present = $settingsWasPresent
         snapshot_top_level_txt = $snapshotKnobNames
         snapshot_sha256 = $snapshotHashes
@@ -1907,6 +2694,9 @@ finally {
         foreach ($metricPath in $remoteMetricPaths) {
             Invoke-Device "rm -f '$metricPath'" -AllowFailure | Out-Null
         }
+        foreach ($keyboardPath in $remoteKeyboardPaths) {
+            Invoke-Device "rm -f '$keyboardPath'" -AllowFailure | Out-Null
+        }
         Invoke-Device "rm -f '$remoteTiming' '$remoteLaunch' '$remoteSharedSettings.new-$token'" -AllowFailure | Out-Null
     }
 
@@ -1940,6 +2730,21 @@ if (-not $restoreVerified) {
 
 if ($StartupOnly) {
     "STARTUP_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
+}
+elseif ($KeyboardTypingPhase) {
+    $keyboardComparisonValid = @($runRows | Where-Object {
+        -not [bool]$_.keyboard_metrics_available -or
+        -not [bool]$_.keyboard_complete_metric_sample_count_verified -or
+        [int]$_.keyboard_sample_count -ne
+            [int]$_.keyboard_requested_samples
+    }).Count -eq 0
+    "KEYBOARD_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) comparison_valid=$keyboardComparisonValid result=$work"
+    foreach ($row in $runRows) {
+        "KEYBOARD_RUN run=$($row.run) variant=$($row.variant) status=$($row.keyboard_metrics_status) analyzed_samples=$($row.keyboard_sample_count) raw_samples=$($row.keyboard_raw_sample_count) discarded_after_target=$($row.keyboard_samples_after_target_discarded) physical_input_count_verified=$($row.keyboard_physical_input_count_verified) input_to_swap_p50_ms=$($row.keyboard_input_to_swap_p50_ms) input_to_swap_p95_ms=$($row.keyboard_input_to_swap_p95_ms) visible_upload_percent=$($row.keyboard_visible_upload_percent)"
+    }
+    if (-not $keyboardComparisonValid) {
+        "KEYBOARD_COMPARISON_LIMIT one_or_more_variants_lack_verified_complete_metric_window=true reason=keyboard-priority-off-or-incomplete-window"
+    }
 }
 else {
     "INTERACTION_AB_OK experiment=$Experiment order=$Order runs=$($runRows.Count) result=$work"
