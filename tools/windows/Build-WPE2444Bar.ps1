@@ -8,14 +8,14 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
-    [int]$BuildId = 140,
+    [int]$BuildId = 141,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
     [switch]$RequireBrotli,
     [switch]$RequireWorkerRuntimeR2,
-    # B124 keeps the V12 raster lineage and layers the stock-style QNX V13 QoS
-    # mapping on it. Omission must not silently package an older engine.
+    # B141 keeps the proven scroll lineage below the E1 integrated engine.
+    # Omission must not silently package an older engine.
     [switch]$RequireScrollPriorityV12 = $true,
     [switch]$RequireQnxInteractiveQoSV13 = $true,
     [switch]$RequireKineticRecoveryV14 = $true,
@@ -30,9 +30,10 @@ param(
     [switch]$RequireQnxShortDigestV1 = $true,
     [switch]$RequireQnxFlatShmCacheV1 = $true,
     [switch]$RequireJscO3V1,
-    [switch]$RequireQnxArmJitGateV1,
-    [switch]$RequireQnxLaunchFailureV1,
-    [switch]$RequireQnxSoftfpJitAbiV1
+    [switch]$RequireQnxArmJitGateV1 = $true,
+    [switch]$RequireQnxLaunchFailureV1 = $true,
+    [switch]$RequireQnxSoftfpJitAbiV1 = $true,
+    [switch]$RequireE1Integrated = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,6 +84,12 @@ if ($RequireQnxSoftfpJitAbiV1 -and -not $RequireQnxArmJitGateV1) {
 }
 if ($RequireQnxLaunchFailureV1 -and -not $RequireQnxFlatShmCacheV1) {
     throw 'QNX launch-failure V1 requires -RequireQnxFlatShmCacheV1.'
+}
+if ($RequireE1Integrated -and -not $RequireQnxSoftfpJitAbiV1) {
+    throw 'E1 integrated requires -RequireQnxSoftfpJitAbiV1.'
+}
+if ($RequireE1Integrated -and -not $RequireQnxLaunchFailureV1) {
+    throw 'E1 integrated requires -RequireQnxLaunchFailureV1.'
 }
 if ([string]::IsNullOrWhiteSpace($ArtifactVolume)) {
     throw 'ArtifactVolume is required (e.g. bb10browser-2444-artifacts-p234-integrated-r1). No default: an omitted argument must never repackage an older engine.'
@@ -180,6 +187,7 @@ $requireJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
 $requireQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
 $requireQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 $requireQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
+$requireE1IntegratedValue = if ($RequireE1Integrated) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -203,6 +211,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_QNX_ARM_JIT_GATE_V1=$requireQnxArmJitGateV1Value" `
     --env "BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1=$requireQnxLaunchFailureV1Value" `
     --env "BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1=$requireQnxSoftfpJitAbiV1Value" `
+    --env "BB10_REQUIRE_E1_INTEGRATED=$requireE1IntegratedValue" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -1498,9 +1507,214 @@ if ($RequireQnxLaunchFailureV1) {
     $qnxLaunchFailureV1ManifestSha256 = ''
     $qnxLaunchFailureV1HashSha256 = ''
 }
+$e1ManifestName = 'E1_INTEGRATED_BUILD_MANIFEST.txt'
+$e1ArtifactGateName = 'E1_INTEGRATED_ARTIFACT_GATE.txt'
+$e1LibraryHashName = 'e1-integrated-library-sha256.txt'
+$e1Manifest = Join-Path $staging "lib\build-provenance\$e1ManifestName"
+$e1ArtifactGate = Join-Path $staging `
+    "lib\build-provenance\$e1ArtifactGateName"
+$e1LibraryHash = Join-Path $staging `
+    "lib\build-provenance\$e1LibraryHashName"
+$e1ComponentManifestNames = @(
+    'QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt',
+    'QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt',
+    'KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt',
+    'WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt',
+    'WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt',
+    'QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt'
+)
+$e1ComponentHashNames = @(
+    'qnx-worker-scheduling-e1-sha256.txt',
+    'qnx-dom-loading-fastpath-e1-sha256.txt',
+    'keyboard-priority-e1-sha256.txt',
+    'webcore-phase-telemetry-v1-sha256.txt',
+    'webprocess-mimalloc-e1-sha256.txt',
+    'qnx-release-hotpath-pruning-e1-sha256.txt'
+)
+$e1EvidenceNames = @(
+    $e1ManifestName,
+    $e1ArtifactGateName,
+    $e1LibraryHashName,
+    'e1-integrated-tools-sha256.txt'
+) + $e1ComponentManifestNames + $e1ComponentHashNames
+if ($RequireE1Integrated) {
+    foreach ($e1EvidenceName in $e1EvidenceNames) {
+        $e1EvidencePath = Join-Path $staging `
+            "lib\build-provenance\$e1EvidenceName"
+        if (-not (Test-Path $e1EvidencePath) -or
+                (Get-Item $e1EvidencePath).Length -le 0) {
+            throw "Required E1 integrated evidence is missing: $e1EvidenceName"
+        }
+    }
+
+    $e1ManifestText = [IO.File]::ReadAllText($e1Manifest)
+    foreach ($e1ManifestGate in @(
+        'profile=bb10browser-2444-e1-integrated-r1',
+        'parent=bb10browser-2444-qnx-softfp-jit-v1-r1',
+        'patch_order=worker-dom-mimalloc-keyboard-telemetry-release-hotpath',
+        'engine_jit=compiled-softfp-baseline-dfg',
+        'application_jit_policy=default-off-separate-app-setting',
+        'pgo_mode=off',
+        'pgo=off-e1-baseline',
+        'runtime_knob_ab=process-restart-required',
+        'release_hotpath_ab=fixed-safe-cleanup-not-runtime-switch',
+        'performance_priority=js-dom-loading-then-typing-then-webapps',
+        'mimalloc_scope=webprocess-wtf-fastmalloc-opt-in',
+        'mimalloc_initialization=explicit-lazy',
+        'mimalloc_generic_constructor=absent',
+        'mimalloc_guarded_destructor=present',
+        'mimalloc_device_probe=rooted-unsigned-pass'
+    )) {
+        if ($e1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($e1ManifestGate))\s*$") {
+            throw "Required E1 integrated manifest gate is missing: $e1ManifestGate"
+        }
+    }
+
+    $e1ArtifactGateText = [IO.File]::ReadAllText($e1ArtifactGate)
+    foreach ($e1ExternalGate in @(
+        'profile=bb10browser-2444-e1-integrated-r1',
+        'public_abi=match',
+        'public_dynsym_version_visibility=match',
+        'needed_soname=match',
+        'selected_elf_header=match',
+        'version_requirements=match',
+        'new_allocator_definitions=none',
+        'new_tls_atomic_helpers=none',
+        'textrel=absent',
+        'executable_stack_request=not-detected',
+        'pgo=absent',
+        'status=pass'
+    )) {
+        if ($e1ArtifactGateText -notmatch
+                "(?m)^$([regex]::Escape($e1ExternalGate))\s*$") {
+            throw "Required E1 external artifact gate is missing: $e1ExternalGate"
+        }
+    }
+    $e1CandidateMatches = [regex]::Matches(
+        $e1ArtifactGateText, '(?m)^candidate_sha256=([0-9a-fA-F]{64})\s*$')
+    if ($e1CandidateMatches.Count -ne 1) {
+        throw 'E1 external artifact gate must identify one candidate SHA256'
+    }
+    $e1CandidateSha256 = `
+        $e1CandidateMatches[0].Groups[1].Value.ToLowerInvariant()
+
+    $e1LibraryRows = @(Get-Content $e1LibraryHash | Where-Object {
+        $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+    })
+    if ($e1LibraryRows.Count -ne 1) {
+        throw 'E1 integrated library SHA256 must identify one engine DSO'
+    }
+    $e1LibraryEngineSha256 = ([regex]::Match(
+        $e1LibraryRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($e1LibraryEngineSha256 -cne $e1CandidateSha256) {
+        throw 'E1 integrated library SHA256 does not match the external candidate'
+    }
+    foreach ($e1ComponentHashName in $e1ComponentHashNames) {
+        $e1ComponentHashPath = Join-Path $staging `
+            "lib\build-provenance\$e1ComponentHashName"
+        $e1ComponentEngineRows = @(Get-Content $e1ComponentHashPath |
+            Where-Object {
+                $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+            })
+        if ($e1ComponentEngineRows.Count -ne 1) {
+            throw "E1 component SHA256 must identify one engine DSO: $e1ComponentHashName"
+        }
+        $e1ComponentEngineSha256 = ([regex]::Match(
+            $e1ComponentEngineRows[0],
+            '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+        if ($e1ComponentEngineSha256 -cne $e1CandidateSha256) {
+            throw "E1 component SHA256 does not match the external candidate: $e1ComponentHashName"
+        }
+    }
+
+    $e1ComponentGateSets = @(
+        [pscustomobject]@{
+            Name = 'QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt'
+            Gates = @(
+                'worker_microtask_budget=self-replenishing-chain-env-0-128-256-512-default-0',
+                'messageport_handler_coalescing=default-off-env-1-opt-in'
+            )
+        },
+        [pscustomobject]@{
+            Name = 'QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt'
+            Gates = @(
+                'runtime_default=all-performance-policies-off',
+                'style_cache_entries=default-1024-range-1024..4096',
+                'selector_cache_entries=default-512-range-512..2048'
+            )
+        },
+        [pscustomobject]@{
+            Name = 'KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt'
+            Gates = @(
+                'runtime_default=off',
+                'state_contract=separate-fixed-384-byte-k1-kc1-ka1',
+                'state_slots=input-offset-0-commit-offset-128-ack-offset-256-128-bytes-each',
+                'event_attribution=newest-only-wall-age-to-monotonic-default-32ms-match'
+            )
+        },
+        [pscustomobject]@{
+            Name = 'WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt'
+            Gates = @(
+                'runtime_default=off',
+                'payload=url-dom-text-script-source-none'
+            )
+        },
+        [pscustomobject]@{
+            Name = 'WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt'
+            Gates = @(
+                'runtime_default=system',
+                'initialization_mode=explicit-lazy',
+                'interposition=none',
+                'ld_preload=forbidden'
+            )
+        },
+        [pscustomobject]@{
+            Name = 'QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt'
+            Gates = @(
+                'runtime_default=diagnostics-off',
+                'error_and_crash_reporting=retained'
+            )
+        }
+    )
+    foreach ($e1ComponentGateSet in $e1ComponentGateSets) {
+        $e1ComponentManifestPath = Join-Path $staging `
+            "lib\build-provenance\$($e1ComponentGateSet.Name)"
+        $e1ComponentManifestText = `
+            [IO.File]::ReadAllText($e1ComponentManifestPath)
+        foreach ($e1ComponentGate in $e1ComponentGateSet.Gates) {
+            if ($e1ComponentManifestText -notmatch
+                    "(?m)^$([regex]::Escape($e1ComponentGate))\s*$") {
+                throw "Required E1 component gate is missing: $($e1ComponentGateSet.Name): $e1ComponentGate"
+            }
+        }
+    }
+
+    $e1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $e1Manifest
+    ).Hash.ToLowerInvariant()
+    $e1ArtifactGateSha256 = (
+        Get-FileHash -Algorithm SHA256 $e1ArtifactGate
+    ).Hash.ToLowerInvariant()
+    $e1LibraryHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $e1LibraryHash
+    ).Hash.ToLowerInvariant()
+} else {
+    foreach ($e1EvidenceName in $e1EvidenceNames) {
+        if (Test-Path (Join-Path $staging `
+                    "lib\build-provenance\$e1EvidenceName")) {
+            throw 'E1 integrated evidence requires the explicit build switch'
+        }
+    }
+    $e1CandidateSha256 = ''
+    $e1LibraryEngineSha256 = ''
+    $e1ManifestSha256 = ''
+    $e1ArtifactGateSha256 = ''
+    $e1LibraryHashSha256 = ''
+}
 @(
     "app_commit=$appCommit"
-    "app_version=b140-webapp-safety-r1"
+    "app_version=b141-e1-runtime-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1538,6 +1752,14 @@ if ($RequireQnxLaunchFailureV1) {
     "require_qnx_arm_jit_gate_v1=$requireQnxArmJitGateV1Value"
     "require_qnx_launch_failure_v1=$requireQnxLaunchFailureV1Value"
     "require_qnx_softfp_jit_abi_v1=$requireQnxSoftfpJitAbiV1Value"
+    "require_e1_integrated=$requireE1IntegratedValue"
+    "e1_integrated_manifest=$e1ManifestName"
+    "e1_integrated_manifest_sha256=$e1ManifestSha256"
+    "e1_integrated_artifact_gate=$e1ArtifactGateName"
+    "e1_integrated_artifact_gate_sha256=$e1ArtifactGateSha256"
+    "e1_integrated_library_hash_manifest=$e1LibraryHashName"
+    "e1_integrated_library_hash_manifest_sha256=$e1LibraryHashSha256"
+    "e1_integrated_source_engine_sha256=$e1CandidateSha256"
     "qnx_softfp_jit_abi_v1_manifest=$qnxSoftfpJitV1ManifestName"
     "qnx_softfp_jit_abi_v1_manifest_sha256=$qnxSoftfpJitV1ManifestSha256"
     "qnx_softfp_jit_abi_v1_source_hash_manifest=$qnxSoftfpJitV1HashName"
@@ -1645,6 +1867,34 @@ if ($RequireQnxLaunchFailureV1) {
     "rich_ascii_input_default=site"
     "keyboard_interaction_default=on"
     "keyboard_interaction_ms_default=250"
+    "e1_runtime_defaults=baseline-opt-in-process-restart"
+    "webprocess_allocator_default=system"
+    "mimalloc_collect_default=off"
+    "worker_microtask_budget_default=0"
+    "messageport_handler_coalescing_default=off"
+    "style_dedup_cache_entries_default=1024"
+    "selector_query_cache_entries_default=512"
+    "dom_cache_preserve_hits_default=off"
+    "large_image_async_visible_default=off"
+    "loading_visible_tiles_only_default=off"
+    "loading_style_frame_coalesce_default=off"
+    "qnx_render_timer_fallback_default=off"
+    "keyboard_priority_default=off"
+    "keyboard_state_contract=384-bytes+3x128+offsets-0-128-256"
+    "keyboard_attribution=newest-only-32ms-match-no-input-serialization"
+    "keyboard_coverage=native-web-key-events-only-ime-and-js-bridge-excluded"
+    "keyboard_bridge_policy=no-k1-prepublish-to-avoid-next-event-misattribution"
+    "keyboard_state_failure=retry-3-publisher-disabled-engine-policy-cached-restart-required"
+    "keyboard_event_match_ms_default=32"
+    "keyboard_present_max_age_ms_default=1500"
+    "keyboard_visible_paint_default=off"
+    "keyboard_force_render_default=off"
+    "keyboard_metrics_default=off"
+    "keyboard_visible_tile_budget_default=2"
+    "keyboard_page_animation_frame_ms_default=16"
+    "webcore_phase_telemetry_default=off"
+    "webcore_phase_report_ms_default=5000"
+    "webcore_phase_output=webprocess-stderr-ram-opt-in"
     "indexeddb_policy_default=known-sites"
     "slack_ua_default=supported-safari"
     "slack_cdn_fallback_default=block-after-load-finished"
@@ -1769,7 +2019,8 @@ try {
         -RequireJscO3V1:$RequireJscO3V1 `
         -RequireQnxArmJitGateV1:$RequireQnxArmJitGateV1 `
         -RequireQnxLaunchFailureV1:$RequireQnxLaunchFailureV1 `
-        -RequireQnxSoftfpJitAbiV1:$RequireQnxSoftfpJitAbiV1
+        -RequireQnxSoftfpJitAbiV1:$RequireQnxSoftfpJitAbiV1 `
+        -RequireE1Integrated:$RequireE1Integrated
 }
 finally {
     Pop-Location
@@ -1781,7 +2032,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b140-webapp-safety-r1'
+    app_version = 'b141-e1-runtime-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1819,6 +2070,42 @@ $provenance = [pscustomobject]@{
     require_qnx_arm_jit_gate_v1 = [bool]$RequireQnxArmJitGateV1
     require_qnx_launch_failure_v1 = [bool]$RequireQnxLaunchFailureV1
     require_qnx_softfp_jit_abi_v1 = [bool]$RequireQnxSoftfpJitAbiV1
+    require_e1_integrated = [bool]$RequireE1Integrated
+    e1_integrated_manifest = $e1ManifestName
+    e1_integrated_manifest_sha256 = $e1ManifestSha256
+    e1_integrated_artifact_gate = $e1ArtifactGateName
+    e1_integrated_artifact_gate_sha256 = $e1ArtifactGateSha256
+    e1_integrated_library_hash_manifest = $e1LibraryHashName
+    e1_integrated_library_hash_manifest_sha256 = $e1LibraryHashSha256
+    e1_integrated_source_engine_sha256 = $e1CandidateSha256
+    e1_runtime_defaults = 'baseline-opt-in-process-restart'
+    webprocess_allocator_default = 'system'
+    mimalloc_collect_default = 'off'
+    worker_microtask_budget_default = 0
+    messageport_handler_coalescing_default = 'off'
+    style_dedup_cache_entries_default = 1024
+    selector_query_cache_entries_default = 512
+    dom_cache_preserve_hits_default = 'off'
+    large_image_async_visible_default = 'off'
+    loading_visible_tiles_only_default = 'off'
+    loading_style_frame_coalesce_default = 'off'
+    qnx_render_timer_fallback_default = 'off'
+    keyboard_priority_default = 'off'
+    keyboard_state_contract = '384-bytes+3x128+offsets-0-128-256'
+    keyboard_attribution = 'newest-only-32ms-match-no-input-serialization'
+    keyboard_coverage = 'native-web-key-events-only-ime-and-js-bridge-excluded'
+    keyboard_bridge_policy = 'no-k1-prepublish-to-avoid-next-event-misattribution'
+    keyboard_state_failure = 'retry-3-publisher-disabled-engine-policy-cached-restart-required'
+    keyboard_event_match_ms_default = 32
+    keyboard_present_max_age_ms_default = 1500
+    keyboard_visible_paint_default = 'off'
+    keyboard_force_render_default = 'off'
+    keyboard_metrics_default = 'off'
+    keyboard_visible_tile_budget_default = 2
+    keyboard_page_animation_frame_ms_default = 16
+    webcore_phase_telemetry_default = 'off'
+    webcore_phase_report_ms_default = 5000
+    webcore_phase_output = 'webprocess-stderr-ram-opt-in'
     qnx_interactive_qos_default = 'on'
     qnx_interactive_priority_default = 11
     qnx_interactive_fifo_default = 'on'

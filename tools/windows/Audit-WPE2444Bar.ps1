@@ -21,7 +21,8 @@ param(
     [switch]$RequireJscO3V1,
     [switch]$RequireQnxArmJitGateV1,
     [switch]$RequireQnxLaunchFailureV1,
-    [switch]$RequireQnxSoftfpJitAbiV1
+    [switch]$RequireQnxSoftfpJitAbiV1,
+    [switch]$RequireE1Integrated
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +73,12 @@ if ($RequireQnxSoftfpJitAbiV1 -and -not $RequireQnxArmJitGateV1) {
 }
 if ($RequireQnxLaunchFailureV1 -and -not $RequireQnxFlatShmCacheV1) {
     throw 'QNX launch-failure V1 requires -RequireQnxFlatShmCacheV1.'
+}
+if ($RequireE1Integrated -and -not $RequireQnxSoftfpJitAbiV1) {
+    throw 'E1 integrated requires -RequireQnxSoftfpJitAbiV1.'
+}
+if ($RequireE1Integrated -and -not $RequireQnxLaunchFailureV1) {
+    throw 'E1 integrated requires -RequireQnxLaunchFailureV1.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -305,7 +312,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b140-webapp-safety-r1',
+        'b141-e1-runtime-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -332,7 +339,27 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'log_mode=%s max_samples=%d privacy=no-token-no-body-no-email',
         'log_mode=a reason=input-rearm previous_samples=%u',
         'size_preserved=%d size_repaired=%d force=%d reason=%s',
-        'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d')
+        'GATE9_FORCE_COMPOSITOR_WAKE reason=%s activity=0x%x size=%dx%d flush_rc=%d',
+        'GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld',
+        'GATE21_E1_KEYBOARD_STATE_INIT_FAIL expected_bytes=%d actual_bytes=%ld errno=%d %s',
+        'GATE21_E1_KEYBOARD_STATE_WRITE_FAIL offset=%d expected_bytes=%d actual_bytes=%ld errno=%d %s policy_cached=1 state_channel=disabled restart_required=1',
+        'K1 %u %u %lld %lld %lld %u %d %u',
+        'BB10_WPE_WEBPROCESS_ALLOCATOR',
+        'BB10_WPE_KEYBOARD_STATE_FILE',
+        'BB10_WPE_WEBCORE_PHASE_TELEMETRY')
+$wpeProcessWrapper = Join-Path $staging `
+    'libexec\wpe-webkit-2.0\WPEWebProcess'
+Assert-FileContainsAsciiPatternsLowMemory -Path $wpeProcessWrapper `
+    -Patterns @(
+        'BB10_WPE_WEBPROCESS_ALLOCATOR',
+        'BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT',
+        'BB10_WPE_PROCESS_ALLOCATOR',
+        'BB10_WPE_MIMALLOC_COLLECT',
+        'LD_PRELOAD',
+        'BB10_WPE_WEBCORE_PHASE_TELEMETRY',
+        '/dev/shmem',
+        '%s/%s.stderr.log',
+        'allocator=%s mimalloc_collect=%s')
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -1685,6 +1712,189 @@ if ($RequireQnxLaunchFailureV1) {
     $qnxLaunchFailureV1ManifestSha256 = ''
     $qnxLaunchFailureV1HashSha256 = ''
 }
+$e1ManifestName = 'E1_INTEGRATED_BUILD_MANIFEST.txt'
+$e1ArtifactGateName = 'E1_INTEGRATED_ARTIFACT_GATE.txt'
+$e1LibraryHashName = 'e1-integrated-library-sha256.txt'
+$e1Manifest = Join-Path $staging "lib\build-provenance\$e1ManifestName"
+$e1ArtifactGate = Join-Path $staging `
+    "lib\build-provenance\$e1ArtifactGateName"
+$e1LibraryHash = Join-Path $staging `
+    "lib\build-provenance\$e1LibraryHashName"
+$e1ComponentManifestNames = @(
+    'QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt',
+    'QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt',
+    'KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt',
+    'WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt',
+    'WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt',
+    'QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt'
+)
+$e1ComponentHashNames = @(
+    'qnx-worker-scheduling-e1-sha256.txt',
+    'qnx-dom-loading-fastpath-e1-sha256.txt',
+    'keyboard-priority-e1-sha256.txt',
+    'webcore-phase-telemetry-v1-sha256.txt',
+    'webprocess-mimalloc-e1-sha256.txt',
+    'qnx-release-hotpath-pruning-e1-sha256.txt'
+)
+$e1EvidenceNames = @(
+    $e1ManifestName,
+    $e1ArtifactGateName,
+    $e1LibraryHashName,
+    'e1-integrated-tools-sha256.txt'
+) + $e1ComponentManifestNames + $e1ComponentHashNames
+if ($RequireE1Integrated) {
+    foreach ($e1EvidenceName in $e1EvidenceNames) {
+        $e1EvidencePath = Join-Path $staging `
+            "lib\build-provenance\$e1EvidenceName"
+        if (-not (Test-Path $e1EvidencePath) -or
+                (Get-Item $e1EvidencePath).Length -le 0) {
+            throw "Required E1 integrated evidence is missing: $e1EvidenceName"
+        }
+        if ($manifestText -notmatch
+                "native/lib/build-provenance/$([regex]::Escape($e1EvidenceName))") {
+            throw "BAR E1 integrated evidence is missing: $e1EvidenceName"
+        }
+    }
+
+    $e1ManifestText = [IO.File]::ReadAllText($e1Manifest)
+    foreach ($e1ManifestGate in @(
+        'profile=bb10browser-2444-e1-integrated-r1',
+        'parent=bb10browser-2444-qnx-softfp-jit-v1-r1',
+        'patch_order=worker-dom-mimalloc-keyboard-telemetry-release-hotpath',
+        'engine_jit=compiled-softfp-baseline-dfg',
+        'application_jit_policy=default-off-separate-app-setting',
+        'pgo_mode=off',
+        'pgo=off-e1-baseline',
+        'runtime_knob_ab=process-restart-required',
+        'release_hotpath_ab=fixed-safe-cleanup-not-runtime-switch',
+        'performance_priority=js-dom-loading-then-typing-then-webapps',
+        'mimalloc_scope=webprocess-wtf-fastmalloc-opt-in',
+        'mimalloc_initialization=explicit-lazy',
+        'mimalloc_generic_constructor=absent',
+        'mimalloc_guarded_destructor=present',
+        'mimalloc_device_probe=rooted-unsigned-pass'
+    )) {
+        if ($e1ManifestText -notmatch
+                "(?m)^$([regex]::Escape($e1ManifestGate))\s*$") {
+            throw "Required E1 integrated manifest gate is missing: $e1ManifestGate"
+        }
+    }
+
+    $e1ArtifactGateText = [IO.File]::ReadAllText($e1ArtifactGate)
+    foreach ($e1ExternalGate in @(
+        'profile=bb10browser-2444-e1-integrated-r1',
+        'public_abi=match',
+        'public_dynsym_version_visibility=match',
+        'needed_soname=match',
+        'selected_elf_header=match',
+        'version_requirements=match',
+        'new_allocator_definitions=none',
+        'new_tls_atomic_helpers=none',
+        'textrel=absent',
+        'executable_stack_request=not-detected',
+        'pgo=absent',
+        'status=pass'
+    )) {
+        if ($e1ArtifactGateText -notmatch
+                "(?m)^$([regex]::Escape($e1ExternalGate))\s*$") {
+            throw "Required E1 external artifact gate is missing: $e1ExternalGate"
+        }
+    }
+    $e1CandidateMatches = [regex]::Matches(
+        $e1ArtifactGateText, '(?m)^candidate_sha256=([0-9a-fA-F]{64})\s*$')
+    if ($e1CandidateMatches.Count -ne 1) {
+        throw 'E1 external artifact gate must identify one candidate SHA256'
+    }
+    $e1CandidateSha256 = `
+        $e1CandidateMatches[0].Groups[1].Value.ToLowerInvariant()
+    $e1LibraryRows = @(Get-Content $e1LibraryHash | Where-Object {
+        $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+    })
+    if ($e1LibraryRows.Count -ne 1) {
+        throw 'E1 integrated library SHA256 must identify one engine DSO'
+    }
+    $e1LibraryEngineSha256 = ([regex]::Match(
+        $e1LibraryRows[0], '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($e1LibraryEngineSha256 -cne $e1CandidateSha256) {
+        throw 'E1 integrated library SHA256 does not match the external candidate'
+    }
+    foreach ($e1ComponentHashName in $e1ComponentHashNames) {
+        $e1ComponentHashPath = Join-Path $staging `
+            "lib\build-provenance\$e1ComponentHashName"
+        $e1ComponentEngineRows = @(Get-Content $e1ComponentHashPath |
+            Where-Object {
+                $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+            })
+        if ($e1ComponentEngineRows.Count -ne 1) {
+            throw "E1 component SHA256 must identify one engine DSO: $e1ComponentHashName"
+        }
+        $e1ComponentEngineSha256 = ([regex]::Match(
+            $e1ComponentEngineRows[0],
+            '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+        if ($e1ComponentEngineSha256 -cne $e1CandidateSha256) {
+            throw "E1 component SHA256 does not match the external candidate: $e1ComponentHashName"
+        }
+    }
+    foreach ($e1ComponentContract in @(
+        @('QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt',
+            'worker_microtask_budget=self-replenishing-chain-env-0-128-256-512-default-0',
+            'messageport_handler_coalescing=default-off-env-1-opt-in'),
+        @('QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt',
+            'runtime_default=all-performance-policies-off',
+            'style_cache_entries=default-1024-range-1024..4096',
+            'selector_cache_entries=default-512-range-512..2048'),
+        @('KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt',
+            'runtime_default=off',
+            'state_contract=separate-fixed-384-byte-k1-kc1-ka1',
+            'state_slots=input-offset-0-commit-offset-128-ack-offset-256-128-bytes-each',
+            'event_attribution=newest-only-wall-age-to-monotonic-default-32ms-match'),
+        @('WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt',
+            'runtime_default=off',
+            'payload=url-dom-text-script-source-none'),
+        @('WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt',
+            'runtime_default=system',
+            'initialization_mode=explicit-lazy',
+            'interposition=none',
+            'ld_preload=forbidden'),
+        @('QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt',
+            'runtime_default=diagnostics-off',
+            'error_and_crash_reporting=retained')
+    )) {
+        $e1ComponentContractText = [IO.File]::ReadAllText(
+            (Join-Path $staging `
+                "lib\build-provenance\$($e1ComponentContract[0])"))
+        for ($e1GateIndex = 1;
+                $e1GateIndex -lt $e1ComponentContract.Count;
+                $e1GateIndex++) {
+            $e1ComponentContractGate = `
+                $e1ComponentContract[$e1GateIndex]
+            if ($e1ComponentContractText -notmatch
+                    "(?m)^$([regex]::Escape($e1ComponentContractGate))\s*$") {
+                throw "Required E1 component contract is missing: $e1ComponentContractGate"
+            }
+        }
+    }
+    $e1ManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $e1Manifest
+    ).Hash.ToLowerInvariant()
+    $e1ArtifactGateSha256 = (
+        Get-FileHash -Algorithm SHA256 $e1ArtifactGate
+    ).Hash.ToLowerInvariant()
+    $e1LibraryHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $e1LibraryHash
+    ).Hash.ToLowerInvariant()
+} else {
+    foreach ($e1EvidenceName in $e1EvidenceNames) {
+        if (Test-Path (Join-Path $staging `
+                    "lib\build-provenance\$e1EvidenceName")) {
+            throw 'E1 integrated evidence requires the explicit audit switch'
+        }
+    }
+    $e1CandidateSha256 = ''
+    $e1ManifestSha256 = ''
+    $e1ArtifactGateSha256 = ''
+    $e1LibraryHashSha256 = ''
+}
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
 $requiredKineticRecoveryV14Value = if ($RequireKineticRecoveryV14) { '1' } else { '0' }
@@ -1702,6 +1912,7 @@ $requiredJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
 $requiredQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
 $requiredQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 $requiredQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
+$requiredE1IntegratedValue = if ($RequireE1Integrated) { '1' } else { '0' }
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -1810,6 +2021,14 @@ foreach ($activePackageInput in @(
     "qnx_launch_failure_v1_source_hash_manifest=$qnxLaunchFailureV1HashName"
     "qnx_launch_failure_v1_source_hash_manifest_sha256=$qnxLaunchFailureV1HashSha256"
     "qnx_launch_failure_v1_source_engine_sha256=$qnxLaunchFailureV1EngineSha256"
+    "require_e1_integrated=$requiredE1IntegratedValue"
+    "e1_integrated_manifest=$e1ManifestName"
+    "e1_integrated_manifest_sha256=$e1ManifestSha256"
+    "e1_integrated_artifact_gate=$e1ArtifactGateName"
+    "e1_integrated_artifact_gate_sha256=$e1ArtifactGateSha256"
+    "e1_integrated_library_hash_manifest=$e1LibraryHashName"
+    "e1_integrated_library_hash_manifest_sha256=$e1LibraryHashSha256"
+    "e1_integrated_source_engine_sha256=$e1CandidateSha256"
     'ram_http_cache_default=on'
     'ram_http_cache_model_default=web-browser'
     'ram_http_cache_limit_mb_default=192'
@@ -1822,7 +2041,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b140-webapp-safety-r1',
+    'app_version=b141-e1-runtime-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1840,6 +2059,34 @@ foreach ($v12PackageSetting in @(
     'rich_ascii_input_default=site',
     'keyboard_interaction_default=on',
     'keyboard_interaction_ms_default=250',
+    'e1_runtime_defaults=baseline-opt-in-process-restart',
+    'webprocess_allocator_default=system',
+    'mimalloc_collect_default=off',
+    'worker_microtask_budget_default=0',
+    'messageport_handler_coalescing_default=off',
+    'style_dedup_cache_entries_default=1024',
+    'selector_query_cache_entries_default=512',
+    'dom_cache_preserve_hits_default=off',
+    'large_image_async_visible_default=off',
+    'loading_visible_tiles_only_default=off',
+    'loading_style_frame_coalesce_default=off',
+    'qnx_render_timer_fallback_default=off',
+    'keyboard_priority_default=off',
+    'keyboard_state_contract=384-bytes+3x128+offsets-0-128-256',
+    'keyboard_attribution=newest-only-32ms-match-no-input-serialization',
+    'keyboard_coverage=native-web-key-events-only-ime-and-js-bridge-excluded',
+    'keyboard_bridge_policy=no-k1-prepublish-to-avoid-next-event-misattribution',
+    'keyboard_state_failure=retry-3-publisher-disabled-engine-policy-cached-restart-required',
+    'keyboard_event_match_ms_default=32',
+    'keyboard_present_max_age_ms_default=1500',
+    'keyboard_visible_paint_default=off',
+    'keyboard_force_render_default=off',
+    'keyboard_metrics_default=off',
+    'keyboard_visible_tile_budget_default=2',
+    'keyboard_page_animation_frame_ms_default=16',
+    'webcore_phase_telemetry_default=off',
+    'webcore_phase_report_ms_default=5000',
+    'webcore_phase_output=webprocess-stderr-ram-opt-in',
     'idle_frame_ms_default=33',
     'idle_animation_frame_ms_default=100',
     'page_animation_frame_ms_default=33',
@@ -1982,6 +2229,22 @@ if ($RequireKineticProgressV16) {
         'native-kinetic-history=reset-nonmonotonic-v1'
     )
 }
+if ($RequireE1Integrated) {
+    $activeEnginePatterns += @(
+        'BB10_WPE_WORKER_MICROTASK_BUDGET',
+        'BB10_WPE_MESSAGEPORT_HANDLER_COALESCING',
+        'BB10_WPE_DOM_CACHE_PRESERVE_HITS',
+        'BB10_WPE_STYLE_DEDUP_CACHE_ENTRIES',
+        'BB10_WPE_SELECTOR_QUERY_CACHE_ENTRIES',
+        'BB10_WPE_LARGE_IMAGE_ASYNC_VISIBLE',
+        'BB10_WPE_LOADING_VISIBLE_TILES_ONLY',
+        'BB10_WPE_LOADING_STYLE_FRAME_COALESCE',
+        'BB10_WPE_QNX_RENDER_TIMER_FALLBACK',
+        'WPE_KEY_PRESENT_PROXY feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1',
+        'BB10_WPE_WEBCORE_PHASE_TELEMETRY',
+        'BB10_WPE_PROCESS_ALLOCATOR'
+    )
+}
 Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
     -Patterns $activeEnginePatterns
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
@@ -2002,6 +2265,80 @@ if ($settingsText -notmatch '(?m)^telegram-cold-idb-retry=off\s*$') {
 if ($settingsText -notmatch '(?m)^jsc-jit=off\s*$' -or
         $settingsText -notmatch '(?m)^jsc-regexp-jit=off\s*$') {
     throw 'Packaged settings must default both JavaScript and RegExp JIT off'
+}
+foreach ($e1DefaultSetting in @(
+    'webprocess-allocator=system',
+    'mimalloc-collect=off',
+    'worker-microtask-budget=0',
+    'messageport-handler-coalescing=off',
+    'style-dedup-cache-entries=1024',
+    'selector-query-cache-entries=512',
+    'dom-cache-preserve-hits=off',
+    'large-image-async-visible=off',
+    'loading-visible-tiles-only=off',
+    'loading-style-frame-coalesce=off',
+    'qnx-render-timer-fallback=off',
+    'keyboard-priority=off',
+    'keyboard-event-match-ms=32',
+    'keyboard-present-max-age-ms=1500',
+    'keyboard-visible-paint=off',
+    'keyboard-force-render=off',
+    'keyboard-metrics=off',
+    'keyboard-visible-tile-budget=2',
+    'keyboard-page-animation-frame-ms=16',
+    'webcore-phase-telemetry=off',
+    'webcore-phase-report-ms=5000'
+)) {
+    if ($settingsText -notmatch
+            "(?m)^$([regex]::Escape($e1DefaultSetting))\s*$") {
+        throw "Packaged E1 baseline setting is missing: $e1DefaultSetting"
+    }
+}
+$mainSourceText = [IO.File]::ReadAllText((Join-Path $root 'main.c'))
+foreach ($keyboardSourceContract in @(
+    '#define WPE_KEYBOARD_SLOT_SIZE 128',
+    '#define WPE_KEYBOARD_STATE_RECORD_SIZE 384',
+    '#define WPE_KEYBOARD_INPUT_OFFSET 0',
+    '#define WPE_KEYBOARD_COMMIT_OFFSET 128',
+    '#define WPE_KEYBOARD_ACK_OFFSET 256',
+    '"K1 %u %u %lld %lld %lld %u %d %u\n"'
+)) {
+    if (-not $mainSourceText.Contains($keyboardSourceContract)) {
+        throw "App keyboard state source contract is missing: $keyboardSourceContract"
+    }
+}
+if ($mainSourceText -notmatch
+        'e1_pwrite_fixed_slot\(g_wpe_keyboard_state_fd,\s*buffer,\s*sizeof\(buffer\),\s*WPE_KEYBOARD_INPUT_OFFSET\)' -or
+        $mainSourceText -notmatch
+        'for\s*\(attempt\s*=\s*0;\s*attempt\s*<\s*3;\s*\+\+attempt\)') {
+    throw 'App keyboard K1 publication must write one complete 128-byte slot'
+}
+$keyboardPublisherReferences = [regex]::Matches(
+    $mainSourceText, '\bbrowser_publish_e1_keyboard_input\s*\(').Count
+if ($keyboardPublisherReferences -ne 2) {
+    throw 'K1 must be defined once and called only by native WebKeyboardEvent dispatch'
+}
+$wrapperSourceText = [IO.File]::ReadAllText(
+    (Join-Path $root 'tools\runtime\wpe-process-env-wrapper.c'))
+foreach ($wrapperSourceContract in @(
+    'configure_process_private_environment(base);',
+    'strcmp(base, "WPEWebProcess") == 0',
+    'unsetenv("LD_PRELOAD");',
+    'unsetenv("BB10_WPE_PROCESS_ALLOCATOR");',
+    'unsetenv("BB10_WPE_MIMALLOC_COLLECT");',
+    'environment_is_enabled("BB10_WPE_WEBCORE_PHASE_TELEMETRY")'
+)) {
+    if (-not $wrapperSourceText.Contains($wrapperSourceContract)) {
+        throw "WebProcess-private wrapper source contract is missing: $wrapperSourceContract"
+    }
+}
+if ($wrapperSourceText -notmatch
+        'phase_telemetry\s*=\s*strcmp\(base,\s*"WPEWebProcess"\)\s*==\s*0\s*&&\s*environment_is_enabled\("BB10_WPE_WEBCORE_PHASE_TELEMETRY"\)') {
+    throw 'WebCore phase telemetry stderr must be WebProcess-only'
+}
+if ($wrapperSourceText -notmatch
+        'log_dir\s*=\s*phase_telemetry\s*&&\s*!general_trace\s*\?\s*"/dev/shmem"\s*:\s*getenv\("BB10_WPE_CHILD_LOG_DIR"\)') {
+    throw 'WebCore phase-only telemetry must stay RAM-backed'
 }
 if ($settingsText -notmatch '(?m)^rich-ascii-input=site\s*$' -or
         $settingsText -notmatch '(?m)^keyboard-interaction=on\s*$' -or

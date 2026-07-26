@@ -103,23 +103,63 @@ static int environment_is_true(const char *name)
             !strcmp(value, "on"));
 }
 
+/*
+ * E1 allocator routing is private to the real WebProcess executable. The app
+ * publishes only a wrapper policy; neither the UI process nor NetworkProcess
+ * ever receives the engine's BB10_WPE_PROCESS_ALLOCATOR selector. LD_PRELOAD
+ * is explicitly cleared because allocator interposition is outside this
+ * validated FastMalloc-only contract.
+ */
+static void configure_process_private_environment(const char *base)
+{
+    const char *allocator = getenv("BB10_WPE_WEBPROCESS_ALLOCATOR");
+    const char *collect = getenv("BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT");
+    int is_web_process = strcmp(base, "WPEWebProcess") == 0;
+    int use_mimalloc = allocator && !strcmp(allocator, "mimalloc");
+    int collect_enabled = collect && collect[0] == '1' && !collect[1];
+
+    unsetenv("LD_PRELOAD");
+    unsetenv("BB10_WPE_PROCESS_ALLOCATOR");
+    unsetenv("BB10_WPE_MIMALLOC_COLLECT");
+    if (is_web_process) {
+        if (use_mimalloc)
+            set_env_value("BB10_WPE_PROCESS_ALLOCATOR", "mimalloc");
+        else
+            set_env_value("BB10_WPE_PROCESS_ALLOCATOR", "system");
+        set_env_value("BB10_WPE_MIMALLOC_COLLECT",
+                collect_enabled ? "1" : "0");
+    }
+    unsetenv("BB10_WPE_WEBPROCESS_ALLOCATOR");
+    unsetenv("BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT");
+}
+
 /* Rooted Release launches inherit /dev/null for stdout/stderr. Redirect only
- * when an explicit RAM-backed trace is requested; production-off runs retain
- * the zero-I/O /dev/null path. The fixed names also keep the existing app-side
- * watchdog compatible with the diagnostic run. */
+ * when an explicit RAM-backed trace is requested; phase telemetry alone opens
+ * only WebProcess stderr. Production-off and NetworkProcess phase-only runs
+ * retain the zero-I/O /dev/null path. */
 static void redirect_child_stdio_if_tracing(const char *base)
 {
     const char *log_dir;
     const char *stem;
     char path[1200];
     int fd;
+    int general_trace = diagnostic_trace_enabled()
+        || environment_is_enabled("BB10_WPE_MEMORY_PRESSURE_TRACE")
+        || environment_is_enabled("BB10_WPE_NETWORK_TRACE")
+        || environment_is_enabled("BB10_WPE_IPC_TRACE");
+    int phase_telemetry = strcmp(base, "WPEWebProcess") == 0
+        && environment_is_enabled("BB10_WPE_WEBCORE_PHASE_TELEMETRY");
 
-    if (!diagnostic_trace_enabled() &&
-            !environment_is_enabled("BB10_WPE_MEMORY_PRESSURE_TRACE") &&
-            !environment_is_enabled("BB10_WPE_NETWORK_TRACE") &&
-            !environment_is_enabled("BB10_WPE_IPC_TRACE"))
+    if (!general_trace && !phase_telemetry)
         return;
-    log_dir = getenv("BB10_WPE_CHILD_LOG_DIR");
+    /*
+     * Phase-only telemetry is deliberately RAM-only even when the general
+     * diagnostic destination was configured as flash. This prevents an E1
+     * A/B run from turning periodic WebCore samples into persistent I/O.
+     */
+    log_dir = phase_telemetry && !general_trace
+        ? "/dev/shmem"
+        : getenv("BB10_WPE_CHILD_LOG_DIR");
     if (!log_dir || !log_dir[0])
         return;
     if (strcmp(base, "WPENetworkProcess") == 0)
@@ -130,7 +170,9 @@ static void redirect_child_stdio_if_tracing(const char *base)
         return;
 
     mkdir_if_needed(log_dir);
-    if (format_buffer(path, sizeof(path), "%s/%s.stdout.log", log_dir, stem) == 0) {
+    if (general_trace &&
+            format_buffer(path, sizeof(path), "%s/%s.stdout.log",
+                log_dir, stem) == 0) {
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd >= 0) {
             if (fd != STDOUT_FILENO) {
@@ -275,6 +317,7 @@ int main(int argc, char **argv)
     char **child_argv;
     int i;
 
+    configure_process_private_environment(base);
     redirect_child_stdio_if_tracing(base);
     if (copy_directory(dir, sizeof(dir), argv0) != 0) {
         fprintf(stderr, "wpe-wrapper: executable directory is too long\n");
@@ -384,12 +427,15 @@ int main(int argc, char **argv)
     }
     if (diagnostic_trace_enabled())
         fprintf(stderr,
-        "wpe-wrapper: base=%s target=%s native=%s ld=%s preload=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s jsc_wasm=%s jsc_wasm_alias=%s jsc_wasm_llint=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
+        "wpe-wrapper: base=%s target=%s native=%s ld=%s allocator=%s mimalloc_collect=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s jsc_wasm=%s jsc_wasm_alias=%s jsc_wasm_llint=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
         base,
         target,
         native_dir,
         getenv("LD_LIBRARY_PATH") ? getenv("LD_LIBRARY_PATH") : "",
-        getenv("LD_PRELOAD") ? getenv("LD_PRELOAD") : "",
+        getenv("BB10_WPE_PROCESS_ALLOCATOR") ?
+            getenv("BB10_WPE_PROCESS_ALLOCATOR") : "",
+        getenv("BB10_WPE_MIMALLOC_COLLECT") ?
+            getenv("BB10_WPE_MIMALLOC_COLLECT") : "",
         getenv("ICU_DATA") ? getenv("ICU_DATA") : "",
         getenv("XDG_CACHE_HOME") ? getenv("XDG_CACHE_HOME") : "",
         getenv("FONTCONFIG_FILE") ? getenv("FONTCONFIG_FILE") : "",

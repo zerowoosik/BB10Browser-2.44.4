@@ -32,6 +32,7 @@ require_jsc_o3_v1=${BB10_REQUIRE_JSC_O3_V1:-0}
 require_qnx_arm_jit_gate_v1=${BB10_REQUIRE_QNX_ARM_JIT_GATE_V1:-0}
 require_qnx_launch_failure_v1=${BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1:-0}
 require_qnx_softfp_jit_abi_v1=${BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1:-0}
+require_e1_integrated=${BB10_REQUIRE_E1_INTEGRATED:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -96,6 +97,22 @@ esac
 case "$require_jsc_o3_v1" in
     0|1) ;;
     *) echo "JSC O3 V1 requirement must be 0 or 1" >&2; exit 94 ;;
+esac
+case "$require_qnx_arm_jit_gate_v1" in
+    0|1) ;;
+    *) echo "QNX ARM JIT gate V1 requirement must be 0 or 1" >&2; exit 98 ;;
+esac
+case "$require_qnx_launch_failure_v1" in
+    0|1) ;;
+    *) echo "QNX launch-failure V1 requirement must be 0 or 1" >&2; exit 100 ;;
+esac
+case "$require_qnx_softfp_jit_abi_v1" in
+    0|1) ;;
+    *) echo "QNX softfp JIT ABI V1 requirement must be 0 or 1" >&2; exit 102 ;;
+esac
+case "$require_e1_integrated" in
+    0|1) ;;
+    *) echo "E1 integrated requirement must be 0 or 1" >&2; exit 104 ;;
 esac
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
@@ -162,6 +179,31 @@ if [[ "$require_jsc_o3_v1" == 1 \
     echo "JSC O3 V1 requires the QNX flat-shm cache V1 lineage" >&2
     exit 94
 fi
+if [[ "$require_qnx_arm_jit_gate_v1" == 1 \
+    && "$require_qnx_flat_shm_cache_v1" != 1 ]]; then
+    echo "QNX ARM JIT gate V1 requires the QNX flat-shm cache V1 lineage" >&2
+    exit 98
+fi
+if [[ "$require_qnx_launch_failure_v1" == 1 \
+    && "$require_qnx_flat_shm_cache_v1" != 1 ]]; then
+    echo "QNX launch-failure V1 requires the QNX flat-shm cache V1 lineage" >&2
+    exit 100
+fi
+if [[ "$require_qnx_softfp_jit_abi_v1" == 1 \
+    && "$require_qnx_arm_jit_gate_v1" != 1 ]]; then
+    echo "QNX softfp JIT ABI V1 requires the QNX ARM JIT gate V1 lineage" >&2
+    exit 102
+fi
+if [[ "$require_e1_integrated" == 1 \
+    && "$require_qnx_softfp_jit_abi_v1" != 1 ]]; then
+    echo "E1 integrated requires the QNX softfp JIT ABI V1 lineage" >&2
+    exit 104
+fi
+if [[ "$require_e1_integrated" == 1 \
+    && "$require_qnx_launch_failure_v1" != 1 ]]; then
+    echo "E1 integrated requires the QNX launch-failure V1 lineage" >&2
+    exit 105
+fi
 
 export QNX_HOST="$qnx_host"
 export QNX_TARGET="$qnx_target"
@@ -216,6 +258,9 @@ copy_soname "$qnx_target/usr/lib/libz.so.2"
 copy_soname "$gcc_lib/libstdc++.so.6"
 copy_soname "$gcc_lib/libgcc_s.so.1"
 copy_soname "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5"
+active_artifact_engine_hash=$(sha256sum \
+    "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" \
+    | awk '{ print tolower($1) }')
 
 # Keep the engine truth gates inside the BAR so a packaged/device library can
 # be traced back to the exact isolated profile without trusting a volume name.
@@ -249,6 +294,14 @@ for manifest in \
     QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt \
     QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt \
     QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt \
+    E1_INTEGRATED_BUILD_MANIFEST.txt \
+    E1_INTEGRATED_ARTIFACT_GATE.txt \
+    QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt \
+    QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt \
+    KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt \
+    WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt \
+    WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt \
+    QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt \
     scroll-priority-v11-sha256.txt \
     scroll-priority-v12-sha256.txt \
     scroll-priority-v13-sha256.txt \
@@ -267,6 +320,14 @@ for manifest in \
     qnx-arm-jit-gate-v1-sha256.txt \
     qnx-launch-failure-v1-sha256.txt \
     qnx-softfp-jit-abi-v1-sha256.txt \
+    qnx-worker-scheduling-e1-sha256.txt \
+    qnx-dom-loading-fastpath-e1-sha256.txt \
+    keyboard-priority-e1-sha256.txt \
+    webcore-phase-telemetry-v1-sha256.txt \
+    webprocess-mimalloc-e1-sha256.txt \
+    qnx-release-hotpath-pruning-e1-sha256.txt \
+    e1-integrated-library-sha256.txt \
+    e1-integrated-tools-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -330,8 +391,6 @@ if [[ -n "$active_scroll_priority_version" ]]; then
         echo "Active V$active_scroll_priority_version source SHA256 manifest has no unique engine DSO hash" >&2
         exit 41
     fi
-    active_artifact_engine_hash=$(sha256sum \
-        "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" | awk '{ print tolower($1) }')
     if [[ "$require_worker_microtask_fairness_v1" != 1 \
         && "$require_qnx_messageport_dispatch_v1" != 1 \
         && "$require_qnx_short_digest_v1" != 1 \
@@ -921,7 +980,8 @@ if [[ "$require_qnx_softfp_jit_abi_v1" == 1 ]]; then
     )
     if [[ ${#softfp_jit_engine_hashes[@]} -ne 1 \
         || ! ${softfp_jit_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${softfp_jit_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        || ( "$require_e1_integrated" != 1 \
+            && ${softfp_jit_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
         echo "QNX softfp JIT ABI V1 SHA256 does not identify the active engine" >&2
         exit 102
     fi
@@ -931,6 +991,128 @@ if [[ "$require_qnx_softfp_jit_abi_v1" == 1 ]]; then
 elif [[ -f "$softfp_jit_manifest" || -f "$softfp_jit_source_hash" ]]; then
     echo "QNX softfp JIT ABI V1 provenance is present without an explicit requirement" >&2
     exit 103
+fi
+
+e1_manifest="$runtime/lib/build-provenance/E1_INTEGRATED_BUILD_MANIFEST.txt"
+e1_artifact_gate="$runtime/lib/build-provenance/E1_INTEGRATED_ARTIFACT_GATE.txt"
+e1_library_hash="$runtime/lib/build-provenance/e1-integrated-library-sha256.txt"
+if [[ "$require_e1_integrated" == 1 ]]; then
+    test -f "$e1_manifest" \
+        || { echo "Required E1 integrated build manifest is missing" >&2; exit 104; }
+    test -f "$e1_artifact_gate" \
+        || { echo "Required E1 integrated external artifact gate is missing" >&2; exit 104; }
+    test -f "$e1_library_hash" \
+        || { echo "Required E1 integrated library SHA256 is missing" >&2; exit 104; }
+    for e1_required_file in \
+        QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt \
+        QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt \
+        KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt \
+        WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt \
+        WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt \
+        QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt \
+        qnx-worker-scheduling-e1-sha256.txt \
+        qnx-dom-loading-fastpath-e1-sha256.txt \
+        keyboard-priority-e1-sha256.txt \
+        webcore-phase-telemetry-v1-sha256.txt \
+        webprocess-mimalloc-e1-sha256.txt \
+        qnx-release-hotpath-pruning-e1-sha256.txt \
+        e1-integrated-tools-sha256.txt; do
+        test -s "$runtime/lib/build-provenance/$e1_required_file" \
+            || { echo "Required E1 integrated evidence is missing: $e1_required_file" >&2; exit 104; }
+    done
+
+    grep -Fxq 'profile=bb10browser-2444-e1-integrated-r1' "$e1_manifest"
+    grep -Fxq 'parent=bb10browser-2444-qnx-softfp-jit-v1-r1' "$e1_manifest"
+    grep -Fxq 'patch_order=worker-dom-mimalloc-keyboard-telemetry-release-hotpath' "$e1_manifest"
+    grep -Fxq 'engine_jit=compiled-softfp-baseline-dfg' "$e1_manifest"
+    grep -Fxq 'application_jit_policy=default-off-separate-app-setting' "$e1_manifest"
+    grep -Fxq 'pgo_mode=off' "$e1_manifest"
+    grep -Fxq 'pgo=off-e1-baseline' "$e1_manifest"
+    grep -Fxq 'runtime_knob_ab=process-restart-required' "$e1_manifest"
+    grep -Fxq 'release_hotpath_ab=fixed-safe-cleanup-not-runtime-switch' "$e1_manifest"
+    grep -Fxq 'performance_priority=js-dom-loading-then-typing-then-webapps' "$e1_manifest"
+    grep -Fxq 'mimalloc_scope=webprocess-wtf-fastmalloc-opt-in' "$e1_manifest"
+    grep -Fxq 'mimalloc_initialization=explicit-lazy' "$e1_manifest"
+    grep -Fxq 'mimalloc_generic_constructor=absent' "$e1_manifest"
+    grep -Fxq 'mimalloc_guarded_destructor=present' "$e1_manifest"
+    grep -Fxq 'mimalloc_device_probe=rooted-unsigned-pass' "$e1_manifest"
+
+    for e1_gate in \
+        'profile=bb10browser-2444-e1-integrated-r1' \
+        'public_abi=match' \
+        'public_dynsym_version_visibility=match' \
+        'needed_soname=match' \
+        'selected_elf_header=match' \
+        'version_requirements=match' \
+        'new_allocator_definitions=none' \
+        'new_tls_atomic_helpers=none' \
+        'textrel=absent' \
+        'executable_stack_request=not-detected' \
+        'pgo=absent' \
+        'status=pass'; do
+        grep -Fxq "$e1_gate" "$e1_artifact_gate" \
+            || { echo "Required E1 external artifact gate is missing: $e1_gate" >&2; exit 104; }
+    done
+
+    e1_gate_candidate_hash=$(awk -F= \
+        '$1 == "candidate_sha256" { print tolower($2) }' \
+        "$e1_artifact_gate")
+    if [[ ! "$e1_gate_candidate_hash" =~ ^[0-9a-f]{64}$ \
+        || "$e1_gate_candidate_hash" != "$active_artifact_engine_hash" ]]; then
+        echo "E1 external artifact gate does not identify the active unstripped engine" >&2
+        exit 104
+    fi
+    mapfile -t e1_library_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$e1_library_hash"
+    )
+    if [[ ${#e1_library_engine_hashes[@]} -ne 1 \
+        || ! ${e1_library_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${e1_library_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "E1 integrated library SHA256 does not identify the active engine" >&2
+        exit 104
+    fi
+    for e1_hash_name in \
+        qnx-worker-scheduling-e1-sha256.txt \
+        qnx-dom-loading-fastpath-e1-sha256.txt \
+        keyboard-priority-e1-sha256.txt \
+        webcore-phase-telemetry-v1-sha256.txt \
+        webprocess-mimalloc-e1-sha256.txt \
+        qnx-release-hotpath-pruning-e1-sha256.txt; do
+        mapfile -t e1_component_engine_hashes < <(
+            awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+                "$runtime/lib/build-provenance/$e1_hash_name"
+        )
+        if [[ ${#e1_component_engine_hashes[@]} -ne 1 \
+            || ! ${e1_component_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+            || ${e1_component_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+            echo "E1 component SHA256 does not identify the active engine: $e1_hash_name" >&2
+            exit 104
+        fi
+    done
+
+    for e1_binary_witness in \
+        BB10_WPE_WORKER_MICROTASK_BUDGET \
+        BB10_WPE_MESSAGEPORT_HANDLER_COALESCING \
+        BB10_WPE_DOM_CACHE_PRESERVE_HITS \
+        BB10_WPE_STYLE_DEDUP_CACHE_ENTRIES \
+        BB10_WPE_SELECTOR_QUERY_CACHE_ENTRIES \
+        BB10_WPE_LARGE_IMAGE_ASYNC_VISIBLE \
+        BB10_WPE_LOADING_VISIBLE_TILES_ONLY \
+        BB10_WPE_LOADING_STYLE_FRAME_COALESCE \
+        BB10_WPE_QNX_RENDER_TIMER_FALLBACK \
+        'WPE_KEY_PRESENT_PROXY feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1' \
+        BB10_WPE_WEBCORE_PHASE_TELEMETRY \
+        BB10_WPE_PROCESS_ALLOCATOR \
+        BB10_WPE_DIAGNOSTIC_TRACE; do
+        grep -aFq "$e1_binary_witness" \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "E1 active engine binary witness is missing: $e1_binary_witness" >&2; exit 104; }
+    done
+elif [[ -f "$e1_manifest" || -f "$e1_artifact_gate" \
+    || -f "$e1_library_hash" ]]; then
+    echo "E1 integrated provenance is present without an explicit requirement" >&2
+    exit 105
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \

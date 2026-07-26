@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b140-webapp-safety-r1"
+#define APP_VERSION "b141-e1-runtime-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -166,6 +166,22 @@ static char g_wpe_pacing_file[WPE_PACING_PATH_LEN];
 static char g_wpe_scroll_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static char g_wpe_scrollbar_state_file[WPE_SCROLL_STATE_PATH_LEN];
 static int g_wpe_scroll_state_fd = -1;
+#define WPE_KEYBOARD_STATE_PATH_LEN 128
+#define WPE_KEYBOARD_SLOT_SIZE 128
+#define WPE_KEYBOARD_STATE_RECORD_SIZE 384
+#define WPE_KEYBOARD_INPUT_OFFSET 0
+#define WPE_KEYBOARD_COMMIT_OFFSET 128
+#define WPE_KEYBOARD_ACK_OFFSET 256
+_Static_assert(WPE_KEYBOARD_STATE_RECORD_SIZE == WPE_KEYBOARD_SLOT_SIZE * 3,
+        "E1 keyboard state must contain exactly three fixed slots");
+_Static_assert(WPE_KEYBOARD_COMMIT_OFFSET == WPE_KEYBOARD_SLOT_SIZE &&
+        WPE_KEYBOARD_ACK_OFFSET == WPE_KEYBOARD_SLOT_SIZE * 2,
+        "E1 keyboard state offsets must match the engine contract");
+static char g_wpe_keyboard_state_file[WPE_KEYBOARD_STATE_PATH_LEN];
+static char g_wpe_keyboard_metrics_file[WPE_KEYBOARD_STATE_PATH_LEN];
+static int g_wpe_keyboard_state_fd = -1;
+static unsigned int g_wpe_keyboard_state_publication;
+static bool g_e1_keyboard_priority_enabled;
 #define WPE_SURFACE_ACK_PATH_LEN 128
 static char g_wpe_surface_ack_file[WPE_SURFACE_ACK_PATH_LEN];
 static int g_wpe_surface_ack_fd = -1;
@@ -1837,12 +1853,15 @@ static bool build_diagnostic_profile_lookup(const char *key,
          * input-latency run.  Keep the explicit dom-probe knob available. */
         "interaction-metrics",
         "jsc-compile-report",
+        "keyboard-metrics",
         "memory-pressure-trace",
+        "mimalloc-collect",
         "network-trace",
         "performance-probe",
         "sampling-profiler",
         "slack-captcha-probe",
         "startup-timing",
+        "webcore-phase-telemetry",
         "webkit-ipc-trace"
     };
     size_t i;
@@ -3603,6 +3622,345 @@ static void browser_prefault_runtime(void)
             files, total_bytes >> 20, now_ms() - started_ms);
     startup_timing_log("event=PREFAULT_DONE hits=%d misses=%d bytes=%lld ms=%lld",
             files, misses, total_bytes, now_ms() - started_ms);
+}
+
+static bool e1_text_is_false(const char *text)
+{
+    return text && (!strcasecmp(text, "0") ||
+            !strcasecmp(text, "false") ||
+            !strcasecmp(text, "no") ||
+            !strcasecmp(text, "off") ||
+            !strcasecmp(text, "disabled"));
+}
+
+static bool e1_boolean_setting(const char *key, bool default_value)
+{
+    char shared_path[192];
+    char sandbox_path[128];
+    char value[32];
+    const char *source = NULL;
+
+    snprintf(shared_path, sizeof(shared_path), "%s/%s.txt", LOG_DIR, key);
+    snprintf(sandbox_path, sizeof(sandbox_path), "data/%s.txt", key);
+    if (!read_config_text(shared_path, sandbox_path,
+                value, sizeof(value), &source))
+        return default_value;
+    if (browser_text_is_true(value))
+        return true;
+    if (e1_text_is_false(value))
+        return false;
+    app_log("GATE21_E1_SETTING_INVALID key=%s fallback=%s source=%s",
+            key, default_value ? "on" : "off",
+            source ? source : "unknown");
+    return default_value;
+}
+
+static long e1_integer_setting(const char *key, long default_value,
+        long minimum, long maximum)
+{
+    char shared_path[192];
+    char sandbox_path[128];
+    char value[32];
+    const char *source = NULL;
+    char *end = NULL;
+    long parsed;
+
+    snprintf(shared_path, sizeof(shared_path), "%s/%s.txt", LOG_DIR, key);
+    snprintf(sandbox_path, sizeof(sandbox_path), "data/%s.txt", key);
+    if (!read_config_text(shared_path, sandbox_path,
+                value, sizeof(value), &source))
+        return default_value;
+    errno = 0;
+    parsed = strtol(value, &end, 10);
+    if (errno || end == value || *end || parsed < minimum || parsed > maximum) {
+        app_log("GATE21_E1_SETTING_INVALID key=%s fallback=%ld source=%s",
+                key, default_value, source ? source : "unknown");
+        return default_value;
+    }
+    return parsed;
+}
+
+static long e1_worker_microtask_budget(void)
+{
+    long budget = e1_integer_setting("worker-microtask-budget", 0, 0, 512);
+
+    if (budget == 0 || budget == 128 || budget == 256 || budget == 512)
+        return budget;
+    app_log("GATE21_E1_SETTING_INVALID key=worker-microtask-budget fallback=0 allowed=0,128,256,512");
+    return 0;
+}
+
+static void e1_set_integer_environment(const char *name, long value)
+{
+    char text[32];
+
+    snprintf(text, sizeof(text), "%ld", value);
+    setenv(name, text, 1);
+}
+
+static ssize_t e1_pwrite_fixed_slot(int fd, const void *buffer,
+        size_t size, off_t offset)
+{
+    ssize_t written = -1;
+    int attempt;
+
+    for (attempt = 0; attempt < 3; ++attempt) {
+        errno = 0;
+        written = pwrite(fd, buffer, size, offset);
+        if (written == (ssize_t)size)
+            return written;
+        if (written < 0 && errno != EINTR && errno != EAGAIN)
+            break;
+    }
+    return written;
+}
+
+/*
+ * E1 is compiled into one engine so every experimental branch must remain a
+ * process-start setting. The packaged defaults below reproduce the B140
+ * baseline; a test opts into one candidate at a time and restarts the app.
+ * The allocator transport name is deliberately not the engine selector:
+ * wpe-process-env-wrapper maps it only for WPEWebProcess.
+ */
+static void configure_e1_runtime_environment(void)
+{
+    char allocator[16] = "system";
+    char shared_path[192];
+    char sandbox_path[128];
+    char allocator_value[32];
+    const char *allocator_source = NULL;
+    bool mimalloc_collect;
+    long worker_budget;
+    bool messageport_coalescing;
+    long style_cache_entries;
+    long selector_cache_entries;
+    bool preserve_dom_cache_hits;
+    bool large_image_async_visible;
+    bool loading_visible_tiles_only;
+    bool loading_style_frame_coalesce;
+    bool render_timer_fallback;
+    bool keyboard_requested;
+    bool keyboard_visible_paint;
+    bool keyboard_force_render;
+    bool keyboard_metrics;
+    long keyboard_event_match_ms;
+    long keyboard_present_max_age_ms;
+    long keyboard_visible_tile_budget;
+    long keyboard_page_animation_frame_ms;
+    bool phase_telemetry;
+    long phase_report_ms;
+
+    snprintf(shared_path, sizeof(shared_path),
+            "%s/webprocess-allocator.txt", LOG_DIR);
+    snprintf(sandbox_path, sizeof(sandbox_path),
+            "data/webprocess-allocator.txt");
+    if (read_config_text(shared_path, sandbox_path,
+                allocator_value, sizeof(allocator_value),
+                &allocator_source)) {
+        if (!strcasecmp(allocator_value, "system")) {
+            snprintf(allocator, sizeof(allocator), "system");
+        } else if (!strcasecmp(allocator_value, "mimalloc")) {
+            snprintf(allocator, sizeof(allocator), "mimalloc");
+        } else {
+            app_log("GATE21_E1_SETTING_INVALID key=webprocess-allocator fallback=system source=%s",
+                    allocator_source ? allocator_source : "unknown");
+        }
+    }
+
+    mimalloc_collect = e1_boolean_setting("mimalloc-collect", false);
+    worker_budget = e1_worker_microtask_budget();
+    messageport_coalescing =
+        e1_boolean_setting("messageport-handler-coalescing", false);
+    style_cache_entries =
+        e1_integer_setting("style-dedup-cache-entries", 1024, 1024, 4096);
+    selector_cache_entries =
+        e1_integer_setting("selector-query-cache-entries", 512, 512, 2048);
+    preserve_dom_cache_hits =
+        e1_boolean_setting("dom-cache-preserve-hits", false);
+    large_image_async_visible =
+        e1_boolean_setting("large-image-async-visible", false);
+    loading_visible_tiles_only =
+        e1_boolean_setting("loading-visible-tiles-only", false);
+    loading_style_frame_coalesce =
+        e1_boolean_setting("loading-style-frame-coalesce", false);
+    render_timer_fallback =
+        e1_boolean_setting("qnx-render-timer-fallback", false);
+
+    keyboard_requested = e1_boolean_setting("keyboard-priority", false);
+    keyboard_visible_paint =
+        e1_boolean_setting("keyboard-visible-paint", false);
+    keyboard_force_render =
+        e1_boolean_setting("keyboard-force-render", false);
+    keyboard_metrics = e1_boolean_setting("keyboard-metrics", false);
+    keyboard_event_match_ms =
+        e1_integer_setting("keyboard-event-match-ms", 32, 4, 100);
+    keyboard_present_max_age_ms = e1_integer_setting(
+            "keyboard-present-max-age-ms", 1500, 250, 5000);
+    keyboard_visible_tile_budget =
+        e1_integer_setting("keyboard-visible-tile-budget", 2, 1, 2);
+    keyboard_page_animation_frame_ms =
+        e1_integer_setting("keyboard-page-animation-frame-ms", 16, 16, 33);
+
+    phase_telemetry =
+        e1_boolean_setting("webcore-phase-telemetry", false);
+    phase_report_ms =
+        e1_integer_setting("webcore-phase-report-ms", 5000, 1000, 60000);
+
+    /*
+     * Never expose the real selector to the UI or NetworkProcess. A stale
+     * inherited value must not turn the app's own WTF allocator into an
+     * unvalidated cross-DSO interposition experiment.
+     */
+    unsetenv("BB10_WPE_PROCESS_ALLOCATOR");
+    unsetenv("BB10_WPE_MIMALLOC_COLLECT");
+    unsetenv("LD_PRELOAD");
+    setenv("BB10_WPE_WEBPROCESS_ALLOCATOR", allocator, 1);
+    setenv("BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT",
+            mimalloc_collect ? "1" : "0", 1);
+
+    e1_set_integer_environment("BB10_WPE_WORKER_MICROTASK_BUDGET",
+            worker_budget);
+    setenv("BB10_WPE_MESSAGEPORT_HANDLER_COALESCING",
+            messageport_coalescing ? "1" : "0", 1);
+    e1_set_integer_environment("BB10_WPE_STYLE_DEDUP_CACHE_ENTRIES",
+            style_cache_entries);
+    e1_set_integer_environment("BB10_WPE_SELECTOR_QUERY_CACHE_ENTRIES",
+            selector_cache_entries);
+    setenv("BB10_WPE_DOM_CACHE_PRESERVE_HITS",
+            preserve_dom_cache_hits ? "1" : "0", 1);
+    setenv("BB10_WPE_LARGE_IMAGE_ASYNC_VISIBLE",
+            large_image_async_visible ? "1" : "0", 1);
+    setenv("BB10_WPE_LOADING_VISIBLE_TILES_ONLY",
+            loading_visible_tiles_only ? "1" : "0", 1);
+    setenv("BB10_WPE_LOADING_STYLE_FRAME_COALESCE",
+            loading_style_frame_coalesce ? "1" : "0", 1);
+    setenv("BB10_WPE_QNX_RENDER_TIMER_FALLBACK",
+            render_timer_fallback ? "1" : "0", 1);
+
+    if (keyboard_requested) {
+        char zero_state[WPE_KEYBOARD_STATE_RECORD_SIZE] = { 0 };
+        int state_errno = 0;
+        ssize_t state_bytes = -1;
+
+        snprintf(g_wpe_keyboard_state_file,
+                sizeof(g_wpe_keyboard_state_file),
+                "/dev/shmem/bb10browser-keyboard-%ld.state",
+                (long)getpid());
+        g_wpe_keyboard_state_fd = open(g_wpe_keyboard_state_file,
+                O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (g_wpe_keyboard_state_fd < 0) {
+            state_errno = errno;
+        } else if (fchmod(g_wpe_keyboard_state_fd, 0666) != 0) {
+            state_errno = errno;
+        } else {
+            state_bytes = e1_pwrite_fixed_slot(g_wpe_keyboard_state_fd,
+                    zero_state, sizeof(zero_state), 0);
+            if (state_bytes != (ssize_t)sizeof(zero_state))
+                state_errno = errno ? errno : EIO;
+            else if (fcntl(g_wpe_keyboard_state_fd,
+                        F_SETFD, FD_CLOEXEC) != 0)
+                state_errno = errno;
+        }
+        if (state_errno) {
+            if (g_wpe_keyboard_state_fd >= 0)
+                close(g_wpe_keyboard_state_fd);
+            g_wpe_keyboard_state_fd = -1;
+            unlink(g_wpe_keyboard_state_file);
+            g_wpe_keyboard_state_file[0] = '\0';
+            app_log("GATE21_E1_KEYBOARD_STATE_INIT_FAIL expected_bytes=%d actual_bytes=%ld errno=%d %s",
+                    WPE_KEYBOARD_STATE_RECORD_SIZE, (long)state_bytes,
+                    state_errno, strerror(state_errno));
+        }
+    }
+    g_e1_keyboard_priority_enabled =
+        keyboard_requested && g_wpe_keyboard_state_fd >= 0;
+    if (!g_e1_keyboard_priority_enabled) {
+        keyboard_visible_paint = false;
+        keyboard_force_render = false;
+        keyboard_metrics = false;
+    }
+
+    setenv("BB10_WPE_KEYBOARD_PRIORITY",
+            g_e1_keyboard_priority_enabled ? "1" : "0", 1);
+    setenv("BB10_WPE_KEYBOARD_VISIBLE_PAINT",
+            keyboard_visible_paint ? "1" : "0", 1);
+    setenv("BB10_WPE_KEYBOARD_FORCE_RENDER",
+            keyboard_force_render ? "1" : "0", 1);
+    setenv("BB10_WPE_KEYBOARD_METRICS",
+            keyboard_metrics ? "1" : "0", 1);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_INTERACTION_MS",
+            g_keyboard_interaction_ms);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_EVENT_MATCH_MS",
+            keyboard_event_match_ms);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_PRESENT_MAX_AGE_MS",
+            keyboard_present_max_age_ms);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_VISIBLE_TILE_BUDGET",
+            keyboard_visible_tile_budget);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_PAGE_ANIMATION_FRAME_MS",
+            keyboard_page_animation_frame_ms);
+    if (g_e1_keyboard_priority_enabled) {
+        setenv("BB10_WPE_KEYBOARD_STATE_FILE",
+                g_wpe_keyboard_state_file, 1);
+    } else {
+        unsetenv("BB10_WPE_KEYBOARD_STATE_FILE");
+    }
+
+    if (keyboard_metrics) {
+        int metrics_fd;
+        int metrics_errno = 0;
+
+        snprintf(g_wpe_keyboard_metrics_file,
+                sizeof(g_wpe_keyboard_metrics_file),
+                "/dev/shmem/bb10browser-keyboard-%ld.metrics",
+                (long)getpid());
+        metrics_fd = open(g_wpe_keyboard_metrics_file,
+                O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0666);
+        if (metrics_fd < 0)
+            metrics_errno = errno;
+        else if (fchmod(metrics_fd, 0666) != 0)
+            metrics_errno = errno;
+        if (metrics_fd >= 0)
+            close(metrics_fd);
+        if (metrics_errno) {
+            unlink(g_wpe_keyboard_metrics_file);
+            g_wpe_keyboard_metrics_file[0] = '\0';
+            keyboard_metrics = false;
+            setenv("BB10_WPE_KEYBOARD_METRICS", "0", 1);
+            app_log("GATE21_E1_KEYBOARD_METRICS_INIT_FAIL errno=%d %s",
+                    metrics_errno, strerror(metrics_errno));
+        }
+    }
+    if (keyboard_metrics) {
+        setenv("BB10_WPE_KEYBOARD_METRICS_FILE",
+                g_wpe_keyboard_metrics_file, 1);
+    } else {
+        unsetenv("BB10_WPE_KEYBOARD_METRICS_FILE");
+    }
+
+    setenv("BB10_WPE_WEBCORE_PHASE_TELEMETRY",
+            phase_telemetry ? "1" : "0", 1);
+    e1_set_integer_environment("BB10_WPE_WEBCORE_PHASE_REPORT_MS",
+            phase_report_ms);
+
+    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d phase_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
+            allocator, mimalloc_collect ? 1 : 0, worker_budget,
+            messageport_coalescing ? 1 : 0, style_cache_entries,
+            selector_cache_entries, preserve_dom_cache_hits ? 1 : 0,
+            large_image_async_visible ? 1 : 0,
+            loading_visible_tiles_only ? 1 : 0,
+            loading_style_frame_coalesce ? 1 : 0,
+            render_timer_fallback ? 1 : 0,
+            g_e1_keyboard_priority_enabled ? 1 : 0,
+            WPE_KEYBOARD_STATE_RECORD_SIZE,
+            WPE_KEYBOARD_INPUT_OFFSET, WPE_KEYBOARD_COMMIT_OFFSET,
+            WPE_KEYBOARD_ACK_OFFSET,
+            g_keyboard_interaction_ms, keyboard_event_match_ms,
+            keyboard_present_max_age_ms, keyboard_visible_tile_budget,
+            keyboard_page_animation_frame_ms,
+            keyboard_visible_paint ? 1 : 0,
+            keyboard_force_render ? 1 : 0,
+            keyboard_metrics ? 1 : 0,
+            phase_telemetry ? 1 : 0, phase_report_ms);
 }
 
 static void configure_wpe_child_environment(void)
@@ -5499,6 +5857,7 @@ static void configure_wpe_child_environment(void)
                 retention_pixels,
                 retention_source ? retention_source : "default-50000");
     }
+    configure_e1_runtime_environment();
     setenv("LANG", "en_US.UTF-8", 1);
     setenv("LC_ALL", "en_US.UTF-8", 1);
     setenv("LC_CTYPE", "en_US.UTF-8", 1);
@@ -16915,34 +17274,113 @@ static void browser_update_hangul_preedit(const char *reason)
     browser_deliver_composed_text("preedit", preview, count, reason);
 }
 
+static int browser_e1_keyboard_kind(uint32_t key_code)
+{
+    if (key_code >= 32 && key_code <= 126)
+        return 1; /* printable */
+    if (key_code == WPE_KEYSYM_BACKSPACE)
+        return 2;
+    if (key_code == WPE_KEYSYM_RETURN)
+        return 3;
+    if (key_code >= 0xff50u && key_code <= 0xff58u)
+        return 4; /* navigation */
+    if (key_code == 0xff09u)
+        return 5; /* tab */
+    if (key_code == 0xff1bu)
+        return 6; /* escape */
+    if (key_code == 0xffffu)
+        return 7; /* forward delete */
+    return 8;
+}
+
+static bool browser_publish_e1_keyboard_input(long long input_ms,
+        long long dispatch_ms, int kind)
+{
+    char buffer[WPE_KEYBOARD_SLOT_SIZE];
+    unsigned int publication;
+    long long deadline_ms;
+    int length;
+
+    if (!g_e1_keyboard_priority_enabled ||
+            g_wpe_keyboard_state_fd < 0 ||
+            !g_browser_navigation_generation ||
+            input_ms <= 0 || dispatch_ms < input_ms ||
+            kind < 1 || kind > 8)
+        return false;
+    deadline_ms = input_ms + g_keyboard_interaction_ms;
+    if (dispatch_ms > deadline_ms)
+        return false;
+
+    publication = ++g_wpe_keyboard_state_publication;
+    if (!publication) {
+        publication = ++g_wpe_keyboard_state_publication;
+    }
+    memset(buffer, 0, sizeof(buffer));
+    length = snprintf(buffer, sizeof(buffer),
+            "K1 %u %u %lld %lld %lld %u %d %u\n",
+            publication, publication, input_ms, dispatch_ms, deadline_ms,
+            g_browser_navigation_generation, kind, publication);
+    if (length <= 0 || length >= (int)sizeof(buffer))
+        return false;
+    {
+        ssize_t written;
+        int write_errno;
+
+        written = e1_pwrite_fixed_slot(g_wpe_keyboard_state_fd, buffer,
+                sizeof(buffer), WPE_KEYBOARD_INPUT_OFFSET);
+        if (written == (ssize_t)sizeof(buffer))
+            return true;
+        write_errno = errno ? errno : EIO;
+        app_log("GATE21_E1_KEYBOARD_STATE_WRITE_FAIL offset=%d expected_bytes=%d actual_bytes=%ld errno=%d %s policy_cached=1 state_channel=disabled restart_required=1",
+                WPE_KEYBOARD_INPUT_OFFSET, WPE_KEYBOARD_SLOT_SIZE,
+                (long)written, write_errno, strerror(write_errno));
+    }
+    close(g_wpe_keyboard_state_fd);
+    g_wpe_keyboard_state_fd = -1;
+    return false;
+}
+
 static bool browser_dispatch_web_key(uint32_t key_code,
-        uint32_t hardware_key_code)
+        uint32_t hardware_key_code, long long input_ms)
 {
     struct wpe_input_keyboard_event event;
+    long long dispatch_ms;
 
     if (!g_wpe_view_backend ||
             !g_wpe_view_backend_dispatch_keyboard_event_fn) {
         return false;
     }
+    dispatch_ms = now_ms();
+    if (input_ms <= 0 || input_ms > dispatch_ms)
+        input_ms = dispatch_ms;
     memset(&event, 0, sizeof(event));
-    event.time = (uint32_t)(now_ms() & 0xffffffffu);
+    event.time = (uint32_t)(input_ms & 0xffffffffu);
     event.key_code = key_code;
     event.hardware_key_code = hardware_key_code;
     event.pressed = true;
+    /*
+     * K1 must describe the exact native event WebKit sees. Keep this full-slot
+     * publication immediately adjacent to the real KeyDown dispatch; the
+     * following KeyUp is intentionally not published. IME signals and the
+     * JavaScript input bridge do not emit a WebKeyboardEvent, so publishing
+     * K1 for those paths would risk attributing the slot to a later key.
+     */
+    browser_publish_e1_keyboard_input(input_ms, dispatch_ms,
+            browser_e1_keyboard_kind(key_code));
     g_wpe_view_backend_dispatch_keyboard_event_fn(g_wpe_view_backend, &event);
     event.pressed = false;
     g_wpe_view_backend_dispatch_keyboard_event_fn(g_wpe_view_backend, &event);
     return true;
 }
 
-static void browser_delete_backward(int sym, int cap)
+static void browser_delete_backward(int sym, int cap, long long input_ms)
 {
     /* QNX reports Backspace as 0xF008, while libwpe expects the XKB keysym
      * 0xFF08. b107 forwarded the QNX value unchanged and b108/b109 then tried
      * a DOM fallback which cannot own Naver Cafe's cross-origin editor model.
      * Send one normalized native key so WebKit performs the edit in the
      * actually focused frame. Active Hangul preedit is consumed earlier. */
-    if (browser_dispatch_web_key(WPE_KEYSYM_BACKSPACE, 0)) {
+    if (browser_dispatch_web_key(WPE_KEYSYM_BACKSPACE, 0, input_ms)) {
         if (g_app_diagnostics_enabled) {
             app_log("GATE9_BACKSPACE_SINGLE method=wpe-keysym key=0x%X raw_sym=%d raw_cap=%d rich=%d native_ime=%d",
                     WPE_KEYSYM_BACKSPACE, sym, cap,
@@ -16959,7 +17397,7 @@ static void browser_delete_backward(int sym, int cap)
 }
 
 static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int cap,
-        int alternate_sym, int modifiers)
+        int alternate_sym, int modifiers, long long input_ms)
 {
     char ch;
     char dom_ch;
@@ -17236,7 +17674,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             browser_go_back(state);
             return;
         }
-        browser_delete_backward(sym, cap);
+        browser_delete_backward(sym, cap, input_ms);
         return;
     }
 
@@ -17245,7 +17683,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
          * contenteditable inserts a paragraph while a normal form retains
          * its native submit behavior. */
         browser_flush_hangul("enter");
-        if (browser_dispatch_web_key(WPE_KEYSYM_RETURN, 0)) {
+        if (browser_dispatch_web_key(WPE_KEYSYM_RETURN, 0, input_ms)) {
             if (g_app_diagnostics_enabled) {
                 app_log("GATE9_ENTER_SINGLE method=wpe-keysym key=0x%X raw_sym=%d raw_cap=%d rich=%d native_ime=%d",
                         WPE_KEYSYM_RETURN, sym, cap,
@@ -17273,7 +17711,8 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
      * mode-toggle, 'b' go-back) reloaded the page mid-session and crashed
      * the driver — that was the search-box-tap phone death. Forward every
      * key to WebKit and drop the destructive shortcuts entirely. */
-    if (browser_dispatch_web_key((uint32_t)effective_sym, (uint32_t)cap) &&
+    if (browser_dispatch_web_key((uint32_t)effective_sym, (uint32_t)cap,
+                input_ms) &&
             g_app_diagnostics_enabled) {
         app_log("GATE9_KEY_TO_WEB method=wpe rich=%d",
                 state->browser_editor_rich ? 1 : 0);
@@ -19942,8 +20381,8 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             browser_rearm_slack_captcha_probe_on_input(state, "keyboard");
         }
         state->keys++;
-        browser_handle_keyboard(state, key_flags, key_sym, key_cap, key_alternate_sym,
-                key_modifiers);
+        browser_handle_keyboard(state, key_flags, key_sym, key_cap,
+                key_alternate_sym, key_modifiers, handler_entry_ms);
         break;
     case SCREEN_EVENT_CREATE: {
         /* b40: a window joined our group (the WebProcess webview). Historic
@@ -20142,6 +20581,18 @@ static void shutdown_native_shell(void)
     if (g_interaction_metrics_fd >= 0) {
         close(g_interaction_metrics_fd);
         g_interaction_metrics_fd = -1;
+    }
+    if (g_wpe_keyboard_state_fd >= 0) {
+        close(g_wpe_keyboard_state_fd);
+        g_wpe_keyboard_state_fd = -1;
+    }
+    if (g_wpe_keyboard_state_file[0]) {
+        unlink(g_wpe_keyboard_state_file);
+        g_wpe_keyboard_state_file[0] = '\0';
+    }
+    if (g_wpe_keyboard_metrics_file[0]) {
+        unlink(g_wpe_keyboard_metrics_file);
+        g_wpe_keyboard_metrics_file[0] = '\0';
     }
     if (g_trackpad_joystick_session) {
         int rc = screen_destroy_session(g_trackpad_joystick_session);
