@@ -901,7 +901,7 @@ if ($lastStartEvent -and $lastCommitEvent -and $lastLoadEvent -and
         $lastStartEvent.Scheme -eq 'https' -and
         $lastCommitEvent.Scheme -eq 'https' -and
         $lastLoadEvent.Scheme -eq 'https' -and
-        $lastStartEvent.Host -eq $lastCommitEvent.Host -and
+        $acceptedHttpsHosts -contains $lastStartEvent.Host -and
         $lastCommitEvent.Host -eq $lastLoadEvent.Host -and
         $acceptedHttpsHosts -contains $lastLoadEvent.Host) {
     $finalHttpsHost = $lastLoadEvent.Host
