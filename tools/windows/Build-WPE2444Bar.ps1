@@ -1648,6 +1648,7 @@ if ($RequireE1Integrated) {
             Name = 'KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt'
             Gates = @(
                 'runtime_default=off',
+                'state_header_forwarding=wtf-public-headers-verified',
                 'state_contract=separate-fixed-384-byte-k1-kc1-ka1',
                 'state_slots=input-offset-0-commit-offset-128-ack-offset-256-128-bytes-each',
                 'event_attribution=newest-only-wall-age-to-monotonic-default-32ms-match'
