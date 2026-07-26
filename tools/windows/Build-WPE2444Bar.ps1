@@ -32,7 +32,8 @@ param(
     [switch]$RequireJscO3V1,
     [switch]$RequireQnxArmJitGateV1,
     [switch]$RequireQnxLaunchFailureV1,
-    [switch]$RequireQnxSoftfpJitAbiV1
+    [switch]$RequireQnxSoftfpJitAbiV1,
+    [switch]$IncludeMimalloc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -180,6 +181,7 @@ $requireJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
 $requireQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
 $requireQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 $requireQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
+$includeMimallocValue = if ($IncludeMimalloc) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -203,6 +205,7 @@ docker create --name $container `
     --env "BB10_REQUIRE_QNX_ARM_JIT_GATE_V1=$requireQnxArmJitGateV1Value" `
     --env "BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1=$requireQnxLaunchFailureV1Value" `
     --env "BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1=$requireQnxSoftfpJitAbiV1Value" `
+    --env "BB10_INCLUDE_MIMALLOC=$includeMimallocValue" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -1500,7 +1503,7 @@ if ($RequireQnxLaunchFailureV1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b136-profiler-preload-r1"
+    "app_version=b137-mimalloc-bundle-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1776,7 +1779,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b136-profiler-preload-r1'
+    app_version = 'b137-mimalloc-bundle-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
