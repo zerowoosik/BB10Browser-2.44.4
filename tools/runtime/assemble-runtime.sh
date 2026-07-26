@@ -217,20 +217,6 @@ copy_soname "$gcc_lib/libstdc++.so.6"
 copy_soname "$gcc_lib/libgcc_s.so.1"
 copy_soname "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5"
 
-# Optional allocator interposition library for A/B experiments. The device
-# refuses to load .so files from writable paths (ldd FATAL), so the only way
-# to test an LD_PRELOAD candidate is to ship it inside the signed BAR and
-# preload it from the app native lib directory via the wpe-preload knob.
-if [[ "${BB10_INCLUDE_MIMALLOC:-0}" == 1 ]]; then
-    mimalloc_source=/project/tools/runtime/prebuilt/libmimalloc.so
-    test -f "$mimalloc_source" \
-        || { echo "Requested mimalloc is missing: $mimalloc_source" >&2; exit 104; }
-    cp -L "$mimalloc_source" "$runtime/lib/libmimalloc.so"
-    "$readelf" -h "$runtime/lib/libmimalloc.so" | grep -q "Machine:.*ARM" \
-        || { echo "Bundled mimalloc is not an ARM object" >&2; exit 104; }
-    echo "RUNTIME_MIMALLOC_BUNDLED bytes=$(wc -c < "$runtime/lib/libmimalloc.so")"
-fi
-
 # Keep the engine truth gates inside the BAR so a packaged/device library can
 # be traced back to the exact isolated profile without trusting a volume name.
 mkdir -p "$runtime/lib/build-provenance"

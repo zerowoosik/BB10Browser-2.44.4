@@ -6,11 +6,10 @@
     window.__bb10InputBridgeInstalled = true;
 
     var COMMAND = '__bb10InputBridgeCommand';
-    var RESULT = '__bb10InputBridgeResult';
-    var seen = {};
-    var pending = {};
+    var seen = Object.create(null);
+    var seenOrder = [];
     var preedit = null;
-    var isTop = window === window.top;
+    var focusTimer = 0;
 
     function tagName(node) {
         return node && node.tagName ? String(node.tagName).toLowerCase() : 'none';
@@ -456,36 +455,6 @@
         return false;
     }
 
-    function finishResult(result) {
-        var timer = pending[result.id];
-        if (timer) {
-            clearTimeout(timer);
-            delete pending[result.id];
-        }
-        console.info('BB10_INPUT_RESULT id=' + result.id + ' op=' + result.op +
-            ' ok=' + (result.ok ? 1 : 0) + ' kind=' + (result.kind || 'none') +
-            ' tag=' + (result.tag || 'none'));
-    }
-
-    function sendResult(command, ok, target) {
-        var result = {
-            marker: RESULT,
-            id: command.id,
-            op: command.op,
-            ok: !!ok,
-            kind: target ? editorKind(target) : 'none',
-            tag: tagName(target)
-        };
-        if (isTop)
-            finishResult(result);
-        else {
-            try {
-                window.top.postMessage(result, '*');
-            } catch (error) {
-            }
-        }
-    }
-
     function relay(command) {
         var index;
         for (index = 0; index < window.frames.length; index++) {
@@ -498,9 +467,16 @@
 
     function reportFocus() {
         var target = currentEditable();
+        focusTimer = 0;
         console.info('BB10_INPUT_FOCUS active=' + (target ? 1 : 0) +
             ' kind=' + (target ? editorKind(target) : 'none') +
             ' tag=' + tagName(target));
+    }
+
+    function queueFocusReport() {
+        if (focusTimer)
+            clearTimeout(focusTimer);
+        focusTimer = setTimeout(reportFocus, 0);
     }
 
     window.addEventListener('message', function (event) {
@@ -509,34 +485,20 @@
         var ok;
         if (!message)
             return;
-        if (message.marker === RESULT && isTop) {
-            finishResult(message);
-            return;
-        }
         if (message.marker !== COMMAND || !message.id || seen[message.id])
             return;
         seen[message.id] = true;
-        if (isTop) {
-            pending[message.id] = setTimeout(function () {
-                if (!pending[message.id])
-                    return;
-                delete pending[message.id];
-                finishResult({ id: message.id, op: message.op, ok: false, kind: 'none', tag: 'none' });
-            }, 350);
+        seenOrder.push(message.id);
+        if (seenOrder.length > 512) {
+            delete seen[seenOrder.shift()];
         }
         target = currentEditable();
         ok = !!target && (!document.hasFocus || document.hasFocus()) && handle(message, target);
-        if (ok)
-            sendResult(message, true, target);
-        else
+        if (!ok)
             relay(message);
     }, false);
 
-    document.addEventListener('focusin', function () {
-        setTimeout(reportFocus, 0);
-    }, true);
-    document.addEventListener('focusout', function () {
-        setTimeout(reportFocus, 0);
-    }, true);
-    setTimeout(reportFocus, 0);
+    document.addEventListener('focusin', queueFocusReport, true);
+    document.addEventListener('focusout', queueFocusReport, true);
+    queueFocusReport();
 })();

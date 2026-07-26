@@ -8,7 +8,7 @@ param(
     [string]$RuntimeVolume = '',
     [string]$ContainerName = '',
     [ValidateRange(0, 65535)]
-    [int]$BuildId = 131,
+    [int]$BuildId = 139,
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Debug',
     [switch]$RequireWebAssembly,
@@ -32,8 +32,7 @@ param(
     [switch]$RequireJscO3V1,
     [switch]$RequireQnxArmJitGateV1,
     [switch]$RequireQnxLaunchFailureV1,
-    [switch]$RequireQnxSoftfpJitAbiV1,
-    [switch]$IncludeMimalloc
+    [switch]$RequireQnxSoftfpJitAbiV1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,7 +93,7 @@ if ([string]::IsNullOrWhiteSpace($DepsVolume)) {
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $diagnosticProfile = if ($BuildFlavor -eq 'Debug') {
-    'debug-on'
+    'debug-opt-in'
 } else {
     'release-off'
 }
@@ -181,7 +180,6 @@ $requireJscO3V1Value = if ($RequireJscO3V1) { '1' } else { '0' }
 $requireQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
 $requireQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 $requireQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
-$includeMimallocValue = if ($IncludeMimalloc) { '1' } else { '0' }
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -205,7 +203,6 @@ docker create --name $container `
     --env "BB10_REQUIRE_QNX_ARM_JIT_GATE_V1=$requireQnxArmJitGateV1Value" `
     --env "BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1=$requireQnxLaunchFailureV1Value" `
     --env "BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1=$requireQnxSoftfpJitAbiV1Value" `
-    --env "BB10_INCLUDE_MIMALLOC=$includeMimallocValue" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
@@ -1503,7 +1500,7 @@ if ($RequireQnxLaunchFailureV1) {
 }
 @(
     "app_commit=$appCommit"
-    "app_version=b138-mimalloc-linked-r1"
+    "app_version=b139-clean-baseline-r1"
     "scroll_state_publication=fixed-slot-223-v10"
     "axis_timestamp=strict-monotonic-r1"
     "trackpad_resampler=group120-capture160-residual-webcore-handoff-r6"
@@ -1629,6 +1626,8 @@ if ($RequireQnxLaunchFailureV1) {
     "ram_http_cache_limit_mb_default=192"
     "scroll_animation_fallback=qnx-scrolling-thread-16ms-guard12"
     "runtime_webassembly_default=off"
+    "jsc_jit_default=off"
+    "jsc_regexp_jit_default=off"
     "jsc_concurrent_gc_default=off"
     "jsc_gc_markers_default=1"
     "idle_frame_ms_default=33"
@@ -1640,9 +1639,12 @@ if ($RequireQnxLaunchFailureV1) {
     "memory_soft_suspend_mb_default=560"
     "memory_soft_resume_mb_default=620"
     "foreground_resume_grace_ms_default=30000"
-    "telegram_worker_mode_default=dedicated"
+    "telegram_worker_mode_default=main"
     "telegram_legacy_idb_cleanup_default=auto"
-    "telegram_cold_idb_retry_default=auto"
+    "telegram_cold_idb_retry_default=off"
+    "rich_ascii_input_default=site"
+    "keyboard_interaction_default=on"
+    "keyboard_interaction_ms_default=250"
     "indexeddb_policy_default=known-sites"
     "slack_ua_default=supported-safari"
     "slack_cdn_fallback_default=block-after-load-finished"
@@ -1779,7 +1781,7 @@ $settingsFile = Join-Path $staging 'data\settings.conf'
 $entryFile = Join-Path $staging 'BB10Browser44'
 $provenance = [pscustomobject]@{
     app_commit = $appCommit
-    app_version = 'b138-mimalloc-linked-r1'
+    app_version = 'b139-clean-baseline-r1'
     scroll_state_publication = 'fixed-slot-223-v10'
     axis_timestamp = 'strict-monotonic-r1'
     trackpad_resampler = 'group120-capture160-residual-webcore-handoff-r6'
@@ -1927,6 +1929,8 @@ $provenance = [pscustomobject]@{
     qnx_launch_failure_v1_source_engine_sha256 = `
         $qnxLaunchFailureV1EngineSha256
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
+    jsc_jit_default = 'off'
+    jsc_regexp_jit_default = 'off'
     jsc_concurrent_gc_default = 'off'
     jsc_gc_markers_default = 1
     idle_frame_ms_default = 33
@@ -1938,9 +1942,12 @@ $provenance = [pscustomobject]@{
     memory_soft_suspend_mb_default = 560
     memory_soft_resume_mb_default = 620
     foreground_resume_grace_ms_default = 30000
-    telegram_worker_mode_default = 'dedicated'
+    telegram_worker_mode_default = 'main'
     telegram_legacy_idb_cleanup_default = 'auto'
-    telegram_cold_idb_retry_default = 'auto'
+    telegram_cold_idb_retry_default = 'off'
+    rich_ascii_input_default = 'site'
+    keyboard_interaction_default = 'on'
+    keyboard_interaction_ms_default = 250
     indexeddb_policy_default = 'known-sites'
     slack_ua_default = 'supported-safari'
     slack_cdn_fallback_default = 'block-after-load-finished'

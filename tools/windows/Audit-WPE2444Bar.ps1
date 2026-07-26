@@ -244,6 +244,10 @@ foreach ($forbidden in @('native/launcher', 'native/berrybrowser-wpe')) {
         throw "Forbidden Berry shell entry remains in BAR: $forbidden"
     }
 }
+if ($manifestText -match 'native/lib/libmimalloc\.so' -or
+        (Test-Path (Join-Path $staging 'lib\libmimalloc.so'))) {
+    throw 'Unvalidated global mimalloc runtime must not be packaged'
+}
 
 $hash = (Get-FileHash -Algorithm SHA256 $bar).Hash
 $engineHash = (Get-FileHash -Algorithm SHA256 (Join-Path $staging 'lib\libWPEWebKit-2.0.so.1')).Hash
@@ -260,7 +264,7 @@ if ($ExpectedBuildId -ge 0 -and
 }
 if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
     $expectedDiagnosticProfile = if ($ExpectedFlavor -eq 'Debug') {
-        'debug-on'
+        'debug-opt-in'
     } else {
         'release-off'
     }
@@ -270,36 +274,35 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
                 "diagnostic_profile=$expectedDiagnosticProfile" -Quiet)) {
         throw "Packaged provenance flavor mismatch: expected=$ExpectedFlavor profile=$expectedDiagnosticProfile"
     }
-    $expectedDiagnosticBinaryGate = if ($ExpectedFlavor -eq 'Debug') {
-        'build-debug-diagnostics'
-    } else {
-        'build-release-quiet'
-    }
-    $forbiddenDiagnosticBinaryGate = if ($ExpectedFlavor -eq 'Debug') {
-        'build-release-quiet'
-    } else {
-        'build-debug-diagnostics'
-    }
-    Assert-FileContainsAsciiPatternsLowMemory `
-        -Path (Join-Path $staging 'BB10Browser44') `
-        -Patterns @($expectedDiagnosticBinaryGate)
-    $entryContainsForbiddenGate = $true
-    try {
+    if ($ExpectedFlavor -eq 'Release') {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
-            -Patterns @($forbiddenDiagnosticBinaryGate)
+            -Patterns @('build-release-quiet')
     }
-    catch {
-        $entryContainsForbiddenGate = $false
+    $forbiddenDiagnosticBinaryGates = if ($ExpectedFlavor -eq 'Debug') {
+        @('build-release-quiet', 'build-debug-diagnostics')
+    } else {
+        @('build-debug-diagnostics')
     }
-    if ($entryContainsForbiddenGate) {
-        throw "App binary contains the opposite diagnostic compile gate: $forbiddenDiagnosticBinaryGate"
+    foreach ($forbiddenDiagnosticBinaryGate in $forbiddenDiagnosticBinaryGates) {
+        $entryContainsForbiddenGate = $true
+        try {
+            Assert-FileContainsAsciiPatternsLowMemory `
+                -Path (Join-Path $staging 'BB10Browser44') `
+                -Patterns @($forbiddenDiagnosticBinaryGate)
+        }
+        catch {
+            $entryContainsForbiddenGate = $false
+        }
+        if ($entryContainsForbiddenGate) {
+            throw "App binary contains a forbidden diagnostic compile gate: $forbiddenDiagnosticBinaryGate"
+        }
     }
 }
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path (Join-Path $staging 'BB10Browser44') `
     -Patterns @(
-        'b138-mimalloc-linked-r1',
+        'b139-clean-baseline-r1',
         'app/native/data/settings.conf',
         'GATE5_TEST_AUTOSTART action=load url=%s',
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
@@ -1809,7 +1812,7 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b138-mimalloc-linked-r1',
+    'app_version=b139-clean-baseline-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -1819,6 +1822,14 @@ foreach ($v12PackageSetting in @(
     'standard_fd_guard=navigator-stdio-ebadf-r1',
     'telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2',
     'ram_cache_policy=session-only+qnx-reopen-scan+clear-http-dom-on-telegram-stall-r2',
+    'jsc_jit_default=off',
+    'jsc_regexp_jit_default=off',
+    'telegram_worker_mode_default=main',
+    'telegram_legacy_idb_cleanup_default=auto',
+    'telegram_cold_idb_retry_default=off',
+    'rich_ascii_input_default=site',
+    'keyboard_interaction_default=on',
+    'keyboard_interaction_ms_default=250',
     'idle_frame_ms_default=33',
     'idle_animation_frame_ms_default=100',
     'page_animation_frame_ms_default=33',
@@ -1969,14 +1980,23 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
 if ($backendText -notmatch 'BB10_BACKEND_MULTI_VIEW_CHROME_V2') {
     throw 'Packaged BB10 WPE backend must retain independent Site and Chrome renderer clients'
 }
-if ($settingsText -notmatch '(?m)^telegram-worker-mode=dedicated\s*$') {
-    throw 'Packaged settings must select the device-proven Telegram Dedicated Worker path'
+if ($settingsText -notmatch '(?m)^telegram-worker-mode=main\s*$') {
+    throw 'Packaged settings must select the proven Telegram main-thread compatibility path'
 }
 if ($settingsText -notmatch '(?m)^telegram-legacy-idb-cleanup=auto\s*$') {
     throw 'Packaged settings must retain automatic Telegram legacy IndexedDB quarantine'
 }
-if ($settingsText -notmatch '(?m)^telegram-cold-idb-retry=auto\s*$') {
-    throw 'Packaged settings must retain bounded Telegram cold IndexedDB recovery'
+if ($settingsText -notmatch '(?m)^telegram-cold-idb-retry=off\s*$') {
+    throw 'Packaged settings must keep Telegram cold IndexedDB retry disabled for the clean baseline'
+}
+if ($settingsText -notmatch '(?m)^jsc-jit=off\s*$' -or
+        $settingsText -notmatch '(?m)^jsc-regexp-jit=off\s*$') {
+    throw 'Packaged settings must default both JavaScript and RegExp JIT off'
+}
+if ($settingsText -notmatch '(?m)^rich-ascii-input=site\s*$' -or
+        $settingsText -notmatch '(?m)^keyboard-interaction=on\s*$' -or
+        $settingsText -notmatch '(?m)^keyboard-interaction-ms=250\s*$') {
+    throw 'Packaged settings must retain the site-aware low-latency keyboard policy'
 }
 if ($settingsText -notmatch '(?m)^webassembly=off\s*$') {
     throw 'Packaged settings must keep the unsafe QNX ARM32 WebAssembly runtime disabled'

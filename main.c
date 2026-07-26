@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b138-mimalloc-linked-r1"
+#define APP_VERSION "b139-clean-baseline-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -219,6 +219,8 @@ static bool g_touch_early_scroll_priority = false;
  * rollback key, while the measurement stream remains opt-in and RAM-only. */
 static bool g_interaction_scheduling_enabled = true;
 static bool g_interaction_metrics_enabled = false;
+static bool g_keyboard_interaction_enabled = true;
+static int g_keyboard_interaction_ms = 250;
 #define INTERACTION_METRICS_PATH_LEN 128
 static char g_interaction_metrics_file[INTERACTION_METRICS_PATH_LEN];
 static int g_interaction_metrics_fd = -1;
@@ -230,8 +232,6 @@ static unsigned g_last_glib_pump_events;
 static bool g_glib_main_loop_backlog;
 static bool g_idle_prepaint_ready = false;
 static unsigned int g_browser_navigation_generation;
-#define CWD_LOG_DIR "logs"
-#define CWD_DEBUG_LOG_FILE CWD_LOG_DIR "/debug.log"
 #define BROWSER_DEFAULT_URL "https://m.naver.com/"
 #define BROWSER_REMOTE_TEST_URL "https://m.naver.com/"
 #define BROWSER_NAVER_FALLBACK_URL "https://www.naver.com/"
@@ -755,6 +755,8 @@ typedef struct {
     bool browser_editor_active;
     bool browser_editor_rich;
     long long browser_editor_last_activity_ms;
+    long long browser_last_keyboard_ms;
+    long long browser_keyboard_priority_until_ms;
     long long browser_governor_interaction_grace_until_ms;
     long long browser_last_cache_clear_ms;
     long long browser_last_memdump_ms;
@@ -1079,8 +1081,6 @@ static void *g_native_input_context;
 static bool g_native_input_context_focused;
 static GQuark g_native_input_context_data_quark;
 static unsigned int g_input_bridge_sequence;
-static long long g_input_result_last_log_ms;
-static unsigned int g_input_result_suppressed;
 static GFreeFn g_g_free_fn;
 static long long g_console_last_log_ms;
 static unsigned int g_console_suppressed;
@@ -1151,41 +1151,6 @@ static bool browser_interaction_priority_active(const app_state_t *state,
         long long now);
 static void browser_setup_native_input_context(void);
 static void browser_chrome_sync(void);
-
-static void copy_shared_debug_tail_to_path(const char *path)
-{
-    char buffer[1024];
-    const char header[] = "\n--- shared debug tail follows ---\n";
-    int in_fd = open(DEBUG_LOG_FILE, O_RDONLY);
-    int out_fd = -1;
-    off_t end = 0;
-    off_t start = 0;
-    ssize_t bytes_read = 0;
-
-    if (in_fd < 0) {
-        return;
-    }
-
-    out_fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (out_fd < 0) {
-        close(in_fd);
-        return;
-    }
-
-    end = lseek(in_fd, 0, SEEK_END);
-    if (end > 65536) {
-        start = end - 65536;
-    }
-    if (end >= 0 && lseek(in_fd, start, SEEK_SET) >= 0) {
-        write(out_fd, header, sizeof(header) - 1);
-        while ((bytes_read = read(in_fd, buffer, sizeof(buffer))) > 0) {
-            write(out_fd, buffer, (size_t)bytes_read);
-        }
-    }
-
-    close(out_fd);
-    close(in_fd);
-}
 
 static char *crash_append_text(char *out, const char *text)
 {
@@ -1855,11 +1820,12 @@ static bool packaged_settings_lookup(const char *key,
             output, output_size);
 }
 
-/* Build flavor owns diagnostic policy so a shared settings.conf left behind
- * by the other installed flavor cannot accidentally make Release noisy or
- * make Debug blind. These keys observe the normal product path; standalone
- * experiments such as gl-repro, nettle-benchmark and startup-smoke are not
- * forced because they deliberately replace or delay normal browsing. */
+/* Release owns the quiet policy so a shared settings.conf left behind by a
+ * Debug experiment cannot enable production diagnostics. Debug contains the
+ * diagnostic code, but follows the ordinary config precedence and therefore
+ * stays quiet unless a test explicitly opts in. Standalone experiments such
+ * as gl-repro, nettle-benchmark and startup-smoke are intentionally outside
+ * this list because they replace or delay normal browsing. */
 static bool build_diagnostic_profile_lookup(const char *key,
         char *output, size_t output_size, const char **source_path)
 {
@@ -1875,6 +1841,7 @@ static bool build_diagnostic_profile_lookup(const char *key,
         "memory-pressure-trace",
         "network-trace",
         "performance-probe",
+        "sampling-profiler",
         "slack-captcha-probe",
         "startup-timing",
         "webkit-ipc-trace"
@@ -1883,15 +1850,14 @@ static bool build_diagnostic_profile_lookup(const char *key,
 
     if (!key || !key[0] || !output || output_size == 0)
         return false;
+    if (BB10_BUILD_DIAGNOSTICS)
+        return false;
     for (i = 0; i < sizeof(diagnostic_keys) / sizeof(diagnostic_keys[0]); ++i) {
         if (strcmp(key, diagnostic_keys[i]) != 0)
             continue;
-        snprintf(output, output_size, "%s",
-                BB10_BUILD_DIAGNOSTICS ? "on" : "off");
-        if (source_path) {
-            *source_path = BB10_BUILD_DIAGNOSTICS ?
-                "build-debug-diagnostics" : "build-release-quiet";
-        }
+        snprintf(output, output_size, "off");
+        if (source_path)
+            *source_path = "build-release-quiet";
         return true;
     }
     return false;
@@ -2459,11 +2425,11 @@ static void open_app_logs(void)
     if (!getcwd(cwd, sizeof(cwd))) {
         snprintf(cwd, sizeof(cwd), "unknown:%s", strerror(errno));
     }
-    app_log("log opened app=%s version=%s runtime_log=%s shared_dir=%s shared_errno=%d sandbox_log=%s cwd_log=%s cwd=%s home=%s",
+    app_log("log opened app=%s version=%s runtime_log=%s shared_dir=%s shared_errno=%d sandbox_log=%s cwd=%s home=%s",
             APP_NAME, APP_VERSION,
             g_runtime_debug_log_path ? g_runtime_debug_log_path : "none",
             LOG_DIR, shared_log_errno, SANDBOX_DEBUG_LOG_FILE,
-            CWD_DEBUG_LOG_FILE, cwd, home ? home : "unset");
+            cwd, home ? home : "unset");
     app_log("GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d",
             repaired_standard_descriptors,
             fcntl(STDIN_FILENO, F_GETFD) >= 0,
@@ -3864,13 +3830,14 @@ static void configure_wpe_child_environment(void)
                 fifo_source ? fifo_source : "default-on");
     }
     /* The integrated 2.44.4 engine contains the ARM baseline and DFG tiers,
-     * QNX icache invalidation, and the ARM OfflineASM path. Keep the proven
-     * 2.40.5 production split: DFG/concurrent on, RegExp/FTL off. Every tier
-     * still has a shared-misc/data rollback knob. */
+     * QNX icache invalidation, and the ARM OfflineASM path. Cold Naver A/B
+     * showed that compiling during hydration costs more than it saves, so
+     * every JIT tier is safe-off unless an explicit experiment selects it.
+     * RegExp/FTL remain off independently. */
     {
         /* jsc-jit.txt takes off | on/baseline | dfg. An explicit on/baseline
-         * selects baseline-only even though the no-file release default is
-         * DFG. Polling traps remain enabled whenever any JIT tier is active. */
+         * selects baseline-only. Polling traps remain enabled whenever any
+         * JIT tier is active. */
         char jit_buf[16];
         char regexp_buf[16];
         char concurrent_buf[16];
@@ -3879,8 +3846,8 @@ static void configure_wpe_child_environment(void)
         const char *regexp_source = NULL;
         const char *concurrent_source = NULL;
         const char *webassembly_source = NULL;
-        bool jit_on = true;
-        bool jit_dfg = true;
+        bool jit_on = false;
+        bool jit_dfg = false;
         bool regexp_jit = false;
         bool concurrent_jit = true;
         /* QNX ARM32 builds compile JSC without ENABLE_JIT. Exposing the
@@ -3904,7 +3871,9 @@ static void configure_wpe_child_environment(void)
                 jit_on = true;
                 jit_dfg = false;
             } else {
-                app_log("GATE8_JSC_JIT_INVALID raw=%s fallback=dfg",
+                jit_on = false;
+                jit_dfg = false;
+                app_log("GATE8_JSC_JIT_INVALID raw=%s fallback=off",
                         jit_buf);
             }
         }
@@ -3966,7 +3935,7 @@ static void configure_wpe_child_environment(void)
                 (jit_on && regexp_jit) ? 1 : 0,
                 (jit_on && concurrent_jit) ? 1 : 0,
                 webassembly ? 1 : 0,
-                jit_source ? jit_source : "default-dfg",
+                jit_source ? jit_source : "default-off",
                 regexp_source ? regexp_source : "default-off",
                 concurrent_source ? concurrent_source : "default-on",
                 webassembly_source ? webassembly_source : "default-off");
@@ -4032,32 +4001,6 @@ static void configure_wpe_child_environment(void)
         app_log("GATE8_SAMPLING_PROFILER enabled=%d path=/dev/shmem source=%s",
                 profiler_on ? 1 : 0,
                 profiler_source ? profiler_source : "default-off");
-    }
-    {
-        /* b136: optional LD_PRELOAD for the WPE child processes - the running
-         * UI process cannot retro-preload itself, so this only affects
-         * spawned children. First consumer is the mimalloc interposition A/B.
-         * The library must live on an exec-capable filesystem (app/native or
-         * /dev/shmem, not the noexec shared media partition). */
-        char preload_buf[224];
-        const char *preload_source = NULL;
-
-        if (read_config_text(LOG_DIR "/wpe-preload.txt",
-                    "data/wpe-preload.txt",
-                    preload_buf, sizeof(preload_buf), &preload_source) &&
-                preload_buf[0] == '/') {
-            if (access(preload_buf, R_OK) == 0) {
-                setenv("LD_PRELOAD", preload_buf, 1);
-                app_log("GATE8_WPE_PRELOAD path=%s source=%s", preload_buf,
-                        preload_source ? preload_source : "?");
-            } else {
-                unsetenv("LD_PRELOAD");
-                app_log("GATE8_WPE_PRELOAD_MISSING path=%s errno=%d",
-                        preload_buf, errno);
-            }
-        } else {
-            unsetenv("LD_PRELOAD");
-        }
     }
     {
         /*
@@ -4684,6 +4627,8 @@ static void configure_wpe_child_environment(void)
         const char *settle_source = NULL;
         const char *interaction_scheduling_source = NULL;
         const char *interaction_metrics_source = NULL;
+        const char *keyboard_interaction_source = NULL;
+        const char *keyboard_interaction_ms_source = NULL;
         const char initial_state[WPE_SCROLL_STATE_RECORD_SIZE] =
             "V9 1 0 0 0 0 0 0 0 0 0 0 0 1\n";
         const char scrollbar_initial_state[] =
@@ -4793,6 +4738,21 @@ static void configure_wpe_child_environment(void)
                     "data/interaction-metrics.txt", interaction_buf,
                     sizeof(interaction_buf), &interaction_metrics_source)) {
             g_interaction_metrics_enabled = browser_text_is_true(interaction_buf);
+        }
+        if (read_config_text(LOG_DIR "/keyboard-interaction.txt",
+                    "data/keyboard-interaction.txt", interaction_buf,
+                    sizeof(interaction_buf), &keyboard_interaction_source)) {
+            g_keyboard_interaction_enabled =
+                browser_text_is_true(interaction_buf);
+        }
+        if (read_config_text(LOG_DIR "/keyboard-interaction-ms.txt",
+                    "data/keyboard-interaction-ms.txt", interaction_buf,
+                    sizeof(interaction_buf), &keyboard_interaction_ms_source)) {
+            char *end = NULL;
+            long parsed = strtol(interaction_buf, &end, 10);
+            if (end != interaction_buf && !*end &&
+                    parsed >= 100 && parsed <= 1000)
+                g_keyboard_interaction_ms = (int)parsed;
         }
         if (read_config_text(LOG_DIR "/touch-tap-slop-px.txt",
                     "data/touch-tap-slop-px.txt", touch_buf,
@@ -4986,6 +4946,13 @@ static void configure_wpe_child_environment(void)
                     "default-off",
                 g_interaction_metrics_enabled ? g_interaction_metrics_file :
                     "disabled");
+        app_log("GATE9_KEYBOARD_INTERACTION enabled=%d window_ms=%d sources=%s,%s",
+                g_keyboard_interaction_enabled ? 1 : 0,
+                g_keyboard_interaction_ms,
+                keyboard_interaction_source ? keyboard_interaction_source :
+                    "default-on",
+                keyboard_interaction_ms_source ?
+                    keyboard_interaction_ms_source : "default-250");
         if (g_scroll_indicator_mode == BROWSER_SCROLL_INDICATOR_COMPOSITOR) {
             int scrollbar_fd;
 
@@ -6304,6 +6271,49 @@ static bool browser_url_is_telegram_web(const char *url)
 static bool browser_url_is_slack_web(const char *url)
 {
     return browser_url_host_matches_domain(url, "slack.com", true);
+}
+
+/* Native WPE keyboard dispatch is substantially cheaper than running one
+ * JavaScript command, relay and DOM mutation per ASCII character. Keep the
+ * legacy bridge for sites with known cross-frame editor compatibility debt,
+ * while Slack and Telegram use WebKit's focused editor path by default.
+ * rich-ascii-input.txt: site | native | bridge. */
+static bool browser_rich_ascii_uses_bridge(const app_state_t *state)
+{
+    enum {
+        RICH_ASCII_SITE = 0,
+        RICH_ASCII_NATIVE,
+        RICH_ASCII_BRIDGE
+    };
+    static bool initialized;
+    static int mode = RICH_ASCII_SITE;
+    char buffer[24];
+    const char *source = NULL;
+    const char *url;
+
+    if (!initialized) {
+        initialized = true;
+        if (read_config_text(LOG_DIR "/rich-ascii-input.txt",
+                    "data/rich-ascii-input.txt", buffer, sizeof(buffer),
+                    &source)) {
+            if (strcasecmp(buffer, "native") == 0)
+                mode = RICH_ASCII_NATIVE;
+            else if (strcasecmp(buffer, "bridge") == 0)
+                mode = RICH_ASCII_BRIDGE;
+        }
+        app_log("GATE9_RICH_ASCII_INPUT mode=%s source=%s",
+                mode == RICH_ASCII_NATIVE ? "native" :
+                (mode == RICH_ASCII_BRIDGE ? "bridge" : "site"),
+                source ? source : "default-site");
+    }
+    if (mode == RICH_ASCII_NATIVE)
+        return false;
+    if (mode == RICH_ASCII_BRIDGE)
+        return true;
+    url = state && state->browser_committed_url[0] ?
+        state->browser_committed_url : BROWSER_DEFAULT_URL;
+    return !browser_url_is_telegram_web(url) &&
+        !browser_url_is_slack_web(url);
 }
 
 /* Slack's current Gantry shell starts a CDN watchdog before the client is
@@ -8894,6 +8904,8 @@ static bool browser_interaction_priority_active(const app_state_t *state,
     return state->browser_touch_active ||
         state->browser_trackpad_scroll_active ||
         state->browser_scroll_kinetic_active ||
+        (g_keyboard_interaction_enabled &&
+         state->browser_keyboard_priority_until_ms > now) ||
         (state->browser_scroll_settle_until_ms > now);
 }
 
@@ -9489,6 +9501,8 @@ static bool browser_diagnostics_interaction_idle(const app_state_t *state,
     if (browser_interaction_priority_active(state, now))
         return false;
     latest = state->browser_last_touch_ms;
+    if (state->browser_last_keyboard_ms > latest)
+        latest = state->browser_last_keyboard_ms;
     if (state->browser_trackpad_last_motion_ms > latest)
         latest = state->browser_trackpad_last_motion_ms;
     if (state->browser_scroll_last_dispatch_ms > latest)
@@ -11057,19 +11071,20 @@ static void browser_install_document_start_policy(void)
         snprintf(recaptcha_handshake_timeout_script,
                 sizeof(recaptcha_handshake_timeout_script),
                 "(function(){'use strict';"
-                "if(window.__bb10RecaptchaHandshakeTimeout||typeof window.setTimeout!=='function')return;"
+                "if(window===window.top||window.__bb10RecaptchaHandshakeTimeout||typeof window.setTimeout!=='function')return;"
                 "var n=window.setTimeout,t=%d,m={version:3,targetMs:t,candidates:0,matched:0,exact:0,stack:0,lastOriginalMs:0,lastReason:''};"
                 "window.__bb10RecaptchaHandshakeTimeout=m;"
                 "function scope(){var h=String(location.hostname||'').toLowerCase(),p=String(location.pathname||'');"
                 "return ((/(^|\\.)google\\.[a-z.]+$/.test(h)||/(^|\\.)recaptcha\\.net$/.test(h))&&p.indexOf('/recaptcha/')>=0);}"
-                "window.setTimeout=function(f,d){var a=Array.prototype.slice.call(arguments),v=Number(d)||0,s='',k='',x=false,q=false;"
-                "if(typeof f==='function'&&v>=10000&&v<t&&scope()){m.candidates++;"
+                "window.setTimeout=function(f,d){var v=Number(d)||0,s='',k='',x=false,q=false,a;"
+                "if(typeof f!=='function'||v<10000||v>=t||!scope())return n.apply(this,arguments);"
+                "a=Array.prototype.slice.call(arguments);m.candidates++;"
                 "try{s=Function.prototype.toString.call(f);}catch(e){}x=s.indexOf('reCAPTCHA Timeout')>=0;"
                 "if(!x&&v===15000){try{k=String((new Error()).stack||'');}catch(e){}"
                 "q=/recaptcha__(?:[a-z]{2})?\\.js:657:/i.test(k);}"
                 "if(x||q){m.matched++;m.exact+=x?1:0;m.stack+=q?1:0;m.lastOriginalMs=v;"
                 "m.lastReason=x?'source':'stack';a[1]=t;"
-                "try{window.top.postMessage({__bb10CaptchaFrame:1,provider:'recaptcha',kind:'handshake-timeout-extended',responsePresent:false,responseLength:0,detail:'from='+v+'|to='+t+'|reason='+m.lastReason,atMs:0},'*');}catch(e){}}}"
+                "try{window.top.postMessage({__bb10CaptchaFrame:1,provider:'recaptcha',kind:'handshake-timeout-extended',responsePresent:false,responseLength:0,detail:'from='+v+'|to='+t+'|reason='+m.lastReason,atMs:0},'*');}catch(e){}}"
                 "return n.apply(this,a);};})();",
                 recaptcha_handshake_timeout_ms);
         content = g_webkit_user_script_new_fn(
@@ -13058,6 +13073,7 @@ static void browser_update_idle_pacing(app_state_t *state)
     int all_ms;
     int idle_ms;
     int idle_override_ms;
+    long long now;
 
     if (!state || !state->browser_ready) {
         return;
@@ -13067,6 +13083,7 @@ static void browser_update_idle_pacing(app_state_t *state)
     loading_ms = browser_loading_frame_ms();
     all_ms = browser_all_frame_ms();
     idle_override_ms = browser_idle_frame_ms();
+    now = now_ms();
     idle_ms = active_ms * 3;
     if (idle_ms < 100) {
         idle_ms = 100;
@@ -13075,8 +13092,12 @@ static void browser_update_idle_pacing(app_state_t *state)
     if (all_ms > 0) {
         target_ms = all_ms;
         phase = "all-override";
+    } else if (g_keyboard_interaction_enabled &&
+            state->browser_keyboard_priority_until_ms > now) {
+        target_ms = active_ms;
+        phase = "keyboard-active";
     } else if (state->browser_last_touch_ms > 0 &&
-            now_ms() - state->browser_last_touch_ms <= 10000) {
+            now - state->browser_last_touch_ms <= 10000) {
         /* b118: interaction wins over the loading cap. Without this branch,
          * touch-down published 16ms and the next main-loop pass replaced it
          * with 33ms immediately while a page was still loading. */
@@ -13095,9 +13116,9 @@ static void browser_update_idle_pacing(app_state_t *state)
         target_ms = idle_override_ms;
         phase = "visible-idle-override";
     } else if (state->browser_last_load_finish_ms > 0 &&
-            now_ms() - state->browser_last_load_finish_ms > 60000 &&
+            now - state->browser_last_load_finish_ms > 60000 &&
             (state->browser_last_touch_ms <= 0 ||
-             now_ms() - state->browser_last_touch_ms > 60000)) {
+             now - state->browser_last_touch_ms > 60000)) {
         /* b71/b96: deep idle. The quiet idle killer (b61 30min, E3 13min:
          * watchdog reset with healthy memory and zero GL errors) tracks
          * cumulative frame count — naver's ticker/ads keep 10fps alive
@@ -13107,9 +13128,9 @@ static void browser_update_idle_pacing(app_state_t *state)
         target_ms = 600;
         phase = "deep-idle";
     } else if (state->browser_last_load_finish_ms > 0 &&
-            now_ms() - state->browser_last_load_finish_ms > 10000 &&
+            now - state->browser_last_load_finish_ms > 10000 &&
             (state->browser_last_touch_ms <= 0 ||
-             now_ms() - state->browser_last_touch_ms > 10000)) {
+             now - state->browser_last_touch_ms > 10000)) {
         target_ms = idle_ms;
         phase = "idle";
     } else {
@@ -13408,30 +13429,31 @@ static void browser_check_memory_guard(app_state_t *state)
     }
 }
 
-/* b85: stdout console forwarding can emit hundreds of identical lines per
- * second on modern pages. Disable that path and retain one representative
- * console message per second in the buffered app log. */
+/* BB10_INPUT_FOCUS is a low-frequency functional bridge used to distinguish
+ * basic and rich editors across frames. Keep that channel alive even when
+ * diagnostics are off; ordinary page console traffic is ignored unless the
+ * operator explicitly enables diagnostics. */
 static int webkit_console_message_cb(void *web_view, void *message, void *user_data)
 {
-    long long now = now_ms();
+    long long now;
     const char *text = g_webkit_console_message_get_text_fn ?
         g_webkit_console_message_get_text_fn(message) : NULL;
-    const char *source = g_webkit_console_message_get_source_id_fn ?
-        g_webkit_console_message_get_source_id_fn(message) : NULL;
-    unsigned int line = g_webkit_console_message_get_line_fn ?
-        g_webkit_console_message_get_line_fn(message) : 0;
-    int level = g_webkit_console_message_get_level_fn ?
-        g_webkit_console_message_get_level_fn(message) : -1;
+    const char *source;
+    unsigned int line;
+    int level;
     int active = 0;
-    int ok = 0;
     char kind[16] = "none";
 
     (void)web_view;
     (void)user_data;
     if (text && strncmp(text, "BB10_INPUT_FOCUS ", 17) == 0 &&
             sscanf(text, "BB10_INPUT_FOCUS active=%d kind=%15s", &active, kind) >= 2) {
-        bool was_active = g_state.browser_editor_active;
-        bool was_rich = g_state.browser_editor_rich;
+        bool was_active;
+        bool was_rich;
+
+        now = now_ms();
+        was_active = g_state.browser_editor_active;
+        was_rich = g_state.browser_editor_rich;
         g_state.browser_editor_active = active != 0;
         g_state.browser_editor_rich = active != 0 && strcmp(kind, "rich") == 0;
         if (g_state.browser_editor_active) {
@@ -13439,8 +13461,9 @@ static int webkit_console_message_cb(void *web_view, void *message, void *user_d
             g_state.browser_governor_interaction_grace_until_ms =
                 now + BROWSER_GOV_INTERACTION_GRACE_MS;
         }
-        if (was_active != g_state.browser_editor_active ||
-                was_rich != g_state.browser_editor_rich) {
+        if (g_app_diagnostics_enabled &&
+                (was_active != g_state.browser_editor_active ||
+                 was_rich != g_state.browser_editor_rich)) {
             app_log("GATE9_INPUT_FOCUS active=%d rich=%d native_ime=%d message=%.*s",
                     g_state.browser_editor_active ? 1 : 0,
                     g_state.browser_editor_rich ? 1 : 0,
@@ -13449,28 +13472,15 @@ static int webkit_console_message_cb(void *web_view, void *message, void *user_d
         }
         return 1;
     }
-    if (text && strncmp(text, "BB10_INPUT_RESULT ", 18) == 0) {
-        const char *ok_text = strstr(text, " ok=");
-        if (ok_text) {
-            ok = atoi(ok_text + 4);
-        }
-        if (ok) {
-            g_state.browser_editor_active = true;
-            g_state.browser_editor_last_activity_ms = now;
-            g_state.browser_governor_interaction_grace_until_ms =
-                now + BROWSER_GOV_INTERACTION_GRACE_MS;
-        }
-        if (g_input_result_last_log_ms <= 0 ||
-                now - g_input_result_last_log_ms >= 1000) {
-            app_log("GATE9_INPUT_RESULT_1HZ suppressed=%u message=%.*s",
-                    g_input_result_suppressed, 300, text);
-            g_input_result_last_log_ms = now;
-            g_input_result_suppressed = 0;
-        } else {
-            g_input_result_suppressed++;
-        }
+    if (!g_app_diagnostics_enabled)
         return 1;
-    }
+    now = now_ms();
+    source = g_webkit_console_message_get_source_id_fn ?
+        g_webkit_console_message_get_source_id_fn(message) : NULL;
+    line = g_webkit_console_message_get_line_fn ?
+        g_webkit_console_message_get_line_fn(message) : 0;
+    level = g_webkit_console_message_get_level_fn ?
+        g_webkit_console_message_get_level_fn(message) : -1;
     if (g_console_last_log_ms > 0 && now - g_console_last_log_ms < 1000) {
         g_console_suppressed++;
         return 1;
@@ -13898,17 +13908,18 @@ static void connect_webkit_load_diagnostics(void *view)
     } else {
         app_log("GATE9_FILE_CHOOSER connected=0 reason=api-missing");
     }
-    if (g_app_diagnostics_enabled && g_webkit_console_message_get_text_fn) {
+    if (g_webkit_console_message_get_text_fn) {
         console_signal_id = g_signal_connect_data_fn(view,
                 "console-message",
                 (void *)webkit_console_message_cb,
                 NULL,
                 NULL,
                 0);
-        app_log("GATE6_CONSOLE_1HZ connected=%d signal_id=%lu interval_ms=1000",
-                console_signal_id ? 1 : 0, console_signal_id);
+        app_log("GATE6_CONSOLE_BRIDGE connected=%d signal_id=%lu functional=input-focus diagnostics=%d interval_ms=1000",
+                console_signal_id ? 1 : 0, console_signal_id,
+                g_app_diagnostics_enabled ? 1 : 0);
     } else {
-        app_log("GATE6_CONSOLE_1HZ unavailable reason=message-api-missing");
+        app_log("GATE6_CONSOLE_BRIDGE unavailable reason=message-api-missing");
     }
     app_log("webkit load diagnostics connected view=%p", view);
 }
@@ -14012,9 +14023,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     WebKitWebViewLoadURIFn webkit_web_view_load_uri_fn = NULL;
     WebKitWebViewGetTitleFn webkit_web_view_get_title_fn = NULL;
     char local_title[128];
-    char reset_title[128];
-    char http_title[128];
-    char https_title[128];
     char chrome_title[128];
     char chrome_html_path[768];
     char *chrome_html = NULL;
@@ -14893,72 +14901,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     state->gate = PORT_GATE_NETWORK;
     set_wpe_status(state, true, "WPE_NETWORK_SKIPPED product startup");
     app_log("WPE_NETWORK_SKIPPED product_startup=1");
-    return true;
-
-    webkit_web_view_load_html_fn(g_webkit_view,
-            "<!doctype html><meta charset='utf-8'><title>BB10 WPE RESET HTTP</title>",
-            "about:blank");
-    wait_for_webkit_title_contains(webkit_web_view_get_title_fn,
-            g_webkit_view,
-            "BB10 WPE RESET HTTP",
-            "pre-http-reset",
-            300,
-            reset_title,
-            sizeof(reset_title),
-            &wait_pass);
-
-    app_log("WPE_HTTP_START uri=http://example.com/");
-    webkit_web_view_load_uri_fn(g_webkit_view, "http://example.com/");
-    if (!wait_for_webkit_title_contains(webkit_web_view_get_title_fn,
-                g_webkit_view,
-                "Example Domain",
-                "post-load-http",
-                1800,
-                http_title,
-                sizeof(http_title),
-                &wait_pass)) {
-        set_wpe_status(state, false, "WPE_HTTP_FAIL title=%s",
-                http_title[0] ? http_title : "(null)");
-        copy_shared_debug_tail_to_path(SANDBOX_DEBUG_LOG_FILE);
-        copy_shared_debug_tail_to_path(CWD_DEBUG_LOG_FILE);
-        return false;
-    }
-    app_log("WPE_HTTP_OK wait_pass=%u title=%s", wait_pass, http_title);
-
-    webkit_web_view_load_html_fn(g_webkit_view,
-            "<!doctype html><meta charset='utf-8'><title>BB10 WPE RESET HTTPS</title>",
-            "about:blank");
-    wait_for_webkit_title_contains(webkit_web_view_get_title_fn,
-            g_webkit_view,
-            "BB10 WPE RESET HTTPS",
-            "pre-https-reset",
-            300,
-            reset_title,
-            sizeof(reset_title),
-            &wait_pass);
-
-    app_log("WPE_HTTPS_START uri=https://example.com/");
-    webkit_web_view_load_uri_fn(g_webkit_view, "https://example.com/");
-    if (!wait_for_webkit_title_contains(webkit_web_view_get_title_fn,
-                g_webkit_view,
-                "Example Domain",
-                "post-load-https",
-                2400,
-                https_title,
-                sizeof(https_title),
-                &wait_pass)) {
-        set_wpe_status(state, false, "WPE_HTTPS_FAIL title=%s",
-                https_title[0] ? https_title : "(null)");
-        copy_shared_debug_tail_to_path(SANDBOX_DEBUG_LOG_FILE);
-        copy_shared_debug_tail_to_path(CWD_DEBUG_LOG_FILE);
-        return false;
-    }
-
-    app_log("WPE_HTTPS_OK wait_pass=%u title=%s", wait_pass, https_title);
-    set_wpe_status(state, true, "WPE_NETWORK_OK http_title=%s https_title=%s",
-            http_title[0] ? http_title : "(null)",
-            https_title[0] ? https_title : "(null)");
-    app_log("WPE_NETWORK_OK http_title=%s https_title=%s", http_title, https_title);
     return true;
 }
 
@@ -16723,10 +16665,12 @@ static void browser_native_preedit(const hangul_char_t *characters, int count,
         data->preedit_started = false;
         g_signal_emit_by_name(g_native_input_context, "preedit-finished");
     }
-    app_log("GATE9_NATIVE_IME_PREEDIT chars=%d first=U+%04X focused=%d reason=%s",
-            count, count > 0 ? (unsigned int)characters[0] : 0,
-            g_native_input_context_focused ? 1 : 0,
-            reason ? reason : "compose");
+    if (g_app_diagnostics_enabled) {
+        app_log("GATE9_NATIVE_IME_PREEDIT chars=%d focused=%d reason=%s",
+                count,
+                g_native_input_context_focused ? 1 : 0,
+                reason ? reason : "compose");
+    }
 }
 
 static void browser_native_commit(const hangul_char_t *characters, int count,
@@ -16749,10 +16693,12 @@ static void browser_native_commit(const hangul_char_t *characters, int count,
         data->preedit_started = false;
         g_signal_emit_by_name(g_native_input_context, "preedit-finished");
     }
-    app_log("GATE9_NATIVE_IME_COMMIT chars=%d first=U+%04X focused=%d reason=%s",
-            count, (unsigned int)characters[0],
-            g_native_input_context_focused ? 1 : 0,
-            reason ? reason : "compose");
+    if (g_app_diagnostics_enabled) {
+        app_log("GATE9_NATIVE_IME_COMMIT chars=%d focused=%d reason=%s",
+                count,
+                g_native_input_context_focused ? 1 : 0,
+                reason ? reason : "compose");
+    }
 }
 
 static void browser_input_bridge_send(const char *operation,
@@ -16786,10 +16732,11 @@ static void browser_input_bridge_send(const char *operation,
             "window.postMessage({marker:'__bb10InputBridgeCommand',id:%u,op:'%s',text:'%s'},'*')",
             id, operation, escaped);
     g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
-    app_log("GATE9_INPUT_BRIDGE_SEND id=%u op=%s chars=%d first=U+%04X reason=%s",
-            id, operation, count,
-            count > 0 && characters ? (unsigned int)characters[0] : 0,
-            reason ? reason : "unknown");
+    if (g_app_diagnostics_enabled) {
+        app_log("GATE9_INPUT_BRIDGE_SEND id=%u op=%s chars=%d reason=%s",
+                id, operation, count,
+                reason ? reason : "unknown");
+    }
 }
 
 static void browser_deliver_composed_text(const char *operation,
@@ -16862,15 +16809,19 @@ static void browser_delete_backward(int sym, int cap)
      * Send one normalized native key so WebKit performs the edit in the
      * actually focused frame. Active Hangul preedit is consumed earlier. */
     if (browser_dispatch_web_key(WPE_KEYSYM_BACKSPACE, 0)) {
-        app_log("GATE9_BACKSPACE_SINGLE method=wpe-keysym key=0x%X raw_sym=%d raw_cap=%d rich=%d native_ime=%d",
-                WPE_KEYSYM_BACKSPACE, sym, cap,
-                g_state.browser_editor_rich ? 1 : 0,
-                g_native_input_context_focused ? 1 : 0);
+        if (g_app_diagnostics_enabled) {
+            app_log("GATE9_BACKSPACE_SINGLE method=wpe-keysym key=0x%X raw_sym=%d raw_cap=%d rich=%d native_ime=%d",
+                    WPE_KEYSYM_BACKSPACE, sym, cap,
+                    g_state.browser_editor_rich ? 1 : 0,
+                    g_native_input_context_focused ? 1 : 0);
+        }
         return;
     }
     browser_input_bridge_send("delete", NULL, 0, "backspace-no-wpe-backend");
-    app_log("GATE9_BACKSPACE_SINGLE method=all-frame-dom-fallback raw_sym=%d raw_cap=%d",
-            sym, cap);
+    if (g_app_diagnostics_enabled) {
+        app_log("GATE9_BACKSPACE_SINGLE method=all-frame-dom-fallback raw_sym=%d raw_cap=%d",
+                sym, cap);
+    }
 }
 
 static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int cap,
@@ -16922,13 +16873,15 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
 
     ch = printable_dom_key_char(effective_sym, cap, alternate_sym);
     dom_ch = ch;
-    app_log("keyboard event keys=%d flags=0x%x sym=%d effective_sym=%d cap=%d alt=%d mod=0x%x sticky_shift=%d sticky_alt=%d ch=%c editing=%d home_search=%d ime=%s",
-            state->keys, flags, sym, effective_sym, cap, alternate_sym,
-            effective_modifiers,
-            sticky_shift ? 1 : 0, sticky_alt ? 1 : 0,
-            ch ? ch : '.', state->url_editing ? 1 : 0,
-            state->browser_home_search_editing ? 1 : 0,
-            hangul_enabled() ? "han" : "A");
+    if (g_app_diagnostics_enabled) {
+        app_log("keyboard event keys=%d flags=0x%x mod=0x%x sticky_shift=%d sticky_alt=%d editing=%d home_search=%d ime=%s",
+                state->keys, flags,
+                effective_modifiers,
+                sticky_shift ? 1 : 0, sticky_alt ? 1 : 0,
+                state->url_editing ? 1 : 0,
+                state->browser_home_search_editing ? 1 : 0,
+                hangul_enabled() ? "han" : "A");
+    }
 
     /* b106: the parked-state status explicitly offered the physical R key,
      * but the generic parked check below discarded it before browser_reload()
@@ -17137,7 +17090,8 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         }
         if (consumed) {
             browser_update_hangul_preedit("compose");
-            app_log("GATE9_HANGUL_KEY consumed=1 sym=%d output=%d", sym, count);
+            if (g_app_diagnostics_enabled)
+                app_log("GATE9_HANGUL_KEY consumed=1 sym=%d output=%d", sym, count);
             return;
         }
     }
@@ -17158,10 +17112,12 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
          * its native submit behavior. */
         browser_flush_hangul("enter");
         if (browser_dispatch_web_key(WPE_KEYSYM_RETURN, 0)) {
-            app_log("GATE9_ENTER_SINGLE method=wpe-keysym key=0x%X raw_sym=%d raw_cap=%d rich=%d native_ime=%d",
-                    WPE_KEYSYM_RETURN, sym, cap,
-                    state->browser_editor_rich ? 1 : 0,
-                    g_native_input_context_focused ? 1 : 0);
+            if (g_app_diagnostics_enabled) {
+                app_log("GATE9_ENTER_SINGLE method=wpe-keysym key=0x%X raw_sym=%d raw_cap=%d rich=%d native_ime=%d",
+                        WPE_KEYSYM_RETURN, sym, cap,
+                        state->browser_editor_rich ? 1 : 0,
+                        g_native_input_context_focused ? 1 : 0);
+            }
         } else {
             app_log("GATE9_ENTER_SINGLE method=unavailable raw_sym=%d raw_cap=%d",
                     sym, cap);
@@ -17169,11 +17125,12 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         return;
     }
 
-    if (state->browser_editor_rich && dom_ch) {
+    if (state->browser_editor_rich && dom_ch &&
+            browser_rich_ascii_uses_bridge(state)) {
         hangul_char_t text = (hangul_char_t)(unsigned char)dom_ch;
         browser_input_bridge_send("insert", &text, 1, "rich-editor-ascii-fallback");
-        app_log("GATE9_KEY_TO_WEB method=all-frame-dom sym=%d cap=%d ch=%c",
-                sym, cap, dom_ch);
+        if (g_app_diagnostics_enabled)
+            app_log("GATE9_KEY_TO_WEB method=all-frame-dom rich=1");
         return;
     }
 
@@ -17182,9 +17139,10 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
      * mode-toggle, 'b' go-back) reloaded the page mid-session and crashed
      * the driver — that was the search-box-tap phone death. Forward every
      * key to WebKit and drop the destructive shortcuts entirely. */
-    if (browser_dispatch_web_key((uint32_t)effective_sym, (uint32_t)cap)) {
-        app_log("GATE9_KEY_TO_WEB sym=%d effective_sym=%d cap=%d ch=%c",
-                sym, effective_sym, cap, ch ? ch : '.');
+    if (browser_dispatch_web_key((uint32_t)effective_sym, (uint32_t)cap) &&
+            g_app_diagnostics_enabled) {
+        app_log("GATE9_KEY_TO_WEB method=wpe rich=%d",
+                state->browser_editor_rich ? 1 : 0);
     }
 }
 
@@ -19831,13 +19789,25 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         }
         break;
     case SCREEN_EVENT_KEYBOARD:
-        browser_rearm_slack_captcha_probe_on_input(state, "keyboard");
-        state->keys++;
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_FLAGS, &key_flags);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_SYM, &key_sym);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_CAP, &key_cap);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_ALTERNATE_SYM, &key_alternate_sym);
         screen_get_event_property_iv(screen_event, SCREEN_PROPERTY_KEY_MODIFIERS, &key_modifiers);
+        if ((key_flags & SCREEN_FLAG_KEY_DOWN) != 0) {
+            int active_frame_ms = browser_active_frame_ms();
+            state->browser_last_keyboard_ms = handler_entry_ms;
+            if (g_keyboard_interaction_enabled) {
+                state->browser_keyboard_priority_until_ms =
+                    handler_entry_ms + g_keyboard_interaction_ms;
+                if (state->browser_pacing_ms != active_frame_ms) {
+                    (void)write_wpe_pacing_file(active_frame_ms, "keyboard");
+                    state->browser_pacing_ms = active_frame_ms;
+                }
+            }
+            browser_rearm_slack_captcha_probe_on_input(state, "keyboard");
+        }
+        state->keys++;
         browser_handle_keyboard(state, key_flags, key_sym, key_cap, key_alternate_sym,
                 key_modifiers);
         break;

@@ -21,6 +21,12 @@ param(
     [int]$JscGcMarkers = 0,
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscRegexpJit = 'auto',
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 64 -and $_ -le 1024) })]
+    [int]$JscRamMB = 0,
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 10 -and $_ -le 5000) })]
+    [int]$JscBaselineThreshold = 0,
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 20 -and $_ -le 20000) })]
+    [int]$JscDfgThreshold = 0,
     [ValidateSet('auto', 'on', 'off')]
     [string]$RecaptchaMathCompat = 'auto',
     [ValidateSet('auto', 'native', 'disabled')]
@@ -41,6 +47,7 @@ param(
     [string]$WebfontBlock = 'off',
     [ValidateSet('auto', 'on', 'off')]
     [string]$RamHttpCache = 'auto',
+    [switch]$CleanPerformance,
     [switch]$DiagnosticTrace,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
@@ -99,6 +106,13 @@ if ($RequireCaptchaResponse -and -not $SlackCaptchaProbe) {
 }
 if ($WaitForCaptchaResponse -and -not $SlackCaptchaProbe) {
     throw 'WaitForCaptchaResponse requires SlackCaptchaProbe'
+}
+if ($CleanPerformance -and
+        ($DiagnosticTrace -or $SlackCaptchaProbe -or
+         $RequireCaptchaResponse -or $WaitForCaptchaResponse -or
+         $RequireWebAssembly -or
+         -not [string]::IsNullOrWhiteSpace($RequiredDomText))) {
+    throw 'CleanPerformance cannot be combined with DOM, capability, trace, or CAPTCHA diagnostics'
 }
 
 function Invoke-Device {
@@ -225,6 +239,57 @@ $webAssemblyValue = if ($RequireWebAssembly) { 'on' } else { 'off' }
 $diagnosticTraceValue = if ($DiagnosticTrace) { 'on' } else { 'off' }
 $slackCaptchaProbeValue = if ($SlackCaptchaProbe) { 'on' } else { 'off' }
 $effectiveUa = if ([string]::IsNullOrWhiteSpace($CustomUa)) { $Ua } else { $CustomUa.Trim() }
+$effectiveDomProbe = if ($CleanPerformance) { 'off' } else { $DomProbe }
+$effectiveCapabilityProbe = if ($CleanPerformance) { 'off' } else { $CapabilityProbe }
+$effectiveTelegramWorkerStorageProbe = if ($CleanPerformance) {
+    'off'
+} else {
+    $TelegramWorkerStorageProbe
+}
+$effectiveJscJit = if ($CleanPerformance -and $JscJit -eq 'auto') {
+    'off'
+} else {
+    $JscJit
+}
+$effectiveJscConcurrentJit = if ($CleanPerformance -and
+        $JscConcurrentJit -eq 'auto') {
+    'on'
+} else {
+    $JscConcurrentJit
+}
+$effectiveJscConcurrentGc = if ($CleanPerformance -and
+        $JscConcurrentGc -eq 'auto') {
+    'auto'
+} else {
+    $JscConcurrentGc
+}
+$effectiveJscRegexpJit = if ($CleanPerformance -and
+        $JscRegexpJit -eq 'auto') {
+    'off'
+} else {
+    $JscRegexpJit
+}
+$effectiveJscRamMB = if ($JscRamMB -gt 0) {
+    $JscRamMB
+} elseif ($CleanPerformance) {
+    768
+} else {
+    0
+}
+$effectiveJscBaselineThreshold = if ($JscBaselineThreshold -gt 0) {
+    "$JscBaselineThreshold"
+} elseif ($CleanPerformance) {
+    'default'
+} else {
+    ''
+}
+$effectiveJscDfgThreshold = if ($JscDfgThreshold -gt 0) {
+    "$JscDfgThreshold"
+} elseif ($CleanPerformance) {
+    'default'
+} else {
+    ''
+}
 $debug = @()
 $stderr = @()
 $timing = @()
@@ -246,12 +311,12 @@ try {
         'test-auto-start-url' = 'on'
         'mode' = $Mode
         'ua' = $effectiveUa
-        'app-diagnostics' = 'on'
-        'dom-probe' = $DomProbe
+        'app-diagnostics' = if ($CleanPerformance) { 'off' } else { 'on' }
+        'dom-probe' = $effectiveDomProbe
         'startup-timing' = 'on'
         'performance-probe' = 'off'
-        'capability-probe' = $CapabilityProbe
-        'telegram-worker-storage-probe' = $TelegramWorkerStorageProbe
+        'capability-probe' = $effectiveCapabilityProbe
+        'telegram-worker-storage-probe' = $effectiveTelegramWorkerStorageProbe
         'diagnostic-trace' = $diagnosticTraceValue
         'slack-captcha-probe' = $slackCaptchaProbeValue
         'network-trace' = 'off'
@@ -261,6 +326,27 @@ try {
         'webassembly' = $webAssemblyValue
         'auto-recover' = 'off'
         'keep-awake' = 'on'
+    }
+    if ($CleanPerformance) {
+        foreach ($quietSetting in @(
+                'network-trace',
+                'webkit-ipc-trace',
+                'interaction-metrics',
+                'memory-pressure-trace',
+                'jsc-compile-report',
+                'sampling-profiler',
+                'startup-smoke',
+                'nettle-benchmark',
+                'gl-repro')) {
+            $testSettings[$quietSetting] = 'off'
+        }
+        $testSettings['child-log-dir'] = '/dev/shmem'
+        $testSettings['jsc-jit-scale'] = '100'
+        $testSettings['jsc-gc-markers'] = if ($JscGcMarkers -gt 0) {
+            "$JscGcMarkers"
+        } else {
+            'auto'
+        }
     }
     if ($RamHttpCache -ne 'auto') {
         $testSettings['ram-http-cache'] = $RamHttpCache
@@ -274,20 +360,30 @@ try {
     # JSC A/B controls are test-only overrides. Leaving a parameter at auto
     # preserves the operator's exact pre-test value, while the outer settings
     # backup makes every explicit variant reversible after the run.
-    if ($JscJit -ne 'auto') {
-        $testSettings['jsc-jit'] = $JscJit
+    if ($effectiveJscJit -ne 'auto') {
+        $testSettings['jsc-jit'] = $effectiveJscJit
     }
-    if ($JscConcurrentJit -ne 'auto') {
-        $testSettings['jsc-concurrent-jit'] = $JscConcurrentJit
+    if ($effectiveJscConcurrentJit -ne 'auto') {
+        $testSettings['jsc-concurrent-jit'] = $effectiveJscConcurrentJit
     }
-    if ($JscConcurrentGc -ne 'auto') {
-        $testSettings['jsc-concurrent-gc'] = $JscConcurrentGc
+    if ($CleanPerformance -or $effectiveJscConcurrentGc -ne 'auto') {
+        $testSettings['jsc-concurrent-gc'] = $effectiveJscConcurrentGc
     }
     if ($JscGcMarkers -gt 0) {
         $testSettings['jsc-gc-markers'] = "$JscGcMarkers"
     }
-    if ($JscRegexpJit -ne 'auto') {
-        $testSettings['jsc-regexp-jit'] = $JscRegexpJit
+    if ($effectiveJscRegexpJit -ne 'auto') {
+        $testSettings['jsc-regexp-jit'] = $effectiveJscRegexpJit
+    }
+    if ($effectiveJscRamMB -gt 0) {
+        $testSettings['jsc-ram'] = "$effectiveJscRamMB"
+    }
+    if ($effectiveJscBaselineThreshold) {
+        $testSettings['jsc-baseline-threshold'] =
+            $effectiveJscBaselineThreshold
+    }
+    if ($effectiveJscDfgThreshold) {
+        $testSettings['jsc-dfg-threshold'] = $effectiveJscDfgThreshold
     }
     if ($RecaptchaMathCompat -ne 'auto') {
         $testSettings['recaptcha-math-compat'] = $RecaptchaMathCompat
@@ -473,11 +569,14 @@ if (-not $testStarted) {
 }
 
 $debugText = $debug -join "`n"
+$timingText = $timing -join "`n"
 $hostPattern = [Regex]::Escape($ExpectedHost)
-$fatalPattern = 'APP CRASH_SIGNAL|GATE7_WEB_PROCESS_TERMINATED|WEB_PROCESS_DEAD_FINAL|GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE|webkit load-failed|ASSERTION FAILED|Segmentation fault|SIG(?:SEGV|BUS|ABRT)|signal=0?(?:6|7|11)\b|Abort trap'
+$fatalPattern = 'APP CRASH_SIGNAL|GATE7_WEB_PROCESS_TERMINATED|event=WEB_PROCESS_TERMINATED|WEB_PROCESS_DEAD_FINAL|GATE6_LOAD_TIMEOUT_NONDESTRUCTIVE|webkit load-failed|ASSERTION FAILED|Segmentation fault|SIG(?:SEGV|BUS|ABRT)|signal=0?(?:6|7|11)\b|Abort trap'
 $committed = $debugText -match "GATE5_URI_CHANGED uri=https?://$hostPattern" -or
-    $debugText -match "GATE8_COMMIT_BEGIN url=https?://$hostPattern"
-$loadFinished = $debugText -match "GATE5_LOAD_FINISHED .*url=https?://$hostPattern"
+    $debugText -match "GATE8_COMMIT_BEGIN url=https?://$hostPattern" -or
+    $timingText -match "event=NAV_COMMIT\b[^\r\n]*\buri=https?://$hostPattern"
+$loadFinished = $debugText -match "GATE5_LOAD_FINISHED .*url=https?://$hostPattern" -or
+    $timingText -match "event=NAV_LOAD_FINISHED\b[^\r\n]*\buri=https?://$hostPattern"
 $domLines = @($debug | Where-Object { $_ -match 'GATE6_DOM_DIAG_OK' -and $_ -match $hostPattern })
 $domSubstantial = $false
 $latestDom = $null
@@ -510,8 +609,9 @@ $webProcessAlive = @($processes | Where-Object {
 $networkProcessAlive = @($processes | Where-Object {
         $_ -match "^\s*\d+\s+/apps/$dnamePattern/native/libexec/wpe-webkit-2\.0/WPENetworkProcess\.bin(?:\s|$)"
     }).Count -gt 0
-$processAlive = $appProcessAlive -and $webProcessAlive
-$allLogText = @($debug + $stderr + $children) -join "`n"
+$processAlive = $appProcessAlive -and $webProcessAlive -and
+    $networkProcessAlive
+$allLogText = @($debug + $stderr + $children + $timing) -join "`n"
 $fatal = $allLogText -match $fatalPattern
 $requiredTextFound = $true
 if (-not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
@@ -570,7 +670,8 @@ if (-not $latestDom -and $domLines.Count -gt 0) {
 }
 
 $telegramReady = $true
-if ($ExpectedHost -ieq 'web.telegram.org') {
+if ($ExpectedHost -ieq 'web.telegram.org' -and
+        $effectiveDomProbe -ne 'off') {
     $telegramReady = $visibleAuthValue -gt 0 -or
         $authPagesVisibleValue -or
         $pageChatsVisibleValue
@@ -608,10 +709,14 @@ $captchaCleanHandshake =
     $captchaResponsePresent -and -not $captchaTimeoutRejected
 $captchaEvidenceSatisfied = -not $RequireCaptchaResponse -or
     ($captchaProbeLogPresent -and $captchaResponsePresent)
-$domEvidenceSatisfied = $DomProbe -eq 'off' -or $domSubstantial
+$domEvidenceSatisfied = $effectiveDomProbe -eq 'off' -or $domSubstantial
+$cleanTimingReady = -not $CleanPerformance -or
+    ($timingText -match 'event=NAV_COMMIT\b' -and
+     $timingText -match 'event=NAV_LOAD_FINISHED\b')
 $success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
-    $captchaEvidenceSatisfied -and $processAlive -and -not $fatal
+    $captchaEvidenceSatisfied -and $cleanTimingReady -and
+    $processAlive -and -not $fatal
 
 $result = [ordered]@{
     name = $Name
@@ -621,18 +726,22 @@ $result = [ordered]@{
     ua = $effectiveUa
     ua_preset = $Ua
     html5_database = $Html5Database
-    jsc_jit = $JscJit
-    jsc_concurrent_jit = $JscConcurrentJit
-    jsc_concurrent_gc = $JscConcurrentGc
+    clean_performance = [bool]$CleanPerformance
+    jsc_jit = $effectiveJscJit
+    jsc_concurrent_jit = $effectiveJscConcurrentJit
+    jsc_concurrent_gc = $effectiveJscConcurrentGc
     jsc_gc_markers = $JscGcMarkers
-    jsc_regexp_jit = $JscRegexpJit
+    jsc_regexp_jit = $effectiveJscRegexpJit
+    jsc_ram_mb = $effectiveJscRamMB
+    jsc_baseline_threshold = $effectiveJscBaselineThreshold
+    jsc_dfg_threshold = $effectiveJscDfgThreshold
     recaptcha_math_compat = $RecaptchaMathCompat
     recaptcha_worker_mode = $RecaptchaWorkerMode
     recaptcha_handshake_timeout_ms = $RecaptchaHandshakeTimeoutMs
     telegram_worker_mode = $TelegramWorkerMode
-    dom_probe = $DomProbe
-    capability_probe = $CapabilityProbe
-    telegram_worker_storage_probe = $TelegramWorkerStorageProbe
+    dom_probe = $effectiveDomProbe
+    capability_probe = $effectiveCapabilityProbe
+    telegram_worker_storage_probe = $effectiveTelegramWorkerStorageProbe
     ram_http_cache = $RamHttpCache
     diagnostic_trace = [bool]$DiagnosticTrace
     slack_captcha_probe = [bool]$SlackCaptchaProbe
@@ -654,6 +763,7 @@ $result = [ordered]@{
     waited_seconds_actual = $waitedSecondsActual
     committed = $committed
     load_finished = $loadFinished
+    clean_timing_ready = $cleanTimingReady
     dom_probe_count = $domLines.Count
     dom_substantial = $domSubstantial
     telegram_ui_ready = $telegramReady

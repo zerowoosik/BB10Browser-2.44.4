@@ -32,53 +32,40 @@
             setTimeout(function () { appendEarly(style); }, 0);
         }
         var state = {
-            version: 2,
+            version: 3,
             ready: false,
             reason: 'waiting',
             readyAtMs: 0
         };
         var observer = null;
-        var checkQueued = false;
         var started = Date.now();
         window.__bb10ProgressiveWhite = state;
 
-        function pageOwnedVisualContent() {
-            var body = documentRef.body;
-            if (!body)
+        /* This callback runs on the page's hottest DOM-loading path. The old
+         * implementation queried the entire body and forced layout/style for
+         * up to 128 nodes every 24ms. A bounded structural scan is enough to
+         * know that page-owned content exists; paint readiness is still
+         * confirmed by the two-rAF/hidden-timer gate below. */
+        function pageOwnedNode(node, budget) {
+            if (!node || budget.left-- <= 0)
                 return false;
-            for (var childIndex = 0; childIndex < body.childNodes.length; childIndex++) {
-                var child = body.childNodes[childIndex];
-                if (child && child.nodeType === 3 &&
-                        String(child.nodeValue || '').replace(/\s+/g, ' ').trim())
-                    return true;
-            }
-            var nodes = body.querySelectorAll('*');
-            for (var i = 0; i < nodes.length && i < 128; i++) {
-                var node = nodes[i];
-                var id = String(node.id || '');
-                var tag = String(node.tagName || '').toLowerCase();
+            if (node.nodeType === 3)
+                return /\S/.test(String(node.nodeValue || ''));
+            if (node.nodeType !== 1)
+                return false;
+            var id = String(node.id || '');
+            var tag = String(node.tagName || '').toLowerCase();
+            if (id.indexOf('__bb10_') === 0 ||
+                    /^(html|head|body|script|style|link|meta|noscript|template)$/.test(tag)) {
                 if (id.indexOf('__bb10_') === 0 ||
                         /^(script|style|link|meta|noscript|template)$/.test(tag))
-                    continue;
-                var rect;
-                var computed;
-                try {
-                    rect = node.getBoundingClientRect();
-                    computed = getComputedStyle(node);
-                } catch (ignore) {
-                    continue;
-                }
-                if (!rect || rect.width < 2 || rect.height < 2 ||
-                        computed.display === 'none' ||
-                        computed.visibility === 'hidden' ||
-                        Number(computed.opacity || 1) <= 0)
-                    continue;
-                if (/^(img|svg|canvas|input|button|select|textarea|iframe)$/.test(tag) ||
-                        String(node.innerText || '').replace(/\s+/g, ' ').trim() ||
-                        (computed.backgroundImage && computed.backgroundImage !== 'none') ||
-                        (computed.backgroundColor &&
-                         computed.backgroundColor !== 'transparent' &&
-                         computed.backgroundColor !== 'rgba(0, 0, 0, 0)'))
+                    return false;
+            } else if (/^(img|svg|canvas|input|button|select|textarea|iframe|video|audio)$/.test(tag)) {
+                return true;
+            }
+            for (var child = node.firstChild; child && budget.left > 0;
+                    child = child.nextSibling) {
+                if (pageOwnedNode(child, budget))
                     return true;
             }
             return false;
@@ -125,21 +112,26 @@
             }
         }
 
-        function queueVisualCheck() {
-            if (state.ready || checkQueued)
+        function observeAdded(records) {
+            if (state.ready || state.reason === 'paint-pending')
                 return;
-            checkQueued = true;
-            setTimeout(function () {
-                checkQueued = false;
-                if (pageOwnedVisualContent())
-                    markReady('visual-content');
-            }, 24);
+            var budget = { left: 32 };
+            for (var i = 0; i < records.length && budget.left > 0; i++) {
+                var added = records[i].addedNodes;
+                for (var j = 0; added && j < added.length &&
+                        budget.left > 0; j++) {
+                    if (pageOwnedNode(added[j], budget)) {
+                        markReady('visual-node');
+                        return;
+                    }
+                }
+            }
         }
 
         if (window.MutationObserver && documentRef.documentElement) {
-            observer = new MutationObserver(queueVisualCheck);
+            observer = new MutationObserver(observeAdded);
             observer.observe(documentRef.documentElement,
-                { childList: true, subtree: true, attributes: true });
+                { childList: true, subtree: true });
         }
         if (documentRef.readyState !== 'loading')
             markReady('dom-ready');
@@ -148,7 +140,9 @@
                 markReady('dom-ready');
             }, false);
         window.addEventListener('load', function () { markReady('load'); }, false);
-        queueVisualCheck();
+        if (documentRef.body &&
+                pageOwnedNode(documentRef.body, { left: 32 }))
+            markReady('visual-existing');
         /* Never remove the root-white fallback.  This bound only releases the
          * temporary body override if a broken page creates no detectable
          * content and never reaches DOMContentLoaded. */
