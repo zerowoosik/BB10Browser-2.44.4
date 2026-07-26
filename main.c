@@ -50,7 +50,7 @@
 #endif
 
 #define APP_NAME "BB10Browser44"
-#define APP_VERSION "b135-sampling-profiler-r1"
+#define APP_VERSION "b136-profiler-preload-r1"
 #define JSC_STATUS_LEN 192
 #define WPE_STATUS_LEN 256
 #define BROWSER_URL_LEN 384
@@ -4004,6 +4004,60 @@ static void configure_wpe_child_environment(void)
         app_log("GATE8_JSC_COMPILE_REPORT baseline=%d dfg=%d source=%s",
                 report_baseline ? 1 : 0, report_dfg ? 1 : 0,
                 report_source ? report_source : "default-off");
+    }
+    {
+        /* b136: JSC sampling profiler switch. The engine carries
+         * ENABLE_SAMPLING_PROFILER since the sampling-profiler-v1 lineage but
+         * the runtime default stays off. With a path set, every VM registers
+         * an atexit dump (VM.cpp registerForReportAtExit), so the report
+         * survives the SIGTERM-driven harness stop as long as the WebProcess
+         * leaves through exit(). Output lands in
+         * /dev/shmem/JSCSampilingProfile-*.txt (the filename typo is
+         * upstream's). Diagnostic only - never ship enabled. */
+        char profiler_buf[16];
+        const char *profiler_source = NULL;
+        bool profiler_on = false;
+
+        if (read_config_text(LOG_DIR "/sampling-profiler.txt",
+                    "data/sampling-profiler.txt",
+                    profiler_buf, sizeof(profiler_buf), &profiler_source))
+            profiler_on = browser_text_is_true(profiler_buf);
+        if (profiler_on) {
+            setenv("JSC_useSamplingProfiler", "true", 1);
+            setenv("JSC_samplingProfilerPath", "/dev/shmem", 1);
+        } else {
+            unsetenv("JSC_useSamplingProfiler");
+            unsetenv("JSC_samplingProfilerPath");
+        }
+        app_log("GATE8_SAMPLING_PROFILER enabled=%d path=/dev/shmem source=%s",
+                profiler_on ? 1 : 0,
+                profiler_source ? profiler_source : "default-off");
+    }
+    {
+        /* b136: optional LD_PRELOAD for the WPE child processes - the running
+         * UI process cannot retro-preload itself, so this only affects
+         * spawned children. First consumer is the mimalloc interposition A/B.
+         * The library must live on an exec-capable filesystem (app/native or
+         * /dev/shmem, not the noexec shared media partition). */
+        char preload_buf[224];
+        const char *preload_source = NULL;
+
+        if (read_config_text(LOG_DIR "/wpe-preload.txt",
+                    "data/wpe-preload.txt",
+                    preload_buf, sizeof(preload_buf), &preload_source) &&
+                preload_buf[0] == '/') {
+            if (access(preload_buf, R_OK) == 0) {
+                setenv("LD_PRELOAD", preload_buf, 1);
+                app_log("GATE8_WPE_PRELOAD path=%s source=%s", preload_buf,
+                        preload_source ? preload_source : "?");
+            } else {
+                unsetenv("LD_PRELOAD");
+                app_log("GATE8_WPE_PRELOAD_MISSING path=%s errno=%d",
+                        preload_buf, errno);
+            }
+        } else {
+            unsetenv("LD_PRELOAD");
+        }
     }
     {
         /*
