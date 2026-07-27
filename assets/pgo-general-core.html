@@ -1,0 +1,639 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="wpe2444-pgo-profile-policy" content="general-web-v1">
+    <title>WPE2444 general web PGO core</title>
+    <style>
+        html, body {
+            margin: 0;
+            min-height: 100%;
+            color: #17212b;
+            background: #eef2f6;
+            font-family: sans-serif;
+        }
+        header {
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            padding: 12px;
+            color: #fff;
+            background: #243b53;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, .22);
+        }
+        header h1 {
+            margin: 0 0 6px;
+            font-size: 20px;
+        }
+        #status, #pgo-general-complete {
+            padding: 7px;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 12px;
+            word-break: break-all;
+        }
+        #status {
+            color: #e5eef7;
+            background: #102a43;
+        }
+        #pgo-general-complete {
+            display: none;
+            margin-top: 6px;
+            color: #062d16;
+            background: #9ae6b4;
+            font-weight: bold;
+        }
+        main {
+            padding: 12px;
+        }
+        .panel {
+            margin-bottom: 12px;
+            padding: 10px;
+            border: 1px solid #bcccdc;
+            border-radius: 7px;
+            background: #fff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, .12);
+        }
+        label {
+            display: block;
+            margin: 7px 0 3px;
+            font-weight: bold;
+        }
+        input, textarea, [contenteditable] {
+            box-sizing: border-box;
+            width: 100%;
+            min-height: 38px;
+            padding: 8px;
+            border: 1px solid #829ab1;
+            border-radius: 4px;
+            background: #f8fafc;
+            font-size: 16px;
+        }
+        [contenteditable] {
+            min-height: 54px;
+        }
+        #cards {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 5px;
+        }
+        .card {
+            min-height: 32px;
+            padding: 5px;
+            border-left: 3px solid #2f80ed;
+            background: #eaf2fb;
+            transform: translateZ(0);
+        }
+        .card.hot {
+            border-left-color: #e67e22;
+            background: #fff2df;
+        }
+        .card strong, .card span {
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        #scroll-box {
+            height: 190px;
+            overflow: auto;
+            border: 1px solid #9fb3c8;
+            contain: layout paint;
+        }
+        .scroll-row {
+            height: 27px;
+            padding: 4px 8px;
+            border-bottom: 1px solid #d9e2ec;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 150px;
+            background: #0b1f33;
+        }
+        @media (max-width: 560px) {
+            #cards {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>General web core workload</h1>
+        <div id="status">starting</div>
+        <div id="pgo-general-complete" role="status" aria-live="polite"></div>
+    </header>
+    <main>
+        <section class="panel" id="input-panel">
+            <label for="search-input">Physical keyboard input</label>
+            <input id="search-input" type="search"
+                placeholder="Type the collector phrase here">
+            <label for="notes-input">Multiline editing</label>
+            <textarea id="notes-input" rows="2"
+                placeholder="Type, select, delete, and type again"></textarea>
+            <label for="editable-input">Contenteditable input</label>
+            <div id="editable-input" contenteditable="true"
+                spellcheck="false">Edit this text with the physical keyboard.</div>
+        </section>
+        <section class="panel">
+            <h2>DOM, selectors, style, and layout</h2>
+            <div id="cards"></div>
+        </section>
+        <section class="panel">
+            <h2>Scroll and event dispatch</h2>
+            <div id="scroll-box"></div>
+        </section>
+        <section class="panel">
+            <h2>Canvas and animation frames</h2>
+            <canvas id="work-canvas" width="640" height="240"></canvas>
+        </section>
+    </main>
+    <script>
+    (function () {
+        'use strict';
+
+        var WORKLOAD_MARKER = 'WPE2444_PGO_GENERAL_CORE_V1';
+        var AUTO_DEADLINE_MS = 12000;
+        var RAF_FRAME_LIMIT = 180;
+        var startedAt = Date.now();
+        var finished = false;
+        var worker = null;
+        var workerUrl = null;
+        var observer = null;
+        var editors = [];
+        var syntheticDispatchDepth = 0;
+        var state = {
+            marker: WORKLOAD_MARKER,
+            domNodes: 0,
+            mutations: 0,
+            queries: 0,
+            layouts: 0,
+            inputEvents: 0,
+            changeEvents: 0,
+            focusEvents: 0,
+            keyEvents: 0,
+            compositionEvents: 0,
+            syntheticSteps: 0,
+            syntheticDispatches: 0,
+            syntheticHandledEvents: 0,
+            syntheticFocusActions: 0,
+            syntheticErrors: 0,
+            syntheticEditing: 'pending',
+            scrollEvents: 0,
+            frames: 0,
+            canvasDraws: 0,
+            microtasks: 0,
+            messages: 0,
+            worker: 'pending',
+            checksum: 0,
+            complete: false
+        };
+        window.__wpe2444PgoGeneralCore = state;
+
+        var statusNode = document.getElementById('status');
+        var completeNode = document.getElementById('pgo-general-complete');
+        var cardsNode = document.getElementById('cards');
+        var scrollNode = document.getElementById('scroll-box');
+        var canvas = document.getElementById('work-canvas');
+        var context = canvas.getContext('2d');
+
+        function updateStatus() {
+            statusNode.textContent =
+                'dom=' + state.domNodes +
+                ' mutation=' + state.mutations +
+                ' query=' + state.queries +
+                ' layout=' + state.layouts +
+                ' input=' + state.inputEvents +
+                ' change=' + state.changeEvents +
+                ' focus=' + state.focusEvents +
+                ' key=' + state.keyEvents +
+                ' synthetic=' + state.syntheticEditing +
+                ':' + state.syntheticSteps +
+                '/' + state.syntheticDispatches +
+                '/' + state.syntheticHandledEvents +
+                '/' + state.syntheticErrors +
+                ' scroll=' + state.scrollEvents +
+                ' frame=' + state.frames +
+                ' microtask=' + state.microtasks +
+                ' message=' + state.messages +
+                ' worker=' + state.worker +
+                ' checksum=' + (state.checksum >>> 0);
+        }
+
+        function mix(value) {
+            state.checksum =
+                (((state.checksum << 5) - state.checksum) + value) | 0;
+        }
+
+        function exerciseInterpreter() {
+            var records = [];
+            var typed = new Uint32Array(256);
+            var index;
+            for (index = 0; index < 512; index += 1) {
+                var text = 'row-' + index + '-general-web';
+                var match = /row-(\d+)-([a-z-]+)/.exec(text);
+                var number = match ? parseInt(match[1], 10) : 0;
+                typed[index & 255] =
+                    (typed[index & 255] + number * 2654435761) >>> 0;
+                records.push({
+                    id: number,
+                    label: text.toUpperCase(),
+                    active: (number % 3) === 0
+                });
+            }
+            records.sort(function (left, right) {
+                return (right.active - left.active) ||
+                    (left.id - right.id);
+            });
+            var encoded = JSON.stringify(records.slice(0, 48));
+            var decoded = JSON.parse(encoded);
+            for (index = 0; index < decoded.length; index += 1) {
+                mix(decoded[index].id + decoded[index].label.length);
+            }
+            for (index = 0; index < typed.length; index += 1) {
+                mix(typed[index]);
+            }
+        }
+
+        function buildDom() {
+            observer = new MutationObserver(function (records) {
+                state.mutations += records.length;
+            });
+            observer.observe(cardsNode, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                characterData: true
+            });
+
+            var fragment = document.createDocumentFragment();
+            var index;
+            for (index = 0; index < 180; index += 1) {
+                var card = document.createElement('article');
+                card.className = 'card group-' + (index % 9);
+                card.setAttribute('data-index', String(index));
+                var title = document.createElement('strong');
+                title.appendChild(document.createTextNode(
+                    'General item ' + index));
+                var detail = document.createElement('span');
+                detail.textContent =
+                    'selector/layout/event payload ' + (index * 17);
+                card.appendChild(title);
+                card.appendChild(detail);
+                fragment.appendChild(card);
+                state.domNodes += 3;
+            }
+            cardsNode.appendChild(fragment);
+
+            var rows = document.createDocumentFragment();
+            for (index = 0; index < 220; index += 1) {
+                var row = document.createElement('div');
+                row.className = 'scroll-row';
+                row.textContent = 'Scrollable record ' + index +
+                    ' / generic list virtualization path';
+                rows.appendChild(row);
+                state.domNodes += 2;
+            }
+            scrollNode.appendChild(rows);
+
+            var hotCards = cardsNode.querySelectorAll(
+                '.card:nth-child(3n+1), .card[data-index="77"]');
+            state.queries += hotCards.length;
+            for (index = 0; index < hotCards.length; index += 1) {
+                hotCards[index].classList.add('hot');
+                hotCards[index].setAttribute(
+                    'aria-label', 'generic-card-' + index);
+            }
+        }
+
+        function bindInputAndEvents() {
+            editors = document.querySelectorAll(
+                'input, textarea, [contenteditable="true"]');
+            state.queries += editors.length;
+            var inputHandler = function (event) {
+                if (event.type === 'change') {
+                    state.changeEvents += 1;
+                } else {
+                    state.inputEvents += 1;
+                }
+                if (syntheticDispatchDepth > 0) {
+                    state.syntheticHandledEvents += 1;
+                }
+                mix((event.target.textContent ||
+                    event.target.value || '').length);
+                updateStatus();
+            };
+            var keyHandler = function (event) {
+                state.keyEvents += 1;
+                mix(event.keyCode || event.which || 0);
+            };
+            var compositionHandler = function () {
+                state.compositionEvents += 1;
+            };
+            var focusHandler = function () {
+                state.focusEvents += 1;
+            };
+            var index;
+            for (index = 0; index < editors.length; index += 1) {
+                editors[index].addEventListener('input', inputHandler, false);
+                editors[index].addEventListener('change', inputHandler, false);
+                editors[index].addEventListener(
+                    'focus', focusHandler, false);
+                editors[index].addEventListener('keydown', keyHandler, false);
+                editors[index].addEventListener(
+                    'compositionstart', compositionHandler, false);
+                editors[index].addEventListener(
+                    'compositionupdate', compositionHandler, false);
+                editors[index].addEventListener(
+                    'compositionend', compositionHandler, false);
+            }
+            scrollNode.addEventListener('scroll', function () {
+                state.scrollEvents += 1;
+                mix(scrollNode.scrollTop);
+            }, false);
+            window.addEventListener('resize', function () {
+                mix(document.documentElement.clientWidth);
+            }, false);
+        }
+
+        function dispatchSyntheticEvent(editor, type) {
+            var event = document.createEvent('Event');
+            event.initEvent(type, true, true);
+            syntheticDispatchDepth += 1;
+            try {
+                editor.dispatchEvent(event);
+                state.syntheticDispatches += 1;
+            } finally {
+                syntheticDispatchDepth -= 1;
+            }
+        }
+
+        function exerciseSyntheticEditing(frame) {
+            if (state.syntheticSteps >= 36) {
+                return;
+            }
+            if (editors.length !== 3) {
+                state.syntheticEditing = 'missing-editors';
+                state.syntheticErrors += 1;
+                state.syntheticSteps = 36;
+                return;
+            }
+
+            state.syntheticEditing = 'running';
+            var burst;
+            for (burst = 0;
+                    burst < 3 && state.syntheticSteps < 36;
+                    burst += 1) {
+                var step = state.syntheticSteps;
+                state.syntheticSteps += 1;
+                var editorIndex = step % editors.length;
+                var editor = editors[editorIndex];
+                var text = 'synthetic-general-web-' + editorIndex +
+                    '-frame-' + frame + '-step-' + step;
+                try {
+                    state.syntheticFocusActions += 1;
+                    editor.focus();
+                } catch (focusError) {
+                    state.syntheticErrors += 1;
+                }
+                try {
+                    if (typeof editor.value === 'string') {
+                        editor.value = text;
+                        if (typeof editor.setSelectionRange === 'function') {
+                            editor.setSelectionRange(
+                                Math.max(0, text.length - 5),
+                                text.length);
+                        }
+                    } else {
+                        editor.textContent = text;
+                        if (window.getSelection &&
+                                typeof document.createRange === 'function') {
+                            var selection = window.getSelection();
+                            var range = document.createRange();
+                            range.selectNodeContents(editor);
+                            range.collapse(false);
+                            selection.removeAllRanges();
+                            selection.addRange(range);
+                        }
+                    }
+                } catch (editingError) {
+                    state.syntheticErrors += 1;
+                }
+                try {
+                    dispatchSyntheticEvent(editor, 'input');
+                } catch (inputError) {
+                    state.syntheticErrors += 1;
+                }
+                try {
+                    dispatchSyntheticEvent(editor, 'change');
+                } catch (changeError) {
+                    state.syntheticErrors += 1;
+                }
+                mix(text.length + frame + editorIndex);
+            }
+            if (state.syntheticSteps >= 36) {
+                state.syntheticEditing = state.syntheticErrors === 0 ?
+                    'complete' : 'complete-with-errors';
+            }
+        }
+
+        function startMicrotasks() {
+            var chain = Promise.resolve(1);
+            var index;
+            for (index = 0; index < 96; index += 1) {
+                chain = chain.then(function (value) {
+                    state.microtasks += 1;
+                    mix(value);
+                    return (value * 33 + 17) & 65535;
+                });
+            }
+            chain.then(updateStatus);
+
+            if (typeof MessageChannel === 'function') {
+                var channel = new MessageChannel();
+                channel.port1.onmessage = function (event) {
+                    state.messages += 1;
+                    mix(event.data);
+                    if (state.messages < 48) {
+                        channel.port2.postMessage(state.messages + 1);
+                    } else {
+                        channel.port1.close();
+                        channel.port2.close();
+                    }
+                };
+                channel.port2.postMessage(1);
+            }
+        }
+
+        function startWorker() {
+            if (typeof Worker !== 'function' ||
+                    typeof Blob !== 'function' ||
+                    !window.URL ||
+                    typeof window.URL.createObjectURL !== 'function') {
+                state.worker = 'unsupported';
+                return;
+            }
+            var workerSource =
+                "'use strict';self.onmessage=function(event){" +
+                "var limit=event.data|0,total=0,a=new Uint32Array(512);" +
+                "for(var i=0;i<limit;i++){var x=i*2654435761;" +
+                "a[i&511]=(a[i&511]+x+(x>>>7))>>>0;}" +
+                "for(var j=0;j<a.length;j++){total=(total+a[j])>>>0;}" +
+                "self.postMessage({total:total,count:limit});};";
+            try {
+                workerUrl = window.URL.createObjectURL(new Blob(
+                    [workerSource], { type: 'application/javascript' }));
+                worker = new Worker(workerUrl);
+                worker.onmessage = function (event) {
+                    state.worker = 'complete';
+                    mix(event.data.total);
+                    worker.terminate();
+                    worker = null;
+                    updateStatus();
+                };
+                worker.onerror = function () {
+                    state.worker = 'error';
+                    if (worker) {
+                        worker.terminate();
+                        worker = null;
+                    }
+                    updateStatus();
+                };
+                worker.postMessage(120000);
+                window.setTimeout(function () {
+                    if (worker) {
+                        state.worker = 'timeout';
+                        worker.terminate();
+                        worker = null;
+                        updateStatus();
+                    }
+                }, 2500);
+            } catch (error) {
+                state.worker = 'error';
+                if (worker) {
+                    worker.terminate();
+                    worker = null;
+                }
+                updateStatus();
+            }
+        }
+
+        function drawFrame(frame) {
+            var width = canvas.width;
+            var height = canvas.height;
+            context.fillStyle = '#0b1f33';
+            context.fillRect(0, 0, width, height);
+            var index;
+            for (index = 0; index < 42; index += 1) {
+                var x = (index * 37 + frame * 5) % width;
+                var y = (index * 19 + frame * 3) % height;
+                context.fillStyle =
+                    'hsl(' + ((index * 29 + frame) % 360) + ',70%,58%)';
+                context.fillRect(x, y, 12 + (index % 9), 8 + (index % 7));
+            }
+            context.beginPath();
+            context.moveTo(0, height / 2);
+            for (index = 0; index < 64; index += 1) {
+                context.lineTo(
+                    index * width / 63,
+                    height / 2 + Math.sin((index + frame) / 7) * 48);
+            }
+            context.strokeStyle = '#f6e05e';
+            context.lineWidth = 3;
+            context.stroke();
+            state.canvasDraws += 1;
+        }
+
+        function animationStep() {
+            if (finished) {
+                return;
+            }
+            state.frames += 1;
+            exerciseSyntheticEditing(state.frames);
+            var cards = cardsNode.querySelectorAll('.card');
+            state.queries += cards.length;
+            var first = cards[state.frames % cards.length];
+            var second = cards[(state.frames * 7) % cards.length];
+            first.classList.toggle('hot');
+            second.style.paddingLeft =
+                (4 + (state.frames % 8)) + 'px';
+            var rect = first.getBoundingClientRect();
+            var style = window.getComputedStyle(second, null);
+            state.layouts += 3;
+            mix(Math.round(rect.width) + first.offsetHeight +
+                parseInt(style.paddingLeft, 10));
+            scrollNode.scrollTop =
+                (state.frames * 29) % Math.max(
+                    1, scrollNode.scrollHeight - scrollNode.clientHeight);
+            drawFrame(state.frames);
+            if ((state.frames % 15) === 0) {
+                updateStatus();
+            }
+            if (state.frames >= RAF_FRAME_LIMIT ||
+                    Date.now() - startedAt >= AUTO_DEADLINE_MS) {
+                finish();
+                return;
+            }
+            window.requestAnimationFrame(animationStep);
+        }
+
+        function finish() {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            state.complete = true;
+            state.elapsedMs = Date.now() - startedAt;
+            if (observer) {
+                try {
+                    state.mutations += observer.takeRecords().length;
+                    observer.disconnect();
+                } catch (observerError) {
+                    state.syntheticErrors += 1;
+                }
+            }
+            if (worker) {
+                state.worker = 'deadline-terminated';
+                try {
+                    worker.terminate();
+                } catch (workerError) {
+                    state.worker = 'terminate-error';
+                }
+                worker = null;
+            }
+            if (workerUrl && window.URL) {
+                try {
+                    window.URL.revokeObjectURL(workerUrl);
+                } catch (revokeError) {
+                    state.worker = 'revoke-error';
+                }
+                workerUrl = null;
+            }
+            completeNode.textContent =
+                'WPE2444_PGO_GENERAL_CORE_COMPLETE elapsed_ms=' +
+                state.elapsedMs + ' checksum=' + (state.checksum >>> 0);
+            completeNode.style.display = 'block';
+            document.documentElement.setAttribute(
+                'data-pgo-general-core-complete', 'true');
+            try {
+                updateStatus();
+            } catch (statusError) {
+                completeNode.setAttribute(
+                    'data-status-update-error', 'true');
+            }
+        }
+
+        exerciseInterpreter();
+        buildDom();
+        bindInputAndEvents();
+        window.setTimeout(finish, AUTO_DEADLINE_MS);
+        startMicrotasks();
+        startWorker();
+        updateStatus();
+        window.requestAnimationFrame(animationStep);
+    }());
+    </script>
+</body>
+</html>

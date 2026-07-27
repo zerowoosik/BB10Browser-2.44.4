@@ -360,6 +360,7 @@ try {
         'input-bridge.js',
         'browser-integration.js',
         'chrome-view.html',
+        'pgo-general-core.html',
         'webfont-blocker.json'
     )
     $packagedLicenseNames = @(

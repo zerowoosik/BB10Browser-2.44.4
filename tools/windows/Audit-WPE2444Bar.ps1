@@ -326,6 +326,70 @@ function Assert-BarArchiveAssetExact {
         throw "$Label is absent from the exact BAR asset set: $Asset"
     }
 }
+function Get-BarArchiveAssetEvidence {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BarPath,
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedEntryPath,
+        [Parameter(Mandatory = $true)]
+        [long]$ExpectedByteLength
+    )
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($BarPath)
+    try {
+        $entries = @($archive.Entries | Where-Object {
+                $_.FullName.Equals(
+                    $ExpectedEntryPath,
+                    [StringComparison]::OrdinalIgnoreCase)
+            })
+        if ($entries.Count -ne 1 -or
+                $entries[0].FullName -cne $ExpectedEntryPath) {
+            $actualEntries = @($entries | ForEach-Object {
+                    $_.FullName
+                }) -join ','
+            throw "BAR archive asset identity mismatch expected=$ExpectedEntryPath found=$($entries.Count) actual=$actualEntries"
+        }
+        if ([long]$entries[0].Length -ne $ExpectedByteLength) {
+            throw "BAR archive asset length mismatch path=$ExpectedEntryPath archive=$($entries[0].Length) staging=$ExpectedByteLength"
+        }
+
+        $entryStream = $entries[0].Open()
+        $memoryStream = [IO.MemoryStream]::new()
+        try {
+            $entryStream.CopyTo($memoryStream)
+            $entryBytes = $memoryStream.ToArray()
+        }
+        finally {
+            $memoryStream.Dispose()
+            $entryStream.Dispose()
+        }
+        if ([long]$entryBytes.LongLength -ne
+                [long]$entries[0].Length) {
+            throw "BAR archive asset decompressed length mismatch path=$ExpectedEntryPath read=$($entryBytes.LongLength) metadata=$($entries[0].Length)"
+        }
+
+        $algorithm = [Security.Cryptography.SHA256]::Create()
+        try {
+            $entrySha256 = ([BitConverter]::ToString(
+                    $algorithm.ComputeHash($entryBytes))).Replace(
+                '-',
+                '').ToLowerInvariant()
+        }
+        finally {
+            $algorithm.Dispose()
+        }
+        return [pscustomobject][ordered]@{
+            path = $ExpectedEntryPath
+            bytes = [long]$entryBytes.LongLength
+            sha256 = $entrySha256
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
 $pgoEnvironmentMatches = [regex]::Matches(
     $manifestUnfoldedText,
     'LLVM_PROFILE_FILE')
@@ -358,6 +422,7 @@ foreach ($requiredArchiveAsset in @(
     'native/assets/browser-integration.js',
     'native/assets/input-bridge.js',
     'native/assets/chrome-view.html',
+    'native/assets/pgo-general-core.html',
     'native/lib/build-provenance/ACTIVE_SCROLL_PRIORITY_PROFILE.txt'
 )) {
     Assert-BarArchiveAssetExact -Asset $requiredArchiveAsset `
@@ -518,6 +583,109 @@ else {
         -MustBeAbsent
 }
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
+$localFixturePath =
+    Join-Path $staging 'assets\pgo-general-core.html'
+if (-not (Test-Path -LiteralPath $localFixturePath -PathType Leaf)) {
+    throw 'General-web PGO fixture is missing from BAR staging'
+}
+$localFixtureBytes = [IO.File]::ReadAllBytes($localFixturePath)
+if ($localFixtureBytes.Length -lt 4096 -or
+        $localFixtureBytes.Length -gt 262144) {
+    throw "General-web PGO fixture size is outside policy bounds bytes=$($localFixtureBytes.Length)"
+}
+$localFixtureArchiveEvidence = Get-BarArchiveAssetEvidence `
+    -BarPath $bar `
+    -ExpectedEntryPath 'native/assets/pgo-general-core.html' `
+    -ExpectedByteLength ([long]$localFixtureBytes.LongLength)
+$localFixtureStagingAlgorithm =
+    [Security.Cryptography.SHA256]::Create()
+try {
+    $localFixtureStagingSha256 = ([BitConverter]::ToString(
+            $localFixtureStagingAlgorithm.ComputeHash(
+                $localFixtureBytes))).Replace(
+        '-',
+        '').ToLowerInvariant()
+}
+finally {
+    $localFixtureStagingAlgorithm.Dispose()
+}
+if ([long]$localFixtureArchiveEvidence.bytes -ne
+        [long]$localFixtureBytes.LongLength -or
+        "$($localFixtureArchiveEvidence.sha256)" -cne
+            $localFixtureStagingSha256) {
+    throw "General-web PGO fixture BAR/staging mismatch archive_bytes=$($localFixtureArchiveEvidence.bytes) staging_bytes=$($localFixtureBytes.LongLength) archive_sha256=$($localFixtureArchiveEvidence.sha256) staging_sha256=$localFixtureStagingSha256"
+}
+if ($localFixtureBytes.Length -ge 3 -and
+        $localFixtureBytes[0] -eq 0xef -and
+        $localFixtureBytes[1] -eq 0xbb -and
+        $localFixtureBytes[2] -eq 0xbf) {
+    throw 'General-web PGO fixture must be UTF-8 without BOM'
+}
+$strictUtf8 = [Text.UTF8Encoding]::new($false, $true)
+try {
+    $localFixtureText =
+        $strictUtf8.GetString($localFixtureBytes)
+}
+catch {
+    throw "General-web PGO fixture is not strict UTF-8: $($_.Exception.Message)"
+}
+foreach ($uniqueFixtureToken in @(
+    'content="general-web-v1"',
+    "WORKLOAD_MARKER = 'WPE2444_PGO_GENERAL_CORE_V1';",
+    'id="pgo-general-complete"',
+    'WPE2444_PGO_GENERAL_CORE_COMPLETE elapsed_ms='
+)) {
+    $fixtureTokenCount = [regex]::Matches(
+        $localFixtureText,
+        [regex]::Escape($uniqueFixtureToken)).Count
+    if ($fixtureTokenCount -ne 1) {
+        throw "General-web PGO fixture token must occur exactly once token=$uniqueFixtureToken count=$fixtureTokenCount"
+    }
+}
+foreach ($requiredFixtureToken in @(
+    'new MutationObserver',
+    'document.createDocumentFragment',
+    'document.createElement',
+    'querySelectorAll',
+    'getBoundingClientRect',
+    'getComputedStyle',
+    'contenteditable="true"',
+    "addEventListener('input'",
+    "addEventListener('keydown'",
+    'Promise.resolve',
+    'new MessageChannel',
+    'requestAnimationFrame',
+    'new Worker',
+    'new Blob',
+    'worker.terminate()',
+    '.scrollTop',
+    '<canvas',
+    "getContext('2d')",
+    'var AUTO_DEADLINE_MS = 12000;',
+    'var RAF_FRAME_LIMIT = 180;',
+    'window.setTimeout(finish, AUTO_DEADLINE_MS);'
+)) {
+    if ($localFixtureText.IndexOf(
+            $requiredFixtureToken,
+            [StringComparison]::Ordinal) -lt 0) {
+        throw "General-web PGO fixture is missing required bounded coverage token: $requiredFixtureToken"
+    }
+}
+if ($localFixtureText -match
+        '(?i)\b(?:https?|wss?|ftp):(?://|\\/\\/)' -or
+        $localFixtureText -match
+        '(?i)\b(?:fetch|sendBeacon|importScripts)\s*\(' -or
+        $localFixtureText -match
+        '(?i)\b(?:XMLHttpRequest|WebSocket|EventSource)\b' -or
+        $localFixtureText -match
+        '(?is)<(?:script|img|iframe|link|audio|video|source)\b[^>]*(?:src|href)\s*=') {
+    throw 'General-web PGO fixture must remain deterministic and network-free'
+}
+if ($localFixtureText -match '(?i)\bsetInterval\s*\(' -or
+        $localFixtureText -match '(?i)\beval\s*\(' -or
+        $localFixtureText -match '(?i)\bnew\s+Function\s*\(') {
+    throw 'General-web PGO fixture contains an unbounded or dynamic-code construct'
+}
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
 if (-not $backendText.Contains('GATE6_WEBVIEW_RESIZE_SKIP role=%s target=%p size=%ux%u reason=unchanged')) {

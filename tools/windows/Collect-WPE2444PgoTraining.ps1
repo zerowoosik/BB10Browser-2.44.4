@@ -131,6 +131,12 @@ $installedNative = "/apps/$DName/native"
 $installedEntry = "$installedNative/BB10Browser44"
 $installedEngine = "$installedNative/lib/libWPEWebKit-2.0.so.1"
 $installedSettings = "$installedNative/data/settings.conf"
+$profilePolicy = 'general-web-v1'
+$localFixtureAssetName = 'pgo-general-core.html'
+$localFixtureBarPath = "native/assets/$localFixtureAssetName"
+$installedLocalFixture =
+    "$installedNative/assets/$localFixtureAssetName"
+$localFixtureUrl = "file://$installedLocalFixture"
 
 $token = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 $remoteLock = '/var/tmp/bb10browser44-pgo-training.lock'
@@ -289,6 +295,58 @@ function Get-BarDescriptorText {
         }
         finally {
             $stream.Dispose()
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
+
+function Get-BarAssetEvidence {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BarPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedEntryPath
+    )
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($BarPath)
+    try {
+        $entries = @($archive.Entries | Where-Object {
+                $_.FullName.Equals(
+                    $ExpectedEntryPath,
+                    [StringComparison]::OrdinalIgnoreCase)
+            })
+        if ($entries.Count -ne 1 -or
+                $entries[0].FullName -cne $ExpectedEntryPath) {
+            $actualEntries = @($entries | ForEach-Object {
+                    $_.FullName
+                }) -join ','
+            throw "BAR fixture identity mismatch expected=$ExpectedEntryPath found=$($entries.Count) actual=$actualEntries"
+        }
+        if ([long]$entries[0].Length -lt 4096 -or
+                [long]$entries[0].Length -gt 262144) {
+            throw "BAR fixture size is outside the bounded policy path=$ExpectedEntryPath bytes=$($entries[0].Length)"
+        }
+
+        $stream = $entries[0].Open()
+        $algorithm = [Security.Cryptography.SHA256]::Create()
+        try {
+            $sha256 = ([BitConverter]::ToString(
+                    $algorithm.ComputeHash($stream))).Replace(
+                '-',
+                '').ToLowerInvariant()
+        }
+        finally {
+            $algorithm.Dispose()
+            $stream.Dispose()
+        }
+        return [pscustomobject][ordered]@{
+            bar_path = $ExpectedEntryPath
+            bytes = [long]$entries[0].Length
+            sha256 = $sha256
         }
     }
     finally {
@@ -1129,6 +1187,7 @@ function New-RunSettings {
     $values = [ordered]@{
         'start-url' = $StartUrl
         'test-auto-start-url' = 'on'
+        'dns-prefetch' = 'off'
         'keep-awake' = 'on'
         'auto-recover' = 'off'
         'app-diagnostics' = 'off'
@@ -2342,16 +2401,16 @@ function New-Workloads {
     if ($BuildFlavor -eq 'Debug') {
         return @(
             [pscustomobject][ordered]@{
-                Id = 'r01-debug-naver-smoke'
-                WorkloadId = 'debug-naver-flush-smoke'
-                Site = 'naver'
-                Url = 'https://m.naver.com/'
+                Id = 'r01-debug-local-core-smoke'
+                WorkloadId = 'debug-local-core-flush-smoke'
+                Site = 'local-core'
+                Url = $localFixtureUrl
                 MergeCandidate = $false
                 MergeWeight = 0
                 Instructions = @(
                     [pscustomobject]@{
-                        Checkpoint = 'naver-smoke'
-                        Text = 'Wait for the Naver home page to become usable and make two slow full-screen scrolls. This is flush smoke only.'
+                        Checkpoint = 'local-core-smoke'
+                        Text = "Wait for WPE2444_PGO_GENERAL_CORE_COMPLETE. The page itself runs synthetic focus/input/change during rAF; then physically type exactly: $typingPhrase . Scroll both lists. This is flush smoke only."
                     }
                 )
             }
@@ -2360,16 +2419,39 @@ function New-Workloads {
 
     return @(
         [pscustomobject][ordered]@{
-            Id = 'r01-release-naver'
-            WorkloadId = 'release-naver-load-input'
+            Id = 'r01-release-local-core'
+            WorkloadId =
+                'release-local-core-js-dom-css-layout-input-raf'
+            Site = 'local-core'
+            Url = $localFixtureUrl
+            MergeCandidate = $true
+            MergeWeight = 1
+            Instructions = @(
+                [pscustomobject]@{
+                    Checkpoint = 'local-core-dom-css-layout'
+                    Text = 'Wait for WPE2444_PGO_GENERAL_CORE_COMPLETE, then scroll through the generated card and list panels several times.'
+                },
+                [pscustomobject]@{
+                    Checkpoint = 'local-core-js-microtasks'
+                    Text = 'Confirm the completion marker remains visible and the status reports DOM, query, layout, frame, microtask, synthetic-editing, and a final Worker status.'
+                },
+                [pscustomobject]@{
+                    Checkpoint = 'local-core-input-raf'
+                    Text = "The fixture already ran deterministic in-page synthetic focus/input/change events during rAF; collector physical_input_injected remains false. Now physically type this non-sensitive phrase into the input, textarea, and contenteditable fields: $typingPhrase . Select and delete part of it once."
+                }
+            )
+        },
+        [pscustomobject][ordered]@{
+            Id = 'r02-release-naver'
+            WorkloadId = 'release-naver-general-navigation'
             Site = 'naver'
             Url = 'https://m.naver.com/'
             MergeCandidate = $true
-            MergeWeight = 6
+            MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
                     Checkpoint = 'naver-load-scroll'
-                    Text = 'Wait for Naver home to settle, reload it three times, and make five full-screen scrolls after each load.'
+                    Text = 'Wait for Naver home to settle, reload it once, open one ordinary content page, and make five full-screen scrolls.'
                 },
                 [pscustomobject]@{
                     Checkpoint = 'naver-physical-typing'
@@ -2378,7 +2460,25 @@ function New-Workloads {
             )
         },
         [pscustomobject][ordered]@{
-            Id = 'r02-release-youtube-list'
+            Id = 'r03-release-wikipedia'
+            WorkloadId = 'release-wikipedia-content-navigation'
+            Site = 'wikipedia'
+            Url = 'https://en.m.wikipedia.org/wiki/Web_browser'
+            MergeCandidate = $true
+            MergeWeight = 1
+            Instructions = @(
+                [pscustomobject]@{
+                    Checkpoint = 'wikipedia-load-scroll'
+                    Text = 'Wait for the article to settle, follow two internal article links, go back, and scroll long text and image sections.'
+                },
+                [pscustomobject]@{
+                    Checkpoint = 'wikipedia-navigation'
+                    Text = "Open Wikipedia search, physically type this non-sensitive phrase, inspect results, and return without editing content: $typingPhrase"
+                }
+            )
+        },
+        [pscustomobject][ordered]@{
+            Id = 'r04-release-youtube-list'
             WorkloadId = 'release-youtube-list-input'
             Site = 'youtube-list'
             Url = 'https://m.youtube.com/'
@@ -2396,12 +2496,12 @@ function New-Workloads {
             )
         },
         [pscustomobject][ordered]@{
-            Id = 'r03-release-telegram'
+            Id = 'r05-release-telegram'
             WorkloadId = 'release-telegram-webapp-input'
             Site = 'telegram'
             Url = 'https://web.telegram.org/k/'
             MergeCandidate = $true
-            MergeWeight = 2
+            MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
                     Checkpoint = 'telegram-list-scroll'
@@ -2414,12 +2514,12 @@ function New-Workloads {
             )
         },
         [pscustomobject][ordered]@{
-            Id = 'r04-release-slack'
+            Id = 'r06-release-slack'
             WorkloadId = 'release-slack-webapp-input'
             Site = 'slack'
             Url = 'https://app.slack.com/client/'
             MergeCandidate = $true
-            MergeWeight = 2
+            MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
                     Checkpoint = 'slack-channel-scroll'
@@ -2440,6 +2540,12 @@ $sourceProvenancePath = Resolve-ProjectRelativeFile `
     -RelativePath $ProvenanceRel -Label 'BAR provenance'
 $sourceWinnerSettings = Resolve-ProjectRelativeFile `
     -RelativePath $WinnerSettingsRel -Label 'Winner settings'
+$collectorPath = (Resolve-Path -LiteralPath $PSCommandPath).Path
+$collectorSha256 = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $collectorPath).Hash.ToLowerInvariant()
+if ($collectorSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw "Collector SHA-256 is invalid: $collectorSha256"
+}
 
 foreach ($required in @($plink, $pscp, $KeyPath)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
@@ -2483,6 +2589,12 @@ if ($actualBarHash -ne $expected.bar) {
 }
 if ($actualWinnerSettingsHash -ne $expected.winner_settings) {
     throw "Winner settings SHA mismatch actual=$actualWinnerSettingsHash expected=$($expected.winner_settings)"
+}
+$localFixtureEvidence = Get-BarAssetEvidence -BarPath $bar `
+    -ExpectedEntryPath $localFixtureBarPath
+$localFixtureSha256 = "$($localFixtureEvidence.sha256)"
+if ($localFixtureSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw "Packaged local fixture SHA-256 is invalid: $localFixtureSha256"
 }
 
 $provenance = Get-Content -LiteralPath $provenancePath -Raw |
@@ -2662,19 +2774,98 @@ $packagedDescriptorVerified = $true
 $windowsFreeBefore = Assert-WindowsFreeSpace -Path $work
 $workloads = @(New-Workloads)
 if ($BuildFlavor -eq 'Release') {
+    $expectedReleaseRuns = @(
+        [pscustomobject]@{
+            Id = 'r01-release-local-core'
+            WorkloadId =
+                'release-local-core-js-dom-css-layout-input-raf'
+            Site = 'local-core'
+            Url = $localFixtureUrl
+        },
+        [pscustomobject]@{
+            Id = 'r02-release-naver'
+            WorkloadId = 'release-naver-general-navigation'
+            Site = 'naver'
+            Url = 'https://m.naver.com/'
+        },
+        [pscustomobject]@{
+            Id = 'r03-release-wikipedia'
+            WorkloadId = 'release-wikipedia-content-navigation'
+            Site = 'wikipedia'
+            Url = 'https://en.m.wikipedia.org/wiki/Web_browser'
+        },
+        [pscustomobject]@{
+            Id = 'r04-release-youtube-list'
+            WorkloadId = 'release-youtube-list-input'
+            Site = 'youtube-list'
+            Url = 'https://m.youtube.com/'
+        },
+        [pscustomobject]@{
+            Id = 'r05-release-telegram'
+            WorkloadId = 'release-telegram-webapp-input'
+            Site = 'telegram'
+            Url = 'https://web.telegram.org/k/'
+        },
+        [pscustomobject]@{
+            Id = 'r06-release-slack'
+            WorkloadId = 'release-slack-webapp-input'
+            Site = 'slack'
+            Url = 'https://app.slack.com/client/'
+        }
+    )
+    if ($workloads.Count -ne $expectedReleaseRuns.Count) {
+        throw "Release workload policy must contain exactly six runs actual=$($workloads.Count)"
+    }
+    for ($policyIndex = 0;
+            $policyIndex -lt $expectedReleaseRuns.Count;
+            $policyIndex++) {
+        $actualRun = $workloads[$policyIndex]
+        $expectedRun = $expectedReleaseRuns[$policyIndex]
+        if ("$($actualRun.Id)" -cne "$($expectedRun.Id)" -or
+                "$($actualRun.WorkloadId)" -cne
+                    "$($expectedRun.WorkloadId)" -or
+                "$($actualRun.Site)" -cne "$($expectedRun.Site)" -or
+                "$($actualRun.Url)" -cne "$($expectedRun.Url)" -or
+                -not [bool]$actualRun.MergeCandidate -or
+                [int]$actualRun.MergeWeight -ne 1) {
+            throw "Release workload policy mismatch index=$policyIndex id=$($actualRun.Id)"
+        }
+        $runUri = [Uri]"$($actualRun.Url)"
+        $expectedScheme = if ($actualRun.Site -ceq 'local-core') {
+            'file'
+        }
+        else {
+            'https'
+        }
+        if ($runUri.Scheme -cne $expectedScheme -or
+                ($actualRun.Site -ceq 'local-core' -and
+                    ($runUri.Host -cne '' -or
+                        $runUri.AbsolutePath -cne
+                            $installedLocalFixture)) -or
+                ($actualRun.Site -cne 'local-core' -and
+                    [string]::IsNullOrWhiteSpace($runUri.Host))) {
+            throw "Release workload URL policy mismatch id=$($actualRun.Id) scheme=$($runUri.Scheme) host=$($runUri.Host) path=$($runUri.AbsolutePath)"
+        }
+    }
     $totalWeight = [int](($workloads |
             Measure-Object -Property MergeWeight -Sum).Sum)
-    $naverWeight = [int](($workloads |
-            Where-Object { $_.Site -eq 'naver' } |
-            Measure-Object -Property MergeWeight -Sum).Sum)
-    if ($totalWeight -le 0 -or
-            ([double]$naverWeight / [double]$totalWeight) -lt 0.50) {
-        throw "Release workload must give Naver at least 50 percent merge weight naver=$naverWeight total=$totalWeight"
+    if ($totalWeight -ne 6) {
+        throw "Release workload policy must have six equal weight units actual=$totalWeight"
     }
 }
 else {
-    if (@($workloads | Where-Object { $_.MergeCandidate }).Count -ne 0) {
-        throw 'Debug smoke profiles must never be merge candidates'
+    if ($workloads.Count -ne 1 -or
+            "$($workloads[0].Id)" -cne
+                'r01-debug-local-core-smoke' -or
+            "$($workloads[0].WorkloadId)" -cne
+                'debug-local-core-flush-smoke' -or
+            "$($workloads[0].Site)" -cne 'local-core' -or
+            "$($workloads[0].Url)" -cne $localFixtureUrl -or
+            ([Uri]"$($workloads[0].Url)").AbsolutePath -cne
+                $installedLocalFixture -or
+            [bool]$workloads[0].MergeCandidate -or
+            [int]$workloads[0].MergeWeight -ne 0) {
+        throw 'Debug policy must contain only the zero-weight local-core flush smoke'
     }
 }
 
@@ -2720,6 +2911,8 @@ $manifestToolBundleSha256 = 'none'
 $shippedElfCountText = '0'
 $validatedElfCountText = '0'
 $allocatorBuildGraphSha256 = 'none'
+$installedLocalFixtureSha256 = 'none'
+$installedLocalFixtureVerified = $false
 
 try {
     [void](Invoke-Device 'echo DEVICE_SSH_OK; date; uname -a')
@@ -2745,6 +2938,12 @@ try {
             throw "Installed SHA mismatch component=$name installed=$($installedHashes[$name]) expected=$($expected[$name])"
         }
     }
+    $installedLocalFixtureSha256 =
+        Get-DeviceSha256 -RemotePath $installedLocalFixture
+    if ($installedLocalFixtureSha256 -cne $localFixtureSha256) {
+        throw "Installed local fixture SHA mismatch installed=$installedLocalFixtureSha256 packaged=$localFixtureSha256"
+    }
+    $installedLocalFixtureVerified = $true
 
     Copy-FromDevice -Remote $installedDescriptor `
         -Local $installedDescriptorLocal
@@ -2995,11 +3194,14 @@ try {
         $runId = "$($workload.Id)"
         $runDirectory = Join-Path $runsLocal $runId
         New-Item -ItemType Directory -Force $runDirectory | Out-Null
+        $workloadUri = [Uri]"$($workload.Url)"
         $runContext = [ordered]@{
             Id = $runId
             WorkloadId = "$($workload.WorkloadId)"
             Site = "$($workload.Site)"
-            UrlHost = ([Uri]"$($workload.Url)").Host
+            UrlScheme = $workloadUri.Scheme
+            UrlHost = $workloadUri.Host
+            UrlPath = $workloadUri.AbsolutePath
             LocalDirectory = $runDirectory
             MergeCandidate = [bool]$workload.MergeCandidate
             MergeWeight = [int]$workload.MergeWeight
@@ -3119,9 +3321,11 @@ try {
         $storageSamples +=
             Assert-DeviceStorage -Stage "after-$runId"
         $runResult = [pscustomobject][ordered]@{
-            schema_version = 1
-            schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v1'
+            schema_version = 2
+            schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v2'
             collector_result_required = $true
+            profile_policy = $profilePolicy
+            collector_sha256 = $collectorSha256
             pgo_session = $PgoSession
             parent_e1_git_head = $parentE1GitHead
             parent_e1_webkit_sha256 = $parentE1WebKitSha256
@@ -3132,10 +3336,14 @@ try {
             run_id = $runId
             workload_id = "$($workload.WorkloadId)"
             site = "$($workload.Site)"
+            url_scheme = $runContext.UrlScheme
             url_host = $runContext.UrlHost
+            url_path = $runContext.UrlPath
             flavor = $BuildFlavor
             release_merge_candidate = $releaseMergeCandidate
             weight = [int]$weight
+            run_settings_relative_path =
+                "runs/$runId/run.settings.conf"
             run_settings_sha256 = $runSettingsHash
             physical_input_injected = $false
             operator_confirmations =
@@ -3180,6 +3388,20 @@ try {
             profile_count = $profileRecords.Count
             profile_bytes = $runBytes
             profiles = $profileRecords
+        }
+        if ($workload.Site -ceq 'local-core') {
+            $runResult | Add-Member -NotePropertyName `
+                local_fixture_sha256 `
+                -NotePropertyValue $localFixtureSha256
+            $runResult | Add-Member -NotePropertyName `
+                local_fixture_installed_sha256 `
+                -NotePropertyValue $installedLocalFixtureSha256
+            $runResult | Add-Member -NotePropertyName `
+                local_fixture_installed_verified `
+                -NotePropertyValue $installedLocalFixtureVerified
+            $runResult | Add-Member -NotePropertyName `
+                fixture_in_page_synthetic_events `
+                -NotePropertyValue $true
         }
         $runJsonPath = Join-Path $runDirectory 'RUN_FETCH_MANIFEST.json'
         [IO.File]::WriteAllText(
@@ -3603,12 +3825,25 @@ if (-not $success) {
 }
 
 $result = [pscustomobject][ordered]@{
-    schema_version = 1
-    schema = 'bb10browser44-wpe2444-e2-pgo-training-collector-v1'
+    schema_version = 2
+    schema = 'bb10browser44-wpe2444-e2-pgo-training-collector-v2'
     created_utc = [DateTime]::UtcNow.ToString('o')
     status = $resultStatus
     collection_status = $collectionStatus
     mergeable = [bool]($success -and $BuildFlavor -eq 'Release')
+    profile_policy = $profilePolicy
+    collector_sha256 = $collectorSha256
+    collector_relative_path =
+        'tools/windows/Collect-WPE2444PgoTraining.ps1'
+    local_fixture_bar_path = $localFixtureBarPath
+    local_fixture_installed_path = $installedLocalFixture
+    local_fixture_url = $localFixtureUrl
+    local_fixture_bytes = [long]$localFixtureEvidence.bytes
+    local_fixture_sha256 = $localFixtureSha256
+    local_fixture_packaged_sha256 = $localFixtureSha256
+    local_fixture_installed_sha256 = $installedLocalFixtureSha256
+    local_fixture_installed_verified = $installedLocalFixtureVerified
+    local_fixture_in_page_synthetic_events = $true
     pgo_stage = 'e2-generate'
     pgo_mode = 'generate'
     runtime_app_version = $runtimeAppVersion
