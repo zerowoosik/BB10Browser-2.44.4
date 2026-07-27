@@ -33,6 +33,8 @@ require_qnx_arm_jit_gate_v1=${BB10_REQUIRE_QNX_ARM_JIT_GATE_V1:-0}
 require_qnx_launch_failure_v1=${BB10_REQUIRE_QNX_LAUNCH_FAILURE_V1:-0}
 require_qnx_softfp_jit_abi_v1=${BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1:-0}
 require_e1_integrated=${BB10_REQUIRE_E1_INTEGRATED:-0}
+require_e2_pgo_generate=${BB10_REQUIRE_E2_PGO_GENERATE:-0}
+require_e3_pgo_use=${BB10_REQUIRE_E3_PGO_USE:-0}
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -114,6 +116,33 @@ case "$require_e1_integrated" in
     0|1) ;;
     *) echo "E1 integrated requirement must be 0 or 1" >&2; exit 104 ;;
 esac
+case "$require_e2_pgo_generate" in
+    0|1) ;;
+    *) echo "E2 PGO generate requirement must be 0 or 1" >&2; exit 106 ;;
+esac
+case "$require_e3_pgo_use" in
+    0|1) ;;
+    *) echo "E3 PGO use requirement must be 0 or 1" >&2; exit 108 ;;
+esac
+integrated_stage_count=$((require_e1_integrated
+    + require_e2_pgo_generate
+    + require_e3_pgo_use))
+if (( integrated_stage_count > 1 )); then
+    echo "E1, E2 PGO generate, and E3 PGO use requirements are mutually exclusive" >&2
+    exit 110
+fi
+integrated_family=0
+integrated_stage=legacy
+if [[ "$require_e1_integrated" == 1 ]]; then
+    integrated_family=1
+    integrated_stage=e1-off
+elif [[ "$require_e2_pgo_generate" == 1 ]]; then
+    integrated_family=1
+    integrated_stage=e2-generate
+elif [[ "$require_e3_pgo_use" == 1 ]]; then
+    integrated_family=1
+    integrated_stage=e3-use
+fi
 if [[ "$require_qnx_interactive_qos_v13" == 1 \
     && "$require_scroll_priority_v12" != 1 ]]; then
     echo "QNX interactive QoS V13 requires the V12 scroll lineage" >&2
@@ -194,14 +223,14 @@ if [[ "$require_qnx_softfp_jit_abi_v1" == 1 \
     echo "QNX softfp JIT ABI V1 requires the QNX ARM JIT gate V1 lineage" >&2
     exit 102
 fi
-if [[ "$require_e1_integrated" == 1 \
+if [[ "$integrated_family" == 1 \
     && "$require_qnx_softfp_jit_abi_v1" != 1 ]]; then
-    echo "E1 integrated requires the QNX softfp JIT ABI V1 lineage" >&2
+    echo "The integrated E1/E2/E3 family requires the QNX softfp JIT ABI V1 lineage" >&2
     exit 104
 fi
-if [[ "$require_e1_integrated" == 1 \
+if [[ "$integrated_family" == 1 \
     && "$require_qnx_launch_failure_v1" != 1 ]]; then
-    echo "E1 integrated requires the QNX launch-failure V1 lineage" >&2
+    echo "The integrated E1/E2/E3 family requires the QNX launch-failure V1 lineage" >&2
     exit 105
 fi
 
@@ -296,6 +325,12 @@ for manifest in \
     QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt \
     E1_INTEGRATED_BUILD_MANIFEST.txt \
     E1_INTEGRATED_ARTIFACT_GATE.txt \
+    E2_PGO_GENERATE_BUILD_MANIFEST.txt \
+    E2_PGO_GENERATE_ARTIFACT_GATE.txt \
+    E3_PGO_USE_BUILD_MANIFEST.txt \
+    E3_PGO_USE_ARTIFACT_GATE.txt \
+    E3_PGO_PROFILE_INPUT_MANIFEST.txt \
+    PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt \
     QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt \
     QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt \
     KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt \
@@ -328,6 +363,10 @@ for manifest in \
     qnx-release-hotpath-pruning-e1-sha256.txt \
     e1-integrated-library-sha256.txt \
     e1-integrated-tools-sha256.txt \
+    e2-pgo-generate-library-sha256.txt \
+    e2-pgo-generate-tools-sha256.txt \
+    e3-pgo-use-library-sha256.txt \
+    e3-pgo-use-tools-sha256.txt \
     p2-memory-sha256.txt \
     p3-network-cache-sha256.txt \
     qnx-worker-stack-sha256.txt \
@@ -704,12 +743,12 @@ if [[ "$require_worker_microtask_fairness_v1" == 1 ]]; then
         echo "Worker microtask fairness V1 SHA256 does not identify the active engine" >&2
         exit 80
     fi
-    # E1 preserves the inherited V1 provenance but intentionally removes its
-    # hot-path log strings, so validate the active replacement witness.
-    if [[ "$require_e1_integrated" == 1 ]]; then
+    # The integrated E1/E2/E3 family preserves the inherited V1 provenance but
+    # intentionally removes its hot-path log strings. Validate the replacement.
+    if [[ "$integrated_family" == 1 ]]; then
         grep -aFq 'BB10_WPE_WORKER_MICROTASK_BUDGET' \
             "$runtime/lib/libWPEWebKit-2.0.so.1" \
-            || { echo "E1 Worker microtask budget binary marker is missing" >&2; exit 80; }
+            || { echo "Integrated Worker microtask budget binary marker is missing" >&2; exit 80; }
     else
         grep -aFq 'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1' \
             "$runtime/lib/libWPEWebKit-2.0.so.1" \
@@ -758,11 +797,12 @@ if [[ "$require_qnx_messageport_dispatch_v1" == 1 ]]; then
         echo "QNX MessagePort dispatch V1 SHA256 does not identify the active engine" >&2
         exit 84
     fi
-    # E1 removes the V1 recovery log while retaining the dispatch behavior.
-    if [[ "$require_e1_integrated" == 1 ]]; then
+    # The integrated E1/E2/E3 family removes the V1 recovery log while retaining
+    # the dispatch behavior.
+    if [[ "$integrated_family" == 1 ]]; then
         grep -aFq 'BB10_WPE_MESSAGEPORT_HANDLER_COALESCING' \
             "$runtime/lib/libWPEWebKit-2.0.so.1" \
-            || { echo "E1 MessagePort coalescing binary marker is missing" >&2; exit 84; }
+            || { echo "Integrated MessagePort coalescing binary marker is missing" >&2; exit 84; }
     else
         grep -aFq 'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1' \
             "$runtime/lib/libWPEWebKit-2.0.so.1" \
@@ -995,7 +1035,7 @@ if [[ "$require_qnx_softfp_jit_abi_v1" == 1 ]]; then
     )
     if [[ ${#softfp_jit_engine_hashes[@]} -ne 1 \
         || ! ${softfp_jit_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ( "$require_e1_integrated" != 1 \
+        || ( "$integrated_family" != 1 \
             && ${softfp_jit_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
         echo "QNX softfp JIT ABI V1 SHA256 does not identify the active engine" >&2
         exit 102
@@ -1008,107 +1048,651 @@ elif [[ -f "$softfp_jit_manifest" || -f "$softfp_jit_source_hash" ]]; then
     exit 103
 fi
 
-e1_manifest="$runtime/lib/build-provenance/E1_INTEGRATED_BUILD_MANIFEST.txt"
-e1_artifact_gate="$runtime/lib/build-provenance/E1_INTEGRATED_ARTIFACT_GATE.txt"
-e1_library_hash="$runtime/lib/build-provenance/e1-integrated-library-sha256.txt"
-if [[ "$require_e1_integrated" == 1 ]]; then
-    test -f "$e1_manifest" \
-        || { echo "Required E1 integrated build manifest is missing" >&2; exit 104; }
-    test -f "$e1_artifact_gate" \
-        || { echo "Required E1 integrated external artifact gate is missing" >&2; exit 104; }
-    test -f "$e1_library_hash" \
-        || { echo "Required E1 integrated library SHA256 is missing" >&2; exit 104; }
-    for e1_required_file in \
-        QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt \
-        QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt \
-        KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt \
-        WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt \
-        WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt \
-        QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt \
-        qnx-worker-scheduling-e1-sha256.txt \
-        qnx-dom-loading-fastpath-e1-sha256.txt \
-        keyboard-priority-e1-sha256.txt \
-        webcore-phase-telemetry-v1-sha256.txt \
-        webprocess-mimalloc-e1-sha256.txt \
-        qnx-release-hotpath-pruning-e1-sha256.txt \
-        e1-integrated-tools-sha256.txt; do
-        test -s "$runtime/lib/build-provenance/$e1_required_file" \
-            || { echo "Required E1 integrated evidence is missing: $e1_required_file" >&2; exit 104; }
+integrated_component_manifests=(
+    QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt
+    QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt
+    KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt
+    WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt
+    QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt
+)
+integrated_component_hashes=(
+    qnx-worker-scheduling-e1-sha256.txt
+    qnx-dom-loading-fastpath-e1-sha256.txt
+    keyboard-priority-e1-sha256.txt
+    webcore-phase-telemetry-v1-sha256.txt
+    qnx-release-hotpath-pruning-e1-sha256.txt
+)
+e1_allocator_evidence=(
+    WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt
+    webprocess-mimalloc-e1-sha256.txt
+)
+pgo_allocator_evidence=PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt
+integrated_top_evidence=(
+    E1_INTEGRATED_BUILD_MANIFEST.txt
+    E1_INTEGRATED_ARTIFACT_GATE.txt
+    e1-integrated-library-sha256.txt
+    E2_PGO_GENERATE_BUILD_MANIFEST.txt
+    E2_PGO_GENERATE_ARTIFACT_GATE.txt
+    e2-pgo-generate-library-sha256.txt
+    e2-pgo-generate-tools-sha256.txt
+    E3_PGO_USE_BUILD_MANIFEST.txt
+    E3_PGO_USE_ARTIFACT_GATE.txt
+    e3-pgo-use-library-sha256.txt
+    e3-pgo-use-tools-sha256.txt
+)
+
+if [[ "$integrated_family" == 1 ]]; then
+    case "$integrated_stage" in
+        e1-off)
+            integrated_manifest_name=E1_INTEGRATED_BUILD_MANIFEST.txt
+            integrated_artifact_gate_name=E1_INTEGRATED_ARTIFACT_GATE.txt
+            integrated_library_hash_name=e1-integrated-library-sha256.txt
+            integrated_tools_hash_name=e1-integrated-tools-sha256.txt
+            ;;
+        e2-generate)
+            integrated_manifest_name=E2_PGO_GENERATE_BUILD_MANIFEST.txt
+            integrated_artifact_gate_name=E2_PGO_GENERATE_ARTIFACT_GATE.txt
+            integrated_library_hash_name=e2-pgo-generate-library-sha256.txt
+            integrated_tools_hash_name=e2-pgo-generate-tools-sha256.txt
+            ;;
+        e3-use)
+            integrated_manifest_name=E3_PGO_USE_BUILD_MANIFEST.txt
+            integrated_artifact_gate_name=E3_PGO_USE_ARTIFACT_GATE.txt
+            integrated_library_hash_name=e3-pgo-use-library-sha256.txt
+            integrated_tools_hash_name=e3-pgo-use-tools-sha256.txt
+            ;;
+        *)
+            echo "Internal integrated stage selection failure: $integrated_stage" >&2
+            exit 110
+            ;;
+    esac
+    integrated_manifest="$runtime/lib/build-provenance/$integrated_manifest_name"
+    integrated_artifact_gate="$runtime/lib/build-provenance/$integrated_artifact_gate_name"
+    integrated_library_hash="$runtime/lib/build-provenance/$integrated_library_hash_name"
+
+    for integrated_required_file in \
+        "${integrated_component_manifests[@]}" \
+        "${integrated_component_hashes[@]}" \
+        "$integrated_manifest_name" \
+        "$integrated_artifact_gate_name" \
+        "$integrated_library_hash_name"; do
+        test -s "$runtime/lib/build-provenance/$integrated_required_file" \
+            || { echo "Required integrated evidence is missing: $integrated_required_file" >&2; exit 104; }
+    done
+    if [[ "$integrated_stage" == e1-off ]]; then
+        for integrated_required_file in "${e1_allocator_evidence[@]}"; do
+            test -s "$runtime/lib/build-provenance/$integrated_required_file" \
+                || { echo "Required E1 allocator evidence is missing: $integrated_required_file" >&2; exit 104; }
+        done
+        test ! -e "$runtime/lib/build-provenance/$pgo_allocator_evidence"
+    else
+        test -s "$runtime/lib/build-provenance/$pgo_allocator_evidence" \
+            || { echo "Required PGO system allocator evidence is missing" >&2; exit 104; }
+        for unexpected_allocator_evidence in "${e1_allocator_evidence[@]}"; do
+            test ! -e "$runtime/lib/build-provenance/$unexpected_allocator_evidence" \
+                || { echo "E1 mimalloc evidence is present in a PGO stage" >&2; exit 105; }
+        done
+    fi
+    if [[ "$integrated_stage" != e1-off ]]; then
+        test -s "$runtime/lib/build-provenance/$integrated_tools_hash_name" \
+            || { echo "Required PGO tools SHA256 is missing: $integrated_tools_hash_name" >&2; exit 104; }
+        integrated_tools_hash="$runtime/lib/build-provenance/$integrated_tools_hash_name"
+    fi
+    if [[ "$integrated_stage" == e1-off ]]; then
+        test -s "$runtime/lib/build-provenance/e1-integrated-tools-sha256.txt" \
+            || { echo "Required E1 integrated tools SHA256 is missing" >&2; exit 104; }
+    elif [[ -f "$runtime/lib/build-provenance/e1-integrated-tools-sha256.txt" ]]; then
+        echo "E1 top-level tools evidence is present in a PGO stage" >&2
+        exit 105
+    fi
+    e3_profile_input_manifest="$runtime/lib/build-provenance/E3_PGO_PROFILE_INPUT_MANIFEST.txt"
+    if [[ "$integrated_stage" == e3-use ]]; then
+        test -s "$e3_profile_input_manifest" \
+            || { echo "Required E3 PGO profile input manifest is missing" >&2; exit 108; }
+    elif [[ -f "$e3_profile_input_manifest" ]]; then
+        echo "E3 PGO profile input manifest is present outside E3" >&2
+        exit 108
+    fi
+    for top_evidence_name in "${integrated_top_evidence[@]}"; do
+        case "$top_evidence_name" in
+            "$integrated_manifest_name"|"$integrated_artifact_gate_name"|"$integrated_library_hash_name"|"$integrated_tools_hash_name")
+                ;;
+            *)
+                if [[ -f "$runtime/lib/build-provenance/$top_evidence_name" ]]; then
+                    echo "Non-selected integrated top evidence is present: $top_evidence_name" >&2
+                    exit 105
+                fi
+                ;;
+        esac
     done
 
-    grep -Fxq 'profile=bb10browser-2444-e1-integrated-r1' "$e1_manifest"
-    grep -Fxq 'parent=bb10browser-2444-qnx-softfp-jit-v1-r1' "$e1_manifest"
-    grep -Fxq 'patch_order=worker-dom-mimalloc-keyboard-telemetry-release-hotpath' "$e1_manifest"
-    grep -Fxq 'engine_jit=compiled-softfp-baseline-dfg' "$e1_manifest"
-    grep -Fxq 'application_jit_policy=default-off-separate-app-setting' "$e1_manifest"
-    grep -Fxq 'pgo_mode=off' "$e1_manifest"
-    grep -Fxq 'pgo=off-e1-baseline' "$e1_manifest"
-    grep -Fxq 'runtime_knob_ab=process-restart-required' "$e1_manifest"
-    grep -Fxq 'release_hotpath_ab=fixed-safe-cleanup-not-runtime-switch' "$e1_manifest"
-    grep -Fxq 'performance_priority=js-dom-loading-then-typing-then-webapps' "$e1_manifest"
-    grep -Fxq 'mimalloc_scope=webprocess-wtf-fastmalloc-opt-in' "$e1_manifest"
-    grep -Fxq 'mimalloc_initialization=explicit-lazy' "$e1_manifest"
-    grep -Fxq 'mimalloc_generic_constructor=absent' "$e1_manifest"
-    grep -Fxq 'mimalloc_guarded_destructor=present' "$e1_manifest"
-    grep -Fxq 'mimalloc_device_probe=rooted-unsigned-pass' "$e1_manifest"
-    grep -Fxq 'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1' \
-        "$runtime/lib/build-provenance/QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt"
+    case "$integrated_stage" in
+        e1-off)
+            for integrated_manifest_gate in \
+                'profile=bb10browser-2444-e1-integrated-r1' \
+                'parent=bb10browser-2444-qnx-softfp-jit-v1-r1' \
+                'patch_order=worker-dom-mimalloc-keyboard-telemetry-release-hotpath' \
+                'engine_jit=compiled-softfp-baseline-dfg' \
+                'application_jit_policy=default-off-separate-app-setting' \
+                'pgo_mode=off' \
+                'pgo=off-e1-baseline' \
+                'runtime_knob_ab=process-restart-required' \
+                'release_hotpath_ab=fixed-safe-cleanup-not-runtime-switch' \
+                'performance_priority=js-dom-loading-then-typing-then-webapps' \
+                'mimalloc_scope=webprocess-wtf-fastmalloc-opt-in' \
+                'mimalloc_initialization=explicit-lazy' \
+                'mimalloc_generic_constructor=absent' \
+                'mimalloc_guarded_destructor=present' \
+                'mimalloc_device_probe=rooted-unsigned-pass'; do
+                grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
+                    || { echo "Required E1 manifest gate is missing: $integrated_manifest_gate" >&2; exit 104; }
+                integrated_manifest_field=${integrated_manifest_gate%%=*}
+                integrated_manifest_field_count=$(
+                    grep -Ec "^${integrated_manifest_field}=" \
+                        "$integrated_manifest" || true
+                )
+                [[ "$integrated_manifest_field_count" -eq 1 ]] \
+                    || { echo "E1 manifest field is not unique: $integrated_manifest_field" >&2; exit 104; }
+            done
+            integrated_profile=bb10browser-2444-e1-integrated-r1
+            integrated_baseline_artifact_gates=(
+                'public_abi=match'
+                'public_dynsym_version_visibility=match'
+                'needed_soname=match'
+                'selected_elf_header=match'
+                'version_requirements=match'
+                'new_allocator_definitions=none'
+                'new_tls_atomic_helpers=none'
+                'textrel=absent'
+                'executable_stack_request=not-detected'
+            )
+            pgo_artifact_gates=(
+                'pgo=absent'
+            )
+            ;;
+        e2-generate)
+            for integrated_manifest_gate in \
+                'profile=bb10browser-2444-e2-pgo-generate-r2' \
+                'stage=e2-generate' \
+                'pgo_mode=generate' \
+                'pgo=generate-instrumented' \
+                'training_only=1' \
+                'profile_filename_pattern=%p-%m.profraw' \
+                'allocator_policy=system' \
+                'mimalloc_compile_time=off'; do
+                grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
+                    || { echo "Required E2 manifest gate is missing: $integrated_manifest_gate" >&2; exit 106; }
+                integrated_manifest_field=${integrated_manifest_gate%%=*}
+                integrated_manifest_field_count=$(
+                    grep -Ec "^${integrated_manifest_field}=" \
+                        "$integrated_manifest" || true
+                )
+                [[ "$integrated_manifest_field_count" -eq 1 ]] \
+                    || { echo "E2 manifest field is not unique: $integrated_manifest_field" >&2; exit 106; }
+            done
+            mapfile -t e2_profile_runtime_sha256_values < <(
+                awk -F= '$1 == "profile_runtime_sha256" { print tolower($2) }' \
+                    "$integrated_manifest"
+            )
+            if [[ ${#e2_profile_runtime_sha256_values[@]} -ne 1 \
+                || ! ${e2_profile_runtime_sha256_values[0]} =~ ^[0-9a-f]{64}$ ]]; then
+                echo "E2 profile runtime SHA256 is missing or malformed" >&2
+                exit 106
+            fi
+            e2_profile_runtime_sha256=${e2_profile_runtime_sha256_values[0]}
+            integrated_profile=bb10browser-2444-e2-pgo-generate-r2
+            integrated_baseline_artifact_gates=(
+                'public_abi=match-e1'
+                'needed_soname=match-e1'
+                'arm_attributes=match-e1'
+                'selected_elf_header=match-e1'
+                'tls_program_header=match-e1'
+                'tls_sections=match-e1'
+                'tls_relocations=match-e1'
+                'runtime_helpers=match-e1'
+                'binary_validation_scope=all-shipped-elf'
+                'shipped_elf_set=match-e1'
+                'textrel=absent'
+                'stack_metadata=present-non-executable-match-e1'
+                'unresolved_profile_symbols=absent'
+                'dynamic_profile_runtime_needed=absent'
+            )
+            pgo_artifact_gates=(
+                'pgo=generation-present'
+                'profile_sections=present'
+                'profile_runtime=static-present'
+                "profile_runtime_sha256=$e2_profile_runtime_sha256"
+            )
+            ;;
+        e3-use)
+            for integrated_manifest_gate in \
+                'profile=bb10browser-2444-e3-pgo-use-r2' \
+                'stage=e3-use' \
+                'pgo_mode=use' \
+                'pgo=use-optimized' \
+                'allocator_policy=system' \
+                'mimalloc_compile_time=off'; do
+                grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
+                    || { echo "Required E3 manifest gate is missing: $integrated_manifest_gate" >&2; exit 108; }
+                integrated_manifest_field=${integrated_manifest_gate%%=*}
+                integrated_manifest_field_count=$(
+                    grep -Ec "^${integrated_manifest_field}=" \
+                        "$integrated_manifest" || true
+                )
+                [[ "$integrated_manifest_field_count" -eq 1 ]] \
+                    || { echo "E3 manifest field is not unique: $integrated_manifest_field" >&2; exit 108; }
+            done
+            e3_input_status_count=$(
+                grep -Fxc 'status=pass' "$e3_profile_input_manifest" || true
+            )
+            e3_input_status_field_count=$(
+                grep -Ec '^status=' "$e3_profile_input_manifest" || true
+            )
+            if [[ "$e3_input_status_count" -ne 1 \
+                || "$e3_input_status_field_count" -ne 1 ]]; then
+                echo "E3 profile input manifest status is invalid" >&2
+                exit 108
+            fi
+            mapfile -t e3_build_profdata_sha256_values < <(
+                awk -F= '$1 == "profdata_sha256" { print tolower($2) }' \
+                    "$integrated_manifest"
+            )
+            mapfile -t e3_input_profdata_sha256_values < <(
+                awk -F= '$1 == "profdata_sha256" { print tolower($2) }' \
+                    "$e3_profile_input_manifest"
+            )
+            if [[ ${#e3_build_profdata_sha256_values[@]} -ne 1 \
+                || ${#e3_input_profdata_sha256_values[@]} -ne 1 \
+                || ! ${e3_build_profdata_sha256_values[0]} =~ ^[0-9a-f]{64}$ \
+                || ${e3_input_profdata_sha256_values[0]} \
+                    != "${e3_build_profdata_sha256_values[0]}" ]]; then
+                echo "E3 build/profile-input profdata SHA256 mismatch" >&2
+                exit 108
+            fi
+            e3_profile_input_manifest_sha256=$(
+                sha256sum "$e3_profile_input_manifest" \
+                    | awk '{ print tolower($1) }'
+            )
+            mapfile -t e3_build_profile_input_sha256_values < <(
+                awk -F= \
+                    '$1 == "profile_input_manifest_sha256" {
+                        print tolower($2)
+                    }' \
+                    "$integrated_manifest"
+            )
+            if [[ ${#e3_build_profile_input_sha256_values[@]} -ne 1 \
+                || ! ${e3_build_profile_input_sha256_values[0]} \
+                    =~ ^[0-9a-f]{64}$ \
+                || ${e3_build_profile_input_sha256_values[0]} \
+                    != "$e3_profile_input_manifest_sha256" ]]; then
+                echo "E3 build/profile-input manifest SHA256 mismatch" >&2
+                exit 108
+            fi
+            e3_build_profdata_sha256=${e3_build_profdata_sha256_values[0]}
+            integrated_profile=bb10browser-2444-e3-pgo-use-r2
+            integrated_baseline_artifact_gates=(
+                'public_abi=match-e1'
+                'needed_soname=match-e1'
+                'arm_attributes=match-e1'
+                'selected_elf_header=match-e1'
+                'tls_program_header=match-e1'
+                'tls_sections=match-e1'
+                'tls_relocations=match-e1'
+                'runtime_helpers=match-e1'
+                'binary_validation_scope=all-shipped-elf'
+                'shipped_elf_set=match-e1'
+                'textrel=absent'
+                'stack_metadata=present-non-executable-match-e1'
+                'unresolved_profile_symbols=absent'
+                'dynamic_profile_runtime_needed=absent'
+            )
+            pgo_artifact_gates=(
+                'pgo=use-optimized'
+                'profile_sections=absent'
+                'profile_runtime=absent'
+                "profdata_sha256=$e3_build_profdata_sha256"
+                'source_and_normalized_config=match-e2'
+            )
+            ;;
+    esac
 
-    for e1_gate in \
-        'profile=bb10browser-2444-e1-integrated-r1' \
-        'public_abi=match' \
-        'public_dynsym_version_visibility=match' \
-        'needed_soname=match' \
-        'selected_elf_header=match' \
-        'version_requirements=match' \
-        'new_allocator_definitions=none' \
-        'new_tls_atomic_helpers=none' \
-        'textrel=absent' \
-        'executable_stack_request=not-detected' \
-        'pgo=absent' \
-        'status=pass'; do
-        grep -Fxq "$e1_gate" "$e1_artifact_gate" \
-            || { echo "Required E1 external artifact gate is missing: $e1_gate" >&2; exit 104; }
-    done
-
-    e1_gate_candidate_hash=$(awk -F= \
-        '$1 == "candidate_sha256" { print tolower($2) }' \
-        "$e1_artifact_gate")
-    if [[ ! "$e1_gate_candidate_hash" =~ ^[0-9a-f]{64}$ \
-        || "$e1_gate_candidate_hash" != "$active_artifact_engine_hash" ]]; then
-        echo "E1 external artifact gate does not identify the active unstripped engine" >&2
-        exit 104
-    fi
-    mapfile -t e1_library_engine_hashes < <(
-        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
-            "$e1_library_hash"
-    )
-    if [[ ${#e1_library_engine_hashes[@]} -ne 1 \
-        || ! ${e1_library_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${e1_library_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "E1 integrated library SHA256 does not identify the active engine" >&2
-        exit 104
-    fi
-    for e1_hash_name in \
-        qnx-worker-scheduling-e1-sha256.txt \
-        qnx-dom-loading-fastpath-e1-sha256.txt \
-        keyboard-priority-e1-sha256.txt \
-        webcore-phase-telemetry-v1-sha256.txt \
-        webprocess-mimalloc-e1-sha256.txt \
-        qnx-release-hotpath-pruning-e1-sha256.txt; do
-        mapfile -t e1_component_engine_hashes < <(
-            awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
-                "$runtime/lib/build-provenance/$e1_hash_name"
+    if [[ "$integrated_stage" != e1-off ]]; then
+        pgo_allocator_evidence_path="$runtime/lib/build-provenance/$pgo_allocator_evidence"
+        for allocator_key in \
+            schema stage allocator_policy webkit_use_system_malloc \
+            mimalloc_compile_time mimalloc_source_patch mimalloc_env \
+            mimalloc_mounts mimalloc_link_inputs mimalloc_symbols \
+            mimalloc_dynamic_dependency mimalloc_archive_artifacts \
+            validated_elf_count build_graph_audit_sha256 status; do
+            [[ $(grep -Ec "^${allocator_key}=" \
+                "$pgo_allocator_evidence_path" || true) -eq 1 ]] \
+                || { echo "PGO system allocator evidence key is missing or duplicated: $allocator_key" >&2; exit 106; }
+        done
+        for allocator_contract in \
+            'schema=wpe2444-pgo-system-allocator-v1' \
+            "stage=$integrated_stage" \
+            'allocator_policy=system' \
+            'webkit_use_system_malloc=on' \
+            'mimalloc_compile_time=off' \
+            'mimalloc_source_patch=inherited-dormant' \
+            'mimalloc_env=absent' \
+            'mimalloc_mounts=absent' \
+            'mimalloc_link_inputs=absent-all-commands-response-files' \
+            'mimalloc_symbols=absent-all-shipped-elf' \
+            'mimalloc_dynamic_dependency=absent' \
+            'mimalloc_archive_artifacts=absent' \
+            'status=pass'; do
+            [[ $(grep -Fxc "$allocator_contract" \
+                "$pgo_allocator_evidence_path" || true) -eq 1 ]] \
+                || { echo "PGO system allocator contract is missing or duplicated: $allocator_contract" >&2; exit 106; }
+        done
+        mapfile -t allocator_validated_elf_count_values < <(
+            awk -F= '$1 == "validated_elf_count" { print $2 }' \
+                "$pgo_allocator_evidence_path"
         )
-        if [[ ${#e1_component_engine_hashes[@]} -ne 1 \
-            || ! ${e1_component_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-            || ${e1_component_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-            echo "E1 component SHA256 does not identify the active engine: $e1_hash_name" >&2
+        mapfile -t allocator_build_graph_sha256_values < <(
+            awk -F= '$1 == "build_graph_audit_sha256" {
+                print tolower($2)
+            }' "$pgo_allocator_evidence_path"
+        )
+        if [[ ${#allocator_validated_elf_count_values[@]} -ne 1 \
+            || ! ${allocator_validated_elf_count_values[0]} \
+                =~ ^[1-9][0-9]*$ \
+            || ${#allocator_build_graph_sha256_values[@]} -ne 1 \
+            || ! ${allocator_build_graph_sha256_values[0]} \
+                =~ ^[0-9a-f]{64}$ ]]; then
+            echo "PGO system allocator dynamic evidence is malformed" >&2
+            exit 106
+        fi
+        allocator_validated_elf_count=${allocator_validated_elf_count_values[0]}
+        allocator_build_graph_sha256=${allocator_build_graph_sha256_values[0]}
+        for allocator_graph_evidence in \
+            "$integrated_manifest" "$integrated_artifact_gate"; do
+            mapfile -t allocator_graph_hash_values < <(
+                awk -F= '$1 == "build_graph_audit_sha256" {
+                    print tolower($2)
+                }' "$allocator_graph_evidence"
+            )
+            if [[ ${#allocator_graph_hash_values[@]} -ne 1 \
+                || ${allocator_graph_hash_values[0]} \
+                    != "$allocator_build_graph_sha256" ]]; then
+                echo "PGO allocator build-graph SHA256 is missing or inconsistent" >&2
+                exit 106
+            fi
+        done
+        pgo_allocator_evidence_sha256=$(
+            sha256sum "$pgo_allocator_evidence_path" \
+                | awk '{ print tolower($1) }'
+        )
+        for allocator_hash_evidence in \
+            "$integrated_manifest" "$integrated_artifact_gate"; do
+            mapfile -t allocator_hash_values < <(
+                awk -F= '$1 == "system_allocator_evidence_sha256" {
+                    print tolower($2)
+                }' "$allocator_hash_evidence"
+            )
+            if [[ ${#allocator_hash_values[@]} -ne 1 \
+                || ${allocator_hash_values[0]} != "$pgo_allocator_evidence_sha256" ]]; then
+                echo "PGO system allocator evidence SHA256 is missing or inconsistent" >&2
+                exit 106
+            fi
+        done
+        pgo_artifact_gates+=(
+            'allocator_policy=system'
+            'mimalloc_compile_time=off'
+            "system_allocator_evidence_sha256=$pgo_allocator_evidence_sha256"
+        )
+        mapfile -t parent_e1_git_head_values < <(
+            awk -F= '$1 == "parent_e1_git_head" { print tolower($2) }' \
+                "$integrated_manifest"
+        )
+        mapfile -t parent_e1_webkit_sha256_values < <(
+            awk -F= '$1 == "parent_e1_webkit_sha256" { print tolower($2) }' \
+                "$integrated_manifest"
+        )
+        if [[ ${#parent_e1_git_head_values[@]} -ne 1 \
+            || ! ${parent_e1_git_head_values[0]} =~ ^[0-9a-f]{40}$ \
+            || ${#parent_e1_webkit_sha256_values[@]} -ne 1 \
+            || ! ${parent_e1_webkit_sha256_values[0]} =~ ^[0-9a-f]{64}$ ]]; then
+            echo "PGO parent E1 lineage is missing or malformed" >&2
+            exit 106
+        fi
+        pgo_artifact_gates+=(
+            "stage=$integrated_stage"
+            "parent_e1_git_head=${parent_e1_git_head_values[0]}"
+            "parent_e1_webkit_sha256=${parent_e1_webkit_sha256_values[0]}"
+        )
+        integrated_tools_hash_sha256=$(
+            sha256sum "$integrated_tools_hash" \
+                | awk '{ print tolower($1) }'
+        )
+        mapfile -t integrated_manifest_tool_bundle_values < <(
+            awk -F= '$1 == "tool_bundle_sha256" { print tolower($2) }' \
+                "$integrated_manifest"
+        )
+        if [[ ${#integrated_manifest_tool_bundle_values[@]} -ne 1 \
+            || ! ${integrated_manifest_tool_bundle_values[0]} \
+                =~ ^[0-9a-f]{64}$ \
+            || ${integrated_manifest_tool_bundle_values[0]} \
+                != "$integrated_tools_hash_sha256" ]]; then
+            echo "PGO tools hash manifest does not match manifest tool bundle" >&2
+            exit 106
+        fi
+        pgo_artifact_gates+=(
+            "tool_bundle_sha256=$integrated_tools_hash_sha256"
+        )
+        if [[ "$integrated_stage" == e3-use ]]; then
+            for training_app_key in \
+                training_runtime_app_version training_package_profile; do
+                [[ $(grep -Ec "^${training_app_key}=" \
+                    "$e3_profile_input_manifest" || true) -eq 1 ]] \
+                    || { echo "E3 training app lineage key is missing or duplicated: $training_app_key" >&2; exit 108; }
+            done
+            for training_app_contract in \
+                'training_runtime_app_version=b141-e1-runtime-r1' \
+                'training_package_profile=b142-e2-pgo-generate-r2'; do
+                [[ $(grep -Fxc "$training_app_contract" \
+                    "$e3_profile_input_manifest" || true) -eq 1 ]] \
+                    || { echo "E3 training app lineage is missing or duplicated: $training_app_contract" >&2; exit 108; }
+            done
+            for allocator_input_key in \
+                allocator_policy mimalloc_compile_time; do
+                [[ $(grep -Ec "^${allocator_input_key}=" \
+                    "$e3_profile_input_manifest" || true) -eq 1 ]] \
+                    || { echo "E3 profile input allocator key is missing or duplicated: $allocator_input_key" >&2; exit 108; }
+            done
+            for allocator_input_contract in \
+                'allocator_policy=system' \
+                'mimalloc_compile_time=off'; do
+                [[ $(grep -Fxc "$allocator_input_contract" \
+                    "$e3_profile_input_manifest" || true) -eq 1 ]] \
+                    || { echo "E3 profile input allocator contract is missing or inconsistent: $allocator_input_contract" >&2; exit 108; }
+            done
+            mapfile -t parent_e2_allocator_evidence_sha256_values < <(
+                awk -F= '$1 == "system_allocator_evidence_sha256" {
+                    print tolower($2)
+                }' "$e3_profile_input_manifest"
+            )
+            if [[ ${#parent_e2_allocator_evidence_sha256_values[@]} -ne 1 \
+                || ! ${parent_e2_allocator_evidence_sha256_values[0]} \
+                    =~ ^[0-9a-f]{64}$ ]]; then
+                echo "E3 profile input parent E2 allocator evidence SHA256 is missing or malformed" >&2
+                exit 108
+            fi
+        fi
+    fi
+
+    for integrated_artifact_gate_value in \
+        "profile=$integrated_profile" \
+        "${integrated_baseline_artifact_gates[@]}" \
+        "${pgo_artifact_gates[@]}" \
+        'status=pass'; do
+        grep -Fxq "$integrated_artifact_gate_value" "$integrated_artifact_gate" \
+            || { echo "Required integrated artifact gate is missing: $integrated_artifact_gate_value" >&2; exit 104; }
+        integrated_artifact_gate_field=${integrated_artifact_gate_value%%=*}
+        integrated_artifact_gate_field_count=$(
+            grep -Ec "^${integrated_artifact_gate_field}=" \
+                "$integrated_artifact_gate" || true
+        )
+        [[ "$integrated_artifact_gate_field_count" -eq 1 ]] \
+            || { echo "Integrated artifact gate field is not unique: $integrated_artifact_gate_field" >&2; exit 104; }
+    done
+
+    if [[ "$integrated_stage" != e1-off ]]; then
+        for integrated_count_field in \
+            shipped_elf_count \
+            validated_elf_count; do
+            mapfile -t integrated_manifest_count_values < <(
+                awk -F= -v key="$integrated_count_field" \
+                    '$1 == key { print $2 }' "$integrated_manifest"
+            )
+            mapfile -t integrated_gate_count_values < <(
+                awk -F= -v key="$integrated_count_field" \
+                    '$1 == key { print $2 }' "$integrated_artifact_gate"
+            )
+            if [[ ${#integrated_manifest_count_values[@]} -ne 1 \
+                || ${#integrated_gate_count_values[@]} -ne 1 \
+                || ! ${integrated_manifest_count_values[0]} \
+                    =~ ^[1-9][0-9]*$ \
+                || ${integrated_manifest_count_values[0]} \
+                    != "${integrated_gate_count_values[0]}" ]]; then
+                echo "PGO manifest/artifact-gate ELF count is invalid: $integrated_count_field" >&2
+                exit 106
+            fi
+            case "$integrated_count_field" in
+                shipped_elf_count)
+                    integrated_shipped_elf_count=${integrated_gate_count_values[0]}
+                    ;;
+                validated_elf_count)
+                    integrated_validated_elf_count=${integrated_gate_count_values[0]}
+                    ;;
+            esac
+        done
+        if [[ "$integrated_shipped_elf_count" \
+            != "$integrated_validated_elf_count" ]]; then
+            echo "PGO shipped and validated ELF counts differ" >&2
+            exit 106
+        fi
+        if [[ "$allocator_validated_elf_count" \
+            != "$integrated_validated_elf_count" ]]; then
+            echo "PGO allocator and artifact-gate validated ELF counts differ" >&2
+            exit 106
+        fi
+    fi
+
+    if [[ "$integrated_stage" == e3-use ]]; then
+        for parent_e2_field in \
+            parent_e2_webkit_sha256 \
+            parent_e2_build_manifest_sha256 \
+            parent_e2_artifact_gate_sha256; do
+            mapfile -t e3_manifest_parent_values < <(
+                awk -F= -v key="$parent_e2_field" \
+                    '$1 == key { print tolower($2) }' \
+                    "$integrated_manifest"
+            )
+            mapfile -t e3_gate_parent_values < <(
+                awk -F= -v key="$parent_e2_field" \
+                    '$1 == key { print tolower($2) }' \
+                    "$integrated_artifact_gate"
+            )
+            mapfile -t e3_input_parent_values < <(
+                awk -F= -v key="$parent_e2_field" \
+                    '$1 == key { print tolower($2) }' \
+                    "$e3_profile_input_manifest"
+            )
+            if [[ ${#e3_manifest_parent_values[@]} -ne 1 \
+                || ${#e3_gate_parent_values[@]} -ne 1 \
+                || ${#e3_input_parent_values[@]} -ne 1 \
+                || ! ${e3_manifest_parent_values[0]} =~ ^[0-9a-f]{64}$ \
+                || ${e3_manifest_parent_values[0]} \
+                    != "${e3_gate_parent_values[0]}" \
+                || ${e3_manifest_parent_values[0]} \
+                    != "${e3_input_parent_values[0]}" ]]; then
+                echo "E3 parent E2 lineage is missing, malformed, duplicated, or inconsistent: $parent_e2_field" >&2
+                exit 108
+            fi
+        done
+    fi
+
+    mapfile -t integrated_gate_candidate_hashes < <(
+        awk -F= '$1 == "candidate_sha256" { print tolower($2) }' \
+            "$integrated_artifact_gate"
+    )
+    if [[ ${#integrated_gate_candidate_hashes[@]} -ne 1 \
+        || ! ${integrated_gate_candidate_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${integrated_gate_candidate_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Integrated artifact gate does not identify the active unstripped engine" >&2
+        exit 104
+    fi
+    mapfile -t integrated_library_engine_hashes < <(
+        awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+            "$integrated_library_hash"
+    )
+    if [[ ${#integrated_library_engine_hashes[@]} -ne 1 \
+        || ! ${integrated_library_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+        || ${integrated_library_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+        echo "Integrated library SHA256 does not identify the active engine" >&2
+        exit 104
+    fi
+    for integrated_component_hash_name in "${integrated_component_hashes[@]}"; do
+        mapfile -t integrated_component_engine_hashes < <(
+            awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
+                "$runtime/lib/build-provenance/$integrated_component_hash_name"
+        )
+        if [[ ${#integrated_component_engine_hashes[@]} -ne 1 \
+            || ! ${integrated_component_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
+            || ${integrated_component_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
+            echo "Integrated component SHA256 does not identify the active engine: $integrated_component_hash_name" >&2
             exit 104
         fi
     done
 
-    for e1_binary_witness in \
+    grep -Fxq 'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1' \
+        "$runtime/lib/build-provenance/QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt"
+    grep -Fxq 'runtime_default=all-performance-policies-off' \
+        "$runtime/lib/build-provenance/QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt"
+    grep -Fxq 'runtime_default=off' \
+        "$runtime/lib/build-provenance/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+    grep -Fxq 'observation_gate=metrics-or-priority' \
+        "$runtime/lib/build-provenance/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+    grep -Fxq 'functional_policy_gate=priority-only' \
+        "$runtime/lib/build-provenance/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+    grep -Fxq 'payload=url-dom-text-script-source-none' \
+        "$runtime/lib/build-provenance/WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt"
+    if [[ "$integrated_stage" == e1-off ]]; then
+        grep -Fxq 'interposition=none' \
+            "$runtime/lib/build-provenance/WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt"
+        mapfile -t e1_allocator_engine_hashes < <(
+            awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ {
+                print tolower($1)
+            }' \
+                "$runtime/lib/build-provenance/webprocess-mimalloc-e1-sha256.txt"
+        )
+        if [[ ${#e1_allocator_engine_hashes[@]} -ne 1 \
+            || ${e1_allocator_engine_hashes[0]} \
+                != "$active_artifact_engine_hash" ]]; then
+            echo "E1 allocator SHA256 does not identify the active engine" >&2
+            exit 104
+        fi
+    fi
+    grep -Fxq 'error_and_crash_reporting=retained' \
+        "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
+    if [[ "$integrated_stage" == e1-off ]]; then
+        grep -Fxq \
+            'parent=e1-worker-dom-keyboard-telemetry-mimalloc-integrated' \
+            "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
+    else
+        grep -Fxq \
+            'parent=e1-worker-dom-keyboard-telemetry-integrated-source-lineage' \
+            "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
+        if grep -Fq 'parent=e1-worker-dom-keyboard-telemetry-mimalloc-integrated' \
+                "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"; then
+            echo "PGO hotpath provenance retained the historical mimalloc parent label" >&2
+            exit 106
+        fi
+    fi
+
+    for integrated_binary_witness in \
         BB10_WPE_WORKER_MICROTASK_BUDGET \
         BB10_WPE_MESSAGEPORT_HANDLER_COALESCING \
         BB10_WPE_DOM_CACHE_PRESERVE_HITS \
@@ -1120,16 +1704,34 @@ if [[ "$require_e1_integrated" == 1 ]]; then
         BB10_WPE_QNX_RENDER_TIMER_FALLBACK \
         'WPE_KEY_PRESENT_PROXY feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1' \
         BB10_WPE_WEBCORE_PHASE_TELEMETRY \
-        BB10_WPE_PROCESS_ALLOCATOR \
         BB10_WPE_DIAGNOSTIC_TRACE; do
-        grep -aFq "$e1_binary_witness" \
+        grep -aFq "$integrated_binary_witness" \
             "$runtime/lib/libWPEWebKit-2.0.so.1" \
-            || { echo "E1 active engine binary witness is missing: $e1_binary_witness" >&2; exit 104; }
+            || { echo "Integrated engine binary witness is missing: $integrated_binary_witness" >&2; exit 104; }
     done
-elif [[ -f "$e1_manifest" || -f "$e1_artifact_gate" \
-    || -f "$e1_library_hash" ]]; then
-    echo "E1 integrated provenance is present without an explicit requirement" >&2
-    exit 105
+    if [[ "$integrated_stage" == e1-off ]]; then
+        grep -aFq 'BB10_WPE_PROCESS_ALLOCATOR' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "Historical E1 allocator selector witness is missing" >&2; exit 104; }
+    elif grep -aEq 'BB10_WPE_(PROCESS_ALLOCATOR|MIMALLOC_COLLECT)' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1"; then
+        echo "PGO engine retained a compiled mimalloc selector" >&2
+        exit 106
+    fi
+else
+    for unexpected_integrated_evidence in \
+        "${integrated_top_evidence[@]}" \
+        "${integrated_component_manifests[@]}" \
+        "${integrated_component_hashes[@]}" \
+        "${e1_allocator_evidence[@]}" \
+        "$pgo_allocator_evidence" \
+        e1-integrated-tools-sha256.txt \
+        E3_PGO_PROFILE_INPUT_MANIFEST.txt; do
+        if [[ -f "$runtime/lib/build-provenance/$unexpected_integrated_evidence" ]]; then
+            echo "Integrated evidence is present without an explicit stage: $unexpected_integrated_evidence" >&2
+            exit 105
+        fi
+    done
 fi
 
 if [[ "$require_worker_runtime_r2" == 1 \
@@ -1159,9 +1761,106 @@ elif [[ "$require_brotli" == 1 ]]; then
     exit 39
 fi
 
+verify_integrated_profile_elf()
+{
+    local elf_file=$1
+    local phase=$2
+    local require_static_profile_runtime=${3:-0}
+    local inspection_dir
+    local symbols_file
+    local dynamic_file
+    local sections_file
+    local validation_error=
+    local validation_rc=106
+    inspection_dir=$(mktemp -d "$runtime/.readelf-profile.XXXXXX") \
+        || { echo "Could not create readelf inspection directory" >&2; return 106; }
+    symbols_file="$inspection_dir/symbols.txt"
+    dynamic_file="$inspection_dir/dynamic.txt"
+    sections_file="$inspection_dir/sections.txt"
+    if ! "$readelf" -Ws "$elf_file" > "$symbols_file"; then
+        rm -f "$symbols_file" "$dynamic_file" "$sections_file"
+        rmdir "$inspection_dir"
+        echo "readelf symbol inspection failed for $phase ELF: $elf_file" >&2
+        return 106
+    fi
+    if ! "$readelf" -d "$elf_file" > "$dynamic_file"; then
+        rm -f "$symbols_file" "$dynamic_file" "$sections_file"
+        rmdir "$inspection_dir"
+        echo "readelf dynamic inspection failed for $phase ELF: $elf_file" >&2
+        return 106
+    fi
+    if ! "$readelf" -SW "$elf_file" > "$sections_file"; then
+        rm -f "$symbols_file" "$dynamic_file" "$sections_file"
+        rmdir "$inspection_dir"
+        echo "readelf section inspection failed for $phase ELF: $elf_file" >&2
+        return 106
+    fi
+
+    if awk '$7 == "UND" && $8 ~ /^__llvm_profile/ { found = 1 }
+            END { exit found ? 0 : 1 }' "$symbols_file"; then
+        validation_error="Unresolved LLVM profile symbol remains in $phase engine: $elf_file"
+    elif awk 'tolower($0) ~ /shared library:.*(clang_rt|profile)/ {
+                found = 1
+            }
+            END { exit found ? 0 : 1 }' "$dynamic_file"; then
+        validation_error="Dynamic profile runtime dependency remains in $phase engine: $elf_file"
+    fi
+
+    case "$integrated_stage" in
+        e2-generate)
+            for profile_section in \
+                __llvm_prf_cnts \
+                __llvm_prf_data \
+                __llvm_prf_names; do
+                if [[ -z "$validation_error" ]] \
+                    && ! awk -v section="$profile_section" \
+                        'index($0, section) { found = 1 }
+                            END { exit found ? 0 : 1 }' \
+                        "$sections_file"; then
+                    validation_error="Required LLVM profile section is missing from $phase engine: $profile_section"
+                fi
+            done
+            if [[ -z "$validation_error" \
+                && "$require_static_profile_runtime" == 1 ]] \
+                && ! awk '$7 != "UND" && $8 ~ /^__llvm_profile_runtime(@|$)/ { found = 1 }
+                    END { exit found ? 0 : 1 }' \
+                    "$symbols_file"; then
+                validation_error="Static LLVM profile runtime definition is missing from E2 $phase ELF: $elf_file"
+            fi
+            ;;
+        e1-off|e3-use)
+            if [[ -z "$validation_error" ]]; then
+                validation_rc=108
+            fi
+            if [[ -z "$validation_error" ]] \
+                && awk '$0 ~ /__llvm_(prf|cov)/ { found = 1 }
+                    END { exit found ? 0 : 1 }' \
+                    "$sections_file"; then
+                validation_error="LLVM generation section is present in $integrated_stage $phase engine"
+            elif [[ -z "$validation_error" ]] \
+                && awk '$0 ~ /__llvm_profile/ { found = 1 }
+                    END { exit found ? 0 : 1 }' \
+                    "$symbols_file"; then
+                validation_error="LLVM profile runtime symbol is present in $integrated_stage $phase engine"
+            fi
+            ;;
+    esac
+
+    rm -f "$symbols_file" "$dynamic_file" "$sections_file"
+    rmdir "$inspection_dir"
+    if [[ -n "$validation_error" ]]; then
+        echo "$validation_error" >&2
+        return "$validation_rc"
+    fi
+}
+
 # Strip only the runtime staging copy. The unstripped engine artifact remains
 # untouched in the read-only artifact volume for crash symbolization.
 webkit_runtime="$runtime/lib/libWPEWebKit-2.0.so.1"
+if [[ "$integrated_family" == 1 ]]; then
+    verify_integrated_profile_elf \
+        "$artifacts/lib/libWPEWebKit-2.0.so.1.3.5" unstripped 1
+fi
 webkit_size_before=$(wc -c < "$webkit_runtime")
 "$strip" --strip-unneeded "$webkit_runtime"
 webkit_size_after=$(wc -c < "$webkit_runtime")
@@ -1170,7 +1869,26 @@ if (( webkit_size_after >= webkit_size_before )); then
     exit 35
 fi
 "$readelf" -d "$webkit_runtime" | grep -Fq 'Library soname: [libWPEWebKit-2.0.so.1]'
+if [[ "$integrated_family" == 1 ]]; then
+    verify_integrated_profile_elf "$webkit_runtime" staged
+fi
 webkit_staged_hash=$(sha256sum "$webkit_runtime" | awk '{ print tolower($1) }')
+if [[ "$integrated_family" == 1 ]]; then
+    case "$integrated_stage" in
+        e1-off)
+            integrated_staged_hash_name=e1-integrated-staged-sha256.txt
+            ;;
+        e2-generate)
+            integrated_staged_hash_name=e2-pgo-generate-staged-sha256.txt
+            ;;
+        e3-use)
+            integrated_staged_hash_name=e3-pgo-use-staged-sha256.txt
+            ;;
+    esac
+    printf '%s  %s\n' "$webkit_staged_hash" \
+        'lib/libWPEWebKit-2.0.so.1' \
+        > "$runtime/lib/build-provenance/$integrated_staged_hash_name"
+fi
 if [[ -n "$active_scroll_priority_version" ]]; then
     active_scroll_priority_staged_hash_name="scroll-priority-v${active_scroll_priority_version}-staged-sha256.txt"
     printf '%s  %s\n' "$webkit_staged_hash" 'lib/libWPEWebKit-2.0.so.1' \
@@ -1189,6 +1907,14 @@ cp -L "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" \
     "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
 cp -L "$artifacts/libexec/wpe-webkit-2.0/WPENetworkProcess" \
     "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
+if [[ "$integrated_family" == 1 ]]; then
+    verify_integrated_profile_elf \
+        "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess.bin" \
+        staged-WPEWebProcess.bin 1
+    verify_integrated_profile_elf \
+        "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess.bin" \
+        staged-WPENetworkProcess.bin 1
+fi
 cp -L "$artifacts/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so" \
     "$runtime/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
 if [[ -f "$artifacts/lib/wpe-webkit-2.0/libWPEWebInspectorResources.so" ]]; then
@@ -1215,11 +1941,30 @@ link_paths=(
     -Wl,-rpath-link,"$qnx_target/usr/lib"
 )
 
-"$cc" -std=gnu11 -O2 -Wall -Wextra -Werror "${common_flags[@]}" \
+wrapper_build_flags=()
+if [[ "$integrated_stage" == e2-generate \
+    || "$integrated_stage" == e3-use ]]; then
+    wrapper_build_flags+=(-DBB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY=1)
+fi
+"$cc" -std=gnu11 -O2 -Wall -Wextra -Werror \
+    "${wrapper_build_flags[@]}" "${common_flags[@]}" \
     /project/tools/runtime/wpe-process-env-wrapper.c \
     -o "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess"
 cp "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess" \
     "$runtime/libexec/wpe-webkit-2.0/WPENetworkProcess"
+if [[ "$integrated_stage" == e2-generate \
+    || "$integrated_stage" == e3-use ]]; then
+    grep -aFq 'BB10_WPE_PGO_ALLOCATOR_CLEAR_ONLY_V1' \
+        "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess"
+    if grep -aFq 'mimalloc' \
+            "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess"; then
+        echo "PGO process wrapper retained a mimalloc value or routing witness" >&2
+        exit 106
+    fi
+else
+    grep -aFq 'allocator=%s mimalloc_collect=%s' \
+        "$runtime/libexec/wpe-webkit-2.0/WPEWebProcess"
+fi
 
 "$cc" -std=gnu11 -O2 -Wall -Wextra -Werror -shared "${common_flags[@]}" \
     -I"$deps/include/wpe-1.0" \

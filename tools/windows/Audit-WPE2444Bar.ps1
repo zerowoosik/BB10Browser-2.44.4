@@ -22,10 +22,85 @@ param(
     [switch]$RequireQnxArmJitGateV1,
     [switch]$RequireQnxLaunchFailureV1,
     [switch]$RequireQnxSoftfpJitAbiV1,
-    [switch]$RequireE1Integrated
+    [switch]$RequireE1Integrated,
+    [switch]$RequireE2PgoGenerate,
+    [switch]$RequireE3PgoUse,
+    [string]$PgoSession = ''
 )
 
 $ErrorActionPreference = 'Stop'
+$integratedStageCount = 0
+foreach ($integratedStageSwitch in @(
+    [bool]$RequireE1Integrated,
+    [bool]$RequireE2PgoGenerate,
+    [bool]$RequireE3PgoUse
+)) {
+    if ($integratedStageSwitch) { $integratedStageCount++ }
+}
+if ($integratedStageCount -gt 1) {
+    throw 'RequireE1Integrated, RequireE2PgoGenerate, and RequireE3PgoUse are mutually exclusive.'
+}
+$requireIntegratedFamily = $integratedStageCount -eq 1
+$pgoStage = if ($RequireE1Integrated) {
+    'e1-off'
+} elseif ($RequireE2PgoGenerate) {
+    'e2-generate'
+} elseif ($RequireE3PgoUse) {
+    'e3-use'
+} else {
+    'legacy'
+}
+$pgoMode = if ($RequireE2PgoGenerate) {
+    'generate'
+} elseif ($RequireE3PgoUse) {
+    'use'
+} else {
+    'off'
+}
+$pgoProfilePattern = if ($RequireE2PgoGenerate) {
+    '%p-%m.profraw'
+} else {
+    'none'
+}
+if ($RequireE2PgoGenerate) {
+    if ($PgoSession -notmatch
+            '^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9])?$') {
+        throw 'E2 PgoSession is required and must be a 1..64 character safe slug.'
+    }
+    if ([string]::IsNullOrWhiteSpace($ExpectedFlavor)) {
+        throw 'E2 BAR audit requires -ExpectedFlavor.'
+    }
+} elseif (-not [string]::IsNullOrWhiteSpace($PgoSession)) {
+    throw 'PgoSession is valid only with -RequireE2PgoGenerate.'
+}
+$pgoSessionValue = if ($RequireE2PgoGenerate) { $PgoSession } else { 'none' }
+$pgoProfileFile = if ($RequireE2PgoGenerate) {
+    $pgoFlavor = $ExpectedFlavor.ToLowerInvariant()
+    "/accounts/1000/shared/misc/BB10Browser44/pgo/$PgoSession/$pgoFlavor/$pgoProfilePattern"
+} else {
+    'none'
+}
+if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
+        $ExpectedBuildId -le 0) {
+    throw 'E2/E3 BAR audit requires a non-zero -ExpectedBuildId for stage provenance.'
+}
+if (-not $requireIntegratedFamily -and
+        $ExpectedBuildId -lt 0) {
+    throw 'Legacy BAR audit requires an explicit non-negative -ExpectedBuildId.'
+}
+if ($RequireE1Integrated -and $ExpectedBuildId -ne 141) {
+    throw 'The immutable E1 application provenance requires ExpectedBuildId=141.'
+}
+$expectedAppVersion = if ($RequireE2PgoGenerate) {
+    "b$ExpectedBuildId-e2-pgo-generate-r2"
+} elseif ($RequireE3PgoUse) {
+    "b$ExpectedBuildId-e3-pgo-use-r2"
+} elseif ($RequireE1Integrated) {
+    'b141-e1-runtime-r1'
+} else {
+    "b$ExpectedBuildId-legacy-r1"
+}
+$expectedRuntimeAppVersion = 'b141-e1-runtime-r1'
 if ($RequireQnxInteractiveQoSV13 -and -not $RequireScrollPriorityV12) {
     throw 'QNX interactive QoS V13 requires -RequireScrollPriorityV12.'
 }
@@ -74,11 +149,11 @@ if ($RequireQnxSoftfpJitAbiV1 -and -not $RequireQnxArmJitGateV1) {
 if ($RequireQnxLaunchFailureV1 -and -not $RequireQnxFlatShmCacheV1) {
     throw 'QNX launch-failure V1 requires -RequireQnxFlatShmCacheV1.'
 }
-if ($RequireE1Integrated -and -not $RequireQnxSoftfpJitAbiV1) {
-    throw 'E1 integrated requires -RequireQnxSoftfpJitAbiV1.'
+if ($requireIntegratedFamily -and -not $RequireQnxSoftfpJitAbiV1) {
+    throw 'The integrated E1/E2/E3 family requires -RequireQnxSoftfpJitAbiV1.'
 }
-if ($RequireE1Integrated -and -not $RequireQnxLaunchFailureV1) {
-    throw 'E1 integrated requires -RequireQnxLaunchFailureV1.'
+if ($requireIntegratedFamily -and -not $RequireQnxLaunchFailureV1) {
+    throw 'The integrated E1/E2/E3 family requires -RequireQnxLaunchFailureV1.'
 }
 
 # libWPEWebKit is hundreds of megabytes. Reading it with ReadAllBytes or a
@@ -89,7 +164,8 @@ function Assert-FileContainsAsciiPatternsLowMemory {
         [Parameter(Mandatory = $true)]
         [string]$Path,
         [Parameter(Mandatory = $true)]
-        [string[]]$Patterns
+        [string[]]$Patterns,
+        [switch]$MustBeAbsent
     )
 
     $pending = New-Object 'System.Collections.Generic.HashSet[string]' `
@@ -109,14 +185,19 @@ function Assert-FileContainsAsciiPatternsLowMemory {
     try {
         $buffer = New-Object byte[] (1024 * 1024)
         $carry = ''
-        while ($pending.Count -gt 0) {
+        while ($MustBeAbsent -or $pending.Count -gt 0) {
             $count = $stream.Read($buffer, 0, $buffer.Length)
             if ($count -le 0) { break }
             $chunk = $carry + [Text.Encoding]::ASCII.GetString($buffer, 0, $count)
             foreach ($pattern in @($pending)) {
                 if ($chunk.IndexOf($pattern,
                         [StringComparison]::Ordinal) -ge 0) {
-                    [void]$pending.Remove($pattern)
+                    if ($MustBeAbsent) {
+                        throw "Forbidden binary gate found in $Path`: $pattern"
+                    }
+                    else {
+                        [void]$pending.Remove($pattern)
+                    }
                 }
             }
             $carryLength = [Math]::Min($maxPatternLength - 1, $chunk.Length)
@@ -131,7 +212,7 @@ function Assert-FileContainsAsciiPatternsLowMemory {
         $stream.Dispose()
     }
 
-    if ($pending.Count -gt 0) {
+    if (-not $MustBeAbsent -and $pending.Count -gt 0) {
         throw "Binary gate missing from $Path`: $(@($pending) -join ', ')"
     }
 }
@@ -211,21 +292,76 @@ if ($missing.Count) {
 $manifest = & blackberry-nativepackager -listManifest $bar
 if ($LASTEXITCODE -ne 0) { throw 'BAR manifest audit command failed' }
 $manifestText = $manifest -join "`n"
-if ($manifestText -notmatch 'native/BB10Browser44') {
-    throw 'BAR entry binary is missing from manifest'
+$manifestUnfoldedText = $manifestText -replace "`r?`n[ `t]+", ''
+$barArchiveAssets =
+    New-Object 'System.Collections.Generic.HashSet[string]' `
+        ([StringComparer]::Ordinal)
+$archiveAssetMatches = [regex]::Matches(
+    $manifestUnfoldedText,
+    '(?m)^Archive-Asset-Name:\s+(\S+)\r?$')
+if ($archiveAssetMatches.Count -eq 0) {
+    throw 'BAR manifest contains no Archive-Asset-Name entries'
 }
-if ($manifestText -notmatch 'native/assets/browser-integration.js') {
-    throw 'BAR browser integration script is missing from manifest'
+foreach ($archiveAssetMatch in $archiveAssetMatches) {
+    $archiveAssetName = $archiveAssetMatch.Groups[1].Value
+    if (-not $barArchiveAssets.Add($archiveAssetName)) {
+        throw "BAR manifest contains a duplicate exact archive asset: $archiveAssetName"
+    }
 }
-if ($manifestText -notmatch 'native/assets/input-bridge.js') {
-    throw 'BAR input bridge script is missing from manifest'
+function Test-BarArchiveAssetExact {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Asset
+    )
+    return $barArchiveAssets.Contains($Asset)
 }
-if ($manifestText -notmatch 'native/assets/chrome-view.html') {
-    throw 'BAR local Chrome View asset is missing from manifest'
+function Assert-BarArchiveAssetExact {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Asset,
+        [Parameter(Mandatory = $true)]
+        [string]$Label
+    )
+    if (-not (Test-BarArchiveAssetExact -Asset $Asset)) {
+        throw "$Label is absent from the exact BAR asset set: $Asset"
+    }
 }
-if ($manifestText -notmatch
-        'native/lib/build-provenance/ACTIVE_SCROLL_PRIORITY_PROFILE\.txt') {
-    throw 'BAR active scroll-priority profile pointer is missing'
+$pgoEnvironmentMatches = [regex]::Matches(
+    $manifestUnfoldedText,
+    'LLVM_PROFILE_FILE')
+$entryPointMatches = [regex]::Matches(
+    $manifestUnfoldedText,
+    '(?m)^Entry-Point:\s+([^\r\n]+)\r?$')
+if ($entryPointMatches.Count -ne 1) {
+    throw 'BAR manifest must contain exactly one unfolded Entry-Point'
+}
+$pgoEnvironmentAssignmentMatches = [regex]::Matches(
+    $entryPointMatches[0].Groups[1].Value,
+    "(?:^|\s)LLVM_PROFILE_FILE=$([regex]::Escape($pgoProfileFile))(?=\s|$)")
+if ($RequireE2PgoGenerate) {
+    if ($pgoEnvironmentMatches.Count -ne 1 -or
+            $pgoEnvironmentAssignmentMatches.Count -ne 1) {
+        throw "E2 BAR manifest must contain exactly one launch-time LLVM_PROFILE_FILE=$pgoProfileFile"
+    }
+    if ($manifestUnfoldedText -notmatch '\baccess_shared\b') {
+        throw 'E2 BAR must retain access_shared for the PGO output directory'
+    }
+} elseif ($pgoEnvironmentMatches.Count -ne 0) {
+    throw 'LLVM_PROFILE_FILE must be absent from E1/E3 BAR manifests'
+}
+if ($manifestUnfoldedText -match
+        '(?i)native/[^\s]*(?:\.profraw|\.profdata|clang_rt|profile[^/]*\.(?:a|so))') {
+    throw 'BAR must not embed raw/merged profiles or a dynamic profile runtime'
+}
+foreach ($requiredArchiveAsset in @(
+    'native/BB10Browser44',
+    'native/assets/browser-integration.js',
+    'native/assets/input-bridge.js',
+    'native/assets/chrome-view.html',
+    'native/lib/build-provenance/ACTIVE_SCROLL_PRIORITY_PROFILE.txt'
+)) {
+    Assert-BarArchiveAssetExact -Asset $requiredArchiveAsset `
+        -Label 'Required BAR asset'
 }
 if ($manifestText -notmatch 'Application-Development-Mode:\s*false') {
     throw 'BAR must be packaged with development mode disabled'
@@ -267,6 +403,9 @@ $packageInputs = Join-Path $staging 'lib\build-provenance\PACKAGE_INPUTS.txt'
 if (-not (Test-Path $packageInputs)) {
     throw 'Packaged runtime must include PACKAGE_INPUTS provenance'
 }
+Assert-BarArchiveAssetExact `
+    -Asset 'native/lib/build-provenance/PACKAGE_INPUTS.txt' `
+    -Label 'PACKAGE_INPUTS provenance'
 if ($ExpectedBuildId -ge 0 -and
         -not (Select-String -Path $packageInputs -SimpleMatch `
             "build_id_override=$ExpectedBuildId" -Quiet)) {
@@ -358,8 +497,26 @@ Assert-FileContainsAsciiPatternsLowMemory -Path $wpeProcessWrapper `
         'LD_PRELOAD',
         'BB10_WPE_WEBCORE_PHASE_TELEMETRY',
         '/dev/shmem',
-        '%s/%s.stderr.log',
-        'allocator=%s mimalloc_collect=%s')
+        '%s/%s.stderr.log')
+if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+    Assert-FileContainsAsciiPatternsLowMemory -Path $wpeProcessWrapper `
+        -Patterns @(
+            'BB10_WPE_PGO_ALLOCATOR_CLEAR_ONLY_V1',
+            'allocator=system-clear-only-v1'
+        )
+    Assert-FileContainsAsciiPatternsLowMemory -Path $wpeProcessWrapper `
+        -Patterns @(
+            'allocator=%s mimalloc_collect=%s',
+            'mimalloc'
+        ) -MustBeAbsent
+}
+else {
+    Assert-FileContainsAsciiPatternsLowMemory -Path $wpeProcessWrapper `
+        -Patterns @('allocator=%s mimalloc_collect=%s')
+    Assert-FileContainsAsciiPatternsLowMemory -Path $wpeProcessWrapper `
+        -Patterns @('BB10_WPE_PGO_ALLOCATOR_CLEAR_ONLY_V1') `
+        -MustBeAbsent
+}
 $settingsText = [IO.File]::ReadAllText((Join-Path $staging 'data\settings.conf'))
 $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
     (Join-Path $staging 'lib\libWPEBackend-bb10.so')))
@@ -367,11 +524,11 @@ if (-not $backendText.Contains('GATE6_WEBVIEW_RESIZE_SKIP role=%s target=%p size
     throw 'BB10 backend must skip unchanged Screen resize transactions'
 }
 $integrationText = [IO.File]::ReadAllText(
-    (Join-Path $root 'assets\browser-integration.js'))
+    (Join-Path $staging 'assets\browser-integration.js'))
 $inputBridgeText = [IO.File]::ReadAllText(
-    (Join-Path $root 'assets\input-bridge.js'))
+    (Join-Path $staging 'assets\input-bridge.js'))
 $chromeText = [IO.File]::ReadAllText(
-    (Join-Path $root 'assets\chrome-view.html'))
+    (Join-Path $staging 'assets\chrome-view.html'))
 $scrollV10Manifest = Join-Path $staging `
     'lib\build-provenance\SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt'
 if (-not (Test-Path $scrollV10Manifest)) {
@@ -1725,7 +1882,6 @@ $e1ComponentManifestNames = @(
     'QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt',
     'KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt',
     'WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt',
-    'WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt',
     'QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt'
 )
 $e1ComponentHashNames = @(
@@ -1733,15 +1889,26 @@ $e1ComponentHashNames = @(
     'qnx-dom-loading-fastpath-e1-sha256.txt',
     'keyboard-priority-e1-sha256.txt',
     'webcore-phase-telemetry-v1-sha256.txt',
-    'webprocess-mimalloc-e1-sha256.txt',
     'qnx-release-hotpath-pruning-e1-sha256.txt'
 )
-$e1EvidenceNames = @(
+$e1AllocatorEvidenceNames = @(
+    'WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt',
+    'webprocess-mimalloc-e1-sha256.txt'
+)
+$pgoAllocatorEvidenceName = 'PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt'
+$e1TopEvidenceNames = @(
     $e1ManifestName,
     $e1ArtifactGateName,
     $e1LibraryHashName,
     'e1-integrated-tools-sha256.txt'
-) + $e1ComponentManifestNames + $e1ComponentHashNames
+)
+$e1ComponentEvidenceNames = @(
+    $e1ComponentManifestNames + $e1ComponentHashNames
+)
+$e1EvidenceNames = @(
+    $e1TopEvidenceNames + $e1ComponentEvidenceNames +
+        $e1AllocatorEvidenceNames
+)
 if ($RequireE1Integrated) {
     foreach ($e1EvidenceName in $e1EvidenceNames) {
         $e1EvidencePath = Join-Path $staging `
@@ -1750,10 +1917,16 @@ if ($RequireE1Integrated) {
                 (Get-Item $e1EvidencePath).Length -le 0) {
             throw "Required E1 integrated evidence is missing: $e1EvidenceName"
         }
-        if ($manifestText -notmatch
-                "native/lib/build-provenance/$([regex]::Escape($e1EvidenceName))") {
-            throw "BAR E1 integrated evidence is missing: $e1EvidenceName"
-        }
+        Assert-BarArchiveAssetExact `
+            -Asset "native/lib/build-provenance/$e1EvidenceName" `
+            -Label 'E1 integrated evidence'
+    }
+    $unexpectedPgoAllocatorEvidence = Join-Path $staging `
+        "lib\build-provenance\$pgoAllocatorEvidenceName"
+    if ((Test-Path $unexpectedPgoAllocatorEvidence) -or
+            (Test-BarArchiveAssetExact -Asset `
+                "native/lib/build-provenance/$pgoAllocatorEvidenceName")) {
+        throw 'PGO system allocator evidence must be absent from historical E1'
     }
 
     $e1ManifestText = [IO.File]::ReadAllText($e1Manifest)
@@ -1778,6 +1951,13 @@ if ($RequireE1Integrated) {
                 "(?m)^$([regex]::Escape($e1ManifestGate))\s*$") {
             throw "Required E1 integrated manifest gate is missing: $e1ManifestGate"
         }
+        $e1ManifestField = $e1ManifestGate.Split('=', 2)[0]
+        if ([regex]::Matches(
+                $e1ManifestText,
+                "(?m)^$([regex]::Escape($e1ManifestField))=[^\r\n]*\r?$"
+            ).Count -ne 1) {
+            throw "E1 manifest field is not unique: $e1ManifestField"
+        }
     }
 
     $e1ArtifactGateText = [IO.File]::ReadAllText($e1ArtifactGate)
@@ -1798,6 +1978,13 @@ if ($RequireE1Integrated) {
         if ($e1ArtifactGateText -notmatch
                 "(?m)^$([regex]::Escape($e1ExternalGate))\s*$") {
             throw "Required E1 external artifact gate is missing: $e1ExternalGate"
+        }
+        $e1ArtifactField = $e1ExternalGate.Split('=', 2)[0]
+        if ([regex]::Matches(
+                $e1ArtifactGateText,
+                "(?m)^$([regex]::Escape($e1ArtifactField))=[^\r\n]*\r?$"
+            ).Count -ne 1) {
+            throw "E1 artifact gate field is not unique: $e1ArtifactField"
         }
     }
     $e1CandidateMatches = [regex]::Matches(
@@ -1835,6 +2022,19 @@ if ($RequireE1Integrated) {
             throw "E1 component SHA256 does not match the external candidate: $e1ComponentHashName"
         }
     }
+    $e1AllocatorHashPath = Join-Path $staging `
+        'lib\build-provenance\webprocess-mimalloc-e1-sha256.txt'
+    $e1AllocatorEngineRows = @(Get-Content $e1AllocatorHashPath |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+        })
+    if ($e1AllocatorEngineRows.Count -ne 1 -or
+            ([regex]::Match(
+                $e1AllocatorEngineRows[0],
+                '^[0-9a-fA-F]{64}').Value).ToLowerInvariant() -cne
+                $e1CandidateSha256) {
+        throw 'E1 allocator SHA256 does not identify the external candidate'
+    }
     foreach ($e1ComponentContract in @(
         @('QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt',
             'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1',
@@ -1851,6 +2051,8 @@ if ($RequireE1Integrated) {
             'wtf_state_header_forwarding=match-source',
             'nicosia_scene_private_header_forwarding=match-source',
             'forwarding_header_timestamp_dependency=not-trusted',
+            'observation_gate=metrics-or-priority',
+            'functional_policy_gate=priority-only',
             'state_contract=separate-fixed-384-byte-k1-kc1-ka1',
             'state_slots=input-offset-0-commit-offset-128-ack-offset-256-128-bytes-each',
             'event_attribution=newest-only-wall-age-to-monotonic-default-32ms-match'),
@@ -1863,6 +2065,7 @@ if ($RequireE1Integrated) {
             'interposition=none',
             'ld_preload=forbidden'),
         @('QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt',
+            'parent=e1-worker-dom-keyboard-telemetry-mimalloc-integrated',
             'runtime_default=diagnostics-off',
             'error_and_crash_reporting=retained')
     )) {
@@ -1890,16 +2093,812 @@ if ($RequireE1Integrated) {
         Get-FileHash -Algorithm SHA256 $e1LibraryHash
     ).Hash.ToLowerInvariant()
 } else {
-    foreach ($e1EvidenceName in $e1EvidenceNames) {
-        if (Test-Path (Join-Path $staging `
-                    "lib\build-provenance\$e1EvidenceName")) {
+    $unexpectedE1EvidenceNames = if ($RequireE2PgoGenerate -or
+            $RequireE3PgoUse) {
+        @($e1TopEvidenceNames + $e1AllocatorEvidenceNames)
+    } else {
+        $e1EvidenceNames
+    }
+    foreach ($e1EvidenceName in $unexpectedE1EvidenceNames) {
+        $unexpectedE1EvidencePath = Join-Path $staging `
+            "lib\build-provenance\$e1EvidenceName"
+        if ((Test-Path $unexpectedE1EvidencePath) -or
+                (Test-BarArchiveAssetExact -Asset `
+                    "native/lib/build-provenance/$e1EvidenceName")) {
             throw 'E1 integrated evidence requires the explicit audit switch'
+        }
+    }
+    if (-not ($RequireE2PgoGenerate -or $RequireE3PgoUse)) {
+        $unexpectedPgoAllocatorEvidence = Join-Path $staging `
+            "lib\build-provenance\$pgoAllocatorEvidenceName"
+        if ((Test-Path $unexpectedPgoAllocatorEvidence) -or
+                (Test-BarArchiveAssetExact -Asset `
+                    "native/lib/build-provenance/$pgoAllocatorEvidenceName")) {
+            throw 'PGO system allocator evidence requires an explicit PGO audit'
         }
     }
     $e1CandidateSha256 = ''
     $e1ManifestSha256 = ''
     $e1ArtifactGateSha256 = ''
     $e1LibraryHashSha256 = ''
+}
+
+$pgoStageManifestName = 'none'
+$pgoStageArtifactGateName = 'none'
+$pgoStageLibraryHashName = 'none'
+$pgoStageStagedHashName = 'none'
+$pgoStageToolsHashName = 'none'
+$pgoStageManifestSha256 = 'none'
+$pgoStageArtifactGateSha256 = 'none'
+$pgoStageLibraryHashSha256 = 'none'
+$pgoStageStagedHashSha256 = 'none'
+$pgoStageToolsHashSha256 = 'none'
+$pgoToolBundleSha256 = 'none'
+$pgoShippedElfCount = 'none'
+$pgoValidatedElfCount = 'none'
+$pgoSourceEngineSha256 = 'none'
+$pgoStagedEngineSha256 = 'none'
+$pgoAllocatorPolicy = 'none'
+$pgoAllocatorEvidenceRecordedName = 'none'
+$pgoAllocatorEvidenceSha256 = 'none'
+$parentE1GitHead = 'none'
+$parentE1WebKitSha256 = 'none'
+$parentE2WebKitSha256 = 'none'
+$parentE2BuildManifestSha256 = 'none'
+$parentE2ArtifactGateSha256 = 'none'
+$parentE2AllocatorEvidenceSha256 = 'none'
+$pgoProfileRuntimeSha256 = 'none'
+$profdataSha256 = 'none'
+$e3PgoProfileInputEvidenceName = 'E3_PGO_PROFILE_INPUT_MANIFEST.txt'
+$e3PgoProfileInputManifestName = 'none'
+$e3PgoProfileInputManifestSha256 = 'none'
+$e3PgoProfileInputManifest = Join-Path $staging `
+    "lib\build-provenance\$e3PgoProfileInputEvidenceName"
+$integratedTopEvidenceNames = @(
+    'E1_INTEGRATED_BUILD_MANIFEST.txt',
+    'E1_INTEGRATED_ARTIFACT_GATE.txt',
+    'e1-integrated-library-sha256.txt',
+    'E2_PGO_GENERATE_BUILD_MANIFEST.txt',
+    'E2_PGO_GENERATE_ARTIFACT_GATE.txt',
+    'e2-pgo-generate-library-sha256.txt',
+    'e2-pgo-generate-tools-sha256.txt',
+    'E3_PGO_USE_BUILD_MANIFEST.txt',
+    'E3_PGO_USE_ARTIFACT_GATE.txt',
+    'e3-pgo-use-library-sha256.txt',
+    'e3-pgo-use-tools-sha256.txt'
+)
+$integratedStagedHashNames = @(
+    'e1-integrated-staged-sha256.txt',
+    'e2-pgo-generate-staged-sha256.txt',
+    'e3-pgo-use-staged-sha256.txt'
+)
+if ($requireIntegratedFamily) {
+    switch ($pgoStage) {
+        'e1-off' {
+            $pgoStageManifestName = $e1ManifestName
+            $pgoStageArtifactGateName = $e1ArtifactGateName
+            $pgoStageLibraryHashName = $e1LibraryHashName
+            $pgoStageStagedHashName = 'e1-integrated-staged-sha256.txt'
+            $pgoSourceEngineSha256 = $e1CandidateSha256
+            $pgoStageManifestSha256 = $e1ManifestSha256
+            $pgoStageArtifactGateSha256 = $e1ArtifactGateSha256
+            $pgoStageLibraryHashSha256 = $e1LibraryHashSha256
+        }
+        'e2-generate' {
+            $pgoStageManifestName = 'E2_PGO_GENERATE_BUILD_MANIFEST.txt'
+            $pgoStageArtifactGateName = 'E2_PGO_GENERATE_ARTIFACT_GATE.txt'
+            $pgoStageLibraryHashName = 'e2-pgo-generate-library-sha256.txt'
+            $pgoStageStagedHashName = 'e2-pgo-generate-staged-sha256.txt'
+            $pgoStageToolsHashName = 'e2-pgo-generate-tools-sha256.txt'
+            $pgoExpectedProfile = 'bb10browser-2444-e2-pgo-generate-r2'
+            $pgoManifestGates = @(
+                'stage=e2-generate',
+                'pgo_mode=generate',
+                'pgo=generate-instrumented',
+                'training_only=1',
+                'profile_filename_pattern=%p-%m.profraw'
+            )
+            $pgoStageArtifactGates = @(
+                'pgo=generation-present',
+                'profile_sections=present',
+                'profile_runtime=static-present'
+            )
+        }
+        'e3-use' {
+            $pgoStageManifestName = 'E3_PGO_USE_BUILD_MANIFEST.txt'
+            $pgoStageArtifactGateName = 'E3_PGO_USE_ARTIFACT_GATE.txt'
+            $pgoStageLibraryHashName = 'e3-pgo-use-library-sha256.txt'
+            $pgoStageStagedHashName = 'e3-pgo-use-staged-sha256.txt'
+            $pgoStageToolsHashName = 'e3-pgo-use-tools-sha256.txt'
+            $pgoExpectedProfile = 'bb10browser-2444-e3-pgo-use-r2'
+            $pgoManifestGates = @(
+                'stage=e3-use',
+                'pgo_mode=use',
+                'pgo=use-optimized'
+            )
+            $pgoStageArtifactGates = @(
+                'pgo=use-optimized',
+                'profile_sections=absent',
+                'profile_runtime=absent',
+                'source_and_normalized_config=match-e2'
+            )
+        }
+        default {
+            throw "Unsupported integrated PGO stage: $pgoStage"
+        }
+    }
+    if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+        $pgoManifestGates += @(
+            'allocator_policy=system',
+            'mimalloc_compile_time=off'
+        )
+        $pgoAllocatorPolicy = 'system'
+        $pgoAllocatorEvidenceRecordedName =
+            $pgoAllocatorEvidenceName
+    }
+
+    $pgoStageManifest = Join-Path $staging `
+        "lib\build-provenance\$pgoStageManifestName"
+    $pgoStageArtifactGate = Join-Path $staging `
+        "lib\build-provenance\$pgoStageArtifactGateName"
+    $pgoStageLibraryHash = Join-Path $staging `
+        "lib\build-provenance\$pgoStageLibraryHashName"
+    $pgoStageStagedHash = Join-Path $staging `
+        "lib\build-provenance\$pgoStageStagedHashName"
+    if ($pgoStageToolsHashName -cne 'none') {
+        $pgoStageToolsHash = Join-Path $staging `
+            "lib\build-provenance\$pgoStageToolsHashName"
+    }
+    $requiredIntegratedEvidenceNames = @(
+        $pgoStageManifestName,
+        $pgoStageArtifactGateName,
+        $pgoStageLibraryHashName,
+        $pgoStageStagedHashName
+    ) + $e1ComponentEvidenceNames
+    if ($pgoStageToolsHashName -cne 'none') {
+        $requiredIntegratedEvidenceNames +=
+            $pgoStageToolsHashName
+    }
+    if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+        $requiredIntegratedEvidenceNames +=
+            $pgoAllocatorEvidenceName
+        $pgoAllocatorEvidence = Join-Path $staging `
+            "lib\build-provenance\$pgoAllocatorEvidenceName"
+    }
+    foreach ($requiredIntegratedEvidenceName in
+            $requiredIntegratedEvidenceNames) {
+        $requiredIntegratedEvidence = Join-Path $staging `
+            "lib\build-provenance\$requiredIntegratedEvidenceName"
+        if (-not (Test-Path $requiredIntegratedEvidence) -or
+                (Get-Item $requiredIntegratedEvidence).Length -le 0) {
+            throw "Required integrated stage evidence is missing: $requiredIntegratedEvidenceName"
+        }
+        Assert-BarArchiveAssetExact `
+            -Asset "native/lib/build-provenance/$requiredIntegratedEvidenceName" `
+            -Label 'Integrated stage evidence'
+    }
+    $selectedIntegratedTopEvidenceNames = @(
+        $pgoStageManifestName,
+        $pgoStageArtifactGateName,
+        $pgoStageLibraryHashName
+    )
+    if ($pgoStageToolsHashName -cne 'none') {
+        $selectedIntegratedTopEvidenceNames +=
+            $pgoStageToolsHashName
+    }
+    foreach ($integratedTopEvidenceName in $integratedTopEvidenceNames) {
+        if ($integratedTopEvidenceName -notin
+                $selectedIntegratedTopEvidenceNames) {
+            $unexpectedIntegratedTopEvidence = Join-Path $staging `
+                "lib\build-provenance\$integratedTopEvidenceName"
+            if ((Test-Path $unexpectedIntegratedTopEvidence) -or
+                    (Test-BarArchiveAssetExact -Asset `
+                        "native/lib/build-provenance/$integratedTopEvidenceName")) {
+                throw "Non-selected integrated top evidence is present: $integratedTopEvidenceName"
+            }
+        }
+    }
+    foreach ($integratedStagedHashName in $integratedStagedHashNames) {
+        if ($integratedStagedHashName -cne $pgoStageStagedHashName) {
+            $unexpectedIntegratedStagedHash = Join-Path $staging `
+                "lib\build-provenance\$integratedStagedHashName"
+            if ((Test-Path $unexpectedIntegratedStagedHash) -or
+                    (Test-BarArchiveAssetExact -Asset `
+                        "native/lib/build-provenance/$integratedStagedHashName")) {
+                throw "Non-selected integrated staged hash is present: $integratedStagedHashName"
+            }
+        }
+    }
+
+    if ($RequireE3PgoUse) {
+        if (-not (Test-Path $e3PgoProfileInputManifest) -or
+                (Get-Item $e3PgoProfileInputManifest).Length -le 0) {
+            throw 'Required E3 PGO profile input manifest is missing'
+        }
+        Assert-BarArchiveAssetExact `
+            -Asset "native/lib/build-provenance/$e3PgoProfileInputEvidenceName" `
+            -Label 'E3 PGO profile input manifest'
+        $e3PgoProfileInputManifestName =
+            $e3PgoProfileInputEvidenceName
+    } elseif ((Test-Path $e3PgoProfileInputManifest) -or
+            (Test-BarArchiveAssetExact -Asset `
+                "native/lib/build-provenance/$e3PgoProfileInputEvidenceName")) {
+        throw 'E3 PGO profile input manifest is present outside E3'
+    }
+
+    if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+        $pgoStageManifestText = [IO.File]::ReadAllText($pgoStageManifest)
+        foreach ($pgoManifestGate in @(
+            "profile=$pgoExpectedProfile"
+        ) + $pgoManifestGates) {
+            if ($pgoStageManifestText -notmatch
+                    "(?m)^$([regex]::Escape($pgoManifestGate))\s*$") {
+                throw "Required integrated stage manifest gate is missing: $pgoManifestGate"
+            }
+            $pgoManifestField = $pgoManifestGate.Split('=', 2)[0]
+            if ([regex]::Matches(
+                    $pgoStageManifestText,
+                    "(?m)^$([regex]::Escape($pgoManifestField))=[^\r\n]*\r?$"
+                ).Count -ne 1) {
+                throw "Integrated manifest field is not unique: $pgoManifestField"
+            }
+        }
+        foreach ($pgoHashField in @(
+            'parent_e1_git_head',
+            'parent_e1_webkit_sha256'
+        )) {
+            $pgoHashMatches = [regex]::Matches(
+                $pgoStageManifestText,
+                "(?m)^$pgoHashField=([0-9a-f]{40,64})\s*$")
+            $expectedLength = if ($pgoHashField -eq
+                    'parent_e1_git_head') { 40 } else { 64 }
+            if ($pgoHashMatches.Count -ne 1 -or
+                    $pgoHashMatches[0].Groups[1].Value.Length -ne
+                        $expectedLength) {
+                throw "Integrated stage manifest has an invalid $pgoHashField"
+            }
+            if ($pgoHashField -eq 'parent_e1_git_head') {
+                $parentE1GitHead =
+                    $pgoHashMatches[0].Groups[1].Value
+            } else {
+                $parentE1WebKitSha256 =
+                    $pgoHashMatches[0].Groups[1].Value
+            }
+        }
+        $pgoStageToolsHashSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageToolsHash
+        ).Hash.ToLowerInvariant()
+        $pgoToolBundleMatches = [regex]::Matches(
+            $pgoStageManifestText,
+            '(?m)^tool_bundle_sha256=([0-9a-f]{64})\s*$')
+        if ($pgoToolBundleMatches.Count -ne 1) {
+            throw 'PGO stage manifest must identify one tool bundle SHA256'
+        }
+        $pgoToolBundleSha256 =
+            $pgoToolBundleMatches[0].Groups[1].Value
+        if ($pgoToolBundleSha256 -cne
+                $pgoStageToolsHashSha256) {
+            throw "PGO tool manifest SHA mismatch recorded=$pgoToolBundleSha256 actual=$pgoStageToolsHashSha256"
+        }
+        if ($RequireE2PgoGenerate) {
+            $pgoRuntimeMatches = [regex]::Matches(
+                $pgoStageManifestText,
+                '(?m)^profile_runtime_sha256=([0-9a-f]{64})\s*$')
+            if ($pgoRuntimeMatches.Count -ne 1) {
+                throw 'E2 manifest must identify one profile runtime SHA256'
+            }
+            $pgoProfileRuntimeSha256 =
+                $pgoRuntimeMatches[0].Groups[1].Value
+            $pgoStageArtifactGates +=
+                "profile_runtime_sha256=$pgoProfileRuntimeSha256"
+        } else {
+            $profdataMatches = [regex]::Matches(
+                $pgoStageManifestText,
+                '(?m)^profdata_sha256=([0-9a-f]{64})\s*$')
+            if ($profdataMatches.Count -ne 1) {
+                throw 'E3 manifest must identify one profdata SHA256'
+            }
+            $profdataSha256 =
+                $profdataMatches[0].Groups[1].Value
+            $e3PgoProfileInputManifestText =
+                [IO.File]::ReadAllText($e3PgoProfileInputManifest)
+            $e3InputStatusMatches = [regex]::Matches(
+                $e3PgoProfileInputManifestText,
+                '(?m)^status=pass\r?$')
+            $e3InputStatusFieldMatches = [regex]::Matches(
+                $e3PgoProfileInputManifestText,
+                '(?m)^status=[^\r\n]*\r?$')
+            if ($e3InputStatusMatches.Count -ne 1 -or
+                    $e3InputStatusFieldMatches.Count -ne 1) {
+                throw 'E3 PGO profile input manifest status is invalid'
+            }
+            $e3InputProfdataMatches = [regex]::Matches(
+                $e3PgoProfileInputManifestText,
+                '(?m)^profdata_sha256=([0-9a-f]{64})\s*$')
+            if ($e3InputProfdataMatches.Count -ne 1 -or
+                    $e3InputProfdataMatches[0].Groups[1].Value -cne
+                        $profdataSha256) {
+                throw 'E3 build/profile-input profdata SHA256 mismatch'
+            }
+            $pgoStageArtifactGates +=
+                "profdata_sha256=$profdataSha256"
+            $e3PgoProfileInputManifestSha256 = (
+                Get-FileHash -Algorithm SHA256 $e3PgoProfileInputManifest
+            ).Hash.ToLowerInvariant()
+            $e3InputManifestHashMatches = [regex]::Matches(
+                $pgoStageManifestText,
+                '(?m)^profile_input_manifest_sha256=([0-9a-f]{64})\s*$')
+            if ($e3InputManifestHashMatches.Count -ne 1 -or
+                    $e3InputManifestHashMatches[0].Groups[1].Value -cne
+                        $e3PgoProfileInputManifestSha256) {
+                throw 'E3 stage/profile-input manifest SHA256 mismatch'
+            }
+        }
+
+        $pgoStageArtifactGateText =
+            [IO.File]::ReadAllText($pgoStageArtifactGate)
+        $pgoBaselineArtifactGates = @(
+            'public_abi=match-e1',
+            'needed_soname=match-e1',
+            'arm_attributes=match-e1',
+            'selected_elf_header=match-e1',
+            'tls_program_header=match-e1',
+            'tls_sections=match-e1',
+            'tls_relocations=match-e1',
+            'runtime_helpers=match-e1',
+            'binary_validation_scope=all-shipped-elf',
+            'shipped_elf_set=match-e1',
+            'textrel=absent',
+            'stack_metadata=present-non-executable-match-e1',
+            'unresolved_profile_symbols=absent',
+            'dynamic_profile_runtime_needed=absent',
+            'allocator_policy=system',
+            'mimalloc_compile_time=off'
+        )
+        $pgoArtifactIdentityGates = @(
+            "profile=$pgoExpectedProfile",
+            "stage=$pgoStage",
+            "parent_e1_git_head=$parentE1GitHead",
+            "parent_e1_webkit_sha256=$parentE1WebKitSha256",
+            "tool_bundle_sha256=$pgoToolBundleSha256",
+            'status=pass'
+        )
+        $requiredPgoArtifactGates = @(
+            $pgoArtifactIdentityGates +
+            $pgoBaselineArtifactGates +
+            $pgoStageArtifactGates
+        )
+        foreach ($pgoArtifactGate in $requiredPgoArtifactGates) {
+            if ($pgoStageArtifactGateText -notmatch
+                    "(?m)^$([regex]::Escape($pgoArtifactGate))\s*$") {
+                throw "Required integrated artifact gate is missing: $pgoArtifactGate"
+            }
+            $pgoArtifactField = $pgoArtifactGate.Split('=', 2)[0]
+            if ([regex]::Matches(
+                    $pgoStageArtifactGateText,
+                    "(?m)^$([regex]::Escape($pgoArtifactField))=[^\r\n]*\r?$"
+                ).Count -ne 1) {
+                throw "Integrated artifact gate field is not unique: $pgoArtifactField"
+            }
+        }
+        $pgoAllocatorEvidenceText =
+            [IO.File]::ReadAllText($pgoAllocatorEvidence)
+        foreach ($allocatorKey in @(
+            'schema',
+            'stage',
+            'allocator_policy',
+            'webkit_use_system_malloc',
+            'mimalloc_compile_time',
+            'mimalloc_source_patch',
+            'mimalloc_env',
+            'mimalloc_mounts',
+            'mimalloc_link_inputs',
+            'mimalloc_symbols',
+            'mimalloc_dynamic_dependency',
+            'mimalloc_archive_artifacts',
+            'validated_elf_count',
+            'build_graph_audit_sha256',
+            'status'
+        )) {
+            if ([regex]::Matches(
+                    $pgoAllocatorEvidenceText,
+                    "(?m)^$([regex]::Escape($allocatorKey))=[^\r\n]*\r?$"
+                ).Count -ne 1) {
+                throw "PGO system allocator evidence key is missing or duplicated: $allocatorKey"
+            }
+        }
+        foreach ($allocatorContract in @(
+            'schema=wpe2444-pgo-system-allocator-v1',
+            "stage=$pgoStage",
+            'allocator_policy=system',
+            'webkit_use_system_malloc=on',
+            'mimalloc_compile_time=off',
+            'mimalloc_source_patch=inherited-dormant',
+            'mimalloc_env=absent',
+            'mimalloc_mounts=absent',
+            'mimalloc_link_inputs=absent-all-commands-response-files',
+            'mimalloc_symbols=absent-all-shipped-elf',
+            'mimalloc_dynamic_dependency=absent',
+            'mimalloc_archive_artifacts=absent',
+            'status=pass'
+        )) {
+            if ([regex]::Matches(
+                    $pgoAllocatorEvidenceText,
+                    "(?m)^$([regex]::Escape($allocatorContract))\s*$"
+                ).Count -ne 1) {
+                throw "PGO system allocator contract is missing or duplicated: $allocatorContract"
+            }
+        }
+        $allocatorValidatedElfCountMatches = [regex]::Matches(
+            $pgoAllocatorEvidenceText,
+            '(?m)^validated_elf_count=([1-9][0-9]*)\s*$')
+        $allocatorBuildGraphMatches = [regex]::Matches(
+            $pgoAllocatorEvidenceText,
+            '(?m)^build_graph_audit_sha256=([0-9a-f]{64})\s*$')
+        if ($allocatorValidatedElfCountMatches.Count -ne 1 -or
+                $allocatorBuildGraphMatches.Count -ne 1) {
+            throw 'PGO system allocator dynamic evidence is malformed'
+        }
+        $allocatorValidatedElfCount =
+            $allocatorValidatedElfCountMatches[0].Groups[1].Value
+        $allocatorBuildGraphSha256 =
+            $allocatorBuildGraphMatches[0].Groups[1].Value
+        foreach ($allocatorGraphText in @(
+            $pgoStageManifestText,
+            $pgoStageArtifactGateText
+        )) {
+            $allocatorGraphMatches = [regex]::Matches(
+                $allocatorGraphText,
+                '(?m)^build_graph_audit_sha256=([0-9a-f]{64})\s*$')
+            if ($allocatorGraphMatches.Count -ne 1 -or
+                    $allocatorGraphMatches[0].Groups[1].Value -cne
+                        $allocatorBuildGraphSha256) {
+                throw 'PGO allocator build-graph SHA256 is inconsistent'
+            }
+        }
+        $pgoAllocatorEvidenceSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoAllocatorEvidence
+        ).Hash.ToLowerInvariant()
+        foreach ($allocatorEvidenceText in @(
+            $pgoStageManifestText,
+            $pgoStageArtifactGateText
+        )) {
+            $allocatorEvidenceMatches = [regex]::Matches(
+                $allocatorEvidenceText,
+                '(?m)^system_allocator_evidence_sha256=([0-9a-f]{64})\s*$')
+            if ($allocatorEvidenceMatches.Count -ne 1 -or
+                    $allocatorEvidenceMatches[0].Groups[1].Value -cne
+                        $pgoAllocatorEvidenceSha256) {
+                throw 'PGO system allocator evidence SHA256 is inconsistent'
+            }
+        }
+        if ($RequireE3PgoUse) {
+            foreach ($trainingAppKey in @(
+                'training_runtime_app_version',
+                'training_package_profile'
+            )) {
+                if ([regex]::Matches(
+                        $e3PgoProfileInputManifestText,
+                        "(?m)^$([regex]::Escape($trainingAppKey))=[^\r\n]*\r?$"
+                    ).Count -ne 1) {
+                    throw "E3 training app lineage key is missing or duplicated: $trainingAppKey"
+                }
+            }
+            foreach ($trainingAppContract in @(
+                'training_runtime_app_version=b141-e1-runtime-r1',
+                'training_package_profile=b142-e2-pgo-generate-r2'
+            )) {
+                if ([regex]::Matches(
+                        $e3PgoProfileInputManifestText,
+                        "(?m)^$([regex]::Escape($trainingAppContract))\s*$"
+                    ).Count -ne 1) {
+                    throw "E3 training app lineage is missing or duplicated: $trainingAppContract"
+                }
+            }
+            foreach ($e3AllocatorKey in @(
+                'allocator_policy',
+                'mimalloc_compile_time'
+            )) {
+                if ([regex]::Matches(
+                        $e3PgoProfileInputManifestText,
+                        "(?m)^$([regex]::Escape($e3AllocatorKey))=[^\r\n]*\r?$"
+                    ).Count -ne 1) {
+                    throw "E3 profile input allocator key is missing or duplicated: $e3AllocatorKey"
+                }
+            }
+            foreach ($e3AllocatorContract in @(
+                'allocator_policy=system',
+                'mimalloc_compile_time=off'
+            )) {
+                if ([regex]::Matches(
+                        $e3PgoProfileInputManifestText,
+                        "(?m)^$([regex]::Escape($e3AllocatorContract))\s*$"
+                    ).Count -ne 1) {
+                    throw "E3 profile input allocator contract is missing or duplicated: $e3AllocatorContract"
+                }
+            }
+            $parentE2AllocatorEvidenceMatches = [regex]::Matches(
+                $e3PgoProfileInputManifestText,
+                '(?m)^system_allocator_evidence_sha256=([0-9a-f]{64})\s*$')
+            if ($parentE2AllocatorEvidenceMatches.Count -ne 1) {
+                throw 'E3 profile input parent E2 allocator evidence SHA256 is missing or malformed'
+            }
+            $parentE2AllocatorEvidenceSha256 =
+                $parentE2AllocatorEvidenceMatches[0].Groups[1].Value
+        }
+        $countValues = @{}
+        foreach ($countField in @(
+            'shipped_elf_count',
+            'validated_elf_count'
+        )) {
+            $manifestCountMatches = [regex]::Matches(
+                $pgoStageManifestText,
+                "(?m)^$countField=([1-9][0-9]*)\s*$")
+            $gateCountMatches = [regex]::Matches(
+                $pgoStageArtifactGateText,
+                "(?m)^$countField=([1-9][0-9]*)\s*$")
+            if ($manifestCountMatches.Count -ne 1 -or
+                    $gateCountMatches.Count -ne 1 -or
+                    $manifestCountMatches[0].Groups[1].Value -cne
+                        $gateCountMatches[0].Groups[1].Value) {
+                throw "PGO manifest/artifact-gate count is missing, non-positive, duplicated, or inconsistent: $countField"
+            }
+            $countValues[$countField] =
+                $gateCountMatches[0].Groups[1].Value
+        }
+        if ([int64]$countValues['shipped_elf_count'] -ne
+                [int64]$countValues['validated_elf_count'] -or
+                [int64]$allocatorValidatedElfCount -ne
+                    [int64]$countValues['validated_elf_count']) {
+            throw "PGO shipped/validated ELF counts differ shipped=$($countValues['shipped_elf_count']) validated=$($countValues['validated_elf_count'])"
+        }
+        $pgoShippedElfCount =
+            $countValues['shipped_elf_count']
+        $pgoValidatedElfCount =
+            $countValues['validated_elf_count']
+        if ($RequireE3PgoUse) {
+            foreach ($parentE2Field in @(
+                'parent_e2_webkit_sha256',
+                'parent_e2_build_manifest_sha256',
+                'parent_e2_artifact_gate_sha256'
+            )) {
+                $lineageValues = @()
+                foreach ($lineageText in @(
+                    $pgoStageManifestText,
+                    $pgoStageArtifactGateText,
+                    $e3PgoProfileInputManifestText
+                )) {
+                    $lineageMatches = [regex]::Matches(
+                        $lineageText,
+                        "(?m)^$parentE2Field=([0-9a-f]{64})\s*$")
+                    if ($lineageMatches.Count -ne 1) {
+                        throw "E3 lineage field is missing, malformed, or duplicated: $parentE2Field"
+                    }
+                    $lineageValues +=
+                        $lineageMatches[0].Groups[1].Value
+                }
+                if ($lineageValues[0] -cne
+                        $lineageValues[1] -or
+                        $lineageValues[0] -cne
+                            $lineageValues[2]) {
+                    throw "E3 lineage differs across manifest, artifact gate, and profile input: $parentE2Field"
+                }
+                switch ($parentE2Field) {
+                    'parent_e2_webkit_sha256' {
+                        $parentE2WebKitSha256 =
+                            $lineageValues[0]
+                    }
+                    'parent_e2_build_manifest_sha256' {
+                        $parentE2BuildManifestSha256 =
+                            $lineageValues[0]
+                    }
+                    'parent_e2_artifact_gate_sha256' {
+                        $parentE2ArtifactGateSha256 =
+                            $lineageValues[0]
+                    }
+                }
+            }
+        }
+        $pgoCandidateMatches = [regex]::Matches(
+            $pgoStageArtifactGateText,
+            '(?m)^candidate_sha256=([0-9a-fA-F]{64})\s*$')
+        if ($pgoCandidateMatches.Count -ne 1) {
+            throw 'Integrated artifact gate must identify one candidate SHA256'
+        }
+        $pgoSourceEngineSha256 =
+            $pgoCandidateMatches[0].Groups[1].Value.ToLowerInvariant()
+        $pgoLibraryRows = @(Get-Content $pgoStageLibraryHash |
+            Where-Object {
+                $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+            })
+        if ($pgoLibraryRows.Count -ne 1) {
+            throw 'Integrated library SHA256 must identify one unstripped engine DSO'
+        }
+        $pgoLibraryEngineSha256 = ([regex]::Match(
+            $pgoLibraryRows[0],
+            '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+        if ($pgoLibraryEngineSha256 -cne $pgoSourceEngineSha256) {
+            throw 'Integrated library SHA256 does not match the artifact candidate'
+        }
+        foreach ($e1ComponentHashName in $e1ComponentHashNames) {
+            $e1ComponentHashPath = Join-Path $staging `
+                "lib\build-provenance\$e1ComponentHashName"
+            $e1ComponentEngineRows = @(Get-Content $e1ComponentHashPath |
+                Where-Object {
+                    $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+                })
+            if ($e1ComponentEngineRows.Count -ne 1) {
+                throw "Integrated component SHA256 must identify one engine DSO: $e1ComponentHashName"
+            }
+            $e1ComponentEngineSha256 = ([regex]::Match(
+                $e1ComponentEngineRows[0],
+                '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+            if ($e1ComponentEngineSha256 -cne
+                    $pgoSourceEngineSha256) {
+                throw "Integrated component SHA256 does not match the active candidate: $e1ComponentHashName"
+            }
+        }
+        foreach ($integratedComponentContract in @(
+            @('QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt',
+                'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1',
+                'worker_microtask_budget=self-replenishing-chain-env-0-128-256-512-default-0',
+                'messageport_handler_coalescing=default-off-env-1-opt-in'),
+            @('QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt',
+                'runtime_default=all-performance-policies-off',
+                'style_cache_entries=default-1024-range-1024..4096',
+                'selector_cache_entries=default-512-range-512..2048'),
+            @('KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt',
+                'runtime_default=off',
+                'state_header_forwarding=wtf-public-headers-verified',
+                'forwarding_header_sync=content-verified-copy-if-different-before-build',
+                'wtf_state_header_forwarding=match-source',
+                'nicosia_scene_private_header_forwarding=match-source',
+                'forwarding_header_timestamp_dependency=not-trusted',
+                'observation_gate=metrics-or-priority',
+                'functional_policy_gate=priority-only',
+                'state_contract=separate-fixed-384-byte-k1-kc1-ka1',
+                'state_slots=input-offset-0-commit-offset-128-ack-offset-256-128-bytes-each',
+                'event_attribution=newest-only-wall-age-to-monotonic-default-32ms-match'),
+            @('WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt',
+                'runtime_default=off',
+                'payload=url-dom-text-script-source-none'),
+            @('QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt',
+                'parent=e1-worker-dom-keyboard-telemetry-integrated-source-lineage',
+                'runtime_default=diagnostics-off',
+                'error_and_crash_reporting=retained')
+        )) {
+            $integratedComponentContractText = [IO.File]::ReadAllText(
+                (Join-Path $staging `
+                    "lib\build-provenance\$($integratedComponentContract[0])"))
+            for ($integratedGateIndex = 1;
+                    $integratedGateIndex -lt
+                        $integratedComponentContract.Count;
+                    $integratedGateIndex++) {
+                $integratedComponentGate =
+                    $integratedComponentContract[$integratedGateIndex]
+                if ($integratedComponentContractText -notmatch
+                        "(?m)^$([regex]::Escape($integratedComponentGate))\s*$") {
+                    throw "Required integrated component contract is missing: $integratedComponentGate"
+                }
+            }
+        }
+        $pgoStageManifestSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageManifest
+        ).Hash.ToLowerInvariant()
+        $pgoStageArtifactGateSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageArtifactGate
+        ).Hash.ToLowerInvariant()
+        $pgoStageLibraryHashSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageLibraryHash
+        ).Hash.ToLowerInvariant()
+    }
+
+    $pgoStagedRows = @(Get-Content $pgoStageStagedHash |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+lib/libWPEWebKit-2\.0\.so\.1\s*$'
+        })
+    if ($pgoStagedRows.Count -ne 1) {
+        throw 'Integrated staged SHA256 must identify one packaged engine DSO'
+    }
+    $pgoStagedEngineSha256 = ([regex]::Match(
+        $pgoStagedRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($pgoStagedEngineSha256 -cne
+            $actualStagedWebKitSha256) {
+        throw 'Integrated staged SHA256 does not match the packaged engine'
+    }
+    $pgoStageStagedHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $pgoStageStagedHash
+    ).Hash.ToLowerInvariant()
+
+    function Assert-IntegratedProfileElf {
+        param(
+            [Parameter(Mandatory = $true)]
+            [string]$Path,
+            [Parameter(Mandatory = $true)]
+            [string]$Label,
+            [switch]$RequireStaticProfileRuntime
+        )
+
+        $pgoSections = (& $readelf -SW $Path) -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Integrated ELF section audit failed: $Label"
+        }
+        $pgoSymbols = (& $readelf -Ws $Path) -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Integrated ELF symbol audit failed: $Label"
+        }
+        $pgoDynamic = (& $readelf -d $Path) -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Integrated ELF dynamic dependency audit failed: $Label"
+        }
+        if ($pgoSymbols -match
+                '(?im)^.*\bUND\b.*\b__llvm_profile[A-Za-z0-9_]*\b') {
+            throw "Integrated ELF has an unresolved LLVM profile symbol: $Label"
+        }
+        if ($pgoDynamic -match
+                '(?im)\(NEEDED\).*Shared library: \[[^\]]*(?:clang_rt|profile)[^\]]*\]') {
+            throw "Integrated ELF dynamically depends on a profile runtime: $Label"
+        }
+        if ($RequireE2PgoGenerate) {
+            foreach ($pgoRequiredSection in @(
+                '__llvm_prf_cnts',
+                '__llvm_prf_data',
+                '__llvm_prf_names'
+            )) {
+                if ($pgoSections -notmatch
+                        [regex]::Escape($pgoRequiredSection)) {
+                    throw "E2 ELF is missing profile section $pgoRequiredSection`: $Label"
+                }
+            }
+            if ($RequireStaticProfileRuntime -and $pgoSymbols -notmatch
+                    '(?im)^\s*\d+:\s+[0-9a-f]+\s+\d+\s+\S+\s+\S+\s+\S+\s+(?!UND\b)\S+\s+__llvm_profile_runtime(?:@.*)?\s*$') {
+                throw "E2 ELF is missing its static profile runtime definition: $Label"
+            }
+        } elseif ($pgoSections -match
+                '(?i)__llvm_(?:prf|cov)' -or
+                $pgoSymbols -match '(?i)__llvm_profile') {
+            throw "E1/E3 ELF contains profile-generation sections or runtime symbols: $Label"
+        }
+    }
+
+    Assert-BarArchiveAssetExact `
+        -Asset 'native/lib/libWPEWebKit-2.0.so.1' `
+        -Label 'Integrated WebKit ELF'
+    Assert-IntegratedProfileElf -Path $stagedWebKit `
+        -Label 'lib/libWPEWebKit-2.0.so.1'
+    foreach ($pgoProcessBinaryName in @(
+        'WPEWebProcess.bin',
+        'WPENetworkProcess.bin'
+    )) {
+        $pgoProcessBinary = Join-Path $staging `
+            "libexec\wpe-webkit-2.0\$pgoProcessBinaryName"
+        if (-not (Test-Path $pgoProcessBinary)) {
+            throw "Integrated process ELF is missing: $pgoProcessBinaryName"
+        }
+        Assert-BarArchiveAssetExact `
+            -Asset "native/libexec/wpe-webkit-2.0/$pgoProcessBinaryName" `
+            -Label 'Integrated process ELF'
+        Assert-IntegratedProfileElf -Path $pgoProcessBinary `
+            -Label "libexec/wpe-webkit-2.0/$pgoProcessBinaryName" `
+            -RequireStaticProfileRuntime:$RequireE2PgoGenerate
+    }
+} else {
+    $unexpectedIntegratedEvidenceNames = @(
+        $integratedTopEvidenceNames +
+        $integratedStagedHashNames +
+        @($e3PgoProfileInputEvidenceName)
+    )
+    foreach ($unexpectedIntegratedEvidenceName in
+            $unexpectedIntegratedEvidenceNames) {
+        $unexpectedIntegratedEvidence = Join-Path $staging `
+            "lib\build-provenance\$unexpectedIntegratedEvidenceName"
+        if ((Test-Path $unexpectedIntegratedEvidence) -or
+                (Test-BarArchiveAssetExact -Asset `
+                    "native/lib/build-provenance/$unexpectedIntegratedEvidenceName")) {
+            throw "Integrated evidence is present without an integrated stage: $unexpectedIntegratedEvidenceName"
+        }
+    }
 }
 $requiredScrollPriorityValue = if ($RequireScrollPriorityV12) { '1' } else { '0' }
 $requiredQnxInteractiveV13Value = if ($RequireQnxInteractiveQoSV13) { '1' } else { '0' }
@@ -1919,6 +2918,142 @@ $requiredQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' 
 $requiredQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 $requiredQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
 $requiredE1IntegratedValue = if ($RequireE1Integrated) { '1' } else { '0' }
+$requiredE2PgoGenerateValue = if ($RequireE2PgoGenerate) { '1' } else { '0' }
+$requiredE3PgoUseValue = if ($RequireE3PgoUse) { '1' } else { '0' }
+$requiredPgoPackageInputs = @(
+    'container_image=bb10browser-clang17-qnx:2444-r1',
+    'container_image_id=sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba',
+    "require_e1_integrated=$requiredE1IntegratedValue",
+    "require_e2_pgo_generate=$requiredE2PgoGenerateValue",
+    "require_e3_pgo_use=$requiredE3PgoUseValue",
+    "pgo_stage=$pgoStage",
+    "pgo_mode=$pgoMode",
+    "pgo_profile_pattern=$pgoProfilePattern",
+    "pgo_session=$pgoSessionValue",
+    "pgo_profile_file=$pgoProfileFile",
+    "profile_runtime_sha256=$pgoProfileRuntimeSha256",
+    "profdata_sha256=$profdataSha256",
+    "e3_pgo_profile_input_manifest=$e3PgoProfileInputManifestName",
+    "e3_pgo_profile_input_manifest_sha256=$e3PgoProfileInputManifestSha256",
+    "parent_e1_git_head=$parentE1GitHead",
+    "parent_e1_webkit_sha256=$parentE1WebKitSha256",
+    "parent_e2_webkit_sha256=$parentE2WebKitSha256",
+    "parent_e2_build_manifest_sha256=$parentE2BuildManifestSha256",
+    "parent_e2_artifact_gate_sha256=$parentE2ArtifactGateSha256",
+    "parent_e2_allocator_evidence_sha256=$parentE2AllocatorEvidenceSha256",
+    "pgo_stage_manifest=$pgoStageManifestName",
+    "pgo_stage_manifest_sha256=$pgoStageManifestSha256",
+    "pgo_stage_artifact_gate=$pgoStageArtifactGateName",
+    "pgo_stage_artifact_gate_sha256=$pgoStageArtifactGateSha256",
+    "pgo_stage_library_hash_manifest=$pgoStageLibraryHashName",
+    "pgo_stage_library_hash_manifest_sha256=$pgoStageLibraryHashSha256",
+    "pgo_stage_source_engine_sha256=$pgoSourceEngineSha256",
+    "pgo_stage_staged_hash_manifest=$pgoStageStagedHashName",
+    "pgo_stage_staged_hash_manifest_sha256=$pgoStageStagedHashSha256",
+    "pgo_stage_staged_engine_sha256=$pgoStagedEngineSha256",
+    "pgo_stage_tools_hash_manifest=$pgoStageToolsHashName",
+    "pgo_stage_tools_hash_manifest_sha256=$pgoStageToolsHashSha256",
+    "pgo_tool_bundle_sha256=$pgoToolBundleSha256",
+    "pgo_shipped_elf_count=$pgoShippedElfCount",
+    "pgo_validated_elf_count=$pgoValidatedElfCount",
+    "pgo_allocator_policy=$pgoAllocatorPolicy",
+    "pgo_allocator_evidence=$pgoAllocatorEvidenceRecordedName",
+    "pgo_allocator_evidence_sha256=$pgoAllocatorEvidenceSha256"
+)
+$packageInputRows = @(Get-Content $packageInputs)
+$appCommitRows = @($packageInputRows | Where-Object {
+    $_ -cmatch '^app_commit='
+})
+$appCommitMatch = if ($appCommitRows.Count -eq 1) {
+    [regex]::Match(
+        $appCommitRows[0],
+        '^app_commit=([0-9a-f]{40})$')
+}
+else {
+    $null
+}
+if ($null -eq $appCommitMatch -or
+        -not $appCommitMatch.Success) {
+    throw 'Packaged PACKAGE_INPUTS must identify exactly one canonical pinned app commit'
+}
+$claimedAppCommit = $appCommitMatch.Groups[1].Value
+$claimedAppCommitSpec = $claimedAppCommit + '^{commit}'
+& git -C $root cat-file -e $claimedAppCommitSpec
+if ($LASTEXITCODE -ne 0) {
+    throw "Packaged pinned app commit is not present in the app repository: $claimedAppCommit"
+}
+function Get-PinnedAppSourceText {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^[A-Za-z0-9._/-]+$')]
+        [string]$GitPath
+    )
+
+    $blobSpec = "${claimedAppCommit}:$GitPath"
+    $sourceRows = @(& git -C $root show $blobSpec)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not read pinned app source blob: $blobSpec"
+    }
+    return ($sourceRows -join "`n")
+}
+$packageDescriptorNameRows = @($packageInputRows | Where-Object {
+    $_ -cmatch '^package_descriptor_name='
+})
+if ($packageDescriptorNameRows.Count -ne 1) {
+    throw 'Packaged PACKAGE_INPUTS must identify exactly one package descriptor'
+}
+$packageDescriptorName = $packageDescriptorNameRows[0].Substring(
+    'package_descriptor_name='.Length)
+if ($packageDescriptorName -notmatch
+        '^\.descriptor-[A-Za-z0-9_.-]+\.xml$') {
+    throw "Packaged PACKAGE_INPUTS descriptor name is unsafe: $packageDescriptorName"
+}
+$packageDescriptorEntry = "native/$packageDescriptorName"
+$packageDescriptorEntryRows = @($packageInputRows | Where-Object {
+    $_ -cmatch '^package_descriptor_entry='
+})
+if ($packageDescriptorEntryRows.Count -ne 1 -or
+        $packageDescriptorEntryRows[0] -cne
+            "package_descriptor_entry=$packageDescriptorEntry") {
+    throw 'Packaged PACKAGE_INPUTS descriptor entry does not match its descriptor name'
+}
+$descriptorArchiveAssets = @($barArchiveAssets | Where-Object {
+        $_ -match '^native/\.descriptor-[A-Za-z0-9_.-]+\.xml$'
+    })
+if ($descriptorArchiveAssets.Count -ne 1 -or
+        $descriptorArchiveAssets[0] -cne
+            $packageDescriptorEntry) {
+    throw "BAR manifest descriptor identity mismatch expected=$packageDescriptorEntry found=$($descriptorArchiveAssets.Count)"
+}
+$runtimeAppVersionRows = @($packageInputRows | Where-Object {
+    $_ -match '^runtime_app_version='
+})
+if ($runtimeAppVersionRows.Count -ne 1 -or
+        $runtimeAppVersionRows[0] -cne
+            "runtime_app_version=$expectedRuntimeAppVersion") {
+    throw "Packaged PACKAGE_INPUTS runtime_app_version is not the compiled runtime version: $expectedRuntimeAppVersion"
+}
+$packageProfileRows = @($packageInputRows | Where-Object {
+    $_ -match '^package_profile='
+})
+if ($packageProfileRows.Count -ne 1 -or
+        $packageProfileRows[0] -cne
+            "package_profile=$expectedAppVersion") {
+    throw "Packaged PACKAGE_INPUTS package_profile is not the exact selected stage profile: $expectedAppVersion"
+}
+foreach ($requiredPgoPackageInput in $requiredPgoPackageInputs) {
+    $requiredPgoPackageInputKey =
+        $requiredPgoPackageInput.Split('=', 2)[0]
+    $matchingPgoPackageInputRows = @($packageInputRows |
+        Where-Object {
+            $_ -cmatch "^$([regex]::Escape($requiredPgoPackageInputKey))="
+        })
+    if ($matchingPgoPackageInputRows.Count -ne 1 -or
+            $matchingPgoPackageInputRows[0] -cne
+                $requiredPgoPackageInput) {
+        throw "Packaged PACKAGE_INPUTS lacks exact PGO evidence: $requiredPgoPackageInput"
+    }
+}
 foreach ($activePackageInput in @(
     "require_scroll_priority_v12=$requiredScrollPriorityValue",
     "scroll_priority_active_version=$activeScrollVersion",
@@ -2027,7 +3162,6 @@ foreach ($activePackageInput in @(
     "qnx_launch_failure_v1_source_hash_manifest=$qnxLaunchFailureV1HashName"
     "qnx_launch_failure_v1_source_hash_manifest_sha256=$qnxLaunchFailureV1HashSha256"
     "qnx_launch_failure_v1_source_engine_sha256=$qnxLaunchFailureV1EngineSha256"
-    "require_e1_integrated=$requiredE1IntegratedValue"
     "e1_integrated_manifest=$e1ManifestName"
     "e1_integrated_manifest_sha256=$e1ManifestSha256"
     "e1_integrated_artifact_gate=$e1ArtifactGateName"
@@ -2047,7 +3181,6 @@ foreach ($activePackageInput in @(
     }
 }
 foreach ($v12PackageSetting in @(
-    'app_version=b141-e1-runtime-r1',
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
     'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
@@ -2182,13 +3315,13 @@ if ($RequireInputGateV20) {
         'physical-wheel=preempts-refresh-v1'
     )
 }
-if ($RequireWorkerMicrotaskFairnessV1 -and -not $RequireE1Integrated) {
+if ($RequireWorkerMicrotaskFairnessV1 -and -not $requireIntegratedFamily) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_WORKER_MICROTASK_FAIRNESS_V1',
         'BB10_WPE2444_QNX_WORKER_MICROTASK_WAKEUP_V1'
     )
 }
-if ($RequireQnxMessagePortDispatchV1 -and -not $RequireE1Integrated) {
+if ($RequireQnxMessagePortDispatchV1 -and -not $requireIntegratedFamily) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_MESSAGEPORT_DISPATCH_V1'
     )
@@ -2235,7 +3368,7 @@ if ($RequireKineticProgressV16) {
         'native-kinetic-history=reset-nonmonotonic-v1'
     )
 }
-if ($RequireE1Integrated) {
+if ($requireIntegratedFamily) {
     $activeEnginePatterns += @(
         'BB10_WPE_WORKER_MICROTASK_BUDGET',
         'BB10_WPE_MESSAGEPORT_HANDLER_COALESCING',
@@ -2247,12 +3380,21 @@ if ($RequireE1Integrated) {
         'BB10_WPE_LOADING_STYLE_FRAME_COALESCE',
         'BB10_WPE_QNX_RENDER_TIMER_FALLBACK',
         'WPE_KEY_PRESENT_PROXY feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1',
-        'BB10_WPE_WEBCORE_PHASE_TELEMETRY',
-        'BB10_WPE_PROCESS_ALLOCATOR'
+        'BB10_WPE_WEBCORE_PHASE_TELEMETRY'
     )
+    if ($RequireE1Integrated) {
+        $activeEnginePatterns += 'BB10_WPE_PROCESS_ALLOCATOR'
+    }
 }
 Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
     -Patterns $activeEnginePatterns
+if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+    Assert-FileContainsAsciiPatternsLowMemory -Path $stagedWebKit `
+        -Patterns @(
+            'BB10_WPE_PROCESS_ALLOCATOR',
+            'BB10_WPE_MIMALLOC_COLLECT'
+        ) -MustBeAbsent
+}
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
@@ -2300,7 +3442,7 @@ foreach ($e1DefaultSetting in @(
         throw "Packaged E1 baseline setting is missing: $e1DefaultSetting"
     }
 }
-$mainSourceText = [IO.File]::ReadAllText((Join-Path $root 'main.c'))
+$mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
 foreach ($keyboardSourceContract in @(
     '#define WPE_KEYBOARD_SLOT_SIZE 128',
     '#define WPE_KEYBOARD_STATE_RECORD_SIZE 384',
@@ -2324,8 +3466,8 @@ $keyboardPublisherReferences = [regex]::Matches(
 if ($keyboardPublisherReferences -ne 2) {
     throw 'K1 must be defined once and called only by native WebKeyboardEvent dispatch'
 }
-$wrapperSourceText = [IO.File]::ReadAllText(
-    (Join-Path $root 'tools\runtime\wpe-process-env-wrapper.c'))
+$wrapperSourceText = Get-PinnedAppSourceText `
+    -GitPath 'tools/runtime/wpe-process-env-wrapper.c'
 foreach ($wrapperSourceContract in @(
     'configure_process_private_environment(base);',
     'strcmp(base, "WPEWebProcess") == 0',
@@ -2531,6 +3673,7 @@ if ($settingsText -notmatch '(?m)^chrome-view-smoke=off\s*$') {
     throw 'Packaged settings must disable the failed isolated WPE Chrome View and use Site View chrome fallback'
 }
 "AUDIT_OK elf_files=$elfCount needed_edges=$neededCount missing=0"
+"PGO_STAGE=$pgoStage"
 "BAR_SHA256=$hash"
 "ENGINE_SHA256=$engineHash"
 "SETTINGS_SHA256=$settingsHash"

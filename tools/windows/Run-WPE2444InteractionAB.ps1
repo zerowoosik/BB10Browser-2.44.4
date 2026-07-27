@@ -123,8 +123,8 @@ if ($KeyboardTypingPhase -and -not $isE1Experiment) {
 }
 if ($isE1Experiment) {
     # Release hard-forces startup-timing and keyboard-metrics off. Keep the
-    # legacy default untouched, but make a new E1 invocation select the known
-    # installed Debug package unless the caller explicitly names a dname.
+    # legacy default untouched, but make an E1 measurement select Debug unless
+    # the caller explicitly names a dname.
     if (-not $PSBoundParameters.ContainsKey('DName')) {
         $DName =
             'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b'
@@ -370,14 +370,50 @@ function Get-DeviceSha256 {
 function Get-RemoteTopLevelTxtNames {
     param([Parameter(Mandatory = $true)][string]$Directory)
 
-    $command = 'for f in "{0}"/*.txt; do [ -f "$f" ] || continue; basename "$f"; done' -f $Directory
-    $names = @(Invoke-Device $command | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    foreach ($name in $names) {
+    $names = @()
+    foreach ($name in @(Get-RemoteDirectoryNames -Directory $Directory)) {
+        if (-not $name.EndsWith('.txt', [StringComparison]::Ordinal)) {
+            continue
+        }
         if ($name -notmatch '^[A-Za-z0-9_.-]+\.txt$') {
             throw "Unsafe/unexpected top-level knob filename returned by device: $name"
         }
+        $probe = @(Invoke-Device `
+            "if [ -f '$Directory/$name' ] && [ ! -L '$Directory/$name' ]; then echo TXT_FILE; else echo TXT_NOT_REGULAR; exit 77; fi")
+        if ($probe.Count -ne 1 -or $probe[0].Trim() -cne 'TXT_FILE') {
+            throw "Top-level .txt entry is not a regular file: $Directory/$name"
+        }
+        $names += $name
+    }
+    return @($names | Sort-Object -CaseSensitive)
+}
+
+function Get-RemoteDirectoryNames {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    $marker = '__BB10_DIRECTORY_LIST_COMPLETE__'
+    $lines = @(Invoke-Device `
+        "set -e; test -d '$Directory'; test ! -L '$Directory'; LC_ALL=C ls -1A '$Directory'; echo '$marker'")
+    if ($lines.Count -lt 1 -or $lines[-1].Trim() -cne $marker) {
+        throw "Directory listing did not complete: $Directory"
+    }
+    $names = @()
+    if ($lines.Count -gt 1) {
+        foreach ($line in $lines[0..($lines.Count - 2)]) {
+            $name = "$line"
+            if ([string]::IsNullOrWhiteSpace($name)) {
+                continue
+            }
+            if ($name -notmatch '^[A-Za-z0-9._-]+$') {
+                throw "Unsafe directory entry returned by device directory=$Directory name=$name"
+            }
+            $names += $name
+        }
     }
     $sorted = @($names | Sort-Object -CaseSensitive -Unique)
+    if ($sorted.Count -ne $names.Count) {
+        throw "Duplicate directory entry returned by device: $Directory"
+    }
     $caseFolded = @{}
     foreach ($name in $sorted) {
         $folded = $name.ToLowerInvariant()
@@ -388,6 +424,53 @@ function Get-RemoteTopLevelTxtNames {
         $caseFolded[$folded] = $name
     }
     return $sorted
+}
+
+function Remove-RemoteOwnedDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string[]]$ExpectedNames
+    )
+
+    $expected = @($ExpectedNames | Sort-Object -CaseSensitive -Unique)
+    if ($expected -notcontains '.owner') {
+        throw "Owned directory contract is missing .owner: $Directory"
+    }
+    foreach ($name in $expected) {
+        if ($name -notmatch '^[A-Za-z0-9._-]+$') {
+            throw "Unsafe expected owned-directory name: $name"
+        }
+    }
+    $actual = @(Get-RemoteDirectoryNames -Directory $Directory)
+    if (($actual -join "`n") -cne ($expected -join "`n")) {
+        throw "Owned directory content differs from its exact contract directory=$Directory expected=$($expected -join ',') actual=$($actual -join ',')"
+    }
+    $owner = ((Invoke-Device `
+        "test -f '$Directory/.owner'; test ! -L '$Directory/.owner'; cat '$Directory/.owner'") -join '').Trim()
+    if ($owner -cne $token) {
+        throw "Owned directory token mismatch directory=$Directory owner=$owner"
+    }
+    $commands = @(
+        "set -e",
+        "test -d '$Directory'",
+        "test ! -L '$Directory'"
+    )
+    foreach ($name in $expected) {
+        $commands += "test -f '$Directory/$name'"
+        $commands += "test ! -L '$Directory/$name'"
+    }
+    foreach ($name in $expected) {
+        $commands += "rm -f '$Directory/$name'"
+    }
+    $commands += "rmdir '$Directory'"
+    $commands += "sync"
+    $commands += "test ! -e '$Directory'"
+    $commands += "test ! -L '$Directory'"
+    $commands += "echo OWNED_DIRECTORY_REMOVED"
+    $output = @(Invoke-Device ($commands -join '; '))
+    if ($output -notcontains 'OWNED_DIRECTORY_REMOVED') {
+        throw "Owned directory removal was not verified: $Directory"
+    }
 }
 
 function Get-PidinRows {
@@ -451,7 +534,7 @@ function Stop-DNameProcesses {
 }
 
 function Acquire-DeviceLock {
-    $command = "if mkdir '$remoteLock' 2>/dev/null; then printf '%s\n' '$token' > '$remoteLock/owner'; sync; echo LOCK_ACQUIRED; else echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi"
+    $command = "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; if ! echo '$token' > '$remoteLock/owner'; then rm -f '$remoteLock/owner'; rmdir '$remoteLock'; exit 75; fi; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; sync; echo LOCK_ACQUIRED"
     $output = Invoke-Device $command
     if ($output -notcontains 'LOCK_ACQUIRED') {
         throw "Device lock did not confirm acquisition: $($output -join ' | ')"
@@ -459,11 +542,47 @@ function Acquire-DeviceLock {
 }
 
 function Release-DeviceLock {
-    $command = "owner=`$(cat '$remoteLock/owner' 2>/dev/null); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -rf '$remoteLock'; sync; echo LOCK_RELEASED"
+    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -f '$remoteLock/owner'; rmdir '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
     $output = Invoke-Device $command
     if ($output -notcontains 'LOCK_RELEASED') {
         throw "Device lock did not confirm release: $($output -join ' | ')"
     }
+}
+
+function Get-DeviceLockOwnershipState {
+    $command = "if [ ! -e '$remoteLock' ] && [ ! -L '$remoteLock' ]; then echo ABSENT; elif [ -L '$remoteLock' ] || [ ! -d '$remoteLock' ]; then echo FOREIGN_UNSAFE; else entries=`$(LC_ALL=C ls -1A '$remoteLock'); if [ `"`$entries`" = 'owner' ] && [ -f '$remoteLock/owner' ] && [ ! -L '$remoteLock/owner' ]; then owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" = '$token' ]; then echo OWNED_EXACT; else echo FOREIGN_OWNER; fi; else echo FOREIGN_CONTENT; fi; fi"
+    $output = @(Invoke-Device $command)
+    if ($output.Count -ne 1 -or
+            $output[0].Trim() -notin @(
+                'ABSENT',
+                'OWNED_EXACT',
+                'FOREIGN_OWNER',
+                'FOREIGN_CONTENT',
+                'FOREIGN_UNSAFE'
+            )) {
+        throw 'Could not classify the interaction A/B device lock state'
+    }
+    return $output[0].Trim()
+}
+
+function Remove-OwnedDeviceLockFragment {
+    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); test `"`$owner`" = '$token'; rm -f '$remoteLock/owner'; rmdir '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_FRAGMENT_RELEASED"
+    $output = @(Invoke-Device $command)
+    if ($output -notcontains 'LOCK_FRAGMENT_RELEASED') {
+        throw 'Owned interaction A/B device lock fragment release was not verified'
+    }
+}
+
+function Reconcile-UnconfirmedDeviceLockAcquisition {
+    $state = Get-DeviceLockOwnershipState
+    if ($state -ceq 'OWNED_EXACT') {
+        Remove-OwnedDeviceLockFragment
+    }
+    $remainingState = Get-DeviceLockOwnershipState
+    if ($remainingState -cne 'ABSENT') {
+        throw "Device lock acquisition remains unresolved; no foreign or incomplete lock was removed: $remainingState"
+    }
+    $script:lockAcquisitionReconciled = $true
 }
 
 function Wait-AppPid {
@@ -726,7 +845,6 @@ function Add-E1CandidateOverrides {
         }
         'T1' {
             $Vector['keyboard-priority'] = 'on'
-            $Vector['keyboard-metrics'] = 'on'
         }
         'T2' {
             # T2 is incremental over the T1 core so the A/B changes only the
@@ -794,6 +912,12 @@ function Get-E1VariantVector {
             throw "Unknown E1 experiment: $E1Experiment"
         }
     }
+    # The RAM-only observation channel is identical in both physical-keyboard
+    # variants. It records input-to-swap without enabling functional priority,
+    # visible-paint, or forced-render behavior in the baseline.
+    if ($KeyboardTypingPhase) {
+        $vector['keyboard-metrics'] = 'on'
+    }
     return $vector
 }
 
@@ -846,7 +970,7 @@ function Get-E1ExpectedDifferenceKeys {
         'N2' { @('dom-cache-preserve-hits') }
         'N3' { @('loading-style-frame-coalesce') }
         'N4' { @('webprocess-allocator') }
-        'T1' { @('keyboard-priority', 'keyboard-metrics') }
+        'T1' { @('keyboard-priority') }
         'T2' { @('keyboard-visible-paint', 'keyboard-force-render') }
         'C1' {
             $combined = @()
@@ -859,7 +983,7 @@ function Get-E1ExpectedDifferenceKeys {
                     'N2' { @('dom-cache-preserve-hits') }
                     'N3' { @('loading-style-frame-coalesce') }
                     'N4' { @('webprocess-allocator') }
-                    'T1' { @('keyboard-priority', 'keyboard-metrics') }
+                    'T1' { @('keyboard-priority') }
                     'T2' {
                         @('keyboard-visible-paint',
                             'keyboard-force-render')
@@ -1075,7 +1199,7 @@ function Append-MetricMarker {
     )
 
     $line = "HARNESS_PHASE edge=$Edge name=$Phase run=$RunNumber variant=$Variant"
-    Invoke-Device "printf '%s\n' '$line' >> '$MetricPath'" | Out-Null
+    Invoke-Device "echo '$line' >> '$MetricPath'" | Out-Null
 }
 
 function Get-MetricFields {
@@ -1303,8 +1427,7 @@ function Test-E1KeyboardMetricsExpected {
     )
 
     $vector = Get-E1VariantVector -Variant $Variant
-    return $vector['keyboard-priority'] -eq 'on' -and
-        $vector['keyboard-metrics'] -eq 'on'
+    return $vector['keyboard-metrics'] -eq 'on'
 }
 
 function Get-KeyboardMetricSampleCount {
@@ -2072,6 +2195,8 @@ $payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10b
 $snapshotCreated = $false
 $deviceSessionStarted = $false
 $lockHeld = $false
+$script:lockAcquisitionAttempted = $false
+$script:lockAcquisitionReconciled = $false
 $restoreVerified = $false
 $finalStopVerified = $false
 $primaryError = $null
@@ -2091,8 +2216,10 @@ try {
     # wrong/stale install is still rejected before settings or test data are
     # changed, but the selected app is left stopped as promised.
     $preflightDisplayBrightness = Assert-DisplayAwake
+    $script:lockAcquisitionAttempted = $true
     Acquire-DeviceLock
     $lockHeld = $true
+    $script:lockAcquisitionReconciled = $true
     $deviceSessionStarted = $true
     Stop-DNameProcesses
     Assert-NoSiblingBrowser
@@ -2125,7 +2252,7 @@ try {
     foreach ($name in $snapshotKnobNames) {
         $snapshotHashes[$name] = Get-DeviceSha256 "$remoteSharedDir/$name"
     }
-    $snapshotCommand = 'set -e; umask 077; rm -rf "{0}"; mkdir -p "{0}"; if [ -f "{1}" ]; then cp -p "{1}" "{0}/settings.conf"; echo 1 > "{0}/settings.present"; else echo 0 > "{0}/settings.present"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; cp -p "$f" "{0}/"; done; sync' -f $remoteBackup, $remoteSharedSettings, $remoteSharedDir
+    $snapshotCommand = 'set -e; umask 077; test ! -e "{0}"; test ! -L "{0}"; mkdir "{0}"; echo "{3}" > "{0}/.owner"; test -f "{0}/.owner"; test ! -L "{0}/.owner"; if [ -f "{1}" ] && [ ! -L "{1}" ]; then cp -p "{1}" "{0}/settings.conf"; echo 1 > "{0}/settings.present"; else test ! -L "{1}"; echo 0 > "{0}/settings.present"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; [ ! -L "$f" ]; cp -p "$f" "{0}/"; done; sync' -f $remoteBackup, $remoteSharedSettings, $remoteSharedDir, $token
     Invoke-Device $snapshotCommand | Out-Null
     $snapshotCreated = $true
     $presence = (Invoke-Device "cat '$remoteBackup/settings.present'") -join ''
@@ -2486,7 +2613,11 @@ try {
         interaction_metrics_collected = [bool]$collectInteractionMetrics
         keyboard_typing_phase = [bool]$KeyboardTypingPhase
         keyboard_samples_per_phase = $KeyboardSamplesPerPhase
-        keyboard_comparison_valid = $keyboardComparisonValid
+        keyboard_comparison_valid = $false
+        keyboard_latency_comparison_valid = $keyboardComparisonValid
+        keyboard_response_rate_measured = $false
+        keyboard_comparison_scope =
+            'completed-presentations-latency-only'
         jsc_jit_fixed_off = [bool]($isE1Experiment -or
             $ForceJscJitOff)
         allow_missing_fcp = [bool]$AllowMissingFcp
@@ -2540,6 +2671,17 @@ catch {
     }
 }
 finally {
+    if ($script:lockAcquisitionAttempted -and
+            -not $lockHeld -and
+            -not $script:lockAcquisitionReconciled) {
+        try {
+            Reconcile-UnconfirmedDeviceLockAcquisition
+        }
+        catch {
+            $restoreError = [Exception]::new(
+                "unconfirmed lock acquisition reconciliation failed: $($_.Exception.Message)")
+        }
+    }
     $stoppedForRestore = $false
     if ($deviceSessionStarted) {
         try {
@@ -2592,29 +2734,20 @@ finally {
                 if ($settingsWasPresent) {
                     $stageCopies += "cp -p '$remoteBackup/settings.conf' '$remoteRestoreStage/settings.conf'"
                 }
-                foreach ($name in $snapshotKnobNames) {
-                    $stageCopies += "cp -p '$remoteBackup/$name' '$remoteRestoreStage/$name'"
-                }
                 $stageCopyText = if ($stageCopies.Count -gt 0) {
                     $stageCopies -join '; '
                 } else { ':' }
-                Invoke-Device "set -e; rm -rf '$remoteRestoreStage'; mkdir '$remoteRestoreStage'; $stageCopyText; sync" | Out-Null
+                Invoke-Device "set -e; test ! -e '$remoteRestoreStage'; test ! -L '$remoteRestoreStage'; mkdir '$remoteRestoreStage'; echo '$token' > '$remoteRestoreStage/.owner'; test -f '$remoteRestoreStage/.owner'; test ! -L '$remoteRestoreStage/.owner'; $stageCopyText; sync" | Out-Null
                 if ($settingsWasPresent) {
                     $stageHash = Get-DeviceSha256 "$remoteRestoreStage/settings.conf"
                     if ($stageHash -ne $snapshotHashes['settings.conf']) {
                         throw "Restore stage settings hash mismatch expected=$($snapshotHashes['settings.conf']) actual=$stageHash"
                     }
                 }
-                foreach ($name in $snapshotKnobNames) {
-                    $stageHash = Get-DeviceSha256 "$remoteRestoreStage/$name"
-                    if ($stageHash -ne $snapshotHashes[$name]) {
-                        throw "Restore stage knob hash mismatch name=$name expected=$($snapshotHashes[$name]) actual=$stageHash"
-                    }
-                }
 
                 # Journal the currently applied variant. If any commit or
                 # post-commit verification step fails, roll this state back.
-                $journalCommand = 'set -e; rm -rf "{0}"; mkdir "{0}"; if [ -f "{1}" ]; then cp -p "{1}" "{0}/settings.conf"; echo 1 > "{0}/settings.present"; else echo 0 > "{0}/settings.present"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; cp -p "$f" "{0}/"; done; sync' -f $remoteRestoreJournal, $remoteSharedSettings, $remoteSharedDir
+                $journalCommand = 'set -e; test ! -e "{0}"; test ! -L "{0}"; mkdir "{0}"; echo "{2}" > "{0}/.owner"; test -f "{0}/.owner"; test ! -L "{0}/.owner"; if [ -f "{1}" ] && [ ! -L "{1}" ]; then cp -p "{1}" "{0}/settings.conf"; echo 1 > "{0}/settings.present"; else test ! -L "{1}"; echo 0 > "{0}/settings.present"; fi; sync' -f $remoteRestoreJournal, $remoteSharedSettings, $token
                 Invoke-Device $journalCommand | Out-Null
                 $journalCreated = $true
 
@@ -2622,14 +2755,11 @@ finally {
                 if ($settingsWasPresent) {
                     $stageMoves += "mv '$remoteRestoreStage/settings.conf' '$remoteSharedSettings'"
                 }
-                foreach ($name in $snapshotKnobNames) {
-                    $stageMoves += "mv '$remoteRestoreStage/$name' '$remoteSharedDir/$name'"
-                }
                 $stageMoveText = if ($stageMoves.Count -gt 0) {
                     $stageMoves -join '; '
                 } else { ':' }
                 $restoreCommitStarted = $true
-                $commitCommand = 'set -e; rm -f "{0}"; for f in "{1}"/*.txt; do [ -f "$f" ] || continue; rm -f "$f"; done; {2}; sync' -f $remoteSharedSettings, $remoteSharedDir, $stageMoveText
+                $commitCommand = 'set -e; rm -f "{0}"; {1}; sync' -f $remoteSharedSettings, $stageMoveText
                 Invoke-Device $commitCommand | Out-Null
 
                 $actualNames = @(Get-RemoteTopLevelTxtNames $remoteSharedDir)
@@ -2661,7 +2791,7 @@ finally {
                 $restoreFailure = $_.Exception.Message
                 if ($journalCreated -and $restoreCommitStarted) {
                     try {
-                        $rollbackCommand = 'set -e; rm -f "{0}"; for f in "{1}"/*.txt; do [ -f "$f" ] || continue; rm -f "$f"; done; if [ "$(cat "{2}/settings.present")" = 1 ]; then cp -p "{2}/settings.conf" "{0}"; fi; for f in "{2}"/*.txt; do [ -f "$f" ] || continue; cp -p "$f" "{1}/"; done; sync' -f $remoteSharedSettings, $remoteSharedDir, $remoteRestoreJournal
+                        $rollbackCommand = 'set -e; rm -f "{0}"; if [ "$(cat "{1}/settings.present")" = 1 ]; then cp -p "{1}/settings.conf" "{0}"; fi; sync' -f $remoteSharedSettings, $remoteRestoreJournal
                         Invoke-Device $rollbackCommand | Out-Null
                     }
                     catch {
@@ -2705,8 +2835,29 @@ finally {
         (-not $snapshotCreated -or $restoreVerified) -and
         (-not $restoreError)
     if ($safeState) {
-        Invoke-Device "rm -rf '$remoteRestoreStage' '$remoteRestoreJournal'" -AllowFailure | Out-Null
-        if ($lockHeld) {
+        if ($snapshotCreated -and $restoreVerified) {
+            try {
+                $journalPresence = ((Invoke-Device `
+                    "cat '$remoteRestoreJournal/settings.present'") -join '').Trim()
+                if ($journalPresence -notin @('0', '1')) {
+                    throw 'Restore journal settings presence marker is invalid'
+                }
+                $journalExpectedNames =
+                    @('.owner', 'settings.present')
+                if ($journalPresence -eq '1') {
+                    $journalExpectedNames += 'settings.conf'
+                }
+                Remove-RemoteOwnedDirectory -Directory $remoteRestoreStage `
+                    -ExpectedNames @('.owner')
+                Remove-RemoteOwnedDirectory -Directory $remoteRestoreJournal `
+                    -ExpectedNames $journalExpectedNames
+            }
+            catch {
+                $restoreError = [Exception]::new(
+                    "owned restore-state cleanup: $($_.Exception.Message)")
+            }
+        }
+        if ($lockHeld -and -not $restoreError) {
             try {
                 Release-DeviceLock
                 $lockHeld = $false
@@ -2715,7 +2866,19 @@ finally {
         }
         if (-not $primaryError -and -not $restoreError -and
                 $snapshotCreated -and $restoreVerified) {
-            Invoke-Device "rm -rf '$remoteBackup'" -AllowFailure | Out-Null
+            $backupExpectedNames = @('.owner', 'settings.present') +
+                $snapshotKnobNames
+            if ($settingsWasPresent) {
+                $backupExpectedNames += 'settings.conf'
+            }
+            try {
+                Remove-RemoteOwnedDirectory -Directory $remoteBackup `
+                    -ExpectedNames $backupExpectedNames
+            }
+            catch {
+                $restoreError = [Exception]::new(
+                    "owned snapshot cleanup: $($_.Exception.Message)")
+            }
         }
     }
 }
@@ -2739,13 +2902,14 @@ elseif ($KeyboardTypingPhase) {
         [int]$_.keyboard_sample_count -ne
             [int]$_.keyboard_requested_samples
     }).Count -eq 0
-    "KEYBOARD_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) comparison_valid=$keyboardComparisonValid result=$work"
+    "KEYBOARD_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) latency_comparison_valid=$keyboardComparisonValid response_rate_measured=false overall_comparison_valid=false result=$work"
     foreach ($row in $runRows) {
         "KEYBOARD_RUN run=$($row.run) variant=$($row.variant) status=$($row.keyboard_metrics_status) analyzed_samples=$($row.keyboard_sample_count) raw_samples=$($row.keyboard_raw_sample_count) discarded_after_target=$($row.keyboard_samples_after_target_discarded) physical_input_count_verified=$($row.keyboard_physical_input_count_verified) input_to_swap_p50_ms=$($row.keyboard_input_to_swap_p50_ms) input_to_swap_p95_ms=$($row.keyboard_input_to_swap_p95_ms) visible_upload_percent=$($row.keyboard_visible_upload_percent)"
     }
     if (-not $keyboardComparisonValid) {
-        "KEYBOARD_COMPARISON_LIMIT one_or_more_variants_lack_verified_complete_metric_window=true reason=keyboard-priority-off-or-incomplete-window"
+        "KEYBOARD_COMPARISON_LIMIT one_or_more_variants_lack_verified_complete_metric_window=true reason=observation-unavailable-or-incomplete-window"
     }
+    "KEYBOARD_COMPARISON_LIMIT response_rate_unmeasured=true scope=completed-presentations-latency-only"
 }
 else {
     "INTERACTION_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) result=$work"

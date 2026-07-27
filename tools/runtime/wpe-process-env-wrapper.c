@@ -112,6 +112,23 @@ static int environment_is_true(const char *name)
  */
 static void configure_process_private_environment(const char *base)
 {
+#if defined(BB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY) \
+        && BB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY == 1
+    /*
+     * E2/E3 train and use only the system allocator. Keep the variable names
+     * solely so stale inherited policy can be removed before exec; never
+     * translate a public proxy into a private child selector.
+     */
+    unsetenv("LD_PRELOAD");
+    unsetenv("BB10_WPE_PROCESS_ALLOCATOR");
+    unsetenv("BB10_WPE_MIMALLOC_COLLECT");
+    unsetenv("BB10_WPE_WEBPROCESS_ALLOCATOR");
+    unsetenv("BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT");
+    if (diagnostic_trace_enabled())
+        fprintf(stderr,
+            "wpe-wrapper: BB10_WPE_PGO_ALLOCATOR_CLEAR_ONLY_V1 base=%s\n",
+            base);
+#else
     const char *allocator = getenv("BB10_WPE_WEBPROCESS_ALLOCATOR");
     const char *collect = getenv("BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT");
     int is_web_process = strcmp(base, "WPEWebProcess") == 0;
@@ -131,6 +148,7 @@ static void configure_process_private_environment(const char *base)
     }
     unsetenv("BB10_WPE_WEBPROCESS_ALLOCATOR");
     unsetenv("BB10_WPE_WEBPROCESS_MIMALLOC_COLLECT");
+#endif
 }
 
 /* Rooted Release launches inherit /dev/null for stdout/stderr. Redirect only
@@ -427,15 +445,23 @@ int main(int argc, char **argv)
     }
     if (diagnostic_trace_enabled())
         fprintf(stderr,
+#if defined(BB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY) \
+        && BB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY == 1
+        "wpe-wrapper: base=%s target=%s native=%s ld=%s allocator=system-clear-only-v1 icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s jsc_wasm=%s jsc_wasm_alias=%s jsc_wasm_llint=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
+#else
         "wpe-wrapper: base=%s target=%s native=%s ld=%s allocator=%s mimalloc_collect=%s icu=%s cache=%s fontconfig_file=%s fontcache=%s jsc_jit=%s jsc_dfg=%s jsc_regexp=%s jsc_concurrent=%s jsc_wasm=%s jsc_wasm_alias=%s jsc_wasm_llint=%s gio_tls=%s gio_modules=%s ssl_cert=%s dbus=%s lang=%s\n",
+#endif
         base,
         target,
         native_dir,
         getenv("LD_LIBRARY_PATH") ? getenv("LD_LIBRARY_PATH") : "",
+#if !defined(BB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY) \
+        || BB10_WPE_PGO_SYSTEM_ALLOCATOR_CLEAR_ONLY != 1
         getenv("BB10_WPE_PROCESS_ALLOCATOR") ?
             getenv("BB10_WPE_PROCESS_ALLOCATOR") : "",
         getenv("BB10_WPE_MIMALLOC_COLLECT") ?
             getenv("BB10_WPE_MIMALLOC_COLLECT") : "",
+#endif
         getenv("ICU_DATA") ? getenv("ICU_DATA") : "",
         getenv("XDG_CACHE_HOME") ? getenv("XDG_CACHE_HOME") : "",
         getenv("FONTCONFIG_FILE") ? getenv("FONTCONFIG_FILE") : "",

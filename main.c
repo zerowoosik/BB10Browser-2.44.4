@@ -181,6 +181,7 @@ static char g_wpe_keyboard_state_file[WPE_KEYBOARD_STATE_PATH_LEN];
 static char g_wpe_keyboard_metrics_file[WPE_KEYBOARD_STATE_PATH_LEN];
 static int g_wpe_keyboard_state_fd = -1;
 static unsigned int g_wpe_keyboard_state_publication;
+static bool g_e1_keyboard_observation_enabled;
 static bool g_e1_keyboard_priority_enabled;
 #define WPE_SURFACE_ACK_PATH_LEN 128
 static char g_wpe_surface_ack_file[WPE_SURFACE_ACK_PATH_LEN];
@@ -3837,7 +3838,7 @@ static void configure_e1_runtime_environment(void)
     setenv("BB10_WPE_QNX_RENDER_TIMER_FALLBACK",
             render_timer_fallback ? "1" : "0", 1);
 
-    if (keyboard_requested) {
+    if (keyboard_requested || keyboard_metrics) {
         char zero_state[WPE_KEYBOARD_STATE_RECORD_SIZE] = { 0 };
         int state_errno = 0;
         ssize_t state_bytes = -1;
@@ -3872,38 +3873,11 @@ static void configure_e1_runtime_environment(void)
                     state_errno, strerror(state_errno));
         }
     }
-    g_e1_keyboard_priority_enabled =
-        keyboard_requested && g_wpe_keyboard_state_fd >= 0;
-    if (!g_e1_keyboard_priority_enabled) {
-        keyboard_visible_paint = false;
-        keyboard_force_render = false;
+    g_e1_keyboard_observation_enabled =
+        (keyboard_requested || keyboard_metrics) &&
+        g_wpe_keyboard_state_fd >= 0;
+    if (!g_e1_keyboard_observation_enabled)
         keyboard_metrics = false;
-    }
-
-    setenv("BB10_WPE_KEYBOARD_PRIORITY",
-            g_e1_keyboard_priority_enabled ? "1" : "0", 1);
-    setenv("BB10_WPE_KEYBOARD_VISIBLE_PAINT",
-            keyboard_visible_paint ? "1" : "0", 1);
-    setenv("BB10_WPE_KEYBOARD_FORCE_RENDER",
-            keyboard_force_render ? "1" : "0", 1);
-    setenv("BB10_WPE_KEYBOARD_METRICS",
-            keyboard_metrics ? "1" : "0", 1);
-    e1_set_integer_environment("BB10_WPE_KEYBOARD_INTERACTION_MS",
-            g_keyboard_interaction_ms);
-    e1_set_integer_environment("BB10_WPE_KEYBOARD_EVENT_MATCH_MS",
-            keyboard_event_match_ms);
-    e1_set_integer_environment("BB10_WPE_KEYBOARD_PRESENT_MAX_AGE_MS",
-            keyboard_present_max_age_ms);
-    e1_set_integer_environment("BB10_WPE_KEYBOARD_VISIBLE_TILE_BUDGET",
-            keyboard_visible_tile_budget);
-    e1_set_integer_environment("BB10_WPE_KEYBOARD_PAGE_ANIMATION_FRAME_MS",
-            keyboard_page_animation_frame_ms);
-    if (g_e1_keyboard_priority_enabled) {
-        setenv("BB10_WPE_KEYBOARD_STATE_FILE",
-                g_wpe_keyboard_state_file, 1);
-    } else {
-        unsetenv("BB10_WPE_KEYBOARD_STATE_FILE");
-    }
 
     if (keyboard_metrics) {
         int metrics_fd;
@@ -3925,10 +3899,51 @@ static void configure_e1_runtime_environment(void)
             unlink(g_wpe_keyboard_metrics_file);
             g_wpe_keyboard_metrics_file[0] = '\0';
             keyboard_metrics = false;
-            setenv("BB10_WPE_KEYBOARD_METRICS", "0", 1);
             app_log("GATE21_E1_KEYBOARD_METRICS_INIT_FAIL errno=%d %s",
                     metrics_errno, strerror(metrics_errno));
         }
+    }
+    if (!keyboard_requested && !keyboard_metrics) {
+        if (g_wpe_keyboard_state_fd >= 0)
+            close(g_wpe_keyboard_state_fd);
+        g_wpe_keyboard_state_fd = -1;
+        if (g_wpe_keyboard_state_file[0])
+            unlink(g_wpe_keyboard_state_file);
+        g_wpe_keyboard_state_file[0] = '\0';
+    }
+    g_e1_keyboard_observation_enabled =
+        (keyboard_requested || keyboard_metrics) &&
+        g_wpe_keyboard_state_fd >= 0;
+    g_e1_keyboard_priority_enabled =
+        keyboard_requested && g_e1_keyboard_observation_enabled;
+    if (!g_e1_keyboard_priority_enabled) {
+        keyboard_visible_paint = false;
+        keyboard_force_render = false;
+    }
+
+    setenv("BB10_WPE_KEYBOARD_PRIORITY",
+            g_e1_keyboard_priority_enabled ? "1" : "0", 1);
+    setenv("BB10_WPE_KEYBOARD_VISIBLE_PAINT",
+            keyboard_visible_paint ? "1" : "0", 1);
+    setenv("BB10_WPE_KEYBOARD_FORCE_RENDER",
+            keyboard_force_render ? "1" : "0", 1);
+    setenv("BB10_WPE_KEYBOARD_METRICS",
+            keyboard_metrics ? "1" : "0", 1);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_INTERACTION_MS",
+            g_keyboard_interaction_ms);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_EVENT_MATCH_MS",
+            keyboard_event_match_ms);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_PRESENT_MAX_AGE_MS",
+            keyboard_present_max_age_ms);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_VISIBLE_TILE_BUDGET",
+            keyboard_visible_tile_budget);
+    e1_set_integer_environment("BB10_WPE_KEYBOARD_PAGE_ANIMATION_FRAME_MS",
+            keyboard_page_animation_frame_ms);
+    if (g_e1_keyboard_observation_enabled) {
+        setenv("BB10_WPE_KEYBOARD_STATE_FILE",
+                g_wpe_keyboard_state_file, 1);
+    } else {
+        unsetenv("BB10_WPE_KEYBOARD_STATE_FILE");
     }
     if (keyboard_metrics) {
         setenv("BB10_WPE_KEYBOARD_METRICS_FILE",
@@ -3942,7 +3957,7 @@ static void configure_e1_runtime_environment(void)
     e1_set_integer_environment("BB10_WPE_WEBCORE_PHASE_REPORT_MS",
             phase_report_ms);
 
-    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d phase_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
+    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d phase_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
             allocator, mimalloc_collect ? 1 : 0, worker_budget,
             messageport_coalescing ? 1 : 0, style_cache_entries,
             selector_cache_entries, preserve_dom_cache_hits ? 1 : 0,
@@ -3951,6 +3966,7 @@ static void configure_e1_runtime_environment(void)
             loading_style_frame_coalesce ? 1 : 0,
             render_timer_fallback ? 1 : 0,
             g_e1_keyboard_priority_enabled ? 1 : 0,
+            g_e1_keyboard_observation_enabled ? 1 : 0,
             WPE_KEYBOARD_STATE_RECORD_SIZE,
             WPE_KEYBOARD_INPUT_OFFSET, WPE_KEYBOARD_COMMIT_OFFSET,
             WPE_KEYBOARD_ACK_OFFSET,
@@ -17301,7 +17317,7 @@ static bool browser_publish_e1_keyboard_input(long long input_ms,
     long long deadline_ms;
     int length;
 
-    if (!g_e1_keyboard_priority_enabled ||
+    if (!g_e1_keyboard_observation_enabled ||
             g_wpe_keyboard_state_fd < 0 ||
             !g_browser_navigation_generation ||
             input_ms <= 0 || dispatch_ms < input_ms ||
