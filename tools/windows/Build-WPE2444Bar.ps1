@@ -366,16 +366,19 @@ try {
         'AdGuardFilters-GPL-3.0.txt',
         'List-KR-GPL-3.0.txt'
     )
-    foreach ($archivedInput in @(
+    $archivedInputs = @(
         $archivedDescriptor,
         $archivedSettings,
         $archivedDebugIcon,
         $archivedReleaseIcon
-    ) + @($packagedAssetNames | ForEach-Object {
-            Join-Path $archivedAssets $_
-        }) + @($packagedLicenseNames | ForEach-Object {
-            Join-Path $archivedLicenses $_
-    )) {
+    )
+    $archivedInputs += @($packagedAssetNames | ForEach-Object {
+        Join-Path $archivedAssets $_
+    })
+    $archivedInputs += @($packagedLicenseNames | ForEach-Object {
+        Join-Path $archivedLicenses $_
+    })
+    foreach ($archivedInput in $archivedInputs) {
         if (-not (Test-Path -LiteralPath $archivedInput -PathType Leaf)) {
             throw "Pinned app archive is missing a packaging input: $archivedInput"
         }
