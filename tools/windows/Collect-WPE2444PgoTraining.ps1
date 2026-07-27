@@ -110,6 +110,18 @@ param(
     [string]$GdbNetworkExecutable =
         'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin',
 
+    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\BB10Browser44')]
+    [string]$GdbReleaseUiExecutable =
+        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\BB10Browser44',
+
+    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPEWebProcess.bin')]
+    [string]$GdbReleaseWebExecutable =
+        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPEWebProcess.bin',
+
+    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin')]
+    [string]$GdbReleaseNetworkExecutable =
+        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin',
+
     [ValidateSet(41205)]
     [int]$PdebugPort = 41205,
 
@@ -191,22 +203,46 @@ $profileDumpGdbSha256 =
     '5ad38cc53f47289ed939760fb4601aae84ada21542a93de244979cc737e992e5'
 $profileDumpPdebugSha256 =
     'e71a4780717f0314ea64c17584bd0ea2ff73c98d616d6291261e5f95b66b91ca'
-$profileDumpGdbProgramContracts = [ordered]@{
-    ui = [ordered]@{
-        path = $GdbUiExecutable
-        sha256 =
-            '499f947138bc7607cd7964252a977102145ee5157756599dcd14d83be3fa117e'
+$profileDumpGdbProgramContractsByFlavor = [ordered]@{
+    Debug = [ordered]@{
+        ui = [ordered]@{
+            path = $GdbUiExecutable
+            sha256 =
+                '499f947138bc7607cd7964252a977102145ee5157756599dcd14d83be3fa117e'
+        }
+        web = [ordered]@{
+            path = $GdbWebExecutable
+            sha256 =
+                '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
+        }
+        network = [ordered]@{
+            path = $GdbNetworkExecutable
+            sha256 =
+                'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
+        }
     }
-    web = [ordered]@{
-        path = $GdbWebExecutable
-        sha256 =
-            '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
+    Release = [ordered]@{
+        ui = [ordered]@{
+            path = $GdbReleaseUiExecutable
+            sha256 =
+                'a9db22f744e13c898dd781b5ca3b8e3ff76e86e0c7674b2d5053524da6c992a8'
+        }
+        web = [ordered]@{
+            path = $GdbReleaseWebExecutable
+            sha256 =
+                '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
+        }
+        network = [ordered]@{
+            path = $GdbReleaseNetworkExecutable
+            sha256 =
+                'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
+        }
     }
-    network = [ordered]@{
-        path = $GdbNetworkExecutable
-        sha256 =
-            'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
-    }
+}
+$profileDumpGdbProgramContracts =
+    $profileDumpGdbProgramContractsByFlavor[$BuildFlavor]
+if ($null -eq $profileDumpGdbProgramContracts) {
+    throw "Pinned GDB inferior executable contract is missing for flavor=$BuildFlavor"
 }
 $pdebugPath = '/usr/bin/pdebug'
 $installedNative = "/apps/$DName/native"
@@ -1616,16 +1652,18 @@ function Get-EngineTextMapping {
         [int]$ProcessId
     )
 
-    $mappings = @()
+    $allMappings = @()
+    $namedEngineMappings = @()
     $mapPattern =
-        '^\s+(?:lib)?WPEWebKit-2[.]0[.]so[.]1\s+@\s*(?<base>[0-9A-Fa-f]{1,8})\s+(?<code>[0-9]+)(?<code_unit>[KMG]?)\s+(?<data>[0-9]+)(?<data_unit>[KMG]?)\s*$'
+        '^\s+(?<image>\S+)\s+@\s*(?<base>[0-9A-Fa-f]{1,8})\s+(?<code>[0-9]+)(?<code_unit>[KMG]?)\s+(?<data>[0-9]+)(?<data_unit>[KMG]?)\s*$'
     foreach ($line in $MapLines) {
         $match = [regex]::Match("$line", $mapPattern)
         if (-not $match.Success) {
             continue
         }
-        $mappings += [pscustomobject][ordered]@{
+        $mapping = [pscustomobject][ordered]@{
             line = "$line"
+            image = $match.Groups['image'].Value
             base = [Convert]::ToUInt64(
                 $match.Groups['base'].Value,
                 16)
@@ -1636,29 +1674,55 @@ function Get-EngineTextMapping {
                 -Value $match.Groups['data'].Value `
                 -Unit $match.Groups['data_unit'].Value
         }
+        $allMappings += $mapping
+        if ($mapping.image -cmatch
+                '^(?:lib)?WPEWebKit-2[.]0[.]so[.]1$') {
+            $namedEngineMappings += $mapping
+        }
     }
-    if ($mappings.Count -lt 1) {
-        throw "No WPEWebKit mapping rows were parsed pid=$ProcessId"
+    if ($allMappings.Count -lt 1) {
+        throw "No executable mapping rows were parsed pid=$ProcessId"
     }
-    $ordered = @($mappings |
+    $minimumEngineTextBytes = [uint64]67108864
+    $candidates = @($namedEngineMappings | Where-Object {
+            [uint64]$_.code_bytes -ge $minimumEngineTextBytes
+        })
+    $selectionPolicy = 'named-wpewebkit-large-text'
+    if ($candidates.Count -eq 0) {
+        $candidates = @($allMappings | Where-Object {
+                [uint64]$_.code_bytes -ge
+                    $minimumEngineTextBytes -and
+                ([uint64]$_.base -band [uint64]0xfff) -eq 0
+            })
+        $selectionPolicy =
+            'unique-largest-large-text-opcode-verified'
+    }
+    if ($candidates.Count -lt 1) {
+        throw "No large engine text mapping candidate was parsed pid=$ProcessId named_rows=$($namedEngineMappings.line -join ' | ')"
+    }
+    $ordered = @($candidates |
         Sort-Object -Property code_bytes -Descending)
     if ($ordered.Count -gt 1 -and
             [uint64]$ordered[0].code_bytes -eq
                 [uint64]$ordered[1].code_bytes) {
-        throw "Largest WPEWebKit mapping is tied pid=$ProcessId rows=$($ordered.line -join ' | ')"
+        throw "Largest engine text mapping candidate is tied pid=$ProcessId policy=$selectionPolicy rows=$($ordered.line -join ' | ')"
     }
     $selected = $ordered[0]
-    if ([uint64]$selected.code_bytes -lt [uint64]67108864) {
-        throw "Largest WPEWebKit mapping is too small pid=$ProcessId bytes=$($selected.code_bytes)"
+    Add-Member -InputObject $selected `
+        -NotePropertyName selection_policy `
+        -NotePropertyValue $selectionPolicy
+    if ([uint64]$selected.code_bytes -lt
+            $minimumEngineTextBytes) {
+        throw "Largest engine text mapping is too small pid=$ProcessId bytes=$($selected.code_bytes)"
     }
     if (([uint64]$selected.base -band [uint64]0xfff) -ne 0) {
-        throw "WPEWebKit text base is not page aligned pid=$ProcessId base=$($selected.base)"
+        throw "Engine text base is not page aligned pid=$ProcessId base=$($selected.base)"
     }
     if ($profileDumpOffset + [uint64]16 -gt
             [uint64]$selected.code_bytes -or
             $profileDumpReturnGadgetOffset + [uint64]2 -gt
             [uint64]$selected.code_bytes) {
-        throw "Profile dump or return gadget offset is outside WPEWebKit text mapping pid=$ProcessId dump_offset=$profileDumpOffset return_gadget_offset=$profileDumpReturnGadgetOffset code_bytes=$($selected.code_bytes)"
+        throw "Profile dump or return gadget offset is outside engine text mapping pid=$ProcessId dump_offset=$profileDumpOffset return_gadget_offset=$profileDumpReturnGadgetOffset code_bytes=$($selected.code_bytes)"
     }
     if ([uint64]$selected.base -gt [uint64]4294967295 -or
             [uint64]$selected.base + $profileDumpOffset +
@@ -1816,34 +1880,35 @@ function Invoke-OneCoreProfileDump {
             $profileDumpExpectedOpcodeCsv),
         ('printf "BB10_PGO_RETURN_GADGET_OK={0}\n"' -f
             $profileDumpReturnGadgetHalfword),
-        'set $bb10_saved_r0 = $r0',
-        'set $bb10_saved_r1 = $r1',
-        'set $bb10_saved_r2 = $r2',
-        'set $bb10_saved_r3 = $r3',
-        'set $bb10_saved_r4 = $r4',
-        'set $bb10_saved_r5 = $r5',
-        'set $bb10_saved_r6 = $r6',
-        'set $bb10_saved_r7 = $r7',
-        'set $bb10_saved_r8 = $r8',
-        'set $bb10_saved_r9 = $r9',
-        'set $bb10_saved_r10 = $r10',
-        'set $bb10_saved_r11 = $r11',
-        'set $bb10_saved_r12 = $r12',
-        'set $bb10_saved_sp = $sp',
-        'set $bb10_saved_lr = $lr',
-        'set $bb10_saved_pc = $pc',
-        'set $bb10_saved_cpsr = $cpsr',
+        'set $bb10_saved_r0 = (unsigned int)$r0',
+        'set $bb10_saved_r1 = (unsigned int)$r1',
+        'set $bb10_saved_r2 = (unsigned int)$r2',
+        'set $bb10_saved_r3 = (unsigned int)$r3',
+        'set $bb10_saved_r4 = (unsigned int)$r4',
+        'set $bb10_saved_r5 = (unsigned int)$r5',
+        'set $bb10_saved_r6 = (unsigned int)$r6',
+        'set $bb10_saved_r7 = (unsigned int)$r7',
+        'set $bb10_saved_r8 = (unsigned int)$r8',
+        'set $bb10_saved_r9 = (unsigned int)$r9',
+        'set $bb10_saved_r10 = (unsigned int)$r10',
+        'set $bb10_saved_r11 = (unsigned int)$r11',
+        'set $bb10_saved_r12 = (unsigned int)$r12',
+        'set $bb10_saved_sp = (unsigned int)$sp',
+        'set $bb10_saved_lr = (unsigned int)$lr',
+        'set $bb10_saved_pc = (unsigned int)$pc',
+        'set $bb10_saved_cpsr = (unsigned int)$cpsr',
         'printf "BB10_PGO_ORIGINAL_CONTEXT=pc:%08x,cpsr:%08x\n", $bb10_saved_pc, $bb10_saved_cpsr',
-        'set $bb10_original_resume_address = $bb10_saved_pc',
-        'set $bb10_call_return_pc = $bb10_saved_pc + 4',
-        'if ($bb10_saved_cpsr & 0x20) != 0',
-        'set $bb10_original_resume_address = $bb10_original_resume_address | 1',
-        'set $bb10_call_return_pc = $bb10_saved_pc + 2',
+        'set $bb10_original_resume_address = (unsigned int)$bb10_saved_pc',
+        'set $bb10_call_return_pc = (unsigned int)$bb10_saved_pc + 4',
+        'if ((unsigned int)$bb10_saved_cpsr & 0x20) != 0',
+        'set $bb10_original_resume_address = (unsigned int)$bb10_original_resume_address | 1',
+        'set $bb10_call_return_pc = (unsigned int)$bb10_saved_pc + 2',
         'end',
-        'set $bb10_call_return_address = $bb10_call_return_pc',
-        'if ($bb10_saved_cpsr & 0x20) != 0',
-        'set $bb10_call_return_address = $bb10_call_return_address | 1',
+        'set $bb10_call_return_address = (unsigned int)$bb10_call_return_pc',
+        'if ((unsigned int)$bb10_saved_cpsr & 0x20) != 0',
+        'set $bb10_call_return_address = (unsigned int)$bb10_call_return_address | 1',
         'end',
+        'printf "BB10_PGO_RESUME_MATH_OK=1\n"',
         'set scheduler-locking on',
         'handle SIGSEGV stop nopass print',
         'handle SIGBUS stop nopass print',
@@ -1856,8 +1921,8 @@ function Invoke-OneCoreProfileDump {
         ('printf "BB10_PGO_PRECALL_CONTEXT=pc:%08x,lr:%08x,sp:%08x,cpsr:%08x,target:0x{0:x},return_pc:%08x\n", $pc, $lr, $sp, $cpsr, $bb10_call_return_pc' -f
             $thumbCallAddress),
         ('jump *0x{0:x}' -f $thumbCallAddress),
-        'set $bb10_return_pc = $r15',
-        'set $bb10_dump_rc = $r0',
+        'set $bb10_return_pc = (unsigned int)$r15',
+        'set $bb10_dump_rc = (unsigned int)$r0',
         ('set $bb10_profile_dumped_after = *(unsigned int *)0x{0:x}' -f
             $profileDumpedAddress),
         'printf "BB10_PGO_RETURN_CONTEXT=pc:%08x,rc:%d\n", $bb10_return_pc, $bb10_dump_rc',
@@ -1888,8 +1953,8 @@ function Invoke-OneCoreProfileDump {
         'tbreak *$bb10_saved_pc',
         'set $lr = (unsigned int)$bb10_original_resume_address',
         ('jump *0x{0:x}' -f $returnGadgetThumbAddress),
-        'set $bb10_recovery_pc = $r15',
-        'set $bb10_recovery_cpsr = $cpsr',
+        'set $bb10_recovery_pc = (unsigned int)$r15',
+        'set $bb10_recovery_cpsr = (unsigned int)$cpsr',
         'printf "BB10_PGO_RECOVERY_CONTEXT=pc:%08x,cpsr:%08x\n", $bb10_recovery_pc, $bb10_recovery_cpsr',
         'if $bb10_recovery_pc == $bb10_saved_pc && ($bb10_recovery_cpsr & 0x20) == ($bb10_saved_cpsr & 0x20)',
         'printf "BB10_PGO_RECOVERY_JUMP_OK=1\n"',
@@ -2147,6 +2212,10 @@ function Invoke-OneCoreProfileDump {
                     $_.Trim() -ceq
                         'BB10_PGO_REGISTER_CALL=1'
                 }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq
+                        'BB10_PGO_RESUME_MATH_OK=1'
+                }).Count -ne 1 -or
             -not ($cleanReturn -or
                 $recoveredSemanticReturn) -or
             -not $recoveryMarkersValid -or
@@ -2218,8 +2287,14 @@ function Invoke-OneCoreProfileDump {
         method = $profileDumpMethod
         pid = $processId
         role = $role
+        engine_text_image =
+            "$($engineTextMapping.image)"
+        engine_text_selection_policy =
+            "$($engineTextMapping.selection_policy)"
         engine_text_base =
             ('0x{0:x8}' -f $textBase)
+        engine_text_bytes =
+            [uint64]$engineTextMapping.code_bytes
         dump_offset =
             ('0x{0:x8}' -f $profileDumpOffset)
         dump_address =
@@ -3793,10 +3868,7 @@ foreach ($required in @(
     $plink,
     $pscp,
     $KeyPath,
-    $GdbPath,
-    $GdbUiExecutable,
-    $GdbWebExecutable,
-    $GdbNetworkExecutable
+    $GdbPath
 )) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required Windows/device tool is missing: $required"
@@ -3809,11 +3881,14 @@ if ($gdbSha256 -cne $profileDumpGdbSha256) {
 }
 foreach ($role in $profileDumpGdbProgramContracts.Keys) {
     $contract = $profileDumpGdbProgramContracts[$role]
+    if (-not (Test-Path -LiteralPath $contract.path -PathType Leaf)) {
+        throw "Pinned GDB inferior executable is missing flavor=$BuildFlavor role=$role path=$($contract.path)"
+    }
     $actualProgramHash =
         (Get-FileHash -Algorithm SHA256 `
             -LiteralPath $contract.path).Hash.ToLowerInvariant()
     if ($actualProgramHash -cne $contract.sha256) {
-        throw "Pinned GDB inferior executable SHA mismatch role=$role actual=$actualProgramHash expected=$($contract.sha256) path=$($contract.path)"
+        throw "Pinned GDB inferior executable SHA mismatch flavor=$BuildFlavor role=$role actual=$actualProgramHash expected=$($contract.sha256) path=$($contract.path)"
     }
 }
 if ($resumeDebug) {
