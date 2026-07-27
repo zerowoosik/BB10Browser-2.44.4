@@ -175,6 +175,30 @@ if ([string]::IsNullOrWhiteSpace($DepsVolume)) {
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $expectedContainerImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
+$parentE1ArtifactVolume =
+    'bb10browser-2444-artifacts-e1-integrated-r3'
+$expectedParentE1GitHead =
+    'e1496090f830ced6f7e86426ffeec6737eac3ba8'
+$expectedParentE1WebKitSha256 =
+    'db58cc7765160e5c68a8c70eafb024f0a478887aeef9186e9cefd3138d401846'
+$expectedParentE1BuildManifestSha256 =
+    '995c61903d6ff4bf09ea2548dd6f3f9a580c6ecdb274f4225cc467f939294e06'
+$expectedParentE1ArtifactGateSha256 =
+    '95865035e010fe3c925130985d1f8ade87fa96dfcb40581f7068762d91a1e83b'
+$expectedPgoHistoricalV11EngineSha256 =
+    'cb791bfc3551f38a3388dc4798b646d82b81d727d65b6ac7b4d19315ba350572'
+$expectedPgoHistoricalV12V20EngineSha256 =
+    '61a59e6cdd8bcf9278af648c5ee52126b2cbf83adb06815c00a8a117468dd81e'
+$expectedPgoHistoricalWorkerEngineSha256 =
+    '465fdde69ae4357ecfd8e61f2ea18787a883fad915428dd4836acde667d16347'
+$expectedPgoHistoricalMessagePortEngineSha256 =
+    '7da7ba9fb56979c76b6b315b66199ededab3be54df06b0f36d86a1c8da61c592'
+$expectedPgoHistoricalShortDigestEngineSha256 =
+    '7fc7e055c6bce619f04ea2bd12b1df8134f8c9452a1dd560577589cb3e7e614c'
+$expectedPgoHistoricalFlatShmEngineSha256 =
+    '47604158ccb717f9d497e349347d9c75a32c8f7c820ded9732979c344442185c'
+$pgoParentE1LineageOverlayEvidenceName =
+    'PGO_PARENT_E1_LINEAGE_OVERLAY.txt'
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $diagnosticProfile = if ($BuildFlavor -eq 'Debug') {
     'debug-opt-in'
@@ -272,6 +296,10 @@ if ($artifactVolume -notin $volumeNames) {
 if ($DepsVolume -notin $volumeNames) {
     throw "Dependency volume is missing: $DepsVolume"
 }
+if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
+        $parentE1ArtifactVolume -notin $volumeNames) {
+    throw "Exact parent E1 artifact volume is missing: $parentE1ArtifactVolume"
+}
 
 if ($RuntimeVolume -notin $volumeNames) {
     docker volume create $RuntimeVolume | Out-Null
@@ -308,6 +336,15 @@ $requireQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '
 $requireE1IntegratedValue = if ($RequireE1Integrated) { '1' } else { '0' }
 $requireE2PgoGenerateValue = if ($RequireE2PgoGenerate) { '1' } else { '0' }
 $requireE3PgoUseValue = if ($RequireE3PgoUse) { '1' } else { '0' }
+$pgoParentE1ArtifactRoot = 'none'
+$pgoParentE1MountArgs = @()
+if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+    $pgoParentE1ArtifactRoot = '/parent-e1-artifacts'
+    $pgoParentE1MountArgs = @(
+        '--mount',
+        "type=volume,src=$parentE1ArtifactVolume,dst=$pgoParentE1ArtifactRoot,readonly"
+    )
+}
 
 docker create --name $container `
     --env "BB10_BUILD_FLAVOR=$BuildFlavor" `
@@ -334,9 +371,11 @@ docker create --name $container `
     --env "BB10_REQUIRE_E1_INTEGRATED=$requireE1IntegratedValue" `
     --env "BB10_REQUIRE_E2_PGO_GENERATE=$requireE2PgoGenerateValue" `
     --env "BB10_REQUIRE_E3_PGO_USE=$requireE3PgoUseValue" `
+    --env "BB10_PGO_PARENT_E1_ARTIFACT_ROOT=$pgoParentE1ArtifactRoot" `
     --mount type=volume,src=bb10browser-2444-toolchain-r1,dst=/toolchain,readonly `
     --mount type=volume,src=$DepsVolume,dst=/deps,readonly `
     --mount type=volume,src=$artifactVolume,dst=/artifacts,readonly `
+    @pgoParentE1MountArgs `
     --mount type=volume,src=$RuntimeVolume,dst=/runtime `
     $containerImageId bash -lc "sed -i 's/\r$//' /project/tools/runtime/assemble-runtime.sh && bash /project/tools/runtime/assemble-runtime.sh" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not create runtime assembly container' }
@@ -1958,6 +1997,11 @@ $pgoAllocatorPolicy = 'none'
 $pgoAllocatorEvidenceRecordedName = 'none'
 $parentE1GitHead = 'none'
 $parentE1WebKitSha256 = 'none'
+$parentE1BuildManifestSha256 = 'none'
+$parentE1ArtifactGateSha256 = 'none'
+$pgoParentE1ArtifactVolumeRecorded = 'none'
+$pgoParentE1LineageOverlayName = 'none'
+$pgoParentE1LineageOverlaySha256 = 'none'
 $parentE2WebKitSha256 = 'none'
 $parentE2BuildManifestSha256 = 'none'
 $parentE2ArtifactGateSha256 = 'none'
@@ -2124,6 +2168,14 @@ if ($requireIntegratedFamily) {
         $pgoAllocatorEvidence = Join-Path $staging `
             "lib\build-provenance\$pgoAllocatorEvidenceName"
         $requiredIntegratedEvidencePaths += $pgoAllocatorEvidence
+        $pgoParentE1ArtifactVolumeRecorded =
+            $parentE1ArtifactVolume
+        $pgoParentE1LineageOverlayName =
+            $pgoParentE1LineageOverlayEvidenceName
+        $pgoParentE1LineageOverlay = Join-Path $staging `
+            "lib\build-provenance\$pgoParentE1LineageOverlayName"
+        $requiredIntegratedEvidencePaths +=
+            $pgoParentE1LineageOverlay
     }
     foreach ($requiredIntegratedEvidence in
             $requiredIntegratedEvidencePaths) {
@@ -2179,7 +2231,9 @@ if ($requireIntegratedFamily) {
     if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
         foreach ($pgoHashField in @(
             'parent_e1_git_head',
-            'parent_e1_webkit_sha256'
+            'parent_e1_webkit_sha256',
+            'parent_e1_build_manifest_sha256',
+            'parent_e1_artifact_gate_sha256'
         )) {
             $pgoHashMatches = [regex]::Matches(
                 $pgoStageManifestText,
@@ -2191,18 +2245,40 @@ if ($requireIntegratedFamily) {
                         $expectedLength) {
                 throw "Integrated stage manifest has an invalid $pgoHashField"
             }
-            if ($pgoHashField -eq 'parent_e1_git_head') {
-                $parentE1GitHead =
-                    $pgoHashMatches[0].Groups[1].Value
-            } else {
-                $parentE1WebKitSha256 =
-                    $pgoHashMatches[0].Groups[1].Value
+            switch ($pgoHashField) {
+                'parent_e1_git_head' {
+                    $parentE1GitHead =
+                        $pgoHashMatches[0].Groups[1].Value
+                }
+                'parent_e1_webkit_sha256' {
+                    $parentE1WebKitSha256 =
+                        $pgoHashMatches[0].Groups[1].Value
+                }
+                'parent_e1_build_manifest_sha256' {
+                    $parentE1BuildManifestSha256 =
+                        $pgoHashMatches[0].Groups[1].Value
+                }
+                'parent_e1_artifact_gate_sha256' {
+                    $parentE1ArtifactGateSha256 =
+                        $pgoHashMatches[0].Groups[1].Value
+                }
             }
+        }
+        if ($parentE1GitHead -cne $expectedParentE1GitHead -or
+                $parentE1WebKitSha256 -cne
+                    $expectedParentE1WebKitSha256 -or
+                $parentE1BuildManifestSha256 -cne
+                    $expectedParentE1BuildManifestSha256 -or
+                $parentE1ArtifactGateSha256 -cne
+                    $expectedParentE1ArtifactGateSha256) {
+            throw 'Integrated PGO stage does not identify the exact E1 parent chain'
         }
         $pgoArtifactGates += @(
             "stage=$pgoStage",
             "parent_e1_git_head=$parentE1GitHead",
-            "parent_e1_webkit_sha256=$parentE1WebKitSha256"
+            "parent_e1_webkit_sha256=$parentE1WebKitSha256",
+            "parent_e1_build_manifest_sha256=$parentE1BuildManifestSha256",
+            "parent_e1_artifact_gate_sha256=$parentE1ArtifactGateSha256"
         )
         $pgoStageToolsHashSha256 = (
             Get-FileHash -Algorithm SHA256 $pgoStageToolsHash
@@ -2539,6 +2615,48 @@ if ($requireIntegratedFamily) {
     if ($pgoLibraryEngineSha256 -cne $pgoSourceEngineSha256) {
         throw 'Integrated library SHA256 does not match the artifact candidate'
     }
+    if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
+        $pgoParentE1LineageOverlayText =
+            [IO.File]::ReadAllText($pgoParentE1LineageOverlay)
+        foreach ($pgoParentOverlayGate in @(
+            'schema=bb10browser44-pgo-parent-e1-lineage-overlay-v1',
+            "stage=$pgoStage",
+            'policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage-only',
+            "parent_e1_artifact_volume=$parentE1ArtifactVolume",
+            "parent_e1_git_head=$parentE1GitHead",
+            "parent_e1_webkit_sha256=$parentE1WebKitSha256",
+            "parent_e1_build_manifest_sha256=$parentE1BuildManifestSha256",
+            "parent_e1_artifact_gate_sha256=$parentE1ArtifactGateSha256",
+            "historical_v11_engine_sha256=$expectedPgoHistoricalV11EngineSha256",
+            "historical_v12_v20_engine_sha256=$expectedPgoHistoricalV12V20EngineSha256",
+            "historical_worker_engine_sha256=$expectedPgoHistoricalWorkerEngineSha256",
+            "historical_messageport_engine_sha256=$expectedPgoHistoricalMessagePortEngineSha256",
+            "historical_short_digest_engine_sha256=$expectedPgoHistoricalShortDigestEngineSha256",
+            "historical_flat_shm_engine_sha256=$expectedPgoHistoricalFlatShmEngineSha256",
+            'historical_lineage_file_count=29',
+            "current_engine_sha256=$pgoSourceEngineSha256",
+            "current_engine_authority=$pgoStageManifestName+$pgoStageArtifactGateName+$pgoStageLibraryHashName",
+            'current_engine_marker_scope=v12-v20+worker-messageport+short-digest+flat-shm',
+            'status=pass'
+        )) {
+            if ($pgoParentE1LineageOverlayText -notmatch
+                    "(?m)^$([regex]::Escape($pgoParentOverlayGate))\s*$") {
+                throw "PGO parent E1 lineage overlay gate is missing: $pgoParentOverlayGate"
+            }
+            $pgoParentOverlayField =
+                $pgoParentOverlayGate.Split('=', 2)[0]
+            if ([regex]::Matches(
+                    $pgoParentE1LineageOverlayText,
+                    "(?m)^$([regex]::Escape($pgoParentOverlayField))=[^\r\n]*\r?$"
+                ).Count -ne 1) {
+                throw "PGO parent E1 lineage overlay field is not unique: $pgoParentOverlayField"
+            }
+        }
+        $pgoParentE1LineageOverlaySha256 = (
+            Get-FileHash -Algorithm SHA256 `
+                $pgoParentE1LineageOverlay
+        ).Hash.ToLowerInvariant()
+    }
     foreach ($e1ComponentHashName in $e1ComponentHashNames) {
         $e1ComponentHashPath = Join-Path $staging `
             "lib\build-provenance\$e1ComponentHashName"
@@ -2720,6 +2838,11 @@ Assert-AppSourcePinned
     "e3_pgo_profile_input_manifest_sha256=$e3PgoProfileInputManifestSha256"
     "parent_e1_git_head=$parentE1GitHead"
     "parent_e1_webkit_sha256=$parentE1WebKitSha256"
+    "parent_e1_build_manifest_sha256=$parentE1BuildManifestSha256"
+    "parent_e1_artifact_gate_sha256=$parentE1ArtifactGateSha256"
+    "pgo_parent_e1_artifact_volume=$pgoParentE1ArtifactVolumeRecorded"
+    "pgo_parent_e1_lineage_overlay=$pgoParentE1LineageOverlayName"
+    "pgo_parent_e1_lineage_overlay_sha256=$pgoParentE1LineageOverlaySha256"
     "parent_e2_webkit_sha256=$parentE2WebKitSha256"
     "parent_e2_build_manifest_sha256=$parentE2BuildManifestSha256"
     "parent_e2_artifact_gate_sha256=$parentE2ArtifactGateSha256"
@@ -3140,6 +3263,16 @@ $provenance = [pscustomobject]@{
         $e3PgoProfileInputManifestSha256
     parent_e1_git_head = $parentE1GitHead
     parent_e1_webkit_sha256 = $parentE1WebKitSha256
+    parent_e1_build_manifest_sha256 = `
+        $parentE1BuildManifestSha256
+    parent_e1_artifact_gate_sha256 = `
+        $parentE1ArtifactGateSha256
+    pgo_parent_e1_artifact_volume = `
+        $pgoParentE1ArtifactVolumeRecorded
+    pgo_parent_e1_lineage_overlay = `
+        $pgoParentE1LineageOverlayName
+    pgo_parent_e1_lineage_overlay_sha256 = `
+        $pgoParentE1LineageOverlaySha256
     parent_e2_webkit_sha256 = $parentE2WebKitSha256
     parent_e2_build_manifest_sha256 = `
         $parentE2BuildManifestSha256

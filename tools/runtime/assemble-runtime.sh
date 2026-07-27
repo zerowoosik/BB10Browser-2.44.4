@@ -35,6 +35,20 @@ require_qnx_softfp_jit_abi_v1=${BB10_REQUIRE_QNX_SOFTFP_JIT_ABI_V1:-0}
 require_e1_integrated=${BB10_REQUIRE_E1_INTEGRATED:-0}
 require_e2_pgo_generate=${BB10_REQUIRE_E2_PGO_GENERATE:-0}
 require_e3_pgo_use=${BB10_REQUIRE_E3_PGO_USE:-0}
+pgo_parent_e1_artifact_root=${BB10_PGO_PARENT_E1_ARTIFACT_ROOT:-}
+expected_pgo_parent_e1_artifact_volume=bb10browser-2444-artifacts-e1-integrated-r3
+expected_pgo_parent_e1_git_head=e1496090f830ced6f7e86426ffeec6737eac3ba8
+expected_pgo_parent_e1_webkit_sha256=db58cc7765160e5c68a8c70eafb024f0a478887aeef9186e9cefd3138d401846
+expected_pgo_parent_e1_build_manifest_sha256=995c61903d6ff4bf09ea2548dd6f3f9a580c6ecdb274f4225cc467f939294e06
+expected_pgo_parent_e1_artifact_gate_sha256=95865035e010fe3c925130985d1f8ade87fa96dfcb40581f7068762d91a1e83b
+expected_pgo_historical_v11_engine_sha256=cb791bfc3551f38a3388dc4798b646d82b81d727d65b6ac7b4d19315ba350572
+expected_pgo_historical_v12_v20_engine_sha256=61a59e6cdd8bcf9278af648c5ee52126b2cbf83adb06815c00a8a117468dd81e
+expected_pgo_historical_worker_engine_sha256=465fdde69ae4357ecfd8e61f2ea18787a883fad915428dd4836acde667d16347
+expected_pgo_historical_messageport_engine_sha256=7da7ba9fb56979c76b6b315b66199ededab3be54df06b0f36d86a1c8da61c592
+expected_pgo_historical_short_digest_engine_sha256=7fc7e055c6bce619f04ea2bd12b1df8134f8c9452a1dd560577589cb3e7e614c
+expected_pgo_historical_flat_shm_engine_sha256=47604158ccb717f9d497e349347d9c75a32c8f7c820ded9732979c344442185c
+pgo_parent_e1_lineage_overlay_name=PGO_PARENT_E1_LINEAGE_OVERLAY.txt
+pgo_parent_e1_lineage_overlay_active=0
 
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
@@ -242,6 +256,46 @@ export QNX_INC="$toolchain/include"
 export LD_LIBRARY_PATH="$qnx_host/arm-blackberry-qnx8eabi/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$toolchain/bin:$PATH"
 
+path_mount_is_readonly() {
+    local resolved
+    resolved=$(readlink -f "$1")
+    awk -v target="$resolved" '
+        function contains(path, mount_path) {
+            if (mount_path == "/")
+                return index(path, "/") == 1
+            return path == mount_path || index(path, mount_path "/") == 1
+        }
+        {
+            split($0, halves, " - ")
+            count = split(halves[1], fields, " ")
+            if (count < 6)
+                next
+            mount_path = fields[5]
+            options = fields[6]
+            gsub(/\\040/, " ", mount_path)
+            gsub(/\\011/, "\t", mount_path)
+            gsub(/\\134/, "\\", mount_path)
+            if (contains(target, mount_path) && length(mount_path) > best) {
+                best = length(mount_path)
+                readonly = (("," options ",") ~ /,ro,/)
+            }
+        }
+        END { exit !(best > 0 && readonly) }
+    ' /proc/self/mountinfo
+}
+
+assert_file_sha256() {
+    local path=$1
+    local expected=$2
+    local label=$3
+    local actual
+    test -s "$path" \
+        || { echo "$label is missing: $path" >&2; exit 106; }
+    actual=$(sha256sum "$path" | awk '{ print tolower($1) }')
+    [[ "$actual" == "$expected" ]] \
+        || { echo "$label SHA256 mismatch actual=$actual expected=$expected" >&2; exit 106; }
+}
+
 find "$runtime" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 mkdir -p \
     "$runtime/lib" \
@@ -377,6 +431,165 @@ for manifest in \
             "$runtime/lib/build-provenance/$manifest"
     fi
 done
+
+# E2/E3 stage manifests are the sole current-engine authority. Their artifact
+# volumes intentionally omit the old V10..V20 and immediate successor
+# per-engine hash lineage, so import that lineage only from the exact E1 parent
+# after validating both sides of the four-hash parent chain. This is historical
+# evidence only; the active PGO engine is independently gated below.
+pgo_historical_lineage_files=(
+    SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt
+    SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt
+    scroll-priority-v11-sha256.txt
+    SCROLL_PRIORITY_V12_BUILD_MANIFEST.txt
+    scroll-priority-v12-sha256.txt
+    SCROLL_PRIORITY_V13_BUILD_MANIFEST.txt
+    scroll-priority-v13-sha256.txt
+    SCROLL_PRIORITY_V14_BUILD_MANIFEST.txt
+    scroll-priority-v14-sha256.txt
+    SCROLL_PRIORITY_V15_BUILD_MANIFEST.txt
+    scroll-priority-v15-sha256.txt
+    SCROLL_PRIORITY_V16_BUILD_MANIFEST.txt
+    scroll-priority-v16-sha256.txt
+    SCROLL_PRIORITY_V17_BUILD_MANIFEST.txt
+    scroll-priority-v17-sha256.txt
+    SCROLL_PRIORITY_V18_BUILD_MANIFEST.txt
+    scroll-priority-v18-sha256.txt
+    SCROLL_QUEUE_V19_BUILD_MANIFEST.txt
+    scroll-queue-v19-sha256.txt
+    INPUT_GATE_V20_BUILD_MANIFEST.txt
+    input-gate-v20-sha256.txt
+    QNX_WORKER_MICROTASK_FAIRNESS_V1_BUILD_MANIFEST.txt
+    qnx-worker-microtask-fairness-v1-sha256.txt
+    QNX_MESSAGEPORT_DISPATCH_V1_BUILD_MANIFEST.txt
+    qnx-messageport-dispatch-v1-sha256.txt
+    QNX_SHORT_DIGEST_V1_BUILD_MANIFEST.txt
+    qnx-short-digest-v1-sha256.txt
+    QNX_FLAT_SHM_CACHE_V1_BUILD_MANIFEST.txt
+    qnx-flat-shm-cache-v1-sha256.txt
+)
+if [[ "$integrated_stage" == e2-generate \
+    || "$integrated_stage" == e3-use ]]; then
+    [[ "$pgo_parent_e1_artifact_root" == /parent-e1-artifacts ]] \
+        || { echo "PGO parent E1 artifact root is missing or unexpected" >&2; exit 106; }
+    path_mount_is_readonly "$pgo_parent_e1_artifact_root" \
+        || { echo "PGO parent E1 artifact mount is not read-only" >&2; exit 106; }
+    pgo_parent_e1_bootstrap="$pgo_parent_e1_artifact_root/bootstrap"
+    pgo_parent_e1_engine="$pgo_parent_e1_bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5"
+    pgo_parent_e1_manifest="$pgo_parent_e1_bootstrap/E1_INTEGRATED_BUILD_MANIFEST.txt"
+    pgo_parent_e1_artifact_gate="$pgo_parent_e1_bootstrap/E1_INTEGRATED_ARTIFACT_GATE.txt"
+    assert_file_sha256 \
+        "$pgo_parent_e1_engine" \
+        "$expected_pgo_parent_e1_webkit_sha256" \
+        "PGO parent E1 engine"
+    assert_file_sha256 \
+        "$pgo_parent_e1_manifest" \
+        "$expected_pgo_parent_e1_build_manifest_sha256" \
+        "PGO parent E1 build manifest"
+    assert_file_sha256 \
+        "$pgo_parent_e1_artifact_gate" \
+        "$expected_pgo_parent_e1_artifact_gate_sha256" \
+        "PGO parent E1 artifact gate"
+    for pgo_parent_e1_manifest_gate in \
+        'profile=bb10browser-2444-e1-integrated-r1' \
+        "git_head=$expected_pgo_parent_e1_git_head" \
+        'pgo_mode=off' \
+        'pgo=off-e1-baseline'; do
+        grep -Fxq "$pgo_parent_e1_manifest_gate" "$pgo_parent_e1_manifest" \
+            || { echo "PGO parent E1 manifest gate is missing: $pgo_parent_e1_manifest_gate" >&2; exit 106; }
+    done
+    for pgo_parent_e1_artifact_gate_value in \
+        'profile=bb10browser-2444-e1-integrated-r1' \
+        "candidate_sha256=$expected_pgo_parent_e1_webkit_sha256" \
+        'status=pass'; do
+        grep -Fxq "$pgo_parent_e1_artifact_gate_value" \
+            "$pgo_parent_e1_artifact_gate" \
+            || { echo "PGO parent E1 artifact gate is missing: $pgo_parent_e1_artifact_gate_value" >&2; exit 106; }
+    done
+
+    case "$integrated_stage" in
+        e2-generate)
+            pgo_stage_manifest_name=E2_PGO_GENERATE_BUILD_MANIFEST.txt
+            pgo_stage_artifact_gate_name=E2_PGO_GENERATE_ARTIFACT_GATE.txt
+            ;;
+        e3-use)
+            pgo_stage_manifest_name=E3_PGO_USE_BUILD_MANIFEST.txt
+            pgo_stage_artifact_gate_name=E3_PGO_USE_ARTIFACT_GATE.txt
+            ;;
+    esac
+    pgo_stage_manifest="$runtime/lib/build-provenance/$pgo_stage_manifest_name"
+    pgo_stage_artifact_gate="$runtime/lib/build-provenance/$pgo_stage_artifact_gate_name"
+    for pgo_stage_lineage_evidence in \
+        "$pgo_stage_manifest" "$pgo_stage_artifact_gate"; do
+        test -s "$pgo_stage_lineage_evidence" \
+            || { echo "PGO stage parent-lineage evidence is missing: $pgo_stage_lineage_evidence" >&2; exit 106; }
+        for pgo_parent_field_gate in \
+            "parent_e1_git_head=$expected_pgo_parent_e1_git_head" \
+            "parent_e1_webkit_sha256=$expected_pgo_parent_e1_webkit_sha256" \
+            "parent_e1_build_manifest_sha256=$expected_pgo_parent_e1_build_manifest_sha256" \
+            "parent_e1_artifact_gate_sha256=$expected_pgo_parent_e1_artifact_gate_sha256"; do
+            pgo_parent_field=${pgo_parent_field_gate%%=*}
+            [[ $(grep -Fxc "$pgo_parent_field_gate" \
+                    "$pgo_stage_lineage_evidence" || true) -eq 1 \
+                && $(grep -Ec "^${pgo_parent_field}=" \
+                    "$pgo_stage_lineage_evidence" || true) -eq 1 ]] \
+                || { echo "PGO stage parent E1 field is missing, duplicated, or mismatched: $pgo_parent_field" >&2; exit 106; }
+        done
+    done
+
+    for pgo_historical_lineage_name in \
+        "${pgo_historical_lineage_files[@]}"; do
+        test ! -e "/artifacts/bootstrap/$pgo_historical_lineage_name" \
+            || { echo "PGO artifact unexpectedly contains historical per-engine lineage: $pgo_historical_lineage_name" >&2; exit 106; }
+        pgo_parent_lineage_path="$pgo_parent_e1_bootstrap/$pgo_historical_lineage_name"
+        test -s "$pgo_parent_lineage_path" \
+            || { echo "Exact parent E1 lineage file is missing: $pgo_historical_lineage_name" >&2; exit 106; }
+        pgo_expected_historical_engine_hash=
+        case "$pgo_historical_lineage_name" in
+            scroll-priority-v11-sha256.txt)
+                pgo_expected_historical_engine_hash=$expected_pgo_historical_v11_engine_sha256
+                ;;
+            scroll-priority-v1[2-8]-sha256.txt|\
+            scroll-queue-v19-sha256.txt|\
+            input-gate-v20-sha256.txt)
+                pgo_expected_historical_engine_hash=$expected_pgo_historical_v12_v20_engine_sha256
+                ;;
+            qnx-worker-microtask-fairness-v1-sha256.txt)
+                pgo_expected_historical_engine_hash=$expected_pgo_historical_worker_engine_sha256
+                ;;
+            qnx-messageport-dispatch-v1-sha256.txt)
+                pgo_expected_historical_engine_hash=$expected_pgo_historical_messageport_engine_sha256
+                ;;
+            qnx-short-digest-v1-sha256.txt)
+                pgo_expected_historical_engine_hash=$expected_pgo_historical_short_digest_engine_sha256
+                ;;
+            qnx-flat-shm-cache-v1-sha256.txt)
+                pgo_expected_historical_engine_hash=$expected_pgo_historical_flat_shm_engine_sha256
+                ;;
+        esac
+        case "$pgo_historical_lineage_name" in
+            *-sha256.txt)
+                [[ "$pgo_expected_historical_engine_hash" \
+                    =~ ^[0-9a-f]{64}$ ]] \
+                    || { echo "No exact historical engine pin exists for: $pgo_historical_lineage_name" >&2; exit 106; }
+                mapfile -t pgo_historical_engine_hashes < <(
+                    awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ {
+                        print tolower($1)
+                    }' "$pgo_parent_lineage_path"
+                )
+                if [[ ${#pgo_historical_engine_hashes[@]} -ne 1 \
+                    || ${pgo_historical_engine_hashes[0]} \
+                        != "$pgo_expected_historical_engine_hash" ]]; then
+                    echo "Exact parent E1 historical lineage identifies an unexpected engine: $pgo_historical_lineage_name" >&2
+                    exit 106
+                fi
+                ;;
+        esac
+        cp "$pgo_parent_lineage_path" \
+            "$runtime/lib/build-provenance/$pgo_historical_lineage_name"
+    done
+    pgo_parent_e1_lineage_overlay_active=1
+fi
 
 # Select exactly one active engine profile. V12 artifacts can intentionally
 # retain V11 lineage files, so profile selection must happen before comparing
@@ -1454,17 +1667,45 @@ if [[ "$integrated_family" == 1 ]]; then
             awk -F= '$1 == "parent_e1_webkit_sha256" { print tolower($2) }' \
                 "$integrated_manifest"
         )
+        mapfile -t parent_e1_build_manifest_sha256_values < <(
+            awk -F= \
+                '$1 == "parent_e1_build_manifest_sha256" {
+                    print tolower($2)
+                }' "$integrated_manifest"
+        )
+        mapfile -t parent_e1_artifact_gate_sha256_values < <(
+            awk -F= \
+                '$1 == "parent_e1_artifact_gate_sha256" {
+                    print tolower($2)
+                }' "$integrated_manifest"
+        )
         if [[ ${#parent_e1_git_head_values[@]} -ne 1 \
             || ! ${parent_e1_git_head_values[0]} =~ ^[0-9a-f]{40}$ \
             || ${#parent_e1_webkit_sha256_values[@]} -ne 1 \
-            || ! ${parent_e1_webkit_sha256_values[0]} =~ ^[0-9a-f]{64}$ ]]; then
-            echo "PGO parent E1 lineage is missing or malformed" >&2
+            || ! ${parent_e1_webkit_sha256_values[0]} =~ ^[0-9a-f]{64}$ \
+            || ${#parent_e1_build_manifest_sha256_values[@]} -ne 1 \
+            || ! ${parent_e1_build_manifest_sha256_values[0]} \
+                =~ ^[0-9a-f]{64}$ \
+            || ${#parent_e1_artifact_gate_sha256_values[@]} -ne 1 \
+            || ! ${parent_e1_artifact_gate_sha256_values[0]} \
+                =~ ^[0-9a-f]{64}$ \
+            || ${parent_e1_git_head_values[0]} \
+                != "$expected_pgo_parent_e1_git_head" \
+            || ${parent_e1_webkit_sha256_values[0]} \
+                != "$expected_pgo_parent_e1_webkit_sha256" \
+            || ${parent_e1_build_manifest_sha256_values[0]} \
+                != "$expected_pgo_parent_e1_build_manifest_sha256" \
+            || ${parent_e1_artifact_gate_sha256_values[0]} \
+                != "$expected_pgo_parent_e1_artifact_gate_sha256" ]]; then
+            echo "PGO parent E1 lineage is missing, malformed, or not the exact E1 parent" >&2
             exit 106
         fi
         pgo_artifact_gates+=(
             "stage=$integrated_stage"
             "parent_e1_git_head=${parent_e1_git_head_values[0]}"
             "parent_e1_webkit_sha256=${parent_e1_webkit_sha256_values[0]}"
+            "parent_e1_build_manifest_sha256=${parent_e1_build_manifest_sha256_values[0]}"
+            "parent_e1_artifact_gate_sha256=${parent_e1_artifact_gate_sha256_values[0]}"
         )
         integrated_tools_hash_sha256=$(
             sha256sum "$integrated_tools_hash" \
@@ -1724,6 +1965,81 @@ if [[ "$integrated_family" == 1 ]]; then
             "$runtime/lib/libWPEWebKit-2.0.so.1"; then
         echo "PGO engine retained a compiled mimalloc selector" >&2
         exit 106
+    fi
+    if [[ "$integrated_stage" == e2-generate \
+        || "$integrated_stage" == e3-use ]]; then
+        [[ "$pgo_parent_e1_lineage_overlay_active" == 1 ]] \
+            || { echo "PGO parent E1 historical lineage overlay was not validated" >&2; exit 106; }
+        for pgo_historical_feature_witness in \
+            BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD \
+            BB10_WPE_IDLE_UPLOAD_TILES \
+            staged-range=64..256 \
+            BB10_WPE_ASYNC_SCROLL_OVERLAY \
+            BB10_WPE2444_SCROLL_PRIORITY_V12 \
+            BB10_WPE_KINETIC_CAPTURE_MS \
+            BB10_WPE_KINETIC_VELOCITY_GAIN \
+            BB10_WPE_KINETIC_FRICTION \
+            BB10_WPE_KINETIC_MAX_VELOCITY \
+            BB10_WPE_SCROLL_RASTER_FAST_INTERVAL_MS \
+            BB10_WPE_SCROLL_RASTER_SLOW_INTERVAL_MS \
+            BB10_WPE_SCROLL_RASTER_IDLE_TILES_MAX \
+            BB10_WPE_SCROLL_RASTER_RECOVERY_INTERVAL_MS \
+            BB10_WPE_IDLE_UPLOAD_TILES_MAX \
+            BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MID \
+            BB10_WPE_IDLE_PREPAINT_VIEWPORTS_MAX \
+            BB10_WPE_PAINTING_OUTSTANDING_CAP \
+            BB10_WPE2444_SCROLL_PRIORITY_V13 \
+            BB10_WPE_QNX_INTERACTIVE_QOS \
+            BB10_WPE_QNX_INTERACTIVE_PRIORITY \
+            BB10_WPE_QNX_INTERACTIVE_FIFO \
+            BB10_WPE2444_SCROLL_PRIORITY_V14 \
+            BB10_WPE_KINETIC_MAX_DURATION_MS \
+            BB10_WPE_KINETIC_STALE_TIMEOUT_MS \
+            BB10_WPE2444_SCROLL_PRIORITY_V15 \
+            BB10_WPE_IDLE_ANIMATION_FRAME_MS \
+            pending-upload=await-completion-direct-v3 \
+            pending-upload=completion-watchdog-fired-v3 \
+            idle-animation=throttled-v1 \
+            BB10_WPE2444_SCROLL_PRIORITY_V16 \
+            fallback-tick=scrolling-thread-v1 \
+            native-kinetic-history=reset-nonmonotonic-v1 \
+            BB10_WPE2444_SCROLL_PRIORITY_V17 \
+            BB10_WPE_PAGE_ANIMATION_FRAME_MS \
+            duplicate-kinetic-tick=suppressed-subframe-v1 \
+            BB10_WPE2444_SCROLL_PRIORITY_V18 \
+            BB10_WPE_INTERACTION_PAGE_ANIMATION_FRAME_MS \
+            BB10_WPE_SETTLING_PAGE_ANIMATION_FRAME_MS \
+            BB10_WPE2444_SCROLL_QUEUE_V19 \
+            display-refresh=single-pending-v1 \
+            BB10_WPE2444_INPUT_GATE_V20 \
+            physical-wheel=preempts-refresh-v1 \
+            BB10_WPE2444_QNX_SHORT_DIGEST_V1 \
+            BB10_WPE2444_QNX_FLAT_SHM_CACHE_V1; do
+            grep -aFq "$pgo_historical_feature_witness" \
+                "$runtime/lib/libWPEWebKit-2.0.so.1" \
+                || { echo "PGO current engine lacks a historical-lineage feature witness: $pgo_historical_feature_witness" >&2; exit 106; }
+        done
+        {
+            echo 'schema=bb10browser44-pgo-parent-e1-lineage-overlay-v1'
+            echo "stage=$integrated_stage"
+            echo 'policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage-only'
+            echo "parent_e1_artifact_volume=$expected_pgo_parent_e1_artifact_volume"
+            echo "parent_e1_git_head=$expected_pgo_parent_e1_git_head"
+            echo "parent_e1_webkit_sha256=$expected_pgo_parent_e1_webkit_sha256"
+            echo "parent_e1_build_manifest_sha256=$expected_pgo_parent_e1_build_manifest_sha256"
+            echo "parent_e1_artifact_gate_sha256=$expected_pgo_parent_e1_artifact_gate_sha256"
+            echo "historical_v11_engine_sha256=$expected_pgo_historical_v11_engine_sha256"
+            echo "historical_v12_v20_engine_sha256=$expected_pgo_historical_v12_v20_engine_sha256"
+            echo "historical_worker_engine_sha256=$expected_pgo_historical_worker_engine_sha256"
+            echo "historical_messageport_engine_sha256=$expected_pgo_historical_messageport_engine_sha256"
+            echo "historical_short_digest_engine_sha256=$expected_pgo_historical_short_digest_engine_sha256"
+            echo "historical_flat_shm_engine_sha256=$expected_pgo_historical_flat_shm_engine_sha256"
+            echo "historical_lineage_file_count=${#pgo_historical_lineage_files[@]}"
+            echo "current_engine_sha256=$active_artifact_engine_hash"
+            echo "current_engine_authority=$integrated_manifest_name+$integrated_artifact_gate_name+$integrated_library_hash_name"
+            echo 'current_engine_marker_scope=v12-v20+worker-messageport+short-digest+flat-shm'
+            echo 'status=pass'
+        } > "$runtime/lib/build-provenance/$pgo_parent_e1_lineage_overlay_name"
     fi
 else
     for unexpected_integrated_evidence in \
