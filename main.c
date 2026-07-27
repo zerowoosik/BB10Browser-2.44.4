@@ -8264,10 +8264,46 @@ static void browser_prepare_navigation_cover(const char *reason, bool force)
     browser_show_navigation_cover(reason);
 }
 
+static bool browser_packaged_pgo_fixture_path(const char *uri,
+        const char **path_out)
+{
+    static const char prefix[] =
+        "file:///apps/com.example.BB10Browser44";
+    static const char suffix[] =
+        "/native/assets/pgo-general-core.html";
+    const char *suffix_start;
+    const char *dname_start;
+    size_t uri_length;
+    size_t suffix_length;
+
+    if (path_out)
+        *path_out = NULL;
+    if (!uri || !path_out ||
+            strncmp(uri, prefix, sizeof(prefix) - 1) != 0)
+        return false;
+
+    uri_length = strlen(uri);
+    suffix_length = sizeof(suffix) - 1;
+    if (uri_length <= suffix_length ||
+            strcmp(uri + uri_length - suffix_length, suffix) != 0)
+        return false;
+
+    suffix_start = uri + uri_length - suffix_length;
+    dname_start = uri + strlen("file:///apps/");
+    if (suffix_start <= dname_start ||
+            memchr(dname_start, '/', (size_t)(suffix_start - dname_start)))
+        return false;
+
+    *path_out = uri + strlen("file://");
+    return true;
+}
+
 static void browser_load_url(app_state_t *state, const char *input)
 {
     char normalized[BROWSER_URL_LEN];
     char log_uri[BROWSER_URL_LEN];
+    const char *pgo_fixture_path = NULL;
+    bool is_packaged_pgo_fixture;
     bool was_parked;
 
     if (state->browser_telegram_recovery_pending) {
@@ -8283,6 +8319,8 @@ static void browser_load_url(app_state_t *state, const char *input)
                 state->browser_telegram_cache_clear_generation);
     }
     browser_normalize_url(input, normalized, sizeof(normalized));
+    is_packaged_pgo_fixture = browser_packaged_pgo_fixture_path(
+            normalized, &pgo_fixture_path);
     if (browser_uri_scheme_is(normalized, "slack")) {
         set_browser_status(state, "Slack app link kept in the current web page");
         app_log("GATE5_CUSTOM_SCHEME_BLOCKED scheme=slack source=load-url");
@@ -8301,12 +8339,15 @@ static void browser_load_url(app_state_t *state, const char *input)
     snprintf(state->browser_title, sizeof(state->browser_title), "Loading");
     state->browser_auto_safe_attempted = false;
 
-    if (!state->browser_ready || !g_webkit_view || !g_webkit_web_view_load_uri_fn) {
+    if (!state->browser_ready || !g_webkit_view ||
+            !g_webkit_web_view_load_uri_fn ||
+            (is_packaged_pgo_fixture && !g_webkit_web_view_load_html_fn)) {
         set_browser_status(state, "Load deferred: view not ready");
-        app_log("GATE5_LOAD_DEFERRED ready=%d view=%p load_uri=%p url=%s",
+        app_log("GATE5_LOAD_DEFERRED ready=%d view=%p load_uri=%p load_html=%p url=%s",
                 state->browser_ready ? 1 : 0,
                 g_webkit_view,
                 (void *)g_webkit_web_view_load_uri_fn,
+                (void *)g_webkit_web_view_load_html_fn,
                 log_uri);
         return;
     }
@@ -8333,7 +8374,26 @@ static void browser_load_url(app_state_t *state, const char *input)
     set_browser_status(state, "Loading %s", normalized);
     app_log("GATE5_LOAD_URL url=%s load_count=%u", log_uri, state->browser_loads);
     browser_chrome_sync();
-    g_webkit_web_view_load_uri_fn(g_webkit_view, normalized);
+    if (is_packaged_pgo_fixture) {
+        size_t fixture_length = 0;
+        char *fixture_html = read_text_file_allocated(
+                pgo_fixture_path, 128U * 1024U, &fixture_length);
+        if (!fixture_html) {
+            state->browser_load_in_progress = false;
+            state->browser_load_timed_out = true;
+            set_browser_status(state, "PGO fixture read failed");
+            app_log("GATE5_PGO_FIXTURE_READ_FAIL path=%s errno=%d",
+                    pgo_fixture_path, errno);
+            return;
+        }
+        g_webkit_web_view_load_html_fn(g_webkit_view,
+                fixture_html, normalized);
+        app_log("GATE5_PGO_FIXTURE_LOAD_HTML bytes=%zu url=%s",
+                fixture_length, log_uri);
+        free(fixture_html);
+    } else {
+        g_webkit_web_view_load_uri_fn(g_webkit_view, normalized);
+    }
 }
 
 static void browser_reload(app_state_t *state)
