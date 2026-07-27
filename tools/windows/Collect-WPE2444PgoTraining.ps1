@@ -92,7 +92,14 @@ param(
     [string]$DeviceUser = 'root',
 
     [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
-    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk',
+
+    [ValidateSet('C:\bbndk_api\host_10_3_1_12\win32\x86\usr\bin\ntoarm-gdb.exe')]
+    [string]$GdbPath =
+        'C:\bbndk_api\host_10_3_1_12\win32\x86\usr\bin\ntoarm-gdb.exe',
+
+    [ValidateSet(41205)]
+    [int]$PdebugPort = 41205
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,6 +134,30 @@ $remoteSessionRoot = "$remotePgoRoot/$PgoSession"
 $remoteProfileDir = "$remoteSessionRoot/$flavorLower"
 $pgoProfilePattern = '%p-%m.profraw'
 $expectedProfileFile = "$remoteProfileDir/$pgoProfilePattern"
+$profileDumpMethod = 'one-shot-pdebug-gdb-llvm-profile-dump-v1'
+$profileDumpOffset = [uint64]0x053d2880
+$profileDumpExpectedHalfwords = @(
+    'b5d0',
+    'af02',
+    '480c',
+    '490d',
+    '4478',
+    '4479',
+    '6800',
+    'f8d1'
+)
+$profileDumpExpectedOpcodeCsv =
+    $profileDumpExpectedHalfwords -join ','
+$profileDumpEngineModule = '2511694450814896673_0'
+$profileDumpSourceEngineSha256 =
+    'ae5fc45854fe22309962dafc6de7e1826c044eccb45fe0ace927135a32ba3943'
+$profileDumpStagedEngineSha256 =
+    '9236bffaeeec497c20aa1be4885953c075daf47f4343b0985fcf93f4763d3131'
+$profileDumpGdbSha256 =
+    '5ad38cc53f47289ed939760fb4601aae84ada21542a93de244979cc737e992e5'
+$profileDumpPdebugSha256 =
+    'e71a4780717f0314ea64c17584bd0ea2ff73c98d616d6291261e5f95b66b91ca'
+$pdebugPath = '/usr/bin/pdebug'
 $installedNative = "/apps/$DName/native"
 $installedEntry = "$installedNative/BB10Browser44"
 $installedEngine = "$installedNative/lib/libWPEWebKit-2.0.so.1"
@@ -676,7 +707,7 @@ function Get-RemoteDirectoryNames {
 
     $marker = '__BB10_DIRECTORY_LIST_COMPLETE__'
     $lines = @(Invoke-Device `
-        "set -e; test -d '$Directory'; LC_ALL=C ls -1A '$Directory'; echo '$marker'")
+        "set -e; test -d '$Directory'; LC_ALL=C ls -1a '$Directory'; echo '$marker'")
     if ($lines.Count -lt 1 -or $lines[-1].Trim() -cne $marker) {
         throw "Directory listing did not complete: $Directory"
     }
@@ -684,6 +715,9 @@ function Get-RemoteDirectoryNames {
     if ($lines.Count -gt 1) {
         foreach ($line in $lines[0..($lines.Count - 2)]) {
             $name = "$line"
+            if ($name -ceq '.' -or $name -ceq '..') {
+                continue
+            }
             if ([string]::IsNullOrWhiteSpace($name)) {
                 continue
             }
@@ -955,7 +989,7 @@ function Stop-DNameProcesses {
 }
 
 function Acquire-DeviceLock {
-    $command = "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo PGO_LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; echo '$token' > '$remoteLock/owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; if ! mkdir '$interactionAbLock' 2>/dev/null; then rm -f '$remoteLock/owner'; rmdir '$remoteLock'; echo INTERACTION_AB_LOCK_BUSY; exit 73; fi; test ! -L '$interactionAbLock'; echo '$token' > '$interactionAbLock/owner'; test -f '$interactionAbLock/owner'; test ! -L '$interactionAbLock/owner'; sync; echo LOCK_ACQUIRED"
+    $command = "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo PGO_LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; echo '$token' > '$remoteLock/owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; if ! mkdir '$interactionAbLock' 2>/dev/null; then rm -f '$remoteLock/owner'; rm -r '$remoteLock'; echo INTERACTION_AB_LOCK_BUSY; exit 73; fi; test ! -L '$interactionAbLock'; echo '$token' > '$interactionAbLock/owner'; test -f '$interactionAbLock/owner'; test ! -L '$interactionAbLock/owner'; sync; echo LOCK_ACQUIRED"
     $output = @(Invoke-Device $command)
     if ($output -notcontains 'LOCK_ACQUIRED') {
         throw "Device lock was not acquired: $($output -join ' | ')"
@@ -963,7 +997,7 @@ function Acquire-DeviceLock {
 }
 
 function Release-DeviceLock {
-    $command = "set -e; for d in '$interactionAbLock' '$remoteLock'; do test -d `"`$d`"; test ! -L `"`$d`"; entries=`$(LC_ALL=C ls -1A `"`$d`"); test `"`$entries`" = 'owner'; test -f `"`$d/owner`"; test ! -L `"`$d/owner`"; owner=`$(cat `"`$d/owner`"); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$d:`$owner; exit 74; fi; done; rm -f '$interactionAbLock/owner'; rmdir '$interactionAbLock'; rm -f '$remoteLock/owner'; rmdir '$remoteLock'; sync; test ! -e '$interactionAbLock'; test ! -L '$interactionAbLock'; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
+    $command = "set -e; for d in '$interactionAbLock' '$remoteLock'; do test -d `"`$d`"; test ! -L `"`$d`"; entries=`$(LC_ALL=C ls -1a `"`$d`" | grep -Ev '^[.][.]?$'); test `"`$entries`" = 'owner'; test -f `"`$d/owner`"; test ! -L `"`$d/owner`"; owner=`$(cat `"`$d/owner`"); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$d:`$owner; exit 74; fi; done; rm -f '$interactionAbLock/owner'; rm -r '$interactionAbLock'; rm -f '$remoteLock/owner'; rm -r '$remoteLock'; sync; test ! -e '$interactionAbLock'; test ! -L '$interactionAbLock'; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
     $output = @(Invoke-Device $command)
     if ($output -notcontains 'LOCK_RELEASED') {
         throw "Device lock release was not verified: $($output -join ' | ')"
@@ -976,7 +1010,7 @@ function Get-DeviceLockOwnershipState {
         [string]$Directory
     )
 
-    $command = "if [ ! -e '$Directory' ] && [ ! -L '$Directory' ]; then echo ABSENT; elif [ -L '$Directory' ] || [ ! -d '$Directory' ]; then echo FOREIGN_UNSAFE; else entries=`$(LC_ALL=C ls -1A '$Directory'); if [ `"`$entries`" = 'owner' ] && [ -f '$Directory/owner' ] && [ ! -L '$Directory/owner' ]; then owner=`$(cat '$Directory/owner'); if [ `"`$owner`" = '$token' ]; then echo OWNED_EXACT; else echo FOREIGN_OWNER; fi; else echo FOREIGN_CONTENT; fi; fi"
+    $command = "if [ ! -e '$Directory' ] && [ ! -L '$Directory' ]; then echo ABSENT; elif [ -L '$Directory' ] || [ ! -d '$Directory' ]; then echo FOREIGN_UNSAFE; else entries=`$(LC_ALL=C ls -1a '$Directory' | grep -Ev '^[.][.]?$'); if [ `"`$entries`" = 'owner' ] && [ -f '$Directory/owner' ] && [ ! -L '$Directory/owner' ]; then owner=`$(cat '$Directory/owner'); if [ `"`$owner`" = '$token' ]; then echo OWNED_EXACT; else echo FOREIGN_OWNER; fi; else echo FOREIGN_CONTENT; fi; fi"
     $output = @(Invoke-Device $command)
     if ($output.Count -ne 1 -or
             $output[0].Trim() -notin @(
@@ -997,7 +1031,7 @@ function Remove-OwnedDeviceLockFragment {
         [string]$Directory
     )
 
-    $command = "set -e; test -d '$Directory'; test ! -L '$Directory'; entries=`$(LC_ALL=C ls -1A '$Directory'); test `"`$entries`" = 'owner'; test -f '$Directory/owner'; test ! -L '$Directory/owner'; owner=`$(cat '$Directory/owner'); test `"`$owner`" = '$token'; rm -f '$Directory/owner'; rmdir '$Directory'; sync; test ! -e '$Directory'; test ! -L '$Directory'; echo LOCK_FRAGMENT_RELEASED"
+    $command = "set -e; test -d '$Directory'; test ! -L '$Directory'; entries=`$(LC_ALL=C ls -1a '$Directory' | grep -Ev '^[.][.]?$'); test `"`$entries`" = 'owner'; test -f '$Directory/owner'; test ! -L '$Directory/owner'; owner=`$(cat '$Directory/owner'); test `"`$owner`" = '$token'; rm -f '$Directory/owner'; rm -r '$Directory'; sync; test ! -e '$Directory'; test ! -L '$Directory'; echo LOCK_FRAGMENT_RELEASED"
     $output = @(Invoke-Device $command)
     if ($output -notcontains 'LOCK_FRAGMENT_RELEASED') {
         throw "Owned device lock fragment release was not verified: $Directory"
@@ -1140,6 +1174,912 @@ function Capture-ProcessMaps {
         })
     if ($unmappedCore.Count -gt 0) {
         throw "Instrumented engine is not mapped in every core process checkpoint=$Checkpoint records=$($unmappedCore | ConvertTo-Json -Compress)"
+    }
+}
+
+function Get-PdebugProcesses {
+    return @(Get-PidinRows | Where-Object {
+            $_.Image -ceq 'pdebug'
+        })
+}
+
+function Test-PdebugPortListening {
+    $output = @(Invoke-Device `
+        "if netstat -an | grep -E '[.]$PdebugPort[[:space:]].*[[:space:]]LISTEN[[:space:]]*$' >/dev/null; then echo LISTENING; else echo NOT_LISTENING; fi")
+    if ($output.Count -ne 1 -or
+            $output[0].Trim() -cnotin @(
+                'LISTENING',
+                'NOT_LISTENING'
+            )) {
+        throw "pdebug port probe was malformed port=$PdebugPort output=$($output -join ' | ')"
+    }
+    return [bool]($output[0].Trim() -ceq 'LISTENING')
+}
+
+function Assert-PdebugIdle {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Stage
+    )
+
+    $processes = @(Get-PdebugProcesses)
+    if ($processes.Count -ne 0) {
+        throw "Foreign or stale pdebug process blocks profile dump stage=$Stage processes=$($processes.Line -join ' | ')"
+    }
+    if (Test-PdebugPortListening) {
+        throw "Foreign or stale pdebug listener blocks profile dump stage=$Stage port=$PdebugPort"
+    }
+}
+
+function Get-OwnedOneShotPdebugProcesses {
+    $pattern =
+        "^\s*(?<pid>[1-9][0-9]*)\s+pdebug\s+-1\s+$PdebugPort\s*$"
+    return @(Get-PdebugProcesses | Where-Object {
+            $_.Line -match $pattern -and
+            [int]$_.Pid -eq [int]$Matches['pid']
+        })
+}
+
+function Get-PdebugLogFdEvidence {
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$ProcessId,
+
+        [Parameter(Mandatory = $true)]
+        [string]$LogFile
+    )
+
+    if ($LogFile -notmatch
+            '^/var/tmp/bb10browser44-pgo-[A-Za-z0-9-]+-pid-[1-9][0-9]*-(?:ui|web|network)-pdebug[.]log$') {
+        throw "Unsafe one-shot pdebug log path: $LogFile"
+    }
+    $marker = "__BB10_PDEBUG_FDS_COMPLETE_$ProcessId"
+    $lines = @(Invoke-Device `
+        "set -e; pidin -p $ProcessId fds 2>/dev/null; echo '$marker'")
+    if ($lines.Count -lt 2 -or
+            $lines[-1].Trim() -cne $marker) {
+        throw "pdebug FD inventory did not complete pid=$ProcessId"
+    }
+    $fdLines = @($lines[0..($lines.Count - 2)])
+    $escapedLog = [regex]::Escape($LogFile)
+    $matches = @()
+    foreach ($line in $fdLines) {
+        $match = [regex]::Match(
+            "$line",
+            "^\s*(?<fd>[12])\s+[0-9]+\s+\S+\s+[0-9]+\s+$escapedLog\s*$")
+        if ($match.Success) {
+            $matches += [pscustomobject][ordered]@{
+                fd = [int]$match.Groups['fd'].Value
+                line = "$line"
+            }
+        }
+    }
+    $fds = @($matches | ForEach-Object {
+            [int]$_.fd
+        } | Sort-Object)
+    if ($matches.Count -ne 2 -or
+            ($fds -join ',') -cne '1,2') {
+        throw "pdebug does not own the token-specific stdout/stderr log pid=$ProcessId log=$LogFile fds=$($fdLines -join ' | ')"
+    }
+    return [pscustomobject][ordered]@{
+        pid = $ProcessId
+        log_path = $LogFile
+        stdout_fd = 1
+        stderr_fd = 2
+        verified = $true
+        inventory_sha256 =
+            Get-TextSha256 -Value ($fdLines -join "`n")
+        matching_lines = @($matches.line)
+    }
+}
+
+function Wait-OwnedOneShotPdebugReady {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $allPdebug = @(Get-PdebugProcesses)
+        $owned = @(Get-OwnedOneShotPdebugProcesses)
+        if ($allPdebug.Count -gt 0 -and
+                ($owned.Count -ne 1 -or
+                    $allPdebug.Count -ne $owned.Count)) {
+            throw "Unexpected pdebug process appeared while starting one-shot listener: $($allPdebug.Line -join ' | ')"
+        }
+        if ($owned.Count -eq 1) {
+            $script:activeOneShotPdebugPid =
+                [int]$owned[0].Pid
+        }
+        if ($owned.Count -eq 1 -and
+                (Test-PdebugPortListening)) {
+            $watch.Stop()
+            return [pscustomobject][ordered]@{
+                pid = [int]$owned[0].Pid
+                line = "$($owned[0].Line)"
+                ready_elapsed_ms = [long]$watch.ElapsedMilliseconds
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 10)
+    $watch.Stop()
+    throw "One-shot pdebug did not become ready port=$PdebugPort"
+}
+
+function Wait-OwnedOneShotPdebugExit {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $allPdebug = @(Get-PdebugProcesses)
+        $owned = @(Get-OwnedOneShotPdebugProcesses)
+        if ($allPdebug.Count -gt 0 -and
+                ($owned.Count -ne $allPdebug.Count)) {
+            throw "Foreign pdebug process appeared while waiting for one-shot exit: $($allPdebug.Line -join ' | ')"
+        }
+        $listening = Test-PdebugPortListening
+        if ($allPdebug.Count -eq 0 -and -not $listening) {
+            $watch.Stop()
+            $script:activeOneShotPdebugPid = 0
+            return [long]$watch.ElapsedMilliseconds
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 15)
+    $watch.Stop()
+    throw "One-shot pdebug did not exit after GDB detach port=$PdebugPort processes=$($allPdebug.Line -join ' | ') listening=$listening"
+}
+
+function Stop-OwnedOneShotPdebug {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$OwnerFile,
+
+        [Parameter(Mandatory = $true)]
+        [string]$LogFile,
+
+        [switch]$PreserveDiagnostics
+    )
+
+    if ($OwnerFile -notmatch
+            '^/var/tmp/bb10browser44-pgo-[A-Za-z0-9-]+-pid-[1-9][0-9]*-(?:ui|web|network)-pdebug[.]pid$') {
+        throw "Unsafe one-shot pdebug owner path: $OwnerFile"
+    }
+    if ($LogFile -notmatch
+            '^/var/tmp/bb10browser44-pgo-[A-Za-z0-9-]+-pid-[1-9][0-9]*-(?:ui|web|network)-pdebug[.]log$') {
+        throw "Unsafe one-shot pdebug log path: $LogFile"
+    }
+    $ownerState = Get-RemoteRegularFileState -Path $OwnerFile
+    $ownerText = ''
+    if ($ownerState -ceq 'REGULAR') {
+        $ownerLines = @(Invoke-Device "cat '$OwnerFile'")
+        if ($ownerLines.Count -ne 1 -or
+                $ownerLines[0].Trim() -notmatch
+                    "^$([regex]::Escape($token))[|](?<launcher_pid>pending|[1-9][0-9]*)[|](?<owner_pid>pending|[1-9][0-9]*)[|]$PdebugPort$") {
+            throw "One-shot pdebug owner file is malformed: $OwnerFile"
+        }
+        $ownerText = $ownerLines[0].Trim()
+    }
+
+    $allPdebug = @(Get-PdebugProcesses)
+    if ($allPdebug.Count -eq 0) {
+        if (Test-PdebugPortListening) {
+            throw "pdebug port remains open without an attributable process port=$PdebugPort"
+        }
+        if ($ownerState -ceq 'REGULAR' -and
+                -not $PreserveDiagnostics) {
+            Remove-RemoteFileVerified -Path $OwnerFile
+            [void]$script:pdebugDiagnosticFiles.Remove(
+                $OwnerFile)
+        }
+        $script:activeOneShotPdebugPid = 0
+        $script:activeOneShotPdebugOwnerFile = ''
+        $script:activeOneShotPdebugLogFile = ''
+        return
+    }
+    if ($ownerState -cne 'REGULAR') {
+        throw "Refusing to stop pdebug without this run's owner file: $($allPdebug.Line -join ' | ')"
+    }
+
+    $owned = @(Get-OwnedOneShotPdebugProcesses)
+    if ($owned.Count -ne 1 -or
+            $allPdebug.Count -ne $owned.Count) {
+        throw "Refusing to stop foreign or ambiguous pdebug process set: $($allPdebug.Line -join ' | ')"
+    }
+    $ownedPid = [int]$owned[0].Pid
+    if ($script:activeOneShotPdebugPid -ne 0 -and
+            $script:activeOneShotPdebugPid -ne $ownedPid) {
+        throw "Refusing to stop pdebug PID that differs from the launched one active=$($script:activeOneShotPdebugPid) observed=$ownedPid"
+    }
+    $ownerParts = @($ownerText.Split('|'))
+    if ($ownerParts.Count -ne 4) {
+        throw "One-shot pdebug owner field count is invalid: $OwnerFile"
+    }
+    $ownerPidText = $ownerParts[2]
+    if ($ownerPidText -cne 'pending' -and
+            [int]$ownerPidText -ne $ownedPid) {
+        throw "Refusing to stop pdebug PID that differs from owner file owner=$ownerPidText observed=$ownedPid"
+    }
+    [void](Get-PdebugLogFdEvidence `
+        -ProcessId $ownedPid -LogFile $LogFile)
+    $pattern = "^[[:space:]]*$ownedPid[[:space:]]+pdebug[[:space:]]+-1[[:space:]]+$PdebugPort[[:space:]]*$"
+    $command = "set -e; if [ -d '/proc/$ownedPid' ]; then pidin ar | grep -E '$pattern' >/dev/null; kill -TERM $ownedPid; fi; i=0; while [ -d '/proc/$ownedPid' ]; do i=`$((i + 1)); test `"`$i`" -lt 50; sleep 1; done; if netstat -an | grep -E '[.]$PdebugPort[[:space:]].*[[:space:]]LISTEN[[:space:]]*$' >/dev/null; then exit 91; fi; echo PDEBUG_CLEANUP_OK"
+    $output = @(Invoke-Device $command)
+    if ($output -notcontains 'PDEBUG_CLEANUP_OK') {
+        throw "Owned one-shot pdebug cleanup was not confirmed pid=$ownedPid"
+    }
+    if (-not $PreserveDiagnostics) {
+        Remove-RemoteFileVerified -Path $OwnerFile
+        [void]$script:pdebugDiagnosticFiles.Remove(
+            $OwnerFile)
+    }
+    $script:activeOneShotPdebugPid = 0
+    $script:activeOneShotPdebugOwnerFile = ''
+    $script:activeOneShotPdebugLogFile = ''
+}
+
+function Get-PreTermProfileDumpTargets {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext
+    )
+
+    $records = @($RunContext.MapRecords | Where-Object {
+            $_.checkpoint -ceq 'pre-term' -and
+            $_.role -in @('ui', 'web', 'network') -and
+            [bool]$_.engine_mapped
+        } | Sort-Object pid)
+    $duplicatePids = @($records | Group-Object pid |
+        Where-Object { $_.Count -ne 1 })
+    if ($records.Count -ne 3 -or $duplicatePids.Count -gt 0) {
+        throw "Pre-TERM dump target set is incomplete or duplicated run=$($RunContext.Id) records=$($records | ConvertTo-Json -Compress)"
+    }
+
+    $uiCount = @($records | Where-Object {
+            $_.role -ceq 'ui'
+        }).Count
+    $webCount = @($records | Where-Object {
+            $_.role -ceq 'web'
+        }).Count
+    $networkCount = @($records | Where-Object {
+            $_.role -ceq 'network'
+        }).Count
+    if ($uiCount -ne 1 -or $webCount -ne 1 -or
+            $networkCount -ne 1) {
+        throw "Pre-TERM dump requires exactly one UI/Web/Network process run=$($RunContext.Id) ui=$uiCount web=$webCount network=$networkCount"
+    }
+
+    $targetPids = @($records | ForEach-Object {
+            [int]$_.pid
+        } | Sort-Object)
+    $historicalMappedPids = @($RunContext.MappedPids |
+        ForEach-Object { [int]$_ } | Sort-Object)
+    if (($targetPids -join ',') -cne
+            ($historicalMappedPids -join ',')) {
+        throw "Engine-mapped PID churn is not eligible for training run=$($RunContext.Id) pre_term=$($targetPids -join ',') observed_mapped=$($historicalMappedPids -join ',')"
+    }
+    return $records
+}
+
+function Get-ProfileCksumSnapshot {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Directory,
+
+        [Parameter(Mandatory = $true)]
+        [object[]]$Inventory
+    )
+
+    $records = @()
+    foreach ($profile in @($Inventory | Sort-Object name -CaseSensitive)) {
+        $state = Get-DeviceCksum `
+            -RemotePath "$Directory/$($profile.name)"
+        if ([uint64]$state.bytes -ne [uint64]$profile.bytes) {
+            throw "Profile cksum byte count differs from inventory profile=$($profile.name) cksum=$($state.bytes) inventory=$($profile.bytes)"
+        }
+        $records += [pscustomobject][ordered]@{
+            name = "$($profile.name)"
+            pid = [int]$profile.pid
+            module = "$($profile.module)"
+            bytes = [uint64]$state.bytes
+            crc = [uint64]$state.crc
+        }
+    }
+    return $records
+}
+
+function Get-ProfileCksumCanonical {
+    param(
+        [AllowEmptyCollection()]
+        [object[]]$Snapshot
+    )
+
+    return (@($Snapshot | Sort-Object name -CaseSensitive |
+            ForEach-Object {
+                "$($_.name)|$($_.pid)|$($_.module)|$($_.bytes)|$($_.crc)"
+            }) -join "`n")
+}
+
+function Assert-ExplicitEngineProfileCoverage {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object[]]$Targets,
+
+        [Parameter(Mandatory = $true)]
+        [object[]]$Inventory
+    )
+
+    if ($Inventory.Count -ne $Targets.Count) {
+        throw "Explicit engine dump must create exactly one profile per target expected=$($Targets.Count) actual=$($Inventory.Count)"
+    }
+    foreach ($targetRecord in $Targets) {
+        $pid = [int]$targetRecord.pid
+        $matches = @($Inventory | Where-Object {
+                [int]$_.pid -eq $pid -and
+                "$($_.module)" -ceq $profileDumpEngineModule
+            })
+        if ($matches.Count -ne 1 -or
+                [long]$matches[0].bytes -le 0) {
+            throw "Explicit engine profile is missing or ambiguous pid=$pid role=$($targetRecord.role) expected_module=$profileDumpEngineModule"
+        }
+    }
+    $foreignProfiles = @($Inventory | Where-Object {
+            "$($_.module)" -cne $profileDumpEngineModule
+        })
+    if ($foreignProfiles.Count -gt 0) {
+        throw "Explicit dump emitted an unexpected module profile: $($foreignProfiles.name -join ',')"
+    }
+}
+
+function Convert-QnxMapSizeToBytes {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Value,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Unit
+    )
+
+    $numeric = [uint64]0
+    if (-not [uint64]::TryParse($Value, [ref]$numeric)) {
+        throw "Invalid QNX map size value=$Value unit=$Unit"
+    }
+    $multiplier = switch -CaseSensitive ($Unit) {
+        '' { [uint64]1 }
+        'K' { [uint64]1024 }
+        'M' { [uint64]1048576 }
+        'G' { [uint64]1073741824 }
+        default {
+            throw "Invalid QNX map size unit=$Unit"
+        }
+    }
+    if ($numeric -gt
+            ([uint64]::MaxValue / $multiplier)) {
+        throw "QNX map size overflows uint64 value=$Value unit=$Unit"
+    }
+    return [uint64]($numeric * $multiplier)
+}
+
+function Get-EngineTextMapping {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$MapLines,
+
+        [Parameter(Mandatory = $true)]
+        [int]$ProcessId
+    )
+
+    $mappings = @()
+    $mapPattern =
+        '^\s+(?:lib)?WPEWebKit-2[.]0[.]so[.]1\s+@\s*(?<base>[0-9A-Fa-f]{1,8})\s+(?<code>[0-9]+)(?<code_unit>[KMG]?)\s+(?<data>[0-9]+)(?<data_unit>[KMG]?)\s*$'
+    foreach ($line in $MapLines) {
+        $match = [regex]::Match("$line", $mapPattern)
+        if (-not $match.Success) {
+            continue
+        }
+        $mappings += [pscustomobject][ordered]@{
+            line = "$line"
+            base = [Convert]::ToUInt64(
+                $match.Groups['base'].Value,
+                16)
+            code_bytes = Convert-QnxMapSizeToBytes `
+                -Value $match.Groups['code'].Value `
+                -Unit $match.Groups['code_unit'].Value
+            data_bytes = Convert-QnxMapSizeToBytes `
+                -Value $match.Groups['data'].Value `
+                -Unit $match.Groups['data_unit'].Value
+        }
+    }
+    if ($mappings.Count -lt 1) {
+        throw "No WPEWebKit mapping rows were parsed pid=$ProcessId"
+    }
+    $ordered = @($mappings |
+        Sort-Object -Property code_bytes -Descending)
+    if ($ordered.Count -gt 1 -and
+            [uint64]$ordered[0].code_bytes -eq
+                [uint64]$ordered[1].code_bytes) {
+        throw "Largest WPEWebKit mapping is tied pid=$ProcessId rows=$($ordered.line -join ' | ')"
+    }
+    $selected = $ordered[0]
+    if ([uint64]$selected.code_bytes -lt [uint64]67108864) {
+        throw "Largest WPEWebKit mapping is too small pid=$ProcessId bytes=$($selected.code_bytes)"
+    }
+    if (([uint64]$selected.base -band [uint64]0xfff) -ne 0) {
+        throw "WPEWebKit text base is not page aligned pid=$ProcessId base=$($selected.base)"
+    }
+    if ($profileDumpOffset + [uint64]16 -gt
+            [uint64]$selected.code_bytes) {
+        throw "Profile dump offset is outside WPEWebKit text mapping pid=$ProcessId offset=$profileDumpOffset code_bytes=$($selected.code_bytes)"
+    }
+    if ([uint64]$selected.base -gt [uint64]4294967295 -or
+            [uint64]$selected.base + $profileDumpOffset +
+                [uint64]16 -gt [uint64]4294967295) {
+        throw "Computed profile dump address exceeds QNX ARM address space pid=$ProcessId"
+    }
+    return $selected
+}
+
+function Invoke-OneCoreProfileDump {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext,
+
+        [Parameter(Mandatory = $true)]
+        [object]$TargetRecord
+    )
+
+    $processId = [int]$TargetRecord.pid
+    $role = "$($TargetRecord.role)"
+    if ($role -cnotin @('ui', 'web', 'network')) {
+        throw "Unsupported profile dump role pid=$processId role=$role"
+    }
+
+    $mapRecords = @($RunContext.MapRecords | Where-Object {
+            $_.checkpoint -ceq 'pre-term' -and
+            [int]$_.pid -eq $processId -and
+            "$($_.role)" -ceq $role -and
+            [bool]$_.engine_mapped
+        })
+    if ($mapRecords.Count -ne 1) {
+        throw "Expected one verified pre-TERM map record pid=$processId role=$role count=$($mapRecords.Count)"
+    }
+    $mapPath = Join-Path $RunContext.LocalDirectory `
+        "maps\pre-term\pid-$processId-map.txt"
+    if (-not (Test-Path -LiteralPath $mapPath -PathType Leaf)) {
+        throw "Verified pre-TERM map file is missing pid=$processId path=$mapPath"
+    }
+    $mapHash = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $mapPath).Hash.ToLowerInvariant()
+    if ($mapHash -cne "$($mapRecords[0].map_sha256)") {
+        throw "Pre-TERM map SHA changed before dump pid=$processId"
+    }
+
+    $engineTextMapping = Get-EngineTextMapping `
+        -MapLines ([IO.File]::ReadAllLines($mapPath)) `
+        -ProcessId $processId
+    $textBase = [uint64]$engineTextMapping.base
+    $dumpAddress = $textBase + $profileDumpOffset
+    if ($dumpAddress -lt $textBase -or
+            ($dumpAddress -band [uint64]1) -ne 0) {
+        throw "Profile dump address overflow or alignment failure pid=$processId base=$textBase offset=$profileDumpOffset"
+    }
+    $thumbCallAddress = $dumpAddress -bor [uint64]1
+
+    $liveMatches = @(Get-DNameProcesses | Where-Object {
+            [int]$_.Pid -eq $processId
+        })
+    if ($liveMatches.Count -ne 1 -or
+            (Get-ProcessRole -Process $liveMatches[0]) -cne $role) {
+        throw "Profile dump target changed after pre-TERM map pid=$processId role=$role"
+    }
+    Assert-PdebugIdle -Stage "before-$($RunContext.Id)-$processId"
+
+    $dumpDirectory = Join-Path `
+        $RunContext.LocalDirectory 'profile-dump'
+    New-Item -ItemType Directory -Force `
+        -Path $dumpDirectory | Out-Null
+    $stem = "pid-$processId-$role"
+    $gdbCommandPath = Join-Path $dumpDirectory "$stem.gdb"
+    $gdbStdoutPath = Join-Path $dumpDirectory "$stem.stdout.txt"
+    $gdbStderrPath = Join-Path $dumpDirectory "$stem.stderr.txt"
+    $localPdebugLog = Join-Path $dumpDirectory "$stem.pdebug.log"
+    foreach ($freshPath in @(
+        $gdbCommandPath,
+        $gdbStdoutPath,
+        $gdbStderrPath,
+        $localPdebugLog
+    )) {
+        if (Test-Path -LiteralPath $freshPath) {
+            throw "Fresh profile dump evidence path already exists: $freshPath"
+        }
+    }
+
+    $opcodeChecks = @()
+    for ($opcodeIndex = 0;
+            $opcodeIndex -lt $profileDumpExpectedHalfwords.Count;
+            $opcodeIndex++) {
+        $opcodeChecks +=
+            ('$bb10_dump_address[{0}] == 0x{1}' -f
+                $opcodeIndex,
+                $profileDumpExpectedHalfwords[$opcodeIndex])
+    }
+    $gdbLines = @(
+        'set confirm off',
+        'set pagination off',
+        'set verbose off',
+        'set language c',
+        'set remotetimeout 30',
+        "target qnx ${DeviceHost}:$PdebugPort",
+        "attach $processId",
+        ('set $bb10_dump_address = (unsigned short *)0x{0:x}' -f
+            $dumpAddress),
+        ('printf "BB10_PGO_OPCODE_OBSERVED=%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x\n", $bb10_dump_address[0], $bb10_dump_address[1], $bb10_dump_address[2], $bb10_dump_address[3], $bb10_dump_address[4], $bb10_dump_address[5], $bb10_dump_address[6], $bb10_dump_address[7]'),
+        ('if {0}' -f ($opcodeChecks -join ' && ')),
+        ('printf "BB10_PGO_OPCODE_OK=1\n"'),
+        ('printf "BB10_PGO_OPCODE_MATCH={0}\n"' -f
+            $profileDumpExpectedOpcodeCsv),
+        'printf "BB10_PGO_CALL_BEGIN=1\n"',
+        ('set $bb10_dump_rc = ((int (*)())0x{0:x})()' -f
+            $thumbCallAddress),
+        'printf "BB10_PGO_DUMP_RC=%d\n", $bb10_dump_rc',
+        'printf "BB10_PGO_CALL_END=1\n"',
+        'else',
+        'printf "BB10_PGO_OPCODE_OK=0\n"',
+        'printf "BB10_PGO_OPCODE_MISMATCH\n"',
+        'end',
+        'detach',
+        'printf "BB10_PGO_DETACHED=1\n"',
+        'quit'
+    )
+    if (@($gdbLines | Where-Object {
+                $_ -match
+                    '^set [$]bb10_dump_rc = [(][(]int [(][*][)][(][)][)]0x[0-9a-f]+[)][(][)]$'
+            }).Count -ne 1) {
+        throw "GDB command must contain exactly one profile dump call pid=$processId"
+    }
+    [IO.File]::WriteAllLines(
+        $gdbCommandPath,
+        [string[]]$gdbLines,
+        $utf8NoBom)
+    $gdbCommandSha256 = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $gdbCommandPath).Hash.ToLowerInvariant()
+
+    $remotePdebugLog =
+        "/var/tmp/bb10browser44-pgo-$token-$($RunContext.Id)-$stem-pdebug.log"
+    $remotePdebugOwner =
+        "/var/tmp/bb10browser44-pgo-$token-$($RunContext.Id)-$stem-pdebug.pid"
+    [void]$script:pdebugDiagnosticFiles.Add($remotePdebugLog)
+    [void]$script:pdebugDiagnosticFiles.Add($remotePdebugOwner)
+    $script:activeOneShotPdebugOwnerFile =
+        $remotePdebugOwner
+    $script:activeOneShotPdebugLogFile =
+        $remotePdebugLog
+    if ($null -ne $script:currentProfileDumpTarget) {
+        $script:currentProfileDumpTarget | Add-Member `
+            -NotePropertyName gdb_command_relative_path `
+            -NotePropertyValue `
+                "runs/$($RunContext.Id)/profile-dump/$stem.gdb"
+        $script:currentProfileDumpTarget | Add-Member `
+            -NotePropertyName gdb_command_sha256 `
+            -NotePropertyValue $gdbCommandSha256
+        $script:currentProfileDumpTarget | Add-Member `
+            -NotePropertyName gdb_stdout_relative_path `
+            -NotePropertyValue `
+                "runs/$($RunContext.Id)/profile-dump/$stem.stdout.txt"
+        $script:currentProfileDumpTarget | Add-Member `
+            -NotePropertyName gdb_stderr_relative_path `
+            -NotePropertyValue `
+                "runs/$($RunContext.Id)/profile-dump/$stem.stderr.txt"
+        $script:currentProfileDumpTarget | Add-Member `
+            -NotePropertyName remote_pdebug_log `
+            -NotePropertyValue $remotePdebugLog
+        $script:currentProfileDumpTarget | Add-Member `
+            -NotePropertyName remote_pdebug_owner `
+            -NotePropertyValue $remotePdebugOwner
+    }
+    $operationError = $null
+    $cleanupError = $null
+    $pdebugReady = $null
+    $pdebugLauncherPid = 0
+    $pdebugFdEvidence = $null
+    $pdebugExitElapsedMs = [long]0
+    $gdbExitCode = -1
+    $dumpWatch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        if ((Get-RemoteRegularFileState `
+                -Path $remotePdebugLog) -cne 'ABSENT') {
+            throw "Fresh remote pdebug log already exists: $remotePdebugLog"
+        }
+        if ((Get-RemoteRegularFileState `
+                -Path $remotePdebugOwner) -cne 'ABSENT') {
+            throw "Fresh remote pdebug owner already exists: $remotePdebugOwner"
+        }
+        $startOutput = @(Invoke-Device `
+            "set -e; if pidin ar | grep '[p]debug' >/dev/null; then echo PDEBUG_PROCESS_BUSY; exit 90; fi; if netstat -an | grep -E '[.]$PdebugPort[[:space:]].*[[:space:]]LISTEN[[:space:]]*$' >/dev/null; then echo PDEBUG_PORT_BUSY; exit 90; fi; umask 077; echo '$token|pending|pending|$PdebugPort' > '$remotePdebugOwner'; test -f '$remotePdebugOwner'; test ! -L '$remotePdebugOwner'; ( exec pdebug -1 $PdebugPort ) > '$remotePdebugLog' 2>&1 & launcher=`$!; echo '$token|'`$launcher'|pending|$PdebugPort' > '$remotePdebugOwner'; sync; echo PDEBUG_START_REQUESTED:`$launcher")
+        if ($startOutput.Count -ne 1 -or
+                $startOutput[0] -notmatch
+                    '^PDEBUG_START_REQUESTED:(?<launcher>[1-9][0-9]*)$') {
+            throw "One-shot pdebug start was not confirmed pid=$processId"
+        }
+        $pdebugLauncherPid =
+            [int]$Matches['launcher']
+        $pdebugReady = Wait-OwnedOneShotPdebugReady
+        $pdebugFdEvidence = Get-PdebugLogFdEvidence `
+            -ProcessId ([int]$pdebugReady.pid) `
+            -LogFile $remotePdebugLog
+        $pdebugRegistration = @(Invoke-Device `
+            "set -e; test -f '$remotePdebugOwner'; test ! -L '$remotePdebugOwner'; test `"`$(cat '$remotePdebugOwner')`" = '$token|$pdebugLauncherPid|pending|$PdebugPort'; pidin ar | grep -E '^[[:space:]]*$($pdebugReady.pid)[[:space:]]+pdebug[[:space:]]+-1[[:space:]]+$PdebugPort[[:space:]]*$' >/dev/null; echo '$token|$pdebugLauncherPid|$($pdebugReady.pid)|$PdebugPort' > '$remotePdebugOwner'; sync; test `"`$(cat '$remotePdebugOwner')`" = '$token|$pdebugLauncherPid|$($pdebugReady.pid)|$PdebugPort'; echo PDEBUG_OWNER_REGISTERED")
+        if ($pdebugRegistration -notcontains
+                'PDEBUG_OWNER_REGISTERED') {
+            throw "One-shot pdebug PID registration failed pid=$processId"
+        }
+
+        $gdbProcess = Start-Process -FilePath $GdbPath `
+            -ArgumentList @(
+                '-nx',
+                '-batch',
+                '-x',
+                $gdbCommandPath
+            ) `
+            -PassThru -NoNewWindow `
+            -RedirectStandardOutput $gdbStdoutPath `
+            -RedirectStandardError $gdbStderrPath
+        if (-not $gdbProcess.WaitForExit(120000)) {
+            $gdbProcess.Kill()
+            $gdbProcess.WaitForExit()
+            throw "GDB profile dump timed out pid=$processId role=$role"
+        }
+        $gdbProcess.WaitForExit()
+        $gdbExitCode = [int]$gdbProcess.ExitCode
+        $pdebugExitElapsedMs = Wait-OwnedOneShotPdebugExit
+    }
+    catch {
+        $operationError = $_
+    }
+    finally {
+        try {
+            Stop-OwnedOneShotPdebug `
+                -OwnerFile $remotePdebugOwner `
+                -LogFile $remotePdebugLog `
+                -PreserveDiagnostics:($null -ne
+                    $operationError)
+        }
+        catch {
+            $cleanupError = $_
+        }
+        if ($null -ne $script:currentProfileDumpTarget) {
+            foreach ($artifactContract in @(
+                [pscustomobject]@{
+                    Name = 'gdb_stdout_sha256'
+                    Path = $gdbStdoutPath
+                },
+                [pscustomobject]@{
+                    Name = 'gdb_stderr_sha256'
+                    Path = $gdbStderrPath
+                }
+            )) {
+                $artifactHash = if (Test-Path `
+                        -LiteralPath $artifactContract.Path `
+                        -PathType Leaf) {
+                    (Get-FileHash -Algorithm SHA256 `
+                        -LiteralPath $artifactContract.Path).Hash.ToLowerInvariant()
+                }
+                else {
+                    'absent'
+                }
+                $script:currentProfileDumpTarget | Add-Member `
+                    -NotePropertyName $artifactContract.Name `
+                    -NotePropertyValue $artifactHash
+            }
+        }
+        $dumpWatch.Stop()
+    }
+    if ($null -ne $operationError) {
+        $cleanupMessage = if ($null -eq $cleanupError) {
+            'none'
+        }
+        else {
+            $cleanupError.Exception.Message
+        }
+        throw "Explicit profile dump failed pid=$processId role=$role error=$($operationError.Exception.Message) cleanup=$cleanupMessage"
+    }
+    if ($null -ne $cleanupError) {
+        throw "Explicit profile dump cleanup failed pid=$processId role=$role error=$($cleanupError.Exception.Message)"
+    }
+
+    $gdbStdout = @([IO.File]::ReadAllLines($gdbStdoutPath))
+    $gdbStderr = @([IO.File]::ReadAllLines($gdbStderrPath))
+    $opcodeObservedMarker =
+        "BB10_PGO_OPCODE_OBSERVED=$profileDumpExpectedOpcodeCsv"
+    $opcodeMarker =
+        "BB10_PGO_OPCODE_MATCH=$profileDumpExpectedOpcodeCsv"
+    if ($gdbExitCode -ne 0 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq $opcodeObservedMarker
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq $opcodeMarker
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq 'BB10_PGO_OPCODE_OK=1'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq 'BB10_PGO_CALL_BEGIN=1'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq 'BB10_PGO_DUMP_RC=0'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq 'BB10_PGO_CALL_END=1'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq 'BB10_PGO_DETACHED=1'
+                }).Count -ne 1 -or
+            @($gdbStdout + $gdbStderr | Where-Object {
+                    $_ -match
+                        'BB10_PGO_OPCODE_(?:MISMATCH|OK=0)'
+                }).Count -ne 0) {
+        throw "GDB profile dump markers are invalid pid=$processId role=$role rc=$gdbExitCode stdout=$($gdbStdout -join ' | ') stderr=$($gdbStderr -join ' | ')"
+    }
+
+    $postDumpMatches = @(Get-DNameProcesses | Where-Object {
+            [int]$_.Pid -eq $processId
+        })
+    if ($postDumpMatches.Count -ne 1 -or
+            (Get-ProcessRole -Process $postDumpMatches[0]) -cne
+                $role) {
+        throw "Profile dump target exited or changed after GDB detach pid=$processId role=$role"
+    }
+    [void](Invoke-Device 'sync')
+    $profileWatch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $inventory = @(Get-ProfileInventory `
+            -Directory $remoteProfileDir)
+        $profileMatches = @($inventory | Where-Object {
+                [int]$_.pid -eq $processId -and
+                "$($_.module)" -ceq $profileDumpEngineModule -and
+                [long]$_.bytes -gt 0
+            })
+        if ($profileMatches.Count -eq 1) {
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    } while ($profileWatch.Elapsed.TotalSeconds -lt
+        $InventoryTimeoutSeconds)
+    $profileWatch.Stop()
+    if ($profileMatches.Count -ne 1) {
+        throw "Explicit engine profile did not appear pid=$processId role=$role module=$profileDumpEngineModule"
+    }
+
+    if ((Get-RemoteRegularFileState `
+            -Path $remotePdebugLog) -cne 'REGULAR') {
+        throw "One-shot pdebug log is missing or unsafe: $remotePdebugLog"
+    }
+    Copy-FromDevice -Remote $remotePdebugLog `
+        -Local $localPdebugLog
+    $pdebugLogSha256 = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $localPdebugLog).Hash.ToLowerInvariant()
+    Remove-RemoteFileVerified -Path $remotePdebugLog
+    [void]$script:pdebugDiagnosticFiles.Remove($remotePdebugLog)
+
+    return [pscustomobject][ordered]@{
+        method = $profileDumpMethod
+        pid = $processId
+        role = $role
+        engine_text_base =
+            ('0x{0:x8}' -f $textBase)
+        dump_offset =
+            ('0x{0:x8}' -f $profileDumpOffset)
+        dump_address =
+            ('0x{0:x8}' -f $dumpAddress)
+        thumb_call_address =
+            ('0x{0:x8}' -f $thumbCallAddress)
+        opcode_halfwords = @($profileDumpExpectedHalfwords)
+        opcode_match_verified = $true
+        dump_return_code = 0
+        process_alive_after_detach = $true
+        pdebug_port = $PdebugPort
+        pdebug_pid = [int]$pdebugReady.pid
+        pdebug_launcher_pid = $pdebugLauncherPid
+        pdebug_process_line = "$($pdebugReady.line)"
+        pdebug_log_fd_ownership =
+            $pdebugFdEvidence
+        pdebug_ready_elapsed_ms =
+            [long]$pdebugReady.ready_elapsed_ms
+        pdebug_exit_elapsed_ms = $pdebugExitElapsedMs
+        pdebug_one_shot_exit_verified = $true
+        gdb_exit_code = $gdbExitCode
+        gdb_command_relative_path =
+            "runs/$($RunContext.Id)/profile-dump/$stem.gdb"
+        gdb_command_sha256 = $gdbCommandSha256
+        gdb_stdout_relative_path =
+            "runs/$($RunContext.Id)/profile-dump/$stem.stdout.txt"
+        gdb_stdout_sha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $gdbStdoutPath).Hash.ToLowerInvariant()
+        gdb_stderr_relative_path =
+            "runs/$($RunContext.Id)/profile-dump/$stem.stderr.txt"
+        gdb_stderr_sha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $gdbStderrPath).Hash.ToLowerInvariant()
+        pdebug_log_relative_path =
+            "runs/$($RunContext.Id)/profile-dump/$stem.pdebug.log"
+        pdebug_log_sha256 = $pdebugLogSha256
+        profile_name = "$($profileMatches[0].name)"
+        profile_bytes = [long]$profileMatches[0].bytes
+        elapsed_ms = [long]$dumpWatch.ElapsedMilliseconds
+    }
+}
+
+function Invoke-CoreProfileDumps {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext
+    )
+
+    $before = @(Get-ProfileInventory -Directory $remoteProfileDir)
+    if ($before.Count -ne 0) {
+        throw "Profile root must be empty immediately before explicit dumps run=$($RunContext.Id)"
+    }
+    Assert-PdebugIdle -Stage "before-core-dumps-$($RunContext.Id)"
+    $targets = @(Get-PreTermProfileDumpTargets `
+        -RunContext $RunContext)
+    $dumpRecords =
+        New-Object 'System.Collections.Generic.List[object]'
+    foreach ($role in @('web', 'network', 'ui')) {
+        foreach ($targetRecord in @($targets | Where-Object {
+                    $_.role -ceq $role
+                } | Sort-Object pid)) {
+            $script:currentProfileDumpTarget =
+                [pscustomobject][ordered]@{
+                    pid = [int]$targetRecord.pid
+                    role = "$($targetRecord.role)"
+                    state = 'started-not-retryable'
+                }
+            try {
+                $dumpRecord = Invoke-OneCoreProfileDump `
+                    -RunContext $RunContext `
+                    -TargetRecord $targetRecord
+            }
+            catch {
+                $script:currentProfileDumpError =
+                    $_.Exception.Message
+                throw
+            }
+            $dumpRecords.Add($dumpRecord)
+            $RunContext.ProfileDumpAttempts.Add($dumpRecord)
+            $script:currentProfileDumpTarget = $null
+        }
+    }
+    Assert-PdebugIdle -Stage "after-core-dumps-$($RunContext.Id)"
+    $stability = $null
+    $inventory = @(Wait-StableProfileInventory `
+        -Directory $remoteProfileDir -RequireNonEmpty `
+        -Evidence ([ref]$stability))
+    Assert-ProfilePidCoverage -RunContext $RunContext `
+        -Inventory $inventory
+    Assert-ExplicitEngineProfileCoverage `
+        -Targets $targets -Inventory $inventory
+    $cksum = @(Get-ProfileCksumSnapshot `
+        -Directory $remoteProfileDir -Inventory $inventory)
+    return [pscustomobject][ordered]@{
+        method = $profileDumpMethod
+        dump_before_term_verified = $true
+        target_count = $targets.Count
+        target_pids = @($targets | ForEach-Object {
+                [int]$_.pid
+            } | Sort-Object)
+        engine_module = $profileDumpEngineModule
+        engine_source_sha256 =
+            $profileDumpSourceEngineSha256
+        engine_staged_sha256 =
+            $profileDumpStagedEngineSha256
+        dump_offset =
+            ('0x{0:x8}' -f $profileDumpOffset)
+        expected_opcode_halfwords =
+            @($profileDumpExpectedHalfwords)
+        gdb_sha256 = $profileDumpGdbSha256
+        pdebug_sha256 = $profileDumpPdebugSha256
+        pdebug_one_shot = $true
+        dumps = @($dumpRecords)
+        pre_term_stability = $stability
+        pre_term_inventory = @($inventory)
+        pre_term_cksum = @($cksum)
+        pre_term_cksum_canonical_sha256 =
+            Get-TextSha256 -Value `
+                (Get-ProfileCksumCanonical -Snapshot $cksum)
     }
 }
 
@@ -1795,7 +2735,7 @@ function Remove-EmptyOwnedProfileDirectoryFragment {
             "/accounts/1000/shared/misc/BB10Browser44/pgo/$PgoSession/$flavorLower") {
         throw "Refusing partial profile cleanup outside exact session path: $remoteProfileDir"
     }
-    $command = "set -e; test -d '$remoteProfileDir'; test ! -L '$remoteProfileDir'; entries=`$(LC_ALL=C ls -1A '$remoteProfileDir'); test `"`$entries`" = '.collector-owner'; test -f '$remoteProfileOwner'; test ! -L '$remoteProfileOwner'; owner=`$(cat '$remoteProfileOwner'); test `"`$owner`" = '$token'; rm -f '$remoteProfileOwner'; rmdir '$remoteProfileDir'; sync; test ! -e '$remoteProfileDir'; test ! -L '$remoteProfileDir'; echo PROFILE_FRAGMENT_REMOVED"
+    $command = "set -e; test -d '$remoteProfileDir'; test ! -L '$remoteProfileDir'; entries=`$(LC_ALL=C ls -1a '$remoteProfileDir' | grep -Ev '^[.][.]?$'); test `"`$entries`" = '.collector-owner'; test -f '$remoteProfileOwner'; test ! -L '$remoteProfileOwner'; owner=`$(cat '$remoteProfileOwner'); test `"`$owner`" = '$token'; rm -f '$remoteProfileOwner'; rm -r '$remoteProfileDir'; sync; test ! -e '$remoteProfileDir'; test ! -L '$remoteProfileDir'; echo PROFILE_FRAGMENT_REMOVED"
     $output = @(Invoke-Device $command)
     if ($output -notcontains 'PROFILE_FRAGMENT_REMOVED') {
         throw "Owned partial profile directory removal was not verified: $remoteProfileDir"
@@ -2291,14 +3231,14 @@ function Remove-ProfileDirectoryVerified {
                 -Path "$runDirectory/$($recordedProfile.name)"
         }
         $runRemoval = @(Invoke-Device `
-            "set -e; test -d '$runDirectory'; test ! -L '$runDirectory'; rmdir '$runDirectory'; test ! -e '$runDirectory'; test ! -L '$runDirectory'; echo RUN_DIR_REMOVED")
+            "set -e; test -d '$runDirectory'; test ! -L '$runDirectory'; entries=`$(LC_ALL=C ls -1a '$runDirectory' | grep -Ev '^[.][.]?$' || true); test -z `"`$entries`"; rm -r '$runDirectory'; test ! -e '$runDirectory'; test ! -L '$runDirectory'; echo RUN_DIR_REMOVED")
         if ($runRemoval -notcontains 'RUN_DIR_REMOVED') {
             throw "Exact run directory removal was not verified: $runDirectory"
         }
     }
     Remove-RemoteFileVerified -Path $remoteProfileOwner
     $profileRemoval = @(Invoke-Device `
-        "set -e; test -d '$remoteProfileDir'; test ! -L '$remoteProfileDir'; rmdir '$remoteProfileDir'; test ! -e '$remoteProfileDir'; test ! -L '$remoteProfileDir'; sync; echo PROFILE_DIR_REMOVED")
+        "set -e; test -d '$remoteProfileDir'; test ! -L '$remoteProfileDir'; entries=`$(LC_ALL=C ls -1a '$remoteProfileDir' | grep -Ev '^[.][.]?$' || true); test -z `"`$entries`"; rm -r '$remoteProfileDir'; test ! -e '$remoteProfileDir'; test ! -L '$remoteProfileDir'; sync; echo PROFILE_DIR_REMOVED")
     if ($profileRemoval -notcontains 'PROFILE_DIR_REMOVED') {
         throw "Exact profile directory cleanup was not verified: $remoteProfileDir"
     }
@@ -2344,7 +3284,7 @@ function Remove-StateDirectoryVerified {
         Remove-RemoteFileVerified -Path "$Directory/$name"
     }
     $removeOutput = @(Invoke-Device `
-        "set -e; test -d '$Directory'; test ! -L '$Directory'; rmdir '$Directory'; test ! -e '$Directory'; test ! -L '$Directory'; sync; echo STATE_DIR_REMOVED")
+        "set -e; test -d '$Directory'; test ! -L '$Directory'; entries=`$(LC_ALL=C ls -1a '$Directory' | grep -Ev '^[.][.]?$' || true); test -z `"`$entries`"; rm -r '$Directory'; test ! -e '$Directory'; test ! -L '$Directory'; sync; echo STATE_DIR_REMOVED")
     if ($removeOutput -notcontains 'STATE_DIR_REMOVED') {
         throw "Owned state directory removal was not verified: $Directory"
     }
@@ -2551,10 +3491,15 @@ if ($collectorSha256 -notmatch '^[0-9a-f]{64}$') {
     throw "Collector SHA-256 is invalid: $collectorSha256"
 }
 
-foreach ($required in @($plink, $pscp, $KeyPath)) {
+foreach ($required in @($plink, $pscp, $KeyPath, $GdbPath)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required Windows/device tool is missing: $required"
     }
+}
+$gdbSha256 = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $GdbPath).Hash.ToLowerInvariant()
+if ($gdbSha256 -cne $profileDumpGdbSha256) {
+    throw "Pinned QNX GDB SHA mismatch actual=$gdbSha256 expected=$profileDumpGdbSha256 path=$GdbPath"
 }
 if (Test-Path -LiteralPath $work) {
     throw "Fresh result directory already exists: $work"
@@ -2751,6 +3696,12 @@ $pgoStageStagedEngineSha256 = Normalize-Sha256 "$(
 if ($pgoStageStagedEngineSha256 -ne $expected.engine) {
     throw "Packaged staged-engine/provenance engine SHA mismatch staged=$pgoStageStagedEngineSha256 engine=$($expected.engine)"
 }
+if ($pgoStageSourceEngineSha256 -cne
+        $profileDumpSourceEngineSha256 -or
+        $pgoStageStagedEngineSha256 -cne
+            $profileDumpStagedEngineSha256) {
+    throw "Explicit dump offset is pinned to one exact E2 engine source=$pgoStageSourceEngineSha256 staged=$pgoStageStagedEngineSha256"
+}
 
 $packagedDescriptorVerified = $false
 $installedDescriptorVerified = $false
@@ -2894,6 +3845,15 @@ $script:restoreJournalCreationAttempted = $false
 $script:restoreJournalCreationState = 'not-attempted'
 $script:remoteTemporaryFiles =
     New-Object 'System.Collections.Generic.List[string]'
+$script:pdebugDiagnosticFiles =
+    New-Object 'System.Collections.Generic.List[string]'
+$script:activeOneShotPdebugPid = 0
+$script:activeOneShotPdebugOwnerFile = ''
+$script:activeOneShotPdebugLogFile = ''
+$script:currentProfileDumpAttempts =
+    New-Object 'System.Collections.Generic.List[object]'
+$script:currentProfileDumpTarget = $null
+$script:currentProfileDumpError = ''
 $lockHeld = $false
 $deviceSessionStarted = $false
 $mutationStarted = $false
@@ -2917,10 +3877,23 @@ $validatedElfCountText = '0'
 $allocatorBuildGraphSha256 = 'none'
 $installedLocalFixtureSha256 = 'none'
 $installedLocalFixtureVerified = $false
+$devicePdebugSha256 = 'none'
+$currentRunId = ''
+$currentRunContext = $null
+$currentRunDumpEvidence = $null
+$currentRunTerminationEvidence = $null
+$provisionalProfileInventory = @()
 
 try {
     [void](Invoke-Device 'echo DEVICE_SSH_OK; date; uname -a')
     $deviceSessionStarted = $true
+    Assert-PdebugIdle -Stage 'collector-preflight'
+    $devicePdebugSha256 =
+        Get-DeviceSha256 -RemotePath $pdebugPath
+    if ($devicePdebugSha256 -cne
+            $profileDumpPdebugSha256) {
+        throw "Pinned device pdebug SHA mismatch actual=$devicePdebugSha256 expected=$profileDumpPdebugSha256"
+    }
     $storageSamples += Assert-DeviceStorage -Stage 'preflight'
     Assert-NoSiblingBrowser
     $preflightBrightness = Confirm-DeviceUnlocked
@@ -3196,6 +4169,14 @@ try {
     for ($runIndex = 0; $runIndex -lt $workloads.Count; $runIndex++) {
         $workload = $workloads[$runIndex]
         $runId = "$($workload.Id)"
+        $currentRunId = $runId
+        $currentRunDumpEvidence = $null
+        $currentRunTerminationEvidence = $null
+        $provisionalProfileInventory = @()
+        $script:currentProfileDumpAttempts =
+            New-Object 'System.Collections.Generic.List[object]'
+        $script:currentProfileDumpTarget = $null
+        $script:currentProfileDumpError = ''
         $runDirectory = Join-Path $runsLocal $runId
         New-Item -ItemType Directory -Force $runDirectory | Out-Null
         $workloadUri = [Uri]"$($workload.Url)"
@@ -3215,10 +4196,13 @@ try {
                 New-Object 'System.Collections.Generic.HashSet[int]'
             MapRecords =
                 New-Object 'System.Collections.Generic.List[object]'
+            ProfileDumpAttempts =
+                $script:currentProfileDumpAttempts
             OperatorConfirmations = 0
             OperatorAttestations =
                 New-Object 'System.Collections.Generic.List[object]'
         }
+        $currentRunContext = $runContext
 
         [void](Stop-DNameProcesses)
         Assert-DNameStopped
@@ -3262,8 +4246,16 @@ try {
         Capture-ProcessMaps -RunContext $runContext `
             -Checkpoint 'pre-term'
 
-        $terminationEvidence = Stop-DNameProcesses `
+        $currentRunDumpEvidence =
+            Invoke-CoreProfileDumps -RunContext $runContext
+        $provisionalProfileInventory =
+            @($currentRunDumpEvidence.pre_term_inventory)
+        Capture-ProcessMaps -RunContext $runContext `
+            -Checkpoint 'post-dump'
+
+        $currentRunTerminationEvidence = Stop-DNameProcesses `
             -RequireRunning -RequireTermSent
+        $terminationEvidence = $currentRunTerminationEvidence
         Assert-DNameStopped
         [void](Invoke-Device 'sync')
         $postTermStability = $null
@@ -3272,6 +4264,33 @@ try {
             -Evidence ([ref]$postTermStability))
         Assert-ProfilePidCoverage -RunContext $runContext `
             -Inventory $inventory
+        $explicitTargets = @(Get-PreTermProfileDumpTargets `
+            -RunContext $runContext)
+        Assert-ExplicitEngineProfileCoverage `
+            -Targets $explicitTargets -Inventory $inventory
+        $postTermCksum = @(Get-ProfileCksumSnapshot `
+            -Directory $remoteProfileDir -Inventory $inventory)
+        $preTermCksumCanonical = Get-ProfileCksumCanonical `
+            -Snapshot $currentRunDumpEvidence.pre_term_cksum
+        $postTermCksumCanonical = Get-ProfileCksumCanonical `
+            -Snapshot $postTermCksum
+        if ($postTermCksumCanonical -cne
+                $preTermCksumCanonical) {
+            throw "Explicitly dumped profile set changed across UI TERM run=$runId before=$preTermCksumCanonical after=$postTermCksumCanonical"
+        }
+        $currentRunDumpEvidence | Add-Member `
+            -NotePropertyName post_term_inventory `
+            -NotePropertyValue @($inventory)
+        $currentRunDumpEvidence | Add-Member `
+            -NotePropertyName post_term_cksum `
+            -NotePropertyValue @($postTermCksum)
+        $currentRunDumpEvidence | Add-Member `
+            -NotePropertyName post_term_cksum_canonical_sha256 `
+            -NotePropertyValue `
+                (Get-TextSha256 -Value $postTermCksumCanonical)
+        $currentRunDumpEvidence | Add-Member `
+            -NotePropertyName profile_unchanged_across_term_verified `
+            -NotePropertyValue $true
         $runBytes = Assert-RunProfileBounds `
             -Inventory $inventory -PriorTotalBytes $totalProfileBytes
         if ($totalProfileCount + $inventory.Count -gt
@@ -3308,6 +4327,9 @@ try {
             [bool]$terminationEvidence.child_exit_verified -and
             [bool]$terminationEvidence.exact_dname_exit_verified
         $profileStableVerified =
+            [bool]$currentRunDumpEvidence.pre_term_stability.verified -and
+            [int]$currentRunDumpEvidence.pre_term_stability.observed_consecutive_samples -ge 3 -and
+            [bool]$currentRunDumpEvidence.profile_unchanged_across_term_verified -and
             [bool]$postTermStability.verified -and
             [int]$postTermStability.observed_consecutive_samples -ge 3 -and
             [bool]$archive.archive_stability.verified -and
@@ -3359,6 +4381,8 @@ try {
             engine_mapped_pids = @($runContext.MappedPids |
                 Sort-Object)
             map_records = @($runContext.MapRecords)
+            explicit_profile_dump_evidence =
+                $currentRunDumpEvidence
             normal_term_verified = $normalTermVerified
             child_exit_verified = $childExitVerified
             profile_stable_verified = $profileStableVerified
@@ -3417,6 +4441,15 @@ try {
         $runResult | Add-Member -NotePropertyName `
             fetch_manifest_sha256 -NotePropertyValue $runManifestHash
         $runResults += $runResult
+        $currentRunId = ''
+        $currentRunContext = $null
+        $currentRunDumpEvidence = $null
+        $currentRunTerminationEvidence = $null
+        $provisionalProfileInventory = @()
+        $script:currentProfileDumpAttempts =
+            New-Object 'System.Collections.Generic.List[object]'
+        $script:currentProfileDumpTarget = $null
+        $script:currentProfileDumpError = ''
     }
 
     Assert-DNameStopped
@@ -3455,6 +4488,20 @@ catch {
     $primaryError = $_
 }
 finally {
+    if (-not [string]::IsNullOrEmpty(
+            $script:activeOneShotPdebugOwnerFile)) {
+        try {
+            Stop-OwnedOneShotPdebug `
+                -OwnerFile $script:activeOneShotPdebugOwnerFile `
+                -LogFile $script:activeOneShotPdebugLogFile `
+                -PreserveDiagnostics
+        }
+        catch {
+            $recoveryErrors.Add(
+                "active one-shot pdebug reconciliation failed: $($_.Exception.Message)")
+        }
+    }
+
     if ($script:acquisitionAttempted -and -not $lockHeld -and
             -not $script:lockAcquisitionReconciled) {
         try {
@@ -3536,6 +4583,19 @@ finally {
         catch {
             $recoveryErrors.Add(
                 "final exact-DName stop failed: $($_.Exception.Message)")
+        }
+    }
+    if ($null -ne $primaryError -and
+            -not [string]::IsNullOrEmpty($currentRunId) -and
+            $profileDirectoryCreated) {
+        try {
+            $provisionalProfileInventory =
+                @(Get-ProfileInventory `
+                    -Directory $remoteProfileDir)
+        }
+        catch {
+            $recoveryErrors.Add(
+                "provisional failure profile inventory failed: $($_.Exception.Message)")
         }
     }
 
@@ -3670,7 +4730,13 @@ finally {
         $profileCollectionVerified -and
         $restoreVerified -and
         $finalStopVerified -and
-        $profileDirectoryCreated
+        $profileDirectoryCreated -and
+        $script:activeOneShotPdebugPid -eq 0 -and
+        [string]::IsNullOrEmpty(
+            $script:activeOneShotPdebugOwnerFile) -and
+        [string]::IsNullOrEmpty(
+            $script:activeOneShotPdebugLogFile) -and
+        $script:pdebugDiagnosticFiles.Count -eq 0
     if ($safeForProfileCleanup) {
         try {
             Remove-ProfileDirectoryVerified
@@ -3760,6 +4826,12 @@ $success =
     $script:restoreStageCreationState -ceq 'cleaned' -and
     $script:restoreJournalCreationState -ceq 'cleaned' -and
     -not $script:settingsMutationInFlight -and
+    $script:activeOneShotPdebugPid -eq 0 -and
+    [string]::IsNullOrEmpty(
+        $script:activeOneShotPdebugOwnerFile) -and
+    [string]::IsNullOrEmpty(
+        $script:activeOneShotPdebugLogFile) -and
+    $script:pdebugDiagnosticFiles.Count -eq 0 -and
     (-not $script:acquisitionAttempted -or
         $script:lockAcquisitionReconciled) -and
     -not $lockHeld
@@ -3828,6 +4900,48 @@ if (-not $success) {
     }
 }
 
+$provisionalProfileCount =
+    @($provisionalProfileInventory).Count
+$provisionalProfileBytes =
+    Get-InventoryBytes `
+        -Inventory @($provisionalProfileInventory)
+$reportedProfileCount =
+    $totalProfileCount + $provisionalProfileCount
+$reportedProfileBytes =
+    $totalProfileBytes + $provisionalProfileBytes
+$failureRunEvidence = if (-not $success -and
+        -not [string]::IsNullOrEmpty($currentRunId)) {
+    [pscustomobject][ordered]@{
+        run_id = $currentRunId
+        merge_candidate = $false
+        weight = 0
+        map_records = if ($null -eq $currentRunContext) {
+            @()
+        }
+        else {
+            @($currentRunContext.MapRecords)
+        }
+        completed_dump_attempts =
+            @($script:currentProfileDumpAttempts)
+        in_flight_dump_target =
+            $script:currentProfileDumpTarget
+        dump_error = $script:currentProfileDumpError
+        complete_dump_evidence =
+            $currentRunDumpEvidence
+        termination_evidence =
+            $currentRunTerminationEvidence
+        provisional_profile_count =
+            $provisionalProfileCount
+        provisional_profile_bytes =
+            $provisionalProfileBytes
+        provisional_profiles =
+            @($provisionalProfileInventory)
+    }
+}
+else {
+    $null
+}
+
 $result = [pscustomobject][ordered]@{
     schema_version = 2
     schema = 'bb10browser44-wpe2444-e2-pgo-training-collector-v2'
@@ -3855,6 +4969,32 @@ $result = [pscustomobject][ordered]@{
     pgo_session = $PgoSession
     pgo_profile_pattern = $pgoProfilePattern
     pgo_profile_file = $expectedProfileFile
+    profile_dump_method = $profileDumpMethod
+    profile_dump_engine_module =
+        $profileDumpEngineModule
+    profile_dump_offset =
+        ('0x{0:x8}' -f $profileDumpOffset)
+    profile_dump_expected_opcode_halfwords =
+        @($profileDumpExpectedHalfwords)
+    profile_dump_source_engine_sha256 =
+        $profileDumpSourceEngineSha256
+    profile_dump_staged_engine_sha256 =
+        $profileDumpStagedEngineSha256
+    profile_dump_gdb_path = $GdbPath
+    profile_dump_gdb_sha256 = $gdbSha256
+    profile_dump_pdebug_path = $pdebugPath
+    profile_dump_pdebug_sha256 =
+        $devicePdebugSha256
+    profile_dump_pdebug_port = $PdebugPort
+    profile_dump_pdebug_one_shot = $true
+    profile_dump_reconciled =
+        [bool]($script:activeOneShotPdebugPid -eq 0 -and
+            [string]::IsNullOrEmpty(
+                $script:activeOneShotPdebugOwnerFile) -and
+            [string]::IsNullOrEmpty(
+                $script:activeOneShotPdebugLogFile))
+    pdebug_diagnostic_paths =
+        @($script:pdebugDiagnosticFiles)
     profile_runtime_sha256 = $expected.profile_runtime
     parent_e1_git_head = $parentE1GitHead
     parent_e1_webkit_sha256 = $parentE1WebKitSha256
@@ -4000,8 +5140,15 @@ $result = [pscustomobject][ordered]@{
         ''
     }
     preserved_lock = $preservedLock
-    profile_count = $totalProfileCount
-    profile_bytes = $totalProfileBytes
+    profile_count = $reportedProfileCount
+    profile_bytes = $reportedProfileBytes
+    completed_profile_count = $totalProfileCount
+    completed_profile_bytes = $totalProfileBytes
+    provisional_profile_count =
+        $provisionalProfileCount
+    provisional_profile_bytes =
+        $provisionalProfileBytes
+    failure_run_evidence = $failureRunEvidence
     runs = $runResults
     primary_error = $primaryErrorMessage
     recovery_errors = @($recoveryErrors)
