@@ -1219,7 +1219,8 @@ if [[ "$integrated_family" == 1 ]]; then
                 'training_only=1' \
                 'profile_filename_pattern=%p-%m.profraw' \
                 'allocator_policy=system' \
-                'mimalloc_compile_time=off'; do
+                'mimalloc_compile_time=off' \
+                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'; do
                 grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
                     || { echo "Required E2 manifest gate is missing: $integrated_manifest_gate" >&2; exit 106; }
                 integrated_manifest_field=${integrated_manifest_gate%%=*}
@@ -1253,7 +1254,8 @@ if [[ "$integrated_family" == 1 ]]; then
                 'binary_validation_scope=all-shipped-elf'
                 'shipped_elf_set=match-e1'
                 'textrel=absent'
-                'stack_metadata=present-non-executable-match-e1'
+                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'
+                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'
                 'unresolved_profile_symbols=absent'
                 'dynamic_profile_runtime_needed=absent'
             )
@@ -1271,7 +1273,8 @@ if [[ "$integrated_family" == 1 ]]; then
                 'pgo_mode=use' \
                 'pgo=use-optimized' \
                 'allocator_policy=system' \
-                'mimalloc_compile_time=off'; do
+                'mimalloc_compile_time=off' \
+                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'; do
                 grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
                     || { echo "Required E3 manifest gate is missing: $integrated_manifest_gate" >&2; exit 108; }
                 integrated_manifest_field=${integrated_manifest_gate%%=*}
@@ -1342,7 +1345,8 @@ if [[ "$integrated_family" == 1 ]]; then
                 'binary_validation_scope=all-shipped-elf'
                 'shipped_elf_set=match-e1'
                 'textrel=absent'
-                'stack_metadata=present-non-executable-match-e1'
+                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'
+                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'
                 'unresolved_profile_symbols=absent'
                 'dynamic_profile_runtime_needed=absent'
             )
@@ -1496,14 +1500,17 @@ if [[ "$integrated_family" == 1 ]]; then
                     || { echo "E3 training app lineage is missing or duplicated: $training_app_contract" >&2; exit 108; }
             done
             for allocator_input_key in \
-                allocator_policy mimalloc_compile_time; do
+                allocator_policy mimalloc_compile_time \
+                stack_link_policy stack_metadata; do
                 [[ $(grep -Ec "^${allocator_input_key}=" \
                     "$e3_profile_input_manifest" || true) -eq 1 ]] \
                     || { echo "E3 profile input allocator key is missing or duplicated: $allocator_input_key" >&2; exit 108; }
             done
             for allocator_input_contract in \
                 'allocator_policy=system' \
-                'mimalloc_compile_time=off'; do
+                'mimalloc_compile_time=off' \
+                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1' \
+                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'; do
                 [[ $(grep -Fxc "$allocator_input_contract" \
                     "$e3_profile_input_manifest" || true) -eq 1 ]] \
                     || { echo "E3 profile input allocator contract is missing or inconsistent: $allocator_input_contract" >&2; exit 108; }

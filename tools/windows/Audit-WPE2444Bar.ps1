@@ -2230,7 +2230,8 @@ if ($requireIntegratedFamily) {
     if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
         $pgoManifestGates += @(
             'allocator_policy=system',
-            'mimalloc_compile_time=off'
+            'mimalloc_compile_time=off',
+            'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'
         )
         $pgoAllocatorPolicy = 'system'
         $pgoAllocatorEvidenceRecordedName =
@@ -2449,7 +2450,8 @@ if ($requireIntegratedFamily) {
             'binary_validation_scope=all-shipped-elf',
             'shipped_elf_set=match-e1',
             'textrel=absent',
-            'stack_metadata=present-non-executable-match-e1',
+            'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1',
+            'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1',
             'unresolved_profile_symbols=absent',
             'dynamic_profile_runtime_needed=absent',
             'allocator_policy=system',
@@ -2597,7 +2599,9 @@ if ($requireIntegratedFamily) {
             }
             foreach ($e3AllocatorKey in @(
                 'allocator_policy',
-                'mimalloc_compile_time'
+                'mimalloc_compile_time',
+                'stack_link_policy',
+                'stack_metadata'
             )) {
                 if ([regex]::Matches(
                         $e3PgoProfileInputManifestText,
@@ -2608,7 +2612,9 @@ if ($requireIntegratedFamily) {
             }
             foreach ($e3AllocatorContract in @(
                 'allocator_policy=system',
-                'mimalloc_compile_time=off'
+                'mimalloc_compile_time=off',
+                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1',
+                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'
             )) {
                 if ([regex]::Matches(
                         $e3PgoProfileInputManifestText,
