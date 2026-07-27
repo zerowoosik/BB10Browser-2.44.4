@@ -1110,8 +1110,12 @@ function Capture-ProcessMaps {
             $utf8NoBom)
         $mapHash = (Get-FileHash -Algorithm SHA256 `
             -LiteralPath $mapPath).Hash.ToLowerInvariant()
-        $mappedEngine = ($mapLines -join "`n").Contains(
-            'libWPEWebKit-2.0.so.1')
+        # QNX pidin clips the left edge of long map names to its fixed
+        # 20-character name column, so libWPEWebKit-2.0.so.1 is reported as
+        # WPEWebKit-2.0.so.1. Require the exact map-row shape and accept either
+        # the unclipped or observed QNX spelling.
+        $mappedEngine = ($mapLines -join "`n") -match
+            '(?m)^\s+(?:lib)?WPEWebKit-2[.]0[.]so[.]1\s+@[0-9a-fA-F]+\s+'
         if ($mappedEngine) {
             [void]$RunContext.MappedPids.Add($processId)
         }
