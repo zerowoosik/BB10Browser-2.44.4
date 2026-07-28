@@ -26,7 +26,9 @@ param(
 
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9A-Fa-f]{64}$')]
-    [string]$ExpectedFinalizerSha256
+    [string]$ExpectedFinalizerSha256,
+
+    [switch]$PreflightOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -674,6 +676,10 @@ if (-not $script:cleanupJournalValidated) {
             -OwnerName 'owner' `
             -AllowedNames $contract.Allowed)
     }
+    if ($PreflightOnly) {
+        Write-Output 'DEBUG_RECOVERY_CLEANUP_PREFLIGHT=PASS'
+        exit 0
+    }
     $cleanupJournal = [pscustomobject][ordered]@{
         schema_version = 1
         schema =
@@ -711,6 +717,10 @@ else {
             throw "Journaled owned cleanup target is unsafe: $($contract.Directory)"
         }
     }
+}
+if ($PreflightOnly) {
+    Write-Output 'DEBUG_RECOVERY_CLEANUP_PREFLIGHT=PASS'
+    exit 0
 }
 
 if ($profileCleanupMode -ceq 'initial') {
