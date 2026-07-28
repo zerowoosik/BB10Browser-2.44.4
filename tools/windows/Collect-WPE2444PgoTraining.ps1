@@ -173,7 +173,7 @@ $remoteProfileDir = "$remoteSessionRoot/$flavorLower"
 $pgoProfilePattern = '%p-%m.profraw'
 $expectedProfileFile = "$remoteProfileDir/$pgoProfilePattern"
 $profileDumpMethod =
-    'one-shot-pdebug-gdb-return-gadget-v4'
+    'one-shot-pdebug-gdb-return-gadget-v5-thread-aware'
 $profileDumpOffset = [uint64]0x053d2880
 $profileDumpReturnGadgetOffset = [uint64]0x053d30de
 $profileDumpReturnGadgetHalfword = '4770'
@@ -1909,11 +1909,14 @@ function Invoke-OneCoreProfileDump {
         'set $bb10_call_return_address = (unsigned int)$bb10_call_return_address | 1',
         'end',
         'printf "BB10_PGO_RESUME_MATH_OK=1\n"',
-        'set scheduler-locking on',
+        'set $bb10_dump_thread = $_thread',
+        'printf "BB10_PGO_DUMP_THREAD=%d\n", $bb10_dump_thread',
+        'set scheduler-locking step',
+        'printf "BB10_PGO_DUMP_SCHEDULER=step\n"',
         'handle SIGSEGV stop nopass print',
         'handle SIGBUS stop nopass print',
         'handle SIGILL stop nopass print',
-        'tbreak *$bb10_call_return_pc',
+        'tbreak *$bb10_call_return_pc if $_thread == $bb10_dump_thread',
         'printf "BB10_PGO_CALL_BEGIN=1\n"',
         'printf "BB10_PGO_REGISTER_CALL=1\n"',
         'set $lr = (unsigned int)$bb10_call_return_address',
@@ -1921,6 +1924,15 @@ function Invoke-OneCoreProfileDump {
         ('printf "BB10_PGO_PRECALL_CONTEXT=pc:%08x,lr:%08x,sp:%08x,cpsr:%08x,target:0x{0:x},return_pc:%08x\n", $pc, $lr, $sp, $cpsr, $bb10_call_return_pc' -f
             $thumbCallAddress),
         ('jump *0x{0:x}' -f $thumbCallAddress),
+        'set scheduler-locking on',
+        'printf "BB10_PGO_RECOVERY_SCHEDULER=on\n"',
+        'set $bb10_return_thread = $_thread',
+        'printf "BB10_PGO_RETURN_THREAD=%d\n", $bb10_return_thread',
+        'if $bb10_return_thread == $bb10_dump_thread',
+        'printf "BB10_PGO_RETURN_THREAD_OK=1\n"',
+        'else',
+        'printf "BB10_PGO_RETURN_THREAD_OK=0\n"',
+        'end',
         'set $bb10_return_pc = (unsigned int)$r15',
         'set $bb10_dump_rc = (unsigned int)$r0',
         ('set $bb10_profile_dumped_after = *(unsigned int *)0x{0:x}' -f
@@ -1950,9 +1962,16 @@ function Invoke-OneCoreProfileDump {
         'set $lr = (unsigned int)$bb10_saved_lr',
         'set $cpsr = (unsigned int)$bb10_saved_cpsr',
         'printf "BB10_PGO_RECOVERY_JUMP_BEGIN=1\n"',
-        'tbreak *$bb10_saved_pc',
+        'tbreak *$bb10_saved_pc if $_thread == $bb10_dump_thread',
         'set $lr = (unsigned int)$bb10_original_resume_address',
         ('jump *0x{0:x}' -f $returnGadgetThumbAddress),
+        'set $bb10_recovery_thread = $_thread',
+        'printf "BB10_PGO_RECOVERY_THREAD=%d\n", $bb10_recovery_thread',
+        'if $bb10_recovery_thread == $bb10_dump_thread',
+        'printf "BB10_PGO_RECOVERY_THREAD_OK=1\n"',
+        'else',
+        'printf "BB10_PGO_RECOVERY_THREAD_OK=0\n"',
+        'end',
         'set $bb10_recovery_pc = (unsigned int)$r15',
         'set $bb10_recovery_cpsr = (unsigned int)$cpsr',
         'printf "BB10_PGO_RECOVERY_CONTEXT=pc:%08x,cpsr:%08x\n", $bb10_recovery_pc, $bb10_recovery_cpsr',
@@ -2179,6 +2198,40 @@ function Invoke-OneCoreProfileDump {
                 $_.Trim() -ceq
                     'BB10_PGO_RECOVERY_JUMP_OK=1'
             }).Count -eq 1
+    $dumpThreadLines = @($gdbStdout | Where-Object {
+            $_.Trim() -match
+                '^BB10_PGO_DUMP_THREAD=(?<thread>[1-9][0-9]*)$'
+        })
+    $returnThreadLines = @($gdbStdout | Where-Object {
+            $_.Trim() -match
+                '^BB10_PGO_RETURN_THREAD=(?<thread>[1-9][0-9]*)$'
+        })
+    $recoveryThreadLines = @($gdbStdout | Where-Object {
+            $_.Trim() -match
+                '^BB10_PGO_RECOVERY_THREAD=(?<thread>[1-9][0-9]*)$'
+        })
+    $gdbThread = 0
+    $threadMarkersValid = $false
+    if ($dumpThreadLines.Count -eq 1 -and
+            $returnThreadLines.Count -eq 1 -and
+            $recoveryThreadLines.Count -eq 1) {
+        $dumpThreadMatch = [regex]::Match(
+            $dumpThreadLines[0].Trim(),
+            '^BB10_PGO_DUMP_THREAD=(?<thread>[1-9][0-9]*)$')
+        $returnThreadMatch = [regex]::Match(
+            $returnThreadLines[0].Trim(),
+            '^BB10_PGO_RETURN_THREAD=(?<thread>[1-9][0-9]*)$')
+        $recoveryThreadMatch = [regex]::Match(
+            $recoveryThreadLines[0].Trim(),
+            '^BB10_PGO_RECOVERY_THREAD=(?<thread>[1-9][0-9]*)$')
+        $gdbThread = [int]$dumpThreadMatch.Groups['thread'].Value
+        $threadMarkersValid =
+            $gdbThread -gt 0 -and
+            [int]$returnThreadMatch.Groups['thread'].Value -eq
+                $gdbThread -and
+            [int]$recoveryThreadMatch.Groups['thread'].Value -eq
+                $gdbThread
+    }
     if ($gdbExitCode -ne 0 -or
             @($gdbStdout | Where-Object {
                     $_.Trim() -ceq $opcodeObservedMarker
@@ -2216,6 +2269,23 @@ function Invoke-OneCoreProfileDump {
                     $_.Trim() -ceq
                         'BB10_PGO_RESUME_MATH_OK=1'
                 }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq
+                        'BB10_PGO_DUMP_SCHEDULER=step'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq
+                        'BB10_PGO_RECOVERY_SCHEDULER=on'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq
+                        'BB10_PGO_RETURN_THREAD_OK=1'
+                }).Count -ne 1 -or
+            @($gdbStdout | Where-Object {
+                    $_.Trim() -ceq
+                        'BB10_PGO_RECOVERY_THREAD_OK=1'
+                }).Count -ne 1 -or
+            -not $threadMarkersValid -or
             -not ($cleanReturn -or
                 $recoveredSemanticReturn) -or
             -not $recoveryMarkersValid -or
@@ -2312,6 +2382,11 @@ function Invoke-OneCoreProfileDump {
         opcode_halfwords = @($profileDumpExpectedHalfwords)
         opcode_match_verified = $true
         dump_return_code = 0
+        scheduler_policy =
+            'step-during-dump-on-during-register-recovery'
+        gdb_thread = $gdbThread
+        return_thread_verified = $threadMarkersValid
+        recovery_thread_verified = $threadMarkersValid
         clean_return_trampoline = $cleanReturn
         recovered_post_dump_sigsegv =
             $recoveredSemanticReturn
