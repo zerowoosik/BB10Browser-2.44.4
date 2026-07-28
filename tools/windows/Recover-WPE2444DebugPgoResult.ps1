@@ -133,7 +133,11 @@ if ($recoveryScriptSha256 -cne
 }
 
 function Get-TextSha256 {
-    param([Parameter(Mandatory = $true)][string]$Value)
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Value
+    )
 
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -339,7 +343,7 @@ function Get-StabilityEvidence {
         [AllowEmptyCollection()][object[]]$ExpectedInventory
     )
 
-    $canonical =
+    [string]$canonical =
         Get-InventoryCanonical -Inventory $ExpectedInventory
     $count = @($ExpectedInventory).Count
     $bytes = [long]0
