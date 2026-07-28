@@ -59,6 +59,8 @@ $llvmEvidencePath =
 $runDirectory = Join-Path $work "runs\$runId"
 $runManifestPath =
     Join-Path $runDirectory 'RUN_FETCH_MANIFEST.json'
+$cleanupJournalPath =
+    Join-Path $work 'DEBUG_RECOVERY_CLEANUP_JOURNAL.json'
 $profilesLocal = Join-Path $runDirectory 'profiles'
 $snapshotSettingsPath =
     Join-Path $work 'settings-snapshot\settings.conf'
@@ -85,6 +87,7 @@ $remoteArchivedLocks = @(
     "/var/tmp/bb10browser44-pgo-training.lock.failed-$Token",
     "/var/tmp/bb10browser44-interaction-ab.lock.failed-$Token"
 )
+$script:cleanupJournalValidated = $false
 
 foreach ($required in @(
     $plink,
@@ -142,6 +145,68 @@ if ($commitTypeRc -ne 0 -or
         $commitType.Count -ne 1 -or
         "$($commitType[0])".Trim() -cne 'commit') {
     throw 'Recovery script Git commit is unavailable'
+}
+$recoveryGitSpec =
+    "$ExpectedRecoveryGitCommit`:tools/windows/Recover-WPE2444DebugPgoResult.ps1"
+$gitInfo = New-Object Diagnostics.ProcessStartInfo
+$gitInfo.FileName = 'git.exe'
+$gitInfo.Arguments =
+    "-C `"$root`" show $recoveryGitSpec"
+$gitInfo.UseShellExecute = $false
+$gitInfo.CreateNoWindow = $true
+$gitInfo.RedirectStandardOutput = $true
+$gitInfo.RedirectStandardError = $true
+$gitProcess = New-Object Diagnostics.Process
+$gitProcess.StartInfo = $gitInfo
+$gitBlobStream = New-Object IO.MemoryStream
+try {
+    if (-not $gitProcess.Start()) {
+        throw 'Failed to start Git recovery provenance reader'
+    }
+    $gitProcess.StandardOutput.BaseStream.CopyTo(
+        $gitBlobStream)
+    $gitError = $gitProcess.StandardError.ReadToEnd()
+    $gitProcess.WaitForExit()
+    if ($gitProcess.ExitCode -ne 0) {
+        throw "Failed to read recovery script Git blob: $gitError"
+    }
+    $gitBlobBytes = $gitBlobStream.ToArray()
+}
+finally {
+    $gitBlobStream.Dispose()
+    $gitProcess.Dispose()
+}
+$sha256 = [Security.Cryptography.SHA256]::Create()
+try {
+    $recoveryGitBlobSha256 =
+        ([BitConverter]::ToString(
+                $sha256.ComputeHash($gitBlobBytes))).Replace(
+                    '-', '').ToLowerInvariant()
+}
+finally {
+    $sha256.Dispose()
+}
+$strictUtf8 = New-Object Text.UTF8Encoding($false, $true)
+$gitBlobText = $strictUtf8.GetString($gitBlobBytes)
+if ($gitBlobText.Contains("`r")) {
+    throw 'Recovery script Git blob unexpectedly contains CR bytes'
+}
+$checkedOutRecoveryBytes =
+    $strictUtf8.GetBytes($gitBlobText.Replace("`n", "`r`n"))
+$sha256 = [Security.Cryptography.SHA256]::Create()
+try {
+    $checkedOutRecoverySha256 =
+        ([BitConverter]::ToString(
+                $sha256.ComputeHash(
+                    $checkedOutRecoveryBytes))).Replace(
+                        '-', '').ToLowerInvariant()
+}
+finally {
+    $sha256.Dispose()
+}
+if ($checkedOutRecoverySha256 -cne
+        $ExpectedRecoveryScriptSha256.ToLowerInvariant()) {
+    throw 'Recovery Git commit does not reproduce the executed Windows script SHA-256'
 }
 
 function Invoke-Device {
@@ -238,21 +303,40 @@ function Remove-RemoteOwnedDirectoryIfPresent {
 
     $state = Get-RemoteState -Path $Directory
     if ($state -ceq 'ABSENT') {
+        if (-not $script:cleanupJournalValidated) {
+            throw "Owned cleanup target is absent without a validated journal: $Directory"
+        }
         return
     }
     if ($state -cne 'DIRECTORY') {
         throw "Owned cleanup target is not a directory: $Directory"
     }
+    $names = @(Get-RemoteDirectoryNames `
+        -Directory $Directory)
+    if ($names.Count -eq 0) {
+        if (-not $script:cleanupJournalValidated) {
+            throw "Empty owned cleanup target lacks a validated journal: $Directory"
+        }
+        $emptyOutput = @(Invoke-Device `
+            "set -e; test -d '$Directory'; test ! -L '$Directory'; entries=`$(LC_ALL=C ls -1a '$Directory' | grep -Ev '^[.][.]?$' || true); test -z `"`$entries`"; rm -r '$Directory'; test ! -e '$Directory'; test ! -L '$Directory'; echo OWNED_DIRECTORY_REMOVED")
+        if ($emptyOutput -notcontains
+                'OWNED_DIRECTORY_REMOVED') {
+            throw "Empty owned directory cleanup was not verified: $Directory"
+        }
+        return
+    }
     $names = @(Assert-RemoteOwnedDirectory `
         -Directory $Directory -OwnerName $OwnerName `
         -AllowedNames $AllowedNames)
     $parts = @('set -e')
-    foreach ($name in $names) {
+    foreach ($name in @($names | Where-Object {
+                $_ -cne $OwnerName
+            })) {
         $parts += "rm -f '$Directory/$name'"
     }
     $parts +=
         "entries=`$(LC_ALL=C ls -1a '$Directory' | grep -Ev '^[.][.]?$' || true)"
-    $parts += "test -z `"`$entries`""
+    $parts += "test `"`$entries`" = '$OwnerName'"
     $parts += "rm -r '$Directory'"
     $parts +=
         "test ! -e '$Directory' && test ! -L '$Directory'"
@@ -440,58 +524,6 @@ finally {
     }
 }
 
-$profileRootState =
-    Get-RemoteState -Path $remotePreservedProfileDir
-if ($profileRootState -ceq 'DIRECTORY') {
-    $rootNames = @(Get-RemoteDirectoryNames `
-        -Directory $remotePreservedProfileDir)
-    $runNames = @(Get-RemoteDirectoryNames `
-        -Directory $remoteRunProfileDir)
-    $expectedRootNames = @(
-        '.collector-owner',
-        $runId
-    ) | Sort-Object -CaseSensitive
-    if (($rootNames -join "`n") -cne
-            ($expectedRootNames -join "`n") -or
-            $runNames.Count -ne 0 -or
-            ((Invoke-Device `
-                "cat '$remotePreservedProfileDir/.collector-owner'") -join '').Trim() -cne
-                $Token) {
-        throw 'Partially cleaned recovery profile state is not exact'
-    }
-    $profileCleanupParts = @(
-        'set -e',
-        "test -d '$remoteRunProfileDir'",
-        "test ! -L '$remoteRunProfileDir'",
-        "entries=`$(LC_ALL=C ls -1a '$remoteRunProfileDir' | grep -Ev '^[.][.]?$' || true)",
-        "test -z `"`$entries`"",
-        "rm -r '$remoteRunProfileDir'",
-        "test -f '$remotePreservedProfileDir/.collector-owner'",
-        "test ! -L '$remotePreservedProfileDir/.collector-owner'",
-        "test `"`$(cat '$remotePreservedProfileDir/.collector-owner')`" = '$Token'",
-        "entries=`$(LC_ALL=C ls -1a '$remotePreservedProfileDir' | grep -Ev '^[.][.]?$' || true)",
-        "test `"`$entries`" = '.collector-owner'",
-        "rm -f '$remotePreservedProfileDir/.collector-owner'",
-        "entries=`$(LC_ALL=C ls -1a '$remotePreservedProfileDir' | grep -Ev '^[.][.]?$' || true)",
-        "test -z `"`$entries`"",
-        "rm -r '$remotePreservedProfileDir'",
-        "test ! -e '$remotePreservedProfileDir'",
-        "test ! -L '$remotePreservedProfileDir'",
-        'sync',
-        'echo RECOVERY_PROFILE_DIRECTORY_REMOVED'
-    )
-    $profileCleanupOutput = @(
-        Invoke-Device ($profileCleanupParts -join '; ')
-    )
-    if ($profileCleanupOutput -notcontains
-            'RECOVERY_PROFILE_DIRECTORY_REMOVED') {
-        throw 'Recovery profile directory cleanup was not verified'
-    }
-}
-elseif ($profileRootState -cne 'ABSENT') {
-    throw 'Recovery profile cleanup target has an unsafe state'
-}
-
 $knobNames = @($template.settings_snapshot_knob_names |
     ForEach-Object { "$_" })
 $backupAllowed = @(
@@ -508,6 +540,214 @@ $restoreJournalAllowed = @(
     'settings.present',
     'settings.conf'
 ) + $knobNames
+$ownedContracts = @(
+    [pscustomobject]@{
+        Directory = $remoteRestoreStage
+        Allowed = $restoreStageAllowed
+    },
+    [pscustomobject]@{
+        Directory = $remoteRestoreJournal
+        Allowed = $restoreJournalAllowed
+    },
+    [pscustomobject]@{
+        Directory = $remoteBackup
+        Allowed = $backupAllowed
+    },
+    [pscustomobject]@{
+        Directory = $remoteArchivedLocks[0]
+        Allowed = @('owner')
+    },
+    [pscustomobject]@{
+        Directory = $remoteArchivedLocks[1]
+        Allowed = @('owner')
+    }
+)
+
+$preCleanupEvidenceSha256 =
+    (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $evidencePath).Hash.ToLowerInvariant()
+$preCleanupRunSha256 =
+    (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $runManifestPath).Hash.ToLowerInvariant()
+$preCleanupLlvmSha256 =
+    (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $llvmEvidencePath).Hash.ToLowerInvariant()
+$expectedCleanupPaths = @(
+    $remotePreservedProfileDir,
+    $remoteRestoreStage,
+    $remoteRestoreJournal,
+    $remoteBackup
+) + $remoteArchivedLocks
+$cleanupJournal = $null
+if (Test-Path -LiteralPath $cleanupJournalPath) {
+    $cleanupJournal =
+        Get-Content -LiteralPath $cleanupJournalPath -Raw |
+        ConvertFrom-Json
+    $evidenceMatchesJournal =
+        "$($evidence.device_cleanup_status)" -ceq
+            'pending-finalizer' -and
+        "$($cleanupJournal.pre_cleanup_evidence_sha256)" -ceq
+            $preCleanupEvidenceSha256
+    $evidenceAlreadyCompleted =
+        "$($evidence.device_cleanup_status)" -ceq
+            'complete' -and
+        "$($evidence.cleanup_finalizer_sha256)" -ceq
+            $finalizerSha256
+    if ("$($cleanupJournal.schema)" -cne
+            'bb10browser44-wpe2444-debug-recovery-cleanup-journal-v1' -or
+            "$($cleanupJournal.token)" -cne $Token -or
+            "$($cleanupJournal.cleanup_finalizer_sha256)" -cne
+                $finalizerSha256 -or
+            "$($cleanupJournal.run_manifest_sha256)" -cne
+                $preCleanupRunSha256 -or
+            "$($cleanupJournal.llvm_evidence_sha256)" -cne
+                $preCleanupLlvmSha256 -or
+            (@($cleanupJournal.exact_owned_paths |
+                    ForEach-Object { "$_" }) -join "`n") -cne
+                ($expectedCleanupPaths -join "`n") -or
+            -not ($evidenceMatchesJournal -or
+                $evidenceAlreadyCompleted)) {
+        throw 'Recovery cleanup journal identity mismatch'
+    }
+    $script:cleanupJournalValidated = $true
+}
+
+$expectedInitialRootNames = @(
+    '.collector-owner',
+    $runId
+) | Sort-Object -CaseSensitive
+$profileRootState =
+    Get-RemoteState -Path $remotePreservedProfileDir
+$profileCleanupMode = ''
+if ($profileRootState -ceq 'DIRECTORY') {
+    $rootNames = @(Get-RemoteDirectoryNames `
+        -Directory $remotePreservedProfileDir)
+    if (($rootNames -join "`n") -ceq
+            ($expectedInitialRootNames -join "`n")) {
+        $runNames = @(Get-RemoteDirectoryNames `
+            -Directory $remoteRunProfileDir)
+        if ($runNames.Count -ne 0 -or
+                ((Invoke-Device `
+                    "cat '$remotePreservedProfileDir/.collector-owner'") -join '').Trim() -cne
+                    $Token) {
+            throw 'Initial recovery profile cleanup state is not exact'
+        }
+        $profileCleanupMode = 'initial'
+    }
+    elseif ($rootNames.Count -eq 1 -and
+            $rootNames[0] -ceq '.collector-owner') {
+        if (-not $script:cleanupJournalValidated -or
+                ((Invoke-Device `
+                    "cat '$remotePreservedProfileDir/.collector-owner'") -join '').Trim() -cne
+                    $Token) {
+            throw 'Profile cleanup resume state lacks a validated owner'
+        }
+        $profileCleanupMode = 'run-removed'
+    }
+    elseif ($rootNames.Count -eq 0 -and
+            $script:cleanupJournalValidated) {
+        $profileCleanupMode = 'owner-removed'
+    }
+    else {
+        throw 'Partially cleaned recovery profile state is not exact'
+    }
+}
+elseif ($profileRootState -ceq 'ABSENT' -and
+        $script:cleanupJournalValidated) {
+    $profileCleanupMode = 'complete'
+}
+else {
+    throw 'Recovery profile cleanup target has an unsafe or unjournaled state'
+}
+
+if (-not $script:cleanupJournalValidated) {
+    if ($profileCleanupMode -cne 'initial') {
+        throw 'A fresh cleanup journal requires the exact initial profile state'
+    }
+    foreach ($contract in $ownedContracts) {
+        if ((Get-RemoteState `
+                -Path $contract.Directory) -cne 'DIRECTORY') {
+            throw "Fresh owned cleanup target is missing: $($contract.Directory)"
+        }
+        [void](Assert-RemoteOwnedDirectory `
+            -Directory $contract.Directory `
+            -OwnerName 'owner' `
+            -AllowedNames $contract.Allowed)
+    }
+    $cleanupJournal = [pscustomobject][ordered]@{
+        schema_version = 1
+        schema =
+            'bb10browser44-wpe2444-debug-recovery-cleanup-journal-v1'
+        created_utc = [DateTime]::UtcNow.ToString('o')
+        token = $Token
+        cleanup_finalizer_sha256 = $finalizerSha256
+        pre_cleanup_evidence_sha256 =
+            $preCleanupEvidenceSha256
+        run_manifest_sha256 = $preCleanupRunSha256
+        llvm_evidence_sha256 = $preCleanupLlvmSha256
+        exact_owned_paths = $expectedCleanupPaths
+    }
+    [IO.File]::WriteAllText(
+        $cleanupJournalPath,
+        (($cleanupJournal | ConvertTo-Json -Depth 8) + "`n"),
+        $utf8NoBom)
+    $script:cleanupJournalValidated = $true
+}
+else {
+    foreach ($contract in $ownedContracts) {
+        $ownedState =
+            Get-RemoteState -Path $contract.Directory
+        if ($ownedState -ceq 'DIRECTORY') {
+            $ownedNames = @(Get-RemoteDirectoryNames `
+                -Directory $contract.Directory)
+            if ($ownedNames.Count -gt 0) {
+                [void](Assert-RemoteOwnedDirectory `
+                    -Directory $contract.Directory `
+                    -OwnerName 'owner' `
+                    -AllowedNames $contract.Allowed)
+            }
+        }
+        elseif ($ownedState -cne 'ABSENT') {
+            throw "Journaled owned cleanup target is unsafe: $($contract.Directory)"
+        }
+    }
+}
+
+if ($profileCleanupMode -ceq 'initial') {
+    $runCleanupOutput = @(Invoke-Device `
+        "set -e; test -d '$remoteRunProfileDir'; test ! -L '$remoteRunProfileDir'; entries=`$(LC_ALL=C ls -1a '$remoteRunProfileDir' | grep -Ev '^[.][.]?$' || true); test -z `"`$entries`"; rm -r '$remoteRunProfileDir'; test ! -e '$remoteRunProfileDir'; test ! -L '$remoteRunProfileDir'; echo RECOVERY_RUN_DIRECTORY_REMOVED")
+    if ($runCleanupOutput -notcontains
+            'RECOVERY_RUN_DIRECTORY_REMOVED') {
+        throw 'Recovery run directory cleanup was not verified'
+    }
+}
+$profileRootState =
+    Get-RemoteState -Path $remotePreservedProfileDir
+if ($profileRootState -ceq 'DIRECTORY') {
+    $rootNames = @(Get-RemoteDirectoryNames `
+        -Directory $remotePreservedProfileDir)
+    if ($rootNames.Count -eq 1 -and
+            $rootNames[0] -ceq '.collector-owner') {
+        $rootCleanupOutput = @(Invoke-Device `
+            "set -e; test -d '$remotePreservedProfileDir'; test ! -L '$remotePreservedProfileDir'; test -f '$remotePreservedProfileDir/.collector-owner'; test ! -L '$remotePreservedProfileDir/.collector-owner'; test `"`$(cat '$remotePreservedProfileDir/.collector-owner')`" = '$Token'; entries=`$(LC_ALL=C ls -1a '$remotePreservedProfileDir' | grep -Ev '^[.][.]?$' || true); test `"`$entries`" = '.collector-owner'; rm -r '$remotePreservedProfileDir'; test ! -e '$remotePreservedProfileDir'; test ! -L '$remotePreservedProfileDir'; echo RECOVERY_PROFILE_DIRECTORY_REMOVED")
+    }
+    elseif ($rootNames.Count -eq 0 -and
+            $script:cleanupJournalValidated) {
+        $rootCleanupOutput = @(Invoke-Device `
+            "set -e; test -d '$remotePreservedProfileDir'; test ! -L '$remotePreservedProfileDir'; entries=`$(LC_ALL=C ls -1a '$remotePreservedProfileDir' | grep -Ev '^[.][.]?$' || true); test -z `"`$entries`"; rm -r '$remotePreservedProfileDir'; test ! -e '$remotePreservedProfileDir'; test ! -L '$remotePreservedProfileDir'; echo RECOVERY_PROFILE_DIRECTORY_REMOVED")
+    }
+    else {
+        throw 'Recovery profile root changed before final removal'
+    }
+    if ($rootCleanupOutput -notcontains
+            'RECOVERY_PROFILE_DIRECTORY_REMOVED') {
+        throw 'Recovery profile directory cleanup was not verified'
+    }
+}
+elseif ($profileRootState -cne 'ABSENT') {
+    throw 'Recovery profile root is unsafe after run cleanup'
+}
+
 Remove-RemoteOwnedDirectoryIfPresent `
     -Directory $remoteRestoreStage -OwnerName 'owner' `
     -AllowedNames $restoreStageAllowed
@@ -541,6 +781,18 @@ $evidence | Add-Member -Force -NotePropertyName `
 $evidence | Add-Member -Force -NotePropertyName `
     cleanup_completed_utc `
     -NotePropertyValue ([DateTime]::UtcNow.ToString('o'))
+$cleanupJournalSha256 =
+    (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $cleanupJournalPath).Hash.ToLowerInvariant()
+$evidence | Add-Member -Force -NotePropertyName `
+    cleanup_journal_relative_path `
+    -NotePropertyValue 'DEBUG_RECOVERY_CLEANUP_JOURNAL.json'
+$evidence | Add-Member -Force -NotePropertyName `
+    cleanup_journal_sha256 `
+    -NotePropertyValue $cleanupJournalSha256
+$evidence | Add-Member -Force -NotePropertyName `
+    recovery_script_git_blob_sha256 `
+    -NotePropertyValue $recoveryGitBlobSha256
 [IO.File]::WriteAllText(
     $evidencePath,
     (($evidence | ConvertTo-Json -Depth 14) + "`n"),
@@ -573,7 +825,12 @@ $recoveryResult = [pscustomobject][ordered]@{
         $ExpectedRecoveryScriptSha256.ToLowerInvariant()
     recovery_script_git_commit =
         $ExpectedRecoveryGitCommit.ToLowerInvariant()
+    recovery_script_git_blob_sha256 =
+        $recoveryGitBlobSha256
     cleanup_finalizer_sha256 = $finalizerSha256
+    cleanup_journal_relative_path =
+        'DEBUG_RECOVERY_CLEANUP_JOURNAL.json'
+    cleanup_journal_sha256 = $cleanupJournalSha256
     recovered_after_ps51_list_serialization_failure =
         $true
     formal_collector_result_created = $false

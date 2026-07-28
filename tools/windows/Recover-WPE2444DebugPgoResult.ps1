@@ -249,6 +249,9 @@ function Remove-RemoteOwnedDirectory {
     foreach ($name in $names) {
         $parts += "rm -f '$Directory/$name'"
     }
+    $parts +=
+        "entries=`$(LC_ALL=C ls -1a '$Directory' | grep -Ev '^[.][.]?$' || true)"
+    $parts += "test -z `"`$entries`""
     $parts += "rm -r '$Directory'"
     $parts +=
         "test ! -e '$Directory' && test ! -L '$Directory'"
@@ -1397,6 +1400,9 @@ foreach ($profile in $sourceInventory) {
     $profileDeleteParts +=
         "rm -f '$remoteRunProfileDir/$($profile.name)'"
 }
+$profileDeleteParts +=
+    "entries=`$(LC_ALL=C ls -1a '$remoteRunProfileDir' | grep -Ev '^[.][.]?$' || true)"
+$profileDeleteParts += "test -z `"`$entries`""
 $profileDeleteParts += "rm -r '$remoteRunProfileDir'"
 $profileDeleteParts +=
     "test -f '$remotePreservedProfileDir/.collector-owner'"
@@ -1406,6 +1412,9 @@ $profileDeleteParts +=
     "test `"`$(cat '$remotePreservedProfileDir/.collector-owner')`" = '$Token'"
 $profileDeleteParts +=
     "rm -f '$remotePreservedProfileDir/.collector-owner'"
+$profileDeleteParts +=
+    "entries=`$(LC_ALL=C ls -1a '$remotePreservedProfileDir' | grep -Ev '^[.][.]?$' || true)"
+$profileDeleteParts += "test -z `"`$entries`""
 $profileDeleteParts +=
     "rm -r '$remotePreservedProfileDir'"
 $profileDeleteParts +=
