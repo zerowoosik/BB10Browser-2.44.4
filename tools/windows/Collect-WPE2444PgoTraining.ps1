@@ -1602,13 +1602,13 @@ function Assert-ExplicitEngineProfileCoverage {
         throw "Explicit engine dump must create exactly one profile per target expected=$($Targets.Count) actual=$($Inventory.Count)"
     }
     foreach ($targetRecord in $Targets) {
-        $pid = [int]$targetRecord.pid
+        $targetPid = [int]$targetRecord.pid
         $matches = @($Inventory | Where-Object {
-                [int]$_.pid -eq $pid
+                [int]$_.pid -eq $targetPid
             })
         if ($matches.Count -ne 1 -or
                 [long]$matches[0].bytes -le 0) {
-            throw "Explicit engine profile is missing, empty, or ambiguous pid=$pid role=$($targetRecord.role) module_policy=$profileDumpModulePolicy matches=$($matches | ConvertTo-Json -Compress)"
+            throw "Explicit engine profile is missing, empty, or ambiguous pid=$targetPid role=$($targetRecord.role) module_policy=$profileDumpModulePolicy matches=$($matches | ConvertTo-Json -Compress)"
         }
     }
 }
