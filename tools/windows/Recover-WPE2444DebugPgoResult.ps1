@@ -342,10 +342,10 @@ function Get-StabilityEvidence {
     $canonical =
         Get-InventoryCanonical -Inventory $ExpectedInventory
     $count = @($ExpectedInventory).Count
-    $bytes = [long](($ExpectedInventory |
-            Measure-Object -Property bytes -Sum).Sum)
-    if ($count -eq 0) {
-        $bytes = 0
+    $bytes = [long]0
+    if ($count -gt 0) {
+        $bytes = [long](($ExpectedInventory |
+                Measure-Object -Property bytes -Sum).Sum)
     }
     $samples = @()
     for ($sampleIndex = 1; $sampleIndex -le 3; $sampleIndex++) {
@@ -522,30 +522,56 @@ foreach ($activePath in @(
 
 $sourceNames = @(Get-RemoteDirectoryNames `
     -Directory $remotePreservedProfileDir)
-if ('.collector-owner' -cnotin $sourceNames -or
-        @($sourceNames | Where-Object {
-                $_.EndsWith('.profraw',
-                    [StringComparison]::Ordinal)
-            }).Count -ne 3 -or
-        @($sourceNames | Where-Object {
-                $_ -cne '.collector-owner' -and
-                -not $_.EndsWith('.profraw',
-                    [StringComparison]::Ordinal)
-            }).Count -ne 0) {
-    throw 'Preserved profile directory does not contain the exact expected state'
-}
 if (((Invoke-Device `
         "cat '$remotePreservedProfileDir/.collector-owner'") -join '').Trim() -cne
         $Token) {
     throw 'Preserved profile owner token mismatch'
 }
+$rootProfileNames = @($sourceNames | Where-Object {
+        $_.EndsWith('.profraw',
+            [StringComparison]::Ordinal)
+    })
+$profilesAlreadyMoved = $false
+$inventoryDirectory = $remotePreservedProfileDir
+if ('.collector-owner' -cin $sourceNames -and
+        $rootProfileNames.Count -eq 3 -and
+        @($sourceNames | Where-Object {
+                $_ -cne '.collector-owner' -and
+                -not $_.EndsWith('.profraw',
+                    [StringComparison]::Ordinal)
+            }).Count -eq 0) {
+    $runState = @(Invoke-Device `
+        "if [ -e '$remoteRunProfileDir' ] || [ -L '$remoteRunProfileDir' ]; then echo PRESENT; else echo ABSENT; fi")
+    if ($runState.Count -ne 1 -or
+            $runState[0].Trim() -cne 'ABSENT') {
+        throw 'Fresh recovery state unexpectedly has a run directory'
+    }
+}
+elseif ($sourceNames.Count -eq 2 -and
+        '.collector-owner' -cin $sourceNames -and
+        $runId -cin $sourceNames) {
+    $movedNames = @(Get-RemoteDirectoryNames `
+        -Directory $remoteRunProfileDir)
+    if ($movedNames.Count -ne 3 -or
+            @($movedNames | Where-Object {
+                    -not $_.EndsWith('.profraw',
+                        [StringComparison]::Ordinal)
+                }).Count -ne 0) {
+        throw 'Resumable recovery run directory is not exact'
+    }
+    $profilesAlreadyMoved = $true
+    $inventoryDirectory = $remoteRunProfileDir
+}
+else {
+    throw 'Preserved profile directory does not contain an exact fresh or resumable state'
+}
 $sourceInventory =
-    @(Get-ProfileInventory -Directory $remotePreservedProfileDir)
+    @(Get-ProfileInventory -Directory $inventoryDirectory)
 if ($sourceInventory.Count -ne 3) {
     throw 'Debug recovery requires exactly three profiles'
 }
 $preservedPreflightStability = Get-StabilityEvidence `
-    -Directory $remotePreservedProfileDir `
+    -Directory $inventoryDirectory `
     -ExpectedInventory $sourceInventory
 
 $rolesByPid = @{}
@@ -755,27 +781,29 @@ foreach ($checkpoint in @(
     }
 }
 
-$moveParts = @(
-    'set -e',
-    "test -d '$remotePreservedProfileDir'",
-    "test ! -L '$remotePreservedProfileDir'",
-    "test ! -e '$remoteRunProfileDir'",
-    "mkdir '$remoteRunProfileDir'",
-    "test ! -L '$remoteRunProfileDir'"
-)
-foreach ($profile in $sourceInventory) {
-    $moveParts +=
-        "test -f '$remotePreservedProfileDir/$($profile.name)'"
-    $moveParts +=
-        "test ! -L '$remotePreservedProfileDir/$($profile.name)'"
-    $moveParts +=
-        "mv '$remotePreservedProfileDir/$($profile.name)' '$remoteRunProfileDir/$($profile.name)'"
-}
-$moveParts += 'sync'
-$moveParts += 'echo RECOVERY_PROFILES_MOVED'
-$moveOutput = @(Invoke-Device ($moveParts -join '; '))
-if ($moveOutput -notcontains 'RECOVERY_PROFILES_MOVED') {
-    throw 'Recovery profile move was not verified'
+if (-not $profilesAlreadyMoved) {
+    $moveParts = @(
+        'set -e',
+        "test -d '$remotePreservedProfileDir'",
+        "test ! -L '$remotePreservedProfileDir'",
+        "test ! -e '$remoteRunProfileDir'",
+        "mkdir '$remoteRunProfileDir'",
+        "test ! -L '$remoteRunProfileDir'"
+    )
+    foreach ($profile in $sourceInventory) {
+        $moveParts +=
+            "test -f '$remotePreservedProfileDir/$($profile.name)'"
+        $moveParts +=
+            "test ! -L '$remotePreservedProfileDir/$($profile.name)'"
+        $moveParts +=
+            "mv '$remotePreservedProfileDir/$($profile.name)' '$remoteRunProfileDir/$($profile.name)'"
+    }
+    $moveParts += 'sync'
+    $moveParts += 'echo RECOVERY_PROFILES_MOVED'
+    $moveOutput = @(Invoke-Device ($moveParts -join '; '))
+    if ($moveOutput -notcontains 'RECOVERY_PROFILES_MOVED') {
+        throw 'Recovery profile move was not verified'
+    }
 }
 $emptyInventory = @()
 $sourceEmptyStability = Get-StabilityEvidence `
@@ -1105,7 +1133,8 @@ $terminationEvidence = [pscustomobject][ordered]@{
     normal_term_sent = $false
     requested_signal = 'not-persisted'
     term_delivery = 'not-persisted'
-    abrupt_cleanup_used = $false
+    abrupt_cleanup_evidence_persisted = $false
+    abrupt_cleanup_used = 'not-persisted'
     observed_ui_pid_during_profile_dump = $uiPid
     observed_exact_dname_pids_during_profile_dump =
         @($processRecords | ForEach-Object { [int]$_.pid })
