@@ -36,7 +36,9 @@ param(
     [switch]$RequireE1Integrated = $true,
     [switch]$RequireE2PgoGenerate,
     [switch]$RequireE3PgoUse,
-    [string]$PgoSession = ''
+    [string]$PgoSession = '',
+    [ValidateSet('shared', 'shmem')]
+    [string]$PgoOutputStorage = 'shared'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,10 +89,19 @@ if ($RequireE2PgoGenerate) {
 } elseif (-not [string]::IsNullOrWhiteSpace($PgoSession)) {
     throw 'PgoSession is valid only with -RequireE2PgoGenerate.'
 }
+if (-not $RequireE2PgoGenerate -and
+        $PgoOutputStorage -cne 'shared') {
+    throw 'PgoOutputStorage is valid only with -RequireE2PgoGenerate.'
+}
 $pgoSessionValue = if ($RequireE2PgoGenerate) { $PgoSession } else { 'none' }
 $pgoFlavor = $BuildFlavor.ToLowerInvariant()
 $pgoProfileFile = if ($RequireE2PgoGenerate) {
-    "/accounts/1000/shared/misc/BB10Browser44/pgo/$PgoSession/$pgoFlavor/$pgoProfilePattern"
+    if ($PgoOutputStorage -ceq 'shmem') {
+        "/dev/shmem/bb10browser44-pgo-$PgoSession-$pgoFlavor-$pgoProfilePattern"
+    }
+    else {
+        "/accounts/1000/shared/misc/BB10Browser44/pgo/$PgoSession/$pgoFlavor/$pgoProfilePattern"
+    }
 } else {
     'none'
 }
@@ -3182,7 +3193,8 @@ try {
         -RequireE1Integrated:$RequireE1Integrated `
         -RequireE2PgoGenerate:$RequireE2PgoGenerate `
         -RequireE3PgoUse:$RequireE3PgoUse `
-        -PgoSession $PgoSession
+        -PgoSession $PgoSession `
+        -PgoOutputStorage $PgoOutputStorage
 }
 finally {
     Pop-Location
