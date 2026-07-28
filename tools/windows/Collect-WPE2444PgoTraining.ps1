@@ -166,15 +166,18 @@ $remoteProfileDir = "$remoteSessionRoot/$flavorLower"
 $pgoProfilePattern = '%p-%m.profraw'
 $expectedProfileFile = "$remoteProfileDir/$pgoProfilePattern"
 $profileDumpMethod =
-    'r3-cooperative-ui-signal-child-finalize-atexit-v1'
+    'fixed-network-sigusr2-preterm-ui-term-v2'
 $llvmImageRef = 'bb10browser-clang17-qnx:2444-r1'
 $llvmImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $minimumLargeProfileBytes = [long]20 * [long]1048576
-$expectedProfilesPerRole = [ordered]@{
-    ui = 1
-    network = 2
-    web = 3
+$maximumTinyProfileBytes = [long]1 * [long]1048576
+$networkProfileSignalName = 'USR2'
+$networkProfileSignalNumber = 17
+$expectedProfileCountRanges = [ordered]@{
+    ui = [ordered]@{ minimum = 1; maximum = 1 }
+    network = [ordered]@{ minimum = 1; maximum = 2 }
+    web = [ordered]@{ minimum = 3; maximum = 3 }
 }
 $installedNative = "/apps/$DName/native"
 $installedEntry = "$installedNative/BB10Browser44"
@@ -1011,6 +1014,24 @@ function Stop-DNameProcesses {
                 $webProcessCount -lt 1 -or
                 $networkProcessCount -lt 1)) {
         throw "Training stop requires a complete UI/Web/Network process set before TERM: children=$($childProcessRecords.Count) web=$webProcessCount network=$networkProcessCount processes=$($processes.Line -join ' | ')"
+    }
+    if ($RequireTermSent) {
+        if ($null -eq $RunContext) {
+            throw 'UI TERM requires a run context with verified Network dump evidence'
+        }
+        if (-not [bool]$RunContext.NetworkDumpAttempted -or
+                -not [bool]$RunContext.NetworkDumpSignalDelivered -or
+                -not [bool]$RunContext.NetworkDumpVerified) {
+            throw "UI TERM requires a verified fixed-Network pre-TERM profile dump run=$($RunContext.Id)"
+        }
+        $networkRecord = @($processRecords | Where-Object {
+                "$($_.role)" -ceq 'network'
+            })
+        if ($networkRecord.Count -ne 1 -or
+                [int]$networkRecord[0].pid -ne
+                    [int]$RunContext.NetworkDumpTargetPid) {
+            throw "UI TERM Network PID differs from the verified dump target run=$($RunContext.Id) expected=$($RunContext.NetworkDumpTargetPid) actual=$($networkRecord.pid -join ',')"
+        }
     }
     if ($null -ne $RunContext) {
         if ([bool]$RunContext.TermAttempted) {
@@ -2169,6 +2190,204 @@ function Get-InventoryBytes {
     return $total
 }
 
+function Get-CoreProcessCanonical {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object[]]$Processes
+    )
+
+    return (@($Processes | Sort-Object role, pid | ForEach-Object {
+                "$($_.role)|$($_.pid)|$($_.image)"
+            }) -join "`n")
+}
+
+function Assert-FixedCoreProcessSnapshot {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Stage
+    )
+
+    $fixed = @($RunContext.FixedCoreProcesses)
+    if ($fixed.Count -ne 3) {
+        throw "Fixed core process set is incomplete run=$($RunContext.Id) stage=$Stage count=$($fixed.Count)"
+    }
+    $current = @(Get-CoreProcessSetSnapshot)
+    $expectedCanonical = Get-CoreProcessCanonical -Processes $fixed
+    $actualCanonical = Get-CoreProcessCanonical -Processes $current
+    if ($actualCanonical -cne $expectedCanonical) {
+        throw "Core PID identity changed before cooperative profile completion run=$($RunContext.Id) stage=$Stage expected=$expectedCanonical actual=$actualCanonical"
+    }
+    return $current
+}
+
+function Invoke-NetworkPreTermProfileDump {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext
+    )
+
+    if ([bool]$RunContext.NetworkDumpAttempted) {
+        throw "Refusing duplicate Network profile signal run=$($RunContext.Id) target=$($RunContext.NetworkDumpTargetPid)"
+    }
+    if ([bool]$RunContext.TermAttempted) {
+        throw "Network profile signal must precede UI TERM run=$($RunContext.Id)"
+    }
+
+    $current = @(Assert-FixedCoreProcessSnapshot `
+        -RunContext $RunContext -Stage 'pre-network-signal')
+    $network = @($current | Where-Object {
+            "$($_.role)" -ceq 'network'
+        })
+    if ($network.Count -ne 1) {
+        throw "Expected one fixed Network PID before profile signal run=$($RunContext.Id) count=$($network.Count)"
+    }
+    $networkPid = [int]$network[0].pid
+    $preSignalInventory =
+        @(Get-ProfileInventory -Directory $remoteProfileDir)
+    if ($preSignalInventory.Count -ne 0) {
+        throw "Network profile signal requires an empty profile root run=$($RunContext.Id) profiles=$($preSignalInventory | ConvertTo-Json -Compress)"
+    }
+
+    $signalTable = @(Invoke-Device `
+        "mapped=`$(kill -l $networkProfileSignalNumber 2>/dev/null) || exit 77; echo SIGNAL_$networkProfileSignalNumber=`$mapped")
+    $signalTableText = $signalTable -join "`n"
+    if ($signalTableText -cne
+            "SIGNAL_$networkProfileSignalNumber=$networkProfileSignalName") {
+        throw "QNX signal mapping does not expose the pinned SIGUSR2=17 contract: $signalTableText"
+    }
+
+    $RunContext.NetworkDumpAttempted = $true
+    $RunContext.NetworkDumpTargetPid = $networkPid
+    $signalOutput = @(Invoke-Device `
+        "if kill -$networkProfileSignalName $networkPid 2>/dev/null; then echo NETWORK_PROFILE_SIGNAL_SENT:$networkPid; elif [ ! -d '/proc/$networkPid' ]; then echo NETWORK_PROFILE_SIGNAL_RACED:$networkPid; else echo NETWORK_PROFILE_SIGNAL_FAILED:$networkPid; exit 78; fi")
+    if ($signalOutput -notcontains
+            "NETWORK_PROFILE_SIGNAL_SENT:$networkPid") {
+        throw "Network profile signal was not delivered to the fixed PID run=$($RunContext.Id) pid=$networkPid output=$($signalOutput -join ' | ')"
+    }
+    $RunContext.NetworkDumpSignalDelivered = $true
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $lastFingerprint = $null
+    $stableSamples = 0
+    $sampleIndex = 0
+    $samples =
+        New-Object 'System.Collections.Generic.List[object]'
+    do {
+        $sampleIndex++
+        [void](Assert-FixedCoreProcessSnapshot `
+            -RunContext $RunContext `
+            -Stage "network-profile-sample-$sampleIndex")
+        $inventory =
+            @(Get-ProfileInventory -Directory $remoteProfileDir)
+        $foreign = @($inventory | Where-Object {
+                [int]$_.pid -ne $networkPid
+            })
+        if ($foreign.Count -gt 0 -or $inventory.Count -gt 1) {
+            throw "Only one fixed-Network profile is allowed before UI TERM run=$($RunContext.Id) network_pid=$networkPid profiles=$($inventory | ConvertTo-Json -Compress)"
+        }
+
+        $fingerprint = $null
+        $cksum = $null
+        $largeVerified = $false
+        if ($inventory.Count -eq 1) {
+            $record = $inventory[0]
+            if ([int]$record.pid -ne $networkPid) {
+                throw "Pre-TERM profile PID differs from fixed Network PID run=$($RunContext.Id) expected=$networkPid actual=$($record.pid)"
+            }
+            $cksum = Get-DeviceCksum `
+                -RemotePath "$remoteProfileDir/$($record.name)"
+            if ([uint64]$cksum.bytes -eq [uint64]$record.bytes -and
+                    [long]$record.bytes -gt
+                        $minimumLargeProfileBytes) {
+                $largeVerified = $true
+                $fingerprint =
+                    "$($record.name)|$($record.bytes)|$($cksum.crc)"
+            }
+        }
+        if ($largeVerified -and $null -ne $lastFingerprint -and
+                "$fingerprint" -ceq "$lastFingerprint") {
+            $stableSamples++
+        }
+        elseif ($largeVerified) {
+            $lastFingerprint = "$fingerprint"
+            $stableSamples = 1
+        }
+        else {
+            $lastFingerprint = $null
+            $stableSamples = 0
+        }
+        $samples.Add([pscustomobject][ordered]@{
+                sample_index = $sampleIndex
+                process_count = 3
+                profile_count = $inventory.Count
+                profile_name = if ($inventory.Count -eq 1) {
+                    "$($inventory[0].name)"
+                }
+                else {
+                    ''
+                }
+                profile_bytes = if ($inventory.Count -eq 1) {
+                    [long]$inventory[0].bytes
+                }
+                else {
+                    [long]0
+                }
+                cksum_crc = if ($null -ne $cksum) {
+                    [uint64]$cksum.crc
+                }
+                else {
+                    [uint64]0
+                }
+                cksum_bytes = if ($null -ne $cksum) {
+                    [uint64]$cksum.bytes
+                }
+                else {
+                    [uint64]0
+                }
+                large_profile_verified = $largeVerified
+                stable_count = $stableSamples
+            })
+        if ($stableSamples -ge 3) {
+            $watch.Stop()
+            $RunContext.NetworkDumpVerified = $true
+            $evidence = [pscustomobject][ordered]@{
+                method = $profileDumpMethod
+                signal_name = $networkProfileSignalName
+                signal_number = $networkProfileSignalNumber
+                signal_table_verified = $true
+                signal_table_sha256 =
+                    Get-TextSha256 -Value $signalTableText
+                signal_delivery = 'sent'
+                target_role = 'network'
+                target_pid = $networkPid
+                fixed_pid_identity_verified = $true
+                pre_signal_profile_count = 0
+                pre_signal_empty_verified = $true
+                post_signal_profile_count = 1
+                only_fixed_network_profile_before_term = $true
+                minimum_large_profile_bytes =
+                    $minimumLargeProfileBytes
+                required_consecutive_samples = 3
+                observed_consecutive_samples = $stableSamples
+                sample_interval_ms = 1000
+                elapsed_ms = [long]$watch.ElapsedMilliseconds
+                stable_samples = @($samples | Select-Object -Last 3)
+                process_alive_during_stable_samples = $true
+                verified = $true
+            }
+            $RunContext.NetworkDumpEvidence = $evidence
+            return $evidence
+        }
+        Start-Sleep -Seconds 1
+    } while ($watch.Elapsed.TotalSeconds -lt
+        $InventoryTimeoutSeconds)
+    $watch.Stop()
+    throw "Fixed Network profile did not become large and checksum-stable before UI TERM run=$($RunContext.Id) pid=$networkPid timeout=$InventoryTimeoutSeconds"
+}
+
 function Assert-CooperativeProfileSet {
     param(
         [Parameter(Mandatory = $true)]
@@ -2179,8 +2398,9 @@ function Assert-CooperativeProfileSet {
     )
 
     $fixed = @($RunContext.FixedCoreProcesses)
-    if ($fixed.Count -ne 3 -or $Inventory.Count -ne 6) {
-        throw "Cooperative flush requires fixed UI1/Network1/Web1 and exactly six profiles run=$($RunContext.Id) processes=$($fixed.Count) profiles=$($Inventory.Count)"
+    if ($fixed.Count -ne 3 -or $Inventory.Count -lt 5 -or
+            $Inventory.Count -gt 6) {
+        throw "Cooperative flush requires fixed UI1/Network1/Web1 and five or six profiles run=$($RunContext.Id) processes=$($fixed.Count) profiles=$($Inventory.Count)"
     }
     $fixedPids = @($fixed | ForEach-Object { [int]$_.pid })
     $foreign = @($Inventory | Where-Object {
@@ -2192,6 +2412,10 @@ function Assert-CooperativeProfileSet {
 
     $roleEvidence =
         New-Object 'System.Collections.Generic.List[object]'
+    $normalizedProfileNames =
+        New-Object 'System.Collections.Generic.List[string]'
+    $excludedOptionalNetworkProfiles =
+        New-Object 'System.Collections.Generic.List[string]'
     foreach ($role in @('ui', 'network', 'web')) {
         $roleProcesses = @($fixed | Where-Object {
                 "$($_.role)" -ceq $role
@@ -2203,32 +2427,73 @@ function Assert-CooperativeProfileSet {
         $profiles = @($Inventory | Where-Object {
                 [int]$_.pid -eq $rolePid
             } | Sort-Object name -CaseSensitive)
-        $expectedCount = [int]$expectedProfilesPerRole[$role]
-        if ($profiles.Count -ne $expectedCount) {
-            throw "Cooperative profile role count mismatch run=$($RunContext.Id) role=$role pid=$rolePid actual=$($profiles.Count) expected=$expectedCount profiles=$($profiles.name -join ',')"
+        $minimumCount =
+            [int]$expectedProfileCountRanges[$role].minimum
+        $maximumCount =
+            [int]$expectedProfileCountRanges[$role].maximum
+        if ($profiles.Count -lt $minimumCount -or
+                $profiles.Count -gt $maximumCount) {
+            throw "Cooperative profile role count mismatch run=$($RunContext.Id) role=$role pid=$rolePid actual=$($profiles.Count) expected=$minimumCount..$maximumCount profiles=$($profiles.name -join ',')"
         }
         $large = @($profiles | Where-Object {
                 [long]$_.bytes -gt $minimumLargeProfileBytes
             })
-        if ($large.Count -lt 1) {
-            throw "Cooperative profile role has no large engine profile over 20 MiB run=$($RunContext.Id) role=$role pid=$rolePid sizes=$($profiles.bytes -join ',')"
+        if ($large.Count -ne 1) {
+            throw "Cooperative profile role must have exactly one large engine profile over 20 MiB run=$($RunContext.Id) role=$role pid=$rolePid sizes=$($profiles.bytes -join ',')"
+        }
+        $tiny = @($profiles | Where-Object {
+                [long]$_.bytes -le $minimumLargeProfileBytes
+            })
+        $oversizedTiny = @($tiny | Where-Object {
+                [long]$_.bytes -gt $maximumTinyProfileBytes
+            })
+        if ($oversizedTiny.Count -gt 0) {
+            throw "Optional profile exceeds the one-MiB tiny cap run=$($RunContext.Id) role=$role pid=$rolePid profiles=$($oversizedTiny | ConvertTo-Json -Compress)"
+        }
+        if ($role -ceq 'network') {
+            $normalizedProfileNames.Add("$($large[0].name)")
+            foreach ($profile in $tiny) {
+                $excludedOptionalNetworkProfiles.Add(
+                    "$($profile.name)")
+            }
+        }
+        else {
+            foreach ($profile in $profiles) {
+                $normalizedProfileNames.Add("$($profile.name)")
+            }
         }
         $roleEvidence.Add([pscustomobject][ordered]@{
                 role = $role
                 pid = $rolePid
-                expected_profile_count = $expectedCount
+                minimum_profile_count = $minimumCount
+                maximum_profile_count = $maximumCount
                 actual_profile_count = $profiles.Count
                 profile_names = @($profiles.name)
                 large_profile_names = @($large.name)
+                tiny_profile_names = @($tiny.name)
                 minimum_large_profile_bytes =
                     $minimumLargeProfileBytes
+                maximum_tiny_profile_bytes =
+                    $maximumTinyProfileBytes
                 large_profile_verified = $true
             })
     }
+    if ($normalizedProfileNames.Count -ne 5 -or
+            $excludedOptionalNetworkProfiles.Count -gt 1) {
+        throw "Normalized profile selection is not exact UI1/Network1/Web3 run=$($RunContext.Id) normalized=$($normalizedProfileNames.Count) excluded=$($excludedOptionalNetworkProfiles.Count)"
+    }
     return [pscustomobject][ordered]@{
         method = $profileDumpMethod
-        exact_profile_count = 6
-        exact_role_counts = $expectedProfilesPerRole
+        minimum_profile_count = 5
+        maximum_profile_count = 6
+        actual_profile_count = $Inventory.Count
+        profile_count_ranges = $expectedProfileCountRanges
+        exact_normalized_profile_count = 5
+        normalized_profile_names =
+            @($normalizedProfileNames | Sort-Object -CaseSensitive)
+        excluded_optional_network_profile_names =
+            @($excludedOptionalNetworkProfiles |
+                Sort-Object -CaseSensitive)
         fixed_core_processes = @($fixed)
         role_evidence = $roleEvidence.ToArray()
         verified = $true
@@ -2265,9 +2530,10 @@ function Assert-Llvm17ProfilesIndividually {
         [object[]]$Profiles
     )
 
-    if ($Profiles.Count -ne 6) {
-        throw "LLVM17 individual validation requires exactly six profiles run=$($RunContext.Id)"
+    if ($Profiles.Count -lt 5 -or $Profiles.Count -gt 6) {
+        throw "LLVM17 individual validation requires five or six profiles run=$($RunContext.Id)"
     }
+    $expectedProfileCount = $Profiles.Count
     $actualImageId = @(
         Invoke-DockerChecked -Arguments @(
             'image',
@@ -2364,7 +2630,7 @@ function Assert-Llvm17ProfilesIndividually {
 set -euo pipefail
 llvm-profdata-17 --version | grep -Fq 'LLVM version 17.0.6'
 names=($quotedNames)
-test "`$`{#names[@]`}" -eq 6
+test "`$`{#names[@]`}" -eq $expectedProfileCount
 for name in "`$`{names[@]`}" ; do
     raw="/work/raw/`$name"
     out="/work/verified/`$name.profdata"
@@ -2403,7 +2669,7 @@ echo LLVM17_INDIVIDUAL_VALIDATION=PASS
             })
         if ($validationOutput -notcontains
                 'LLVM17_INDIVIDUAL_VALIDATION=PASS' -or
-                $okLines.Count -ne 6) {
+                $okLines.Count -ne $expectedProfileCount) {
             throw "LLVM17 individual validation evidence is incomplete run=$($RunContext.Id) output=$($validationOutput -join ' | ')"
         }
         [IO.File]::WriteAllLines(
@@ -2415,7 +2681,7 @@ echo LLVM17_INDIVIDUAL_VALIDATION=PASS
             llvm_version = '17.0.6'
             image_ref = $llvmImageRef
             image_id = $llvmImageId
-            individual_profile_count = 6
+            individual_profile_count = $expectedProfileCount
             evidence_relative_path =
                 "runs/$($RunContext.Id)/LLVM17_PROFILE_VALIDATION.txt"
             evidence_sha256 =
@@ -3482,7 +3748,7 @@ if ($runtimeAppVersion -cne 'b141-e1-runtime-r1') {
 }
 $packageProfile =
     "$(Get-RequiredProperty -Object $provenance -Name 'package_profile')"
-$expectedPackageProfile = "b$ExpectedBuildId-e2-pgo-generate-r3"
+$expectedPackageProfile = "b$ExpectedBuildId-e2-pgo-generate-r4"
 if ($packageProfile -cne $expectedPackageProfile) {
     throw "PGO collector package profile mismatch actual=$packageProfile expected=$expectedPackageProfile"
 }
@@ -3971,7 +4237,7 @@ try {
     $installedStageManifestText = [IO.File]::ReadAllText(
         $stageEvidence.manifest.local_path)
     Assert-UniqueLiteralLine -Text $installedStageManifestText `
-        -Line 'profile=bb10browser-2444-e2-pgo-generate-r3' `
+        -Line 'profile=bb10browser-2444-e2-pgo-generate-r4' `
         -Label 'Installed E2 stage manifest'
     Assert-UniqueLiteralLine -Text $installedStageManifestText `
         -Line 'stage=e2-generate' -Label 'Installed E2 stage manifest'
@@ -4029,7 +4295,7 @@ try {
         $stageEvidence.postbuild_finalization.local_path)
     foreach ($finalizationContract in @(
         'schema=wpe2444-e2-postbuild-finalization-v1',
-        'profile=bb10browser-2444-e2-pgo-generate-r3',
+        'profile=bb10browser-2444-e2-pgo-generate-r4',
         'stage=e2-generate',
         'recovery_scope=postbuild-validation-only',
         'source_mount=readonly',
@@ -4460,6 +4726,11 @@ try {
                 New-Object 'System.Collections.Generic.List[object]'
             FixedCoreProcessCanonical = ''
             FixedCoreProcesses = @()
+            NetworkDumpAttempted = $false
+            NetworkDumpTargetPid = 0
+            NetworkDumpSignalDelivered = $false
+            NetworkDumpVerified = $false
+            NetworkDumpEvidence = $null
             TermAttempted = $false
             TermTargetPid = 0
             OperatorConfirmations = 0
@@ -4626,10 +4897,22 @@ try {
             -Checkpoint 'pre-term' `
             -AllowDisplayOff:$resumeDebug
 
+        $preSignalInventory =
+            @(Get-ProfileInventory -Directory $remoteProfileDir)
+        if ($preSignalInventory.Count -ne 0) {
+            throw "Cooperative V2 run emitted profiles before Network signal run=$runId profiles=$($preSignalInventory | ConvertTo-Json -Compress)"
+        }
+        $networkDumpEvidence =
+            Invoke-NetworkPreTermProfileDump `
+                -RunContext $runContext
         $preTermInventory =
             @(Get-ProfileInventory -Directory $remoteProfileDir)
-        if ($preTermInventory.Count -ne 0) {
-            throw "Cooperative r3 run emitted profiles before UI TERM run=$runId profiles=$($preTermInventory | ConvertTo-Json -Compress)"
+        if ($preTermInventory.Count -ne 1 -or
+                [int]$preTermInventory[0].pid -ne
+                    [int]$runContext.NetworkDumpTargetPid -or
+                [long]$preTermInventory[0].bytes -le
+                    $minimumLargeProfileBytes) {
+            throw "Pre-TERM inventory lost the verified fixed-Network large profile run=$runId profiles=$($preTermInventory | ConvertTo-Json -Compress)"
         }
 
         $currentRunTerminationEvidence = Stop-DNameProcesses `
@@ -4650,11 +4933,16 @@ try {
                 -RunContext $runContext -Inventory $inventory
         $currentRunFlushEvidence = [pscustomobject][ordered]@{
             method = $profileDumpMethod
-            pre_term_profile_count = 0
-            pre_term_empty_verified = $true
+            pre_signal_profile_count = 0
+            pre_signal_empty_verified = $true
+            network_pre_term_dump = $networkDumpEvidence
+            pre_term_profile_count = 1
+            pre_term_network_large_verified = $true
             fixed_core_processes =
                 @($runContext.FixedCoreProcesses)
+            only_fixed_network_received_usr2 = $true
             only_fixed_ui_received_term = $true
+            network_signal_preceded_ui_term = $true
             no_forced_termination = $true
             no_respawn_or_new_pid = $true
             post_term_inventory = @($inventory)
@@ -4718,12 +5006,12 @@ try {
         $storageSamples +=
             Assert-DeviceStorage -Stage "after-$runId"
         $runResult = [pscustomobject][ordered]@{
-            schema_version = if ($unattendedLoadOnly) { 4 } else { 3 }
+            schema_version = if ($unattendedLoadOnly) { 6 } else { 5 }
             schema = if ($unattendedLoadOnly) {
-                'bb10browser44-wpe2444-e2-pgo-run-fetch-v4'
+                'bb10browser44-wpe2444-e2-pgo-run-fetch-v6'
             }
             else {
-                'bb10browser44-wpe2444-e2-pgo-run-fetch-v3'
+                'bb10browser44-wpe2444-e2-pgo-run-fetch-v5'
             }
             collector_result_required = $true
             profile_policy = $profilePolicy
@@ -4834,7 +5122,7 @@ try {
             $runResult | Add-Member -NotePropertyName `
                 profile_shutdown_drain_policy `
                 -NotePropertyValue `
-                    'view-close-750ms-pid-shape-child-exit-stable-or-120000ms-v4'
+                    'view-close-750ms-ui1-network1to2-web3-web-exit-stable-or-120000ms-v5'
             $runResult | Add-Member -NotePropertyName `
                 view_close_drain_ms -NotePropertyValue 750
             $runResult | Add-Member -NotePropertyName `
@@ -4998,8 +5286,16 @@ finally {
                         throw "Final TERM withheld because run=$($currentRunContext.Id) already attempted TERM once for UI PID=$($currentRunContext.TermTargetPid); remaining=$($alreadySignalled.Line -join ' | ')"
                     }
                 }
+                elseif (-not
+                        [bool]$currentRunContext.NetworkDumpVerified) {
+                    $unsignalled = @(Get-DNameProcesses)
+                    if ($unsignalled.Count -gt 0) {
+                        throw "Final TERM withheld because run=$($currentRunContext.Id) has no verified fixed-Network pre-TERM profile dump; processes remain alive for safe failure diagnosis: $($unsignalled.Line -join ' | ')"
+                    }
+                }
                 else {
                     [void](Stop-DNameProcesses `
+                        -RequireTermSent `
                         -ExpectedCoreProcesses `
                             $currentRunContext.FixedCoreProcesses `
                         -RunContext $currentRunContext)
@@ -5352,6 +5648,41 @@ $failureRunEvidence = if (-not $success -and
         }
         cooperative_flush_evidence =
             $currentRunFlushEvidence
+        network_dump_attempted_once = if (
+            $null -eq $currentRunContext) {
+            $false
+        }
+        else {
+            [bool]$currentRunContext.NetworkDumpAttempted
+        }
+        network_dump_target_pid = if (
+            $null -eq $currentRunContext) {
+            0
+        }
+        else {
+            [int]$currentRunContext.NetworkDumpTargetPid
+        }
+        network_dump_signal_delivered = if (
+            $null -eq $currentRunContext) {
+            $false
+        }
+        else {
+            [bool]$currentRunContext.NetworkDumpSignalDelivered
+        }
+        network_dump_verified = if (
+            $null -eq $currentRunContext) {
+            $false
+        }
+        else {
+            [bool]$currentRunContext.NetworkDumpVerified
+        }
+        network_dump_evidence = if (
+            $null -eq $currentRunContext) {
+            $null
+        }
+        else {
+            $currentRunContext.NetworkDumpEvidence
+        }
         termination_evidence =
             $currentRunTerminationEvidence
         term_attempted_once = if ($null -eq $currentRunContext) {
@@ -5402,12 +5733,12 @@ if ($unattendedLoadOnly -and
 }
 
 $result = [pscustomobject][ordered]@{
-    schema_version = if ($unattendedLoadOnly) { 4 } else { 3 }
+    schema_version = if ($unattendedLoadOnly) { 6 } else { 5 }
     schema = if ($unattendedLoadOnly) {
-        'bb10browser44-wpe2444-e2-pgo-training-collector-v4'
+        'bb10browser44-wpe2444-e2-pgo-training-collector-v6'
     }
     else {
-        'bb10browser44-wpe2444-e2-pgo-training-collector-v3'
+        'bb10browser44-wpe2444-e2-pgo-training-collector-v5'
     }
     created_utc = [DateTime]::UtcNow.ToString('o')
     status = $resultStatus
@@ -5464,15 +5795,28 @@ $result = [pscustomobject][ordered]@{
     stop_timeout_seconds = $StopTimeoutSeconds
     inventory_timeout_seconds = $InventoryTimeoutSeconds
     cooperative_profile_contract = [pscustomobject][ordered]@{
-        exact_total_profiles = 6
-        exact_profiles_per_role = $expectedProfilesPerRole
+        minimum_total_profiles = 5
+        maximum_total_profiles = 6
+        profile_count_ranges = $expectedProfileCountRanges
+        exact_normalized_profiles_per_run = 5
         minimum_large_profile_bytes_per_role =
             $minimumLargeProfileBytes
+        maximum_optional_tiny_profile_bytes =
+            $maximumTinyProfileBytes
+        fixed_network_signal_name = $networkProfileSignalName
+        fixed_network_signal_number =
+            $networkProfileSignalNumber
+        pre_signal_profile_root_empty_required = $true
+        pre_term_network_large_stable_samples = 3
+        only_fixed_network_receives_usr2 = $true
         only_fixed_ui_receives_term = $true
+        network_signal_precedes_ui_term = $true
         debugger_injected_dump_allowed = $false
         forced_device_termination_allowed = $false
         app_drain_requires_pid_shape = $true
-        app_drain_requires_child_exit = $true
+        app_drain_requires_web_child_exit = $true
+        app_drain_allows_predumped_network_alive = $true
+        collector_requires_final_exact_dname_exit = $true
         app_drain_stable_samples = 3
         app_drain_sample_interval_nominal_ms = 1000
         app_drain_max_ms = 120000
@@ -5693,7 +6037,7 @@ if ($unattendedLoadOnly) {
     $result | Add-Member -NotePropertyName `
         profile_shutdown_drain_policy `
         -NotePropertyValue `
-            'view-close-750ms-pid-shape-child-exit-stable-or-120000ms-v4'
+            'view-close-750ms-ui1-network1to2-web3-web-exit-stable-or-120000ms-v5'
     $result | Add-Member -NotePropertyName `
         view_close_drain_ms -NotePropertyValue 750
     $result | Add-Member -NotePropertyName `
