@@ -249,7 +249,7 @@ function Remove-RemoteOwnedDirectory {
     foreach ($name in $names) {
         $parts += "rm -f '$Directory/$name'"
     }
-    $parts += "rmdir '$Directory'"
+    $parts += "rm -r '$Directory'"
     $parts +=
         "test ! -e '$Directory' && test ! -L '$Directory'"
     $parts += 'echo OWNED_DIRECTORY_REMOVED'
@@ -1397,7 +1397,7 @@ foreach ($profile in $sourceInventory) {
     $profileDeleteParts +=
         "rm -f '$remoteRunProfileDir/$($profile.name)'"
 }
-$profileDeleteParts += "rmdir '$remoteRunProfileDir'"
+$profileDeleteParts += "rm -r '$remoteRunProfileDir'"
 $profileDeleteParts +=
     "test -f '$remotePreservedProfileDir/.collector-owner'"
 $profileDeleteParts +=
@@ -1407,7 +1407,7 @@ $profileDeleteParts +=
 $profileDeleteParts +=
     "rm -f '$remotePreservedProfileDir/.collector-owner'"
 $profileDeleteParts +=
-    "rmdir '$remotePreservedProfileDir'"
+    "rm -r '$remotePreservedProfileDir'"
 $profileDeleteParts +=
     "test ! -e '$remotePreservedProfileDir'"
 $profileDeleteParts += 'sync'
