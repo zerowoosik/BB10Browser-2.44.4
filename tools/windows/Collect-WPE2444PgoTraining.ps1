@@ -2929,17 +2929,19 @@ function Invoke-UnattendedCheckpoint {
             Start-Sleep -Milliseconds (
                 [int]$remainingMilliseconds)
         }
-        $sampleBrightness = Assert-DisplayAwake
-        $sampleProcesses = @(Get-CoreProcessSetSnapshot)
-        $sampleElapsedMilliseconds =
+        $sampleStartedElapsedMilliseconds =
             [long]$watch.ElapsedMilliseconds
         $sampleLatenessMilliseconds =
-            $sampleElapsedMilliseconds -
+            $sampleStartedElapsedMilliseconds -
                 $sampleTargetMilliseconds
         if ($sampleLatenessMilliseconds -gt
                 $sampleIntervalToleranceMilliseconds) {
-            throw "Unattended sample missed its fixed interval run=$($RunContext.Id) checkpoint=$Checkpoint target_ms=$sampleTargetMilliseconds actual_ms=$sampleElapsedMilliseconds tolerance_ms=$sampleIntervalToleranceMilliseconds"
+            throw "Unattended sample missed its fixed start interval run=$($RunContext.Id) checkpoint=$Checkpoint target_ms=$sampleTargetMilliseconds started_ms=$sampleStartedElapsedMilliseconds tolerance_ms=$sampleIntervalToleranceMilliseconds"
         }
+        $sampleBrightness = Assert-DisplayAwake
+        $sampleProcesses = @(Get-CoreProcessSetSnapshot)
+        $sampleCompletedElapsedMilliseconds =
+            [long]$watch.ElapsedMilliseconds
         $sampleCanonical = @(
             $sampleProcesses |
                 Sort-Object role, pid |
@@ -2955,7 +2957,12 @@ function Invoke-UnattendedCheckpoint {
                 target_elapsed_ms =
                     $sampleTargetMilliseconds
                 actual_elapsed_ms =
-                    $sampleElapsedMilliseconds
+                    $sampleStartedElapsedMilliseconds
+                capture_completed_elapsed_ms =
+                    $sampleCompletedElapsedMilliseconds
+                capture_duration_ms =
+                    $sampleCompletedElapsedMilliseconds -
+                        $sampleStartedElapsedMilliseconds
                 lateness_ms =
                     $sampleLatenessMilliseconds
                 display_brightness = $sampleBrightness
