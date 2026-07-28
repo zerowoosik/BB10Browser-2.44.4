@@ -20810,7 +20810,8 @@ static void shutdown_native_shell(void)
 #define PGO_SHUTDOWN_DRAIN_FALLBACK_SLICES 64U
 #define PGO_PROFILE_SCAN_INTERVAL_SLICES 50U
 #define PGO_PROFILE_STABLE_SAMPLES 3U
-#define PGO_PROFILE_EXPECTED_COUNT 6U
+#define PGO_PROFILE_EXPECTED_MIN_COUNT 5U
+#define PGO_PROFILE_EXPECTED_MAX_COUNT 6U
 #define PGO_PROFILE_EXPECTED_PID_COUNT 3U
 #define PGO_PROFILE_EXPECTED_LARGE_COUNT 3U
 #define PGO_PROFILE_LARGE_MIN_BYTES (20ULL * 1024ULL * 1024ULL)
@@ -20973,20 +20974,22 @@ static bool pgo_profile_process_exited(unsigned long pid)
 }
 
 static bool pgo_profile_inventory_matches_contract(
-        const pgo_profile_inventory_t *inventory,
-        unsigned long ui_pid, bool *children_exited)
+        const pgo_profile_inventory_t *inventory, unsigned long ui_pid,
+        bool *required_children_exited)
 {
     unsigned index;
+    unsigned child_count_1 = 0;
     unsigned child_count_2 = 0;
     unsigned child_count_3 = 0;
     unsigned ui_groups = 0;
     unsigned child_groups = 0;
-    bool exited = true;
+    bool required_exited = true;
 
-    if (children_exited)
-        *children_exited = false;
+    if (required_children_exited)
+        *required_children_exited = false;
     if (!inventory || !inventory->valid ||
-            inventory->profile_count != PGO_PROFILE_EXPECTED_COUNT ||
+            inventory->profile_count < PGO_PROFILE_EXPECTED_MIN_COUNT ||
+            inventory->profile_count > PGO_PROFILE_EXPECTED_MAX_COUNT ||
             inventory->pid_count != PGO_PROFILE_EXPECTED_PID_COUNT ||
             inventory->large_profile_count <
                 PGO_PROFILE_EXPECTED_LARGE_COUNT)
@@ -21002,19 +21005,30 @@ static bool pgo_profile_inventory_matches_contract(
         child_groups++;
         if (inventory->large_profiles_per_pid[index] < 1)
             return false;
-        if (inventory->profiles_per_pid[index] == 2)
+        if (inventory->profiles_per_pid[index] == 1)
+            child_count_1++;
+        else if (inventory->profiles_per_pid[index] == 2)
             child_count_2++;
-        else if (inventory->profiles_per_pid[index] == 3)
+        else if (inventory->profiles_per_pid[index] == 3) {
             child_count_3++;
-        else
+            /*
+             * The WebProcess is the only child with three instrumented
+             * modules. It must finish its normal close before the UI exits.
+             * NetworkProcess has one required pre-TERM libWPE profile and an
+             * optional tiny entry profile. It cannot close its parent IPC
+             * until this UI process returns, so waiting for that PID here
+             * would recreate the UI/Network circular shutdown wait.
+             */
+            if (!pgo_profile_process_exited(inventory->pids[index]))
+                required_exited = false;
+        } else {
             return false;
-        if (!pgo_profile_process_exited(inventory->pids[index]))
-            exited = false;
+        }
     }
-    if (children_exited)
-        *children_exited = exited;
+    if (required_children_exited)
+        *required_children_exited = required_exited;
     return ui_groups == 1 && child_groups == 2 &&
-        child_count_2 == 1 && child_count_3 == 1;
+        child_count_3 == 1 && child_count_1 + child_count_2 == 1;
 }
 
 static bool drain_glib_for_pgo_profile_completion(const char *stage,
@@ -21031,7 +21045,7 @@ static bool drain_glib_for_pgo_profile_completion(const char *stage,
     bool have_previous = false;
     bool complete = false;
     bool contract_matches = false;
-    bool children_exited = false;
+    bool required_children_exited = false;
     unsigned long ui_pid = (unsigned long)getpid();
 
     memset(&inventory, 0, sizeof(inventory));
@@ -21054,8 +21068,9 @@ static bool drain_glib_for_pgo_profile_completion(const char *stage,
             }
             contract_matches =
                 pgo_profile_inventory_matches_contract(
-                        &inventory, ui_pid, &children_exited);
-            if (contract_matches && children_exited) {
+                        &inventory, ui_pid,
+                        &required_children_exited);
+            if (contract_matches && required_children_exited) {
                 if (have_previous &&
                         inventory.profile_count ==
                             previous_inventory.profile_count &&
@@ -21081,7 +21096,7 @@ static bool drain_glib_for_pgo_profile_completion(const char *stage,
         }
         usleep(PGO_SHUTDOWN_PUMP_SLICE_US);
     }
-    app_log("GATE22_PGO_PROFILE_DRAIN complete=%d elapsed_ms=%lld max_ms=%lld profiles=%u large_profiles=%u pids=%u bytes=%llu state=%016llx contract=%d children_exited=%d stable_samples=%u",
+    app_log("GATE22_PGO_PROFILE_DRAIN complete=%d elapsed_ms=%lld max_ms=%lld profiles=%u large_profiles=%u pids=%u bytes=%llu state=%016llx contract=%d required_children_exited=%d stable_samples=%u",
             complete ? 1 : 0,
             now_ms() - started_ms, budget_ms,
             inventory.profile_count, inventory.large_profile_count,
@@ -21089,7 +21104,7 @@ static bool drain_glib_for_pgo_profile_completion(const char *stage,
             (unsigned long long)inventory.profile_bytes,
             (unsigned long long)inventory.state_hash,
             contract_matches ? 1 : 0,
-            children_exited ? 1 : 0, stable_samples);
+            required_children_exited ? 1 : 0, stable_samples);
     flush_runtime_logs_if_due(true);
     return complete;
 }
@@ -21213,12 +21228,14 @@ static bool shutdown_webkit_for_pgo_training(void)
         g_object_unref(context);
 
     /*
-     * NetworkProcess first tears down its active Soup session and only then
-     * performs the synchronous LLVM dump. A fixed short delay truncated the
-     * large NetworkProcess profile on active sites such as Naver. Keep the UI
-     * and GLib loop alive until the expected per-PID 1/2/3 inventory has one
-     * large profile per process, both children have exited, and every file
-     * has remained stable across three one-second samples.
+     * Collector V2 asks the fixed NetworkProcess PID to dump its large engine
+     * profile while the UI connection is still alive. The WebProcess must
+     * finish normally, while the NetworkProcess may retain its optional tiny
+     * entry profile until this UI returns and closes the parent IPC. Accept
+     * the exact per-PID UI=1, Network=1..2, Web=3 shape once every process has
+     * a large profile, the WebProcess has exited, and all files have remained
+     * stable across three one-second samples. The collector then verifies the
+     * final NetworkProcess exit before copying any profile.
      */
     profile_drain_ok = drain_glib_for_pgo_profile_completion(
             "pgo-webkit-process-close",
