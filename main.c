@@ -976,6 +976,7 @@ static void *g_webkit_view;
 static void *g_chrome_wpe_view_backend;
 static void *g_chrome_webkit_view_backend;
 static void *g_chrome_webkit_view;
+static bool g_webkit_shutdown_started;
 static bool g_chrome_view_smoke_enabled = false;
 static bool g_chrome_view_active;
 static bool g_chrome_view_ready;
@@ -20749,6 +20750,121 @@ static void shutdown_native_shell(void)
     }
 }
 
+/*
+ * The E2 PGO package sets LLVM_PROFILE_FILE for the UI and both auxiliary
+ * processes. Returning from main is enough to flush the UI profile, but the
+ * WebProcess and NetworkProcess only reach their own atexit handlers when the
+ * UI process first closes its WebKit objects and gives the GLib run loop time
+ * to deliver the queued Close/ShutDown IPC messages.
+ *
+ * Keep this path scoped to the training package. The normal browser retains
+ * the long-proven suspend-only shutdown until this teardown has completed its
+ * device validation, and E3 has no LLVM_PROFILE_FILE setting.
+ */
+static void shutdown_webkit_for_pgo_training(void)
+{
+    const char *profile_file = getenv("LLVM_PROFILE_FILE");
+    void *chrome_network_session = NULL;
+    void *chrome_view;
+    void *site_view;
+    void *requested_network_session;
+    void *context;
+    long long teardown_started_ms;
+    long long drain_started_ms;
+
+    if (!profile_file || !profile_file[0])
+        return;
+    if (g_webkit_shutdown_started)
+        return;
+    g_webkit_shutdown_started = true;
+
+    if (g_chrome_webkit_view &&
+            g_webkit_web_view_get_network_session_fn) {
+        chrome_network_session =
+            g_webkit_web_view_get_network_session_fn(
+                    g_chrome_webkit_view);
+    }
+    if (!g_webkit_requested_network_session ||
+            g_webkit_network_session !=
+                g_webkit_requested_network_session ||
+            (g_chrome_webkit_view &&
+                chrome_network_session !=
+                    g_webkit_requested_network_session)) {
+        app_log("GATE22_PGO_WEBKIT_TEARDOWN skipped reason=session-ownership requested=%p site=%p chrome=%p chrome_view=%p",
+                g_webkit_requested_network_session,
+                g_webkit_network_session, chrome_network_session,
+                g_chrome_webkit_view);
+        flush_runtime_logs_if_due(true);
+        return;
+    }
+
+    teardown_started_ms = now_ms();
+    app_log("GATE22_PGO_WEBKIT_TEARDOWN begin profile=%s chrome=%p site=%p session=%p context=%p",
+            profile_file, g_chrome_webkit_view, g_webkit_view,
+            g_webkit_requested_network_session, g_webkit_context);
+    flush_runtime_logs_if_due(true);
+
+    /*
+     * This is a permanent shutdown latch for every callback reached while the
+     * GLib queue drains. Existing callbacks already use browser_ready and the
+     * global view pointers as their rescheduling guards.
+     */
+    g_state.browser_ready = false;
+    if (g_native_input_context &&
+            g_webkit_web_view_set_input_method_context_fn &&
+            g_webkit_view) {
+        g_webkit_web_view_set_input_method_context_fn(g_webkit_view, NULL);
+    }
+
+    g_chrome_view_active = false;
+    g_chrome_view_ready = false;
+    chrome_view = g_chrome_webkit_view;
+    g_chrome_webkit_view = NULL;
+    g_chrome_webkit_view_backend = NULL;
+    g_chrome_wpe_view_backend = NULL;
+    if (chrome_view)
+        g_object_unref(chrome_view);
+
+    site_view = g_webkit_view;
+    g_webkit_view = NULL;
+    g_webkit_view_backend = NULL;
+    g_wpe_view_backend = NULL;
+    if (site_view)
+        g_object_unref(site_view);
+
+    /*
+     * WebPageProxy::close() queues its final page-close work on the current
+     * GLib-backed run loop. Drain that work before releasing the context and
+     * custom NetworkSession that own the remaining process-pool state.
+     */
+    drain_started_ms = now_ms();
+    while (now_ms() - drain_started_ms < 2000) {
+        pump_glib_main_context("pgo-webkit-view-close", 4);
+        usleep(20000);
+    }
+
+    requested_network_session = g_webkit_requested_network_session;
+    g_webkit_requested_network_session = NULL;
+    g_webkit_network_session = NULL;
+    if (requested_network_session)
+        g_object_unref(requested_network_session);
+
+    context = g_webkit_context;
+    g_webkit_context = NULL;
+    if (context)
+        g_object_unref(context);
+
+    drain_started_ms = now_ms();
+    while (now_ms() - drain_started_ms < 4000) {
+        pump_glib_main_context("pgo-webkit-process-close", 4);
+        usleep(20000);
+    }
+
+    app_log("GATE22_PGO_WEBKIT_TEARDOWN done elapsed_ms=%lld",
+            now_ms() - teardown_started_ms);
+    flush_runtime_logs_if_due(true);
+}
+
 /* GLES2 core lacks these; values match GL_EXT_unpack_subimage. */
 #ifndef GL_UNPACK_ROW_LENGTH_EXT
 #define GL_UNPACK_ROW_LENGTH_EXT 0x0CF2
@@ -21230,6 +21346,7 @@ app_shutdown:
         g_object_unref(g_webkit_file_chooser_request);
         g_webkit_file_chooser_request = NULL;
     }
+    shutdown_webkit_for_pgo_training();
     shutdown_native_shell();
     close_app_logs();
     return EXIT_SUCCESS;
