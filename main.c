@@ -10587,6 +10587,7 @@ static void browser_log_loading_heartbeat(app_state_t *state)
  * HOME and never hold up first paint. */
 typedef struct {
     bool active;
+    bool cancelled;
     const char *profile;
     const char *identifier;
     const char *rules_file;
@@ -10613,7 +10614,9 @@ static void content_filter_install_cleanup(content_filter_install_t *install)
         g_object_unref(install->store);
         install->store = NULL;
     }
+    install->manager = NULL;
     install->active = false;
+    install->cancelled = false;
 }
 
 static void content_filter_install_complete(content_filter_install_t *install,
@@ -10622,15 +10625,23 @@ static void content_filter_install_complete(content_filter_install_t *install,
     if (!install) {
         return;
     }
-    if (filter && install->manager) {
-        g_webkit_user_content_manager_add_filter_fn(install->manager, filter);
+    if (filter) {
+        if (install->manager && !install->cancelled) {
+            g_webkit_user_content_manager_add_filter_fn(
+                    install->manager, filter);
+        }
         g_webkit_user_content_filter_unref_fn(filter);
-        app_log("GATE6_CONTENT_FILTER enabled=1 profile=%s source=%s id=%s total_ms=%lld",
-                install->profile, source ? source : "unknown",
-                install->identifier, now_ms() - install->started_ms);
-        startup_timing_log("event=CONTENT_FILTER_READY profile=%s source=%s ms=%lld",
-                install->profile, source ? source : "unknown",
-                now_ms() - install->started_ms);
+        if (!install->cancelled) {
+            app_log("GATE6_CONTENT_FILTER enabled=1 profile=%s source=%s id=%s total_ms=%lld",
+                    install->profile, source ? source : "unknown",
+                    install->identifier, now_ms() - install->started_ms);
+            startup_timing_log("event=CONTENT_FILTER_READY profile=%s source=%s ms=%lld",
+                    install->profile, source ? source : "unknown",
+                    now_ms() - install->started_ms);
+        } else {
+            app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=shutdown-cancelled total_ms=%lld",
+                    install->profile, now_ms() - install->started_ms);
+        }
     } else {
         app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=no-filter total_ms=%lld",
                 install->profile, now_ms() - install->started_ms);
@@ -10669,6 +10680,10 @@ static void content_filter_save_finished(void *source_object, void *result,
 static void content_filter_start_save(content_filter_install_t *install)
 {
     if (!install || !install->active) {
+        return;
+    }
+    if (install->cancelled) {
+        content_filter_install_cleanup(install);
         return;
     }
     install->file = g_file_new_for_path_fn(install->rules_path);
@@ -10712,7 +10727,32 @@ static void content_filter_load_finished(void *source_object, void *result,
     if (error) {
         g_error_free(error);
     }
+    if (install->cancelled) {
+        content_filter_install_cleanup(install);
+        return;
+    }
     content_filter_start_save(install);
+}
+
+static void browser_cancel_content_filter_installs_for_shutdown(void)
+{
+    size_t index;
+
+    for (index = 0;
+            index < sizeof(g_content_filter_installs) /
+                sizeof(g_content_filter_installs[0]);
+            ++index) {
+        content_filter_install_t *install =
+            &g_content_filter_installs[index];
+
+        if (!install->active) {
+            continue;
+        }
+        install->cancelled = true;
+        install->manager = NULL;
+        app_log("GATE6_CONTENT_FILTER_CANCEL profile=%s reason=shutdown",
+                install->profile ? install->profile : "unknown");
+    }
 }
 
 static void browser_start_content_filter(void *manager,
@@ -20761,7 +20801,7 @@ static void shutdown_native_shell(void)
  * the long-proven suspend-only shutdown until this teardown has completed its
  * device validation, and E3 has no LLVM_PROFILE_FILE setting.
  */
-static void shutdown_webkit_for_pgo_training(void)
+static bool shutdown_webkit_for_pgo_training(void)
 {
     const char *profile_file = getenv("LLVM_PROFILE_FILE");
     void *chrome_network_session = NULL;
@@ -20769,13 +20809,16 @@ static void shutdown_webkit_for_pgo_training(void)
     void *site_view;
     void *requested_network_session;
     void *context;
+    guint profile_dump_signal_id = 0;
+    gint profile_dump_result = -1;
+    bool profile_dump_ok = false;
     long long teardown_started_ms;
     long long drain_started_ms;
 
     if (!profile_file || !profile_file[0])
-        return;
+        return true;
     if (g_webkit_shutdown_started)
-        return;
+        return false;
     g_webkit_shutdown_started = true;
 
     if (g_chrome_webkit_view &&
@@ -20795,7 +20838,7 @@ static void shutdown_webkit_for_pgo_training(void)
                 g_webkit_network_session, chrome_network_session,
                 g_chrome_webkit_view);
         flush_runtime_logs_if_due(true);
-        return;
+        return false;
     }
 
     teardown_started_ms = now_ms();
@@ -20810,6 +20853,7 @@ static void shutdown_webkit_for_pgo_training(void)
      * global view pointers as their rescheduling guards.
      */
     g_state.browser_ready = false;
+    browser_cancel_content_filter_installs_for_shutdown();
     if (g_native_input_context &&
             g_webkit_web_view_set_input_method_context_fn &&
             g_webkit_view) {
@@ -20851,6 +20895,20 @@ static void shutdown_webkit_for_pgo_training(void)
 
     context = g_webkit_context;
     g_webkit_context = NULL;
+    if (context) {
+        profile_dump_signal_id = g_signal_lookup(
+                "bb10-e2-pgo-dump-ui-profile",
+                G_OBJECT_TYPE(context));
+        if (profile_dump_signal_id) {
+            g_signal_emit(context, profile_dump_signal_id, 0,
+                    &profile_dump_result);
+            profile_dump_ok = profile_dump_result == 0;
+        }
+    }
+    app_log("GATE22_PGO_UI_PROFILE_DUMP signal=%u rc=%d ok=%d context=%p",
+            profile_dump_signal_id, profile_dump_result,
+            profile_dump_ok ? 1 : 0, context);
+    flush_runtime_logs_if_due(true);
     if (context)
         g_object_unref(context);
 
@@ -20863,6 +20921,7 @@ static void shutdown_webkit_for_pgo_training(void)
     app_log("GATE22_PGO_WEBKIT_TEARDOWN done elapsed_ms=%lld",
             now_ms() - teardown_started_ms);
     flush_runtime_logs_if_due(true);
+    return profile_dump_ok;
 }
 
 /* GLES2 core lacks these; values match GL_EXT_unpack_subimage. */
@@ -21346,8 +21405,11 @@ app_shutdown:
         g_object_unref(g_webkit_file_chooser_request);
         g_webkit_file_chooser_request = NULL;
     }
-    shutdown_webkit_for_pgo_training();
-    shutdown_native_shell();
-    close_app_logs();
-    return EXIT_SUCCESS;
+    {
+        bool pgo_shutdown_ok =
+            shutdown_webkit_for_pgo_training();
+        shutdown_native_shell();
+        close_app_logs();
+        return pgo_shutdown_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
 }

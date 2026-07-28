@@ -52,6 +52,12 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor = 'Release',
 
+    [ValidateSet('off', 'hot-baseline')]
+    [string]$JitPolicy = 'hot-baseline',
+
+    [ValidateSet(1000, 2000, 4000)]
+    [int]$HotBaselineThreshold = 1000,
+
     [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$')]
     [string]$ResultSet = 'pgo-training',
 
@@ -94,36 +100,9 @@ param(
     [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
     [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk',
 
-    [ValidateSet('C:\bbndk_api\host_10_3_1_12\win32\x86\usr\bin\ntoarm-gdb.exe')]
-    [string]$GdbPath =
-        'C:\bbndk_api\host_10_3_1_12\win32\x86\usr\bin\ntoarm-gdb.exe',
-
-    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\BB10Browser44')]
-    [string]$GdbUiExecutable =
-        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\BB10Browser44',
-
-    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\libexec\wpe-webkit-2.0\WPEWebProcess.bin')]
-    [string]$GdbWebExecutable =
-        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\libexec\wpe-webkit-2.0\WPEWebProcess.bin',
-
-    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin')]
-    [string]$GdbNetworkExecutable =
-        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin',
-
-    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\BB10Browser44')]
-    [string]$GdbReleaseUiExecutable =
-        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\BB10Browser44',
-
-    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPEWebProcess.bin')]
-    [string]$GdbReleaseWebExecutable =
-        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPEWebProcess.bin',
-
-    [ValidateSet('C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin')]
-    [string]$GdbReleaseNetworkExecutable =
-        'C:\bb10dev\BB10Browser44\.bb10-build\pgo-gdb-symbols-b142-release\native\libexec\wpe-webkit-2.0\WPENetworkProcess.bin',
-
-    [ValidateSet(41205)]
-    [int]$PdebugPort = 41205,
+    [ValidateSet('C:\Program Files\Docker\Docker\resources\bin\docker.exe')]
+    [string]$DockerPath =
+        'C:\Program Files\Docker\Docker\resources\bin\docker.exe',
 
     [ValidatePattern('^(?:|[0-9]{8}-[0-9]{6}-[0-9a-f]{8})$')]
     [string]$ResumeDebugToken = '',
@@ -173,78 +152,16 @@ $remoteProfileDir = "$remoteSessionRoot/$flavorLower"
 $pgoProfilePattern = '%p-%m.profraw'
 $expectedProfileFile = "$remoteProfileDir/$pgoProfilePattern"
 $profileDumpMethod =
-    'one-shot-pdebug-gdb-return-gadget-v5-thread-aware'
-$profileDumpOffset = [uint64]0x053d2880
-$profileDumpReturnGadgetOffset = [uint64]0x053d30de
-$profileDumpReturnGadgetHalfword = '4770'
-$profileDumpFilenameStateOffset = [uint64]0x06e9f4b8
-$profileDumpProfileDumpedOffset = [uint64]0x06e9f574
-$profileDumpExpectedHalfwords = @(
-    'b5d0',
-    'af02',
-    '480c',
-    '490d',
-    '4478',
-    '4479',
-    '6800',
-    'f8d1'
-)
-$profileDumpExpectedOpcodeCsv =
-    $profileDumpExpectedHalfwords -join ','
-$profileDumpModulePolicy =
-    'runtime-resolved-single-nonzero-profile-per-pid'
-$profileDumpObservedUiExitModuleBaseline =
-    '2511694450814896673_0'
-$profileDumpSourceEngineSha256 =
-    'ae5fc45854fe22309962dafc6de7e1826c044eccb45fe0ace927135a32ba3943'
-$profileDumpStagedEngineSha256 =
-    '9236bffaeeec497c20aa1be4885953c075daf47f4343b0985fcf93f4763d3131'
-$profileDumpGdbSha256 =
-    '5ad38cc53f47289ed939760fb4601aae84ada21542a93de244979cc737e992e5'
-$profileDumpPdebugSha256 =
-    'e71a4780717f0314ea64c17584bd0ea2ff73c98d616d6291261e5f95b66b91ca'
-$profileDumpGdbProgramContractsByFlavor = [ordered]@{
-    Debug = [ordered]@{
-        ui = [ordered]@{
-            path = $GdbUiExecutable
-            sha256 =
-                '499f947138bc7607cd7964252a977102145ee5157756599dcd14d83be3fa117e'
-        }
-        web = [ordered]@{
-            path = $GdbWebExecutable
-            sha256 =
-                '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
-        }
-        network = [ordered]@{
-            path = $GdbNetworkExecutable
-            sha256 =
-                'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
-        }
-    }
-    Release = [ordered]@{
-        ui = [ordered]@{
-            path = $GdbReleaseUiExecutable
-            sha256 =
-                'a9db22f744e13c898dd781b5ca3b8e3ff76e86e0c7674b2d5053524da6c992a8'
-        }
-        web = [ordered]@{
-            path = $GdbReleaseWebExecutable
-            sha256 =
-                '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
-        }
-        network = [ordered]@{
-            path = $GdbReleaseNetworkExecutable
-            sha256 =
-                'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
-        }
-    }
+    'r3-cooperative-ui-signal-child-finalize-atexit-v1'
+$llvmImageRef = 'bb10browser-clang17-qnx:2444-r1'
+$llvmImageId =
+    'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
+$minimumLargeProfileBytes = [long]20 * [long]1048576
+$expectedProfilesPerRole = [ordered]@{
+    ui = 1
+    network = 2
+    web = 3
 }
-$profileDumpGdbProgramContracts =
-    $profileDumpGdbProgramContractsByFlavor[$BuildFlavor]
-if ($null -eq $profileDumpGdbProgramContracts) {
-    throw "Pinned GDB inferior executable contract is missing for flavor=$BuildFlavor"
-}
-$pdebugPath = '/usr/bin/pdebug'
 $installedNative = "/apps/$DName/native"
 $installedEntry = "$installedNative/BB10Browser44"
 $installedEngine = "$installedNative/lib/libWPEWebKit-2.0.so.1"
@@ -255,6 +172,12 @@ $localFixtureBarPath = "native/assets/$localFixtureAssetName"
 $installedLocalFixture =
     "$installedNative/assets/$localFixtureAssetName"
 $localFixtureUrl = "file://$installedLocalFixture"
+$jitTrainingPolicy = if ($JitPolicy -ceq 'hot-baseline') {
+    "hot-baseline-threshold-$HotBaselineThreshold-concurrent-off-v1"
+}
+else {
+    'jit-off-v1'
+}
 
 $token = if ($resumeDebug) {
     $ResumeDebugToken
@@ -964,7 +887,13 @@ function Assert-DNameStopped {
 function Stop-DNameProcesses {
     param(
         [switch]$RequireRunning,
-        [switch]$RequireTermSent
+        [switch]$RequireTermSent,
+
+        [AllowNull()]
+        [object[]]$ExpectedCoreProcesses = @(),
+
+        [AllowNull()]
+        [System.Collections.IDictionary]$RunContext = $null
     )
 
     $processes = @(Get-DNameProcesses)
@@ -985,9 +914,13 @@ function Stop-DNameProcesses {
             child_pids_before = @()
             exact_dname_processes_before = @()
             child_processes_before = @()
+            fixed_core_processes_expected =
+                @($ExpectedCoreProcesses)
+            fixed_core_identity_verified = $false
             exact_dname_exit_verified = $true
             child_exit_verified = $true
             remaining_pids_after = @()
+            respawn_or_new_pid_observed = $false
             abrupt_cleanup_used = $false
             elapsed_ms = [long]0
         }
@@ -1012,7 +945,29 @@ function Stop-DNameProcesses {
                 image = "$($_.Image)"
                 role = Get-ProcessRole -Process $_
             }
-        } | Sort-Object pid)
+        } | Sort-Object role, pid)
+    if (@($ExpectedCoreProcesses).Count -gt 0) {
+        $expectedCanonical = @($ExpectedCoreProcesses |
+            Sort-Object role, pid | ForEach-Object {
+                "$($_.role)|$($_.pid)|$($_.image)"
+            }) -join "`n"
+        $actualCanonical = @($processRecords |
+            Sort-Object role, pid | ForEach-Object {
+                "$($_.role)|$($_.pid)|$($_.image)"
+            }) -join "`n"
+        if (@($ExpectedCoreProcesses).Count -ne 3 -or
+                $processRecords.Count -ne 3 -or
+                $actualCanonical -cne $expectedCanonical) {
+            throw "Refusing TERM after PID change or respawn expected=$expectedCanonical actual=$actualCanonical"
+        }
+        $expectedUi = @($ExpectedCoreProcesses | Where-Object {
+                "$($_.role)" -ceq 'ui'
+            })
+        if ($expectedUi.Count -ne 1 -or
+                [int]$expectedUi[0].pid -ne $entryPid) {
+            throw "Refusing TERM because current UI PID differs from the fixed launch UI PID current=$entryPid expected=$($expectedUi.pid -join ',')"
+        }
+    }
     $childProcessRecords = @($processRecords | Where-Object {
             [int]$_.pid -ne $entryPid
         })
@@ -1027,6 +982,13 @@ function Stop-DNameProcesses {
                 $webProcessCount -lt 1 -or
                 $networkProcessCount -lt 1)) {
         throw "Training stop requires a complete UI/Web/Network process set before TERM: children=$($childProcessRecords.Count) web=$webProcessCount network=$networkProcessCount processes=$($processes.Line -join ' | ')"
+    }
+    if ($null -ne $RunContext) {
+        if ([bool]$RunContext.TermAttempted) {
+            throw "Refusing a duplicate TERM for run=$($RunContext.Id) first_target=$($RunContext.TermTargetPid) current_target=$entryPid"
+        }
+        $RunContext.TermAttempted = $true
+        $RunContext.TermTargetPid = $entryPid
     }
     $termOutput = @(Invoke-Device `
         "if kill -TERM $entryPid 2>/dev/null; then echo TERM_SENT:$entryPid; elif [ ! -d '/proc/$entryPid' ]; then echo TERM_RACED:$entryPid; else echo TERM_FAILED:$entryPid; exit 78; fi")
@@ -1052,6 +1014,16 @@ function Stop-DNameProcesses {
         Start-Sleep -Milliseconds 250
         $waitSamples++
         $remaining = @(Get-DNameProcesses)
+        if (@($ExpectedCoreProcesses).Count -gt 0) {
+            $expectedPids = @($ExpectedCoreProcesses |
+                ForEach-Object { [int]$_.pid })
+            $unexpected = @($remaining | Where-Object {
+                    [int]$_.Pid -notin $expectedPids
+                })
+            if ($unexpected.Count -gt 0) {
+                throw "New or respawned DName PID appeared after TERM; no further signal is permitted: $($unexpected.Line -join ' | ')"
+            }
+        }
     } while ($remaining.Count -gt 0 -and
         $watch.Elapsed.TotalSeconds -lt $StopTimeoutSeconds)
     $watch.Stop()
@@ -1071,9 +1043,14 @@ function Stop-DNameProcesses {
         child_pids_before = $childPids
         exact_dname_processes_before = $processRecords
         child_processes_before = $childProcessRecords
+        fixed_core_processes_expected =
+            @($ExpectedCoreProcesses)
+        fixed_core_identity_verified =
+            [bool](@($ExpectedCoreProcesses).Count -eq 3)
         exact_dname_exit_verified = $true
         child_exit_verified = $true
         remaining_pids_after = @()
+        respawn_or_new_pid_observed = $false
         abrupt_cleanup_used = $false
         wait_samples = $waitSamples
         elapsed_ms = [long]$watch.ElapsedMilliseconds
@@ -1155,29 +1132,35 @@ function Wait-CoreProcessSet {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
         $processes = @(Get-DNameProcesses)
-        $entries = @($processes | Where-Object { $_.Image -eq $DName })
-        $web = @($processes | Where-Object {
-                $_.Image.EndsWith(
-                    '/WPEWebProcess.bin',
-                    [StringComparison]::Ordinal)
+        $records = @($processes | ForEach-Object {
+                [pscustomobject][ordered]@{
+                    pid = [int]$_.Pid
+                    image = "$($_.Image)"
+                    role = Get-ProcessRole -Process $_
+                }
             })
-        $network = @($processes | Where-Object {
-                $_.Image.EndsWith(
-                    '/WPENetworkProcess.bin',
-                    [StringComparison]::Ordinal)
+        $ui = @($records | Where-Object { $_.role -ceq 'ui' })
+        $web = @($records | Where-Object { $_.role -ceq 'web' })
+        $network = @($records | Where-Object {
+                $_.role -ceq 'network'
             })
-        if ($entries.Count -eq 1 -and
-                $web.Count -ge 1 -and $network.Count -ge 1) {
+        $other = @($records | Where-Object {
+                $_.role -ceq 'other'
+            })
+        if ($ui.Count -eq 1 -and $web.Count -eq 1 -and
+                $network.Count -eq 1 -and $other.Count -eq 0 -and
+                $records.Count -eq 3) {
             $watch.Stop()
-            return $processes
+            return @($records | Sort-Object role, pid)
         }
-        if ($entries.Count -gt 1) {
-            throw "More than one entry process exists for DName=$DName"
+        if ($ui.Count -gt 1 -or $web.Count -gt 1 -or
+                $network.Count -gt 1 -or $other.Count -gt 0) {
+            throw "Core process set is duplicated or contains an unexpected DName process: $($records | ConvertTo-Json -Compress)"
         }
         Start-Sleep -Milliseconds 500
     } while ($watch.Elapsed.TotalSeconds -lt $LaunchTimeoutSeconds)
     $watch.Stop()
-    throw "Core UI/Web/Network process set did not become ready within $LaunchTimeoutSeconds seconds"
+    throw "Exact UI1/Network1/Web1 process set did not become ready within $LaunchTimeoutSeconds seconds"
 }
 
 function Get-ProcessRole {
@@ -1218,12 +1201,25 @@ function Capture-ProcessMaps {
         [void](Assert-DisplayAwake)
     }
     $processes = @(Wait-CoreProcessSet)
+    $canonicalProcessSet = @($processes | Sort-Object role, pid |
+        ForEach-Object {
+            "$($_.role)|$($_.pid)|$($_.image)"
+        }) -join "`n"
+    if ([string]::IsNullOrEmpty(
+            "$($RunContext.FixedCoreProcessCanonical)")) {
+        $RunContext.FixedCoreProcessCanonical = $canonicalProcessSet
+        $RunContext.FixedCoreProcesses = @($processes)
+    }
+    elseif ("$($RunContext.FixedCoreProcessCanonical)" -cne
+            $canonicalProcessSet) {
+        throw "Core PID identity changed or respawned run=$($RunContext.Id) checkpoint=$Checkpoint expected=$($RunContext.FixedCoreProcessCanonical) actual=$canonicalProcessSet"
+    }
     $checkpointDirectory =
         Join-Path $RunContext.LocalDirectory "maps\$Checkpoint"
     New-Item -ItemType Directory -Force $checkpointDirectory | Out-Null
 
     foreach ($process in $processes) {
-        $processId = [int]$process.Pid
+        $processId = [int]$process.pid
         [void]$RunContext.ObservedPids.Add($processId)
         $marker = "__BB10_MAP_COMPLETE_$processId"
         $lines = @(Invoke-Device `
@@ -1252,8 +1248,8 @@ function Capture-ProcessMaps {
         $RunContext.MapRecords.Add([pscustomobject][ordered]@{
                 checkpoint = $Checkpoint
                 pid = $processId
-                image = "$($process.Image)"
-                role = Get-ProcessRole -Process $process
+                image = "$($process.image)"
+                role = "$($process.role)"
                 engine_mapped = [bool]$mappedEngine
                 map_relative_path =
                     "runs/$($RunContext.Id)/maps/$Checkpoint/pid-$processId-map.txt"
@@ -1268,1266 +1264,12 @@ function Capture-ProcessMaps {
     $unmappedCore = @($coreRecords | Where-Object {
             -not $_.engine_mapped
         })
-    if ($unmappedCore.Count -gt 0) {
+    if ($coreRecords.Count -ne 3 -or
+            @($coreRecords | Group-Object role | Where-Object {
+                    $_.Count -ne 1
+                }).Count -gt 0 -or
+            $unmappedCore.Count -gt 0) {
         throw "Instrumented engine is not mapped in every core process checkpoint=$Checkpoint records=$($unmappedCore | ConvertTo-Json -Compress)"
-    }
-}
-
-function Get-PdebugProcesses {
-    return @(Get-PidinRows | Where-Object {
-            $_.Image -ceq 'pdebug'
-        })
-}
-
-function Test-PdebugPortListening {
-    $output = @(Invoke-Device `
-        "if netstat -an | grep -E '[.]$PdebugPort[[:space:]].*[[:space:]]LISTEN[[:space:]]*$' >/dev/null; then echo LISTENING; else echo NOT_LISTENING; fi")
-    if ($output.Count -ne 1 -or
-            $output[0].Trim() -cnotin @(
-                'LISTENING',
-                'NOT_LISTENING'
-            )) {
-        throw "pdebug port probe was malformed port=$PdebugPort output=$($output -join ' | ')"
-    }
-    return [bool]($output[0].Trim() -ceq 'LISTENING')
-}
-
-function Assert-PdebugIdle {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Stage
-    )
-
-    $processes = @(Get-PdebugProcesses)
-    if ($processes.Count -ne 0) {
-        throw "Foreign or stale pdebug process blocks profile dump stage=$Stage processes=$($processes.Line -join ' | ')"
-    }
-    if (Test-PdebugPortListening) {
-        throw "Foreign or stale pdebug listener blocks profile dump stage=$Stage port=$PdebugPort"
-    }
-}
-
-function Get-OwnedOneShotPdebugProcesses {
-    $pattern =
-        "^\s*(?<pid>[1-9][0-9]*)\s+pdebug\s+-1\s+$PdebugPort\s*$"
-    return @(Get-PdebugProcesses | Where-Object {
-            $_.Line -match $pattern -and
-            [int]$_.Pid -eq [int]$Matches['pid']
-        })
-}
-
-function Get-PdebugLogFdEvidence {
-    param(
-        [Parameter(Mandatory = $true)]
-        [int]$ProcessId,
-
-        [Parameter(Mandatory = $true)]
-        [string]$LogFile
-    )
-
-    if ($LogFile -notmatch
-            '^/var/tmp/bb10browser44-pgo-[A-Za-z0-9-]+-pid-[1-9][0-9]*-(?:ui|web|network)-pdebug[.]log$') {
-        throw "Unsafe one-shot pdebug log path: $LogFile"
-    }
-    $marker = "__BB10_PDEBUG_FDS_COMPLETE_$ProcessId"
-    $lines = @(Invoke-Device `
-        "set -e; pidin -p $ProcessId fds 2>/dev/null; echo '$marker'")
-    if ($lines.Count -lt 2 -or
-            $lines[-1].Trim() -cne $marker) {
-        throw "pdebug FD inventory did not complete pid=$ProcessId"
-    }
-    $fdLines = @($lines[0..($lines.Count - 2)])
-    $escapedLog = [regex]::Escape($LogFile)
-    $matches = @()
-    foreach ($line in $fdLines) {
-        $match = [regex]::Match(
-            "$line",
-            "^\s*(?<fd>[12])\s+[0-9]+\s+\S+\s+[0-9]+\s+$escapedLog\s*$")
-        if ($match.Success) {
-            $matches += [pscustomobject][ordered]@{
-                fd = [int]$match.Groups['fd'].Value
-                line = "$line"
-            }
-        }
-    }
-    $fds = @($matches | ForEach-Object {
-            [int]$_.fd
-        } | Sort-Object)
-    if ($matches.Count -ne 2 -or
-            ($fds -join ',') -cne '1,2') {
-        throw "pdebug does not own the token-specific stdout/stderr log pid=$ProcessId log=$LogFile fds=$($fdLines -join ' | ')"
-    }
-    return [pscustomobject][ordered]@{
-        pid = $ProcessId
-        log_path = $LogFile
-        stdout_fd = 1
-        stderr_fd = 2
-        verified = $true
-        inventory_sha256 =
-            Get-TextSha256 -Value ($fdLines -join "`n")
-        matching_lines = @($matches.line)
-    }
-}
-
-function Wait-OwnedOneShotPdebugReady {
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $allPdebug = @(Get-PdebugProcesses)
-        $owned = @(Get-OwnedOneShotPdebugProcesses)
-        if ($allPdebug.Count -gt 0 -and
-                ($owned.Count -ne 1 -or
-                    $allPdebug.Count -ne $owned.Count)) {
-            throw "Unexpected pdebug process appeared while starting one-shot listener: $($allPdebug.Line -join ' | ')"
-        }
-        if ($owned.Count -eq 1) {
-            $script:activeOneShotPdebugPid =
-                [int]$owned[0].Pid
-        }
-        if ($owned.Count -eq 1 -and
-                (Test-PdebugPortListening)) {
-            $watch.Stop()
-            return [pscustomobject][ordered]@{
-                pid = [int]$owned[0].Pid
-                line = "$($owned[0].Line)"
-                ready_elapsed_ms = [long]$watch.ElapsedMilliseconds
-            }
-        }
-        Start-Sleep -Milliseconds 100
-    } while ($watch.Elapsed.TotalSeconds -lt 10)
-    $watch.Stop()
-    throw "One-shot pdebug did not become ready port=$PdebugPort"
-}
-
-function Wait-OwnedOneShotPdebugExit {
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $allPdebug = @(Get-PdebugProcesses)
-        $owned = @(Get-OwnedOneShotPdebugProcesses)
-        if ($allPdebug.Count -gt 0 -and
-                ($owned.Count -ne $allPdebug.Count)) {
-            throw "Foreign pdebug process appeared while waiting for one-shot exit: $($allPdebug.Line -join ' | ')"
-        }
-        $listening = Test-PdebugPortListening
-        if ($allPdebug.Count -eq 0 -and -not $listening) {
-            $watch.Stop()
-            $script:activeOneShotPdebugPid = 0
-            return [long]$watch.ElapsedMilliseconds
-        }
-        Start-Sleep -Milliseconds 100
-    } while ($watch.Elapsed.TotalSeconds -lt 15)
-    $watch.Stop()
-    throw "One-shot pdebug did not exit after GDB detach port=$PdebugPort processes=$($allPdebug.Line -join ' | ') listening=$listening"
-}
-
-function Stop-OwnedOneShotPdebug {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$OwnerFile,
-
-        [Parameter(Mandatory = $true)]
-        [string]$LogFile,
-
-        [switch]$PreserveDiagnostics
-    )
-
-    if ($OwnerFile -notmatch
-            '^/var/tmp/bb10browser44-pgo-[A-Za-z0-9-]+-pid-[1-9][0-9]*-(?:ui|web|network)-pdebug[.]pid$') {
-        throw "Unsafe one-shot pdebug owner path: $OwnerFile"
-    }
-    if ($LogFile -notmatch
-            '^/var/tmp/bb10browser44-pgo-[A-Za-z0-9-]+-pid-[1-9][0-9]*-(?:ui|web|network)-pdebug[.]log$') {
-        throw "Unsafe one-shot pdebug log path: $LogFile"
-    }
-    $ownerState = Get-RemoteRegularFileState -Path $OwnerFile
-    $ownerText = ''
-    if ($ownerState -ceq 'REGULAR') {
-        $ownerLines = @(Invoke-Device "cat '$OwnerFile'")
-        if ($ownerLines.Count -ne 1 -or
-                $ownerLines[0].Trim() -notmatch
-                    "^$([regex]::Escape($token))[|](?<launcher_pid>pending|[1-9][0-9]*)[|](?<owner_pid>pending|[1-9][0-9]*)[|]$PdebugPort$") {
-            throw "One-shot pdebug owner file is malformed: $OwnerFile"
-        }
-        $ownerText = $ownerLines[0].Trim()
-    }
-
-    $allPdebug = @(Get-PdebugProcesses)
-    if ($allPdebug.Count -eq 0) {
-        if (Test-PdebugPortListening) {
-            throw "pdebug port remains open without an attributable process port=$PdebugPort"
-        }
-        if ($ownerState -ceq 'REGULAR' -and
-                -not $PreserveDiagnostics) {
-            Remove-RemoteFileVerified -Path $OwnerFile
-            [void]$script:pdebugDiagnosticFiles.Remove(
-                $OwnerFile)
-        }
-        $script:activeOneShotPdebugPid = 0
-        $script:activeOneShotPdebugOwnerFile = ''
-        $script:activeOneShotPdebugLogFile = ''
-        return
-    }
-    if ($ownerState -cne 'REGULAR') {
-        throw "Refusing to stop pdebug without this run's owner file: $($allPdebug.Line -join ' | ')"
-    }
-
-    $owned = @(Get-OwnedOneShotPdebugProcesses)
-    if ($owned.Count -ne 1 -or
-            $allPdebug.Count -ne $owned.Count) {
-        throw "Refusing to stop foreign or ambiguous pdebug process set: $($allPdebug.Line -join ' | ')"
-    }
-    $ownedPid = [int]$owned[0].Pid
-    if ($script:activeOneShotPdebugPid -ne 0 -and
-            $script:activeOneShotPdebugPid -ne $ownedPid) {
-        throw "Refusing to stop pdebug PID that differs from the launched one active=$($script:activeOneShotPdebugPid) observed=$ownedPid"
-    }
-    $ownerParts = @($ownerText.Split('|'))
-    if ($ownerParts.Count -ne 4) {
-        throw "One-shot pdebug owner field count is invalid: $OwnerFile"
-    }
-    $ownerPidText = $ownerParts[2]
-    if ($ownerPidText -cne 'pending' -and
-            [int]$ownerPidText -ne $ownedPid) {
-        throw "Refusing to stop pdebug PID that differs from owner file owner=$ownerPidText observed=$ownedPid"
-    }
-    [void](Get-PdebugLogFdEvidence `
-        -ProcessId $ownedPid -LogFile $LogFile)
-    $pattern = "^[[:space:]]*$ownedPid[[:space:]]+pdebug[[:space:]]+-1[[:space:]]+$PdebugPort[[:space:]]*$"
-    $command = "set -e; if [ -d '/proc/$ownedPid' ]; then pidin ar | grep -E '$pattern' >/dev/null; kill -TERM $ownedPid; fi; i=0; while [ -d '/proc/$ownedPid' ]; do i=`$((i + 1)); test `"`$i`" -lt 50; sleep 1; done; if netstat -an | grep -E '[.]$PdebugPort[[:space:]].*[[:space:]]LISTEN[[:space:]]*$' >/dev/null; then exit 91; fi; echo PDEBUG_CLEANUP_OK"
-    $output = @(Invoke-Device $command)
-    if ($output -notcontains 'PDEBUG_CLEANUP_OK') {
-        throw "Owned one-shot pdebug cleanup was not confirmed pid=$ownedPid"
-    }
-    if (-not $PreserveDiagnostics) {
-        Remove-RemoteFileVerified -Path $OwnerFile
-        [void]$script:pdebugDiagnosticFiles.Remove(
-            $OwnerFile)
-    }
-    $script:activeOneShotPdebugPid = 0
-    $script:activeOneShotPdebugOwnerFile = ''
-    $script:activeOneShotPdebugLogFile = ''
-}
-
-function Get-PreTermProfileDumpTargets {
-    param(
-        [Parameter(Mandatory = $true)]
-        [System.Collections.IDictionary]$RunContext
-    )
-
-    $records = @($RunContext.MapRecords | Where-Object {
-            $_.checkpoint -ceq 'pre-term' -and
-            $_.role -in @('ui', 'web', 'network') -and
-            [bool]$_.engine_mapped
-        } | Sort-Object pid)
-    $duplicatePids = @($records | Group-Object pid |
-        Where-Object { $_.Count -ne 1 })
-    if ($records.Count -ne 3 -or $duplicatePids.Count -gt 0) {
-        throw "Pre-TERM dump target set is incomplete or duplicated run=$($RunContext.Id) records=$($records | ConvertTo-Json -Compress)"
-    }
-
-    $uiCount = @($records | Where-Object {
-            $_.role -ceq 'ui'
-        }).Count
-    $webCount = @($records | Where-Object {
-            $_.role -ceq 'web'
-        }).Count
-    $networkCount = @($records | Where-Object {
-            $_.role -ceq 'network'
-        }).Count
-    if ($uiCount -ne 1 -or $webCount -ne 1 -or
-            $networkCount -ne 1) {
-        throw "Pre-TERM dump requires exactly one UI/Web/Network process run=$($RunContext.Id) ui=$uiCount web=$webCount network=$networkCount"
-    }
-
-    $targetPids = @($records | ForEach-Object {
-            [int]$_.pid
-        } | Sort-Object)
-    $historicalMappedPids = @($RunContext.MappedPids |
-        ForEach-Object { [int]$_ } | Sort-Object)
-    if (($targetPids -join ',') -cne
-            ($historicalMappedPids -join ',')) {
-        throw "Engine-mapped PID churn is not eligible for training run=$($RunContext.Id) pre_term=$($targetPids -join ',') observed_mapped=$($historicalMappedPids -join ',')"
-    }
-    return $records
-}
-
-function Get-ProfileCksumSnapshot {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Directory,
-
-        [Parameter(Mandatory = $true)]
-        [object[]]$Inventory
-    )
-
-    $records = @()
-    foreach ($profile in @($Inventory | Sort-Object name -CaseSensitive)) {
-        $state = Get-DeviceCksum `
-            -RemotePath "$Directory/$($profile.name)"
-        if ([uint64]$state.bytes -ne [uint64]$profile.bytes) {
-            throw "Profile cksum byte count differs from inventory profile=$($profile.name) cksum=$($state.bytes) inventory=$($profile.bytes)"
-        }
-        $records += [pscustomobject][ordered]@{
-            name = "$($profile.name)"
-            pid = [int]$profile.pid
-            module = "$($profile.module)"
-            bytes = [uint64]$state.bytes
-            crc = [uint64]$state.crc
-        }
-    }
-    return $records
-}
-
-function Get-ProfileCksumCanonical {
-    param(
-        [AllowEmptyCollection()]
-        [object[]]$Snapshot
-    )
-
-    return (@($Snapshot | Sort-Object name -CaseSensitive |
-            ForEach-Object {
-                "$($_.name)|$($_.pid)|$($_.module)|$($_.bytes)|$($_.crc)"
-            }) -join "`n")
-}
-
-function Assert-ExplicitEngineProfileCoverage {
-    param(
-        [Parameter(Mandatory = $true)]
-        [object[]]$Targets,
-
-        [Parameter(Mandatory = $true)]
-        [object[]]$Inventory
-    )
-
-    if ($Inventory.Count -ne $Targets.Count) {
-        throw "Explicit engine dump must create exactly one profile per target expected=$($Targets.Count) actual=$($Inventory.Count)"
-    }
-    foreach ($targetRecord in $Targets) {
-        $targetPid = [int]$targetRecord.pid
-        $matches = @($Inventory | Where-Object {
-                [int]$_.pid -eq $targetPid
-            })
-        if ($matches.Count -ne 1 -or
-                [long]$matches[0].bytes -le 0) {
-            throw "Explicit engine profile is missing, empty, or ambiguous pid=$targetPid role=$($targetRecord.role) module_policy=$profileDumpModulePolicy matches=$($matches | ConvertTo-Json -Compress)"
-        }
-    }
-}
-
-function Convert-QnxMapSizeToBytes {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Value,
-
-        [Parameter(Mandatory = $true)]
-        [AllowEmptyString()]
-        [string]$Unit
-    )
-
-    $numeric = [uint64]0
-    if (-not [uint64]::TryParse($Value, [ref]$numeric)) {
-        throw "Invalid QNX map size value=$Value unit=$Unit"
-    }
-    $multiplier = switch -CaseSensitive ($Unit) {
-        '' { [uint64]1 }
-        'K' { [uint64]1024 }
-        'M' { [uint64]1048576 }
-        'G' { [uint64]1073741824 }
-        default {
-            throw "Invalid QNX map size unit=$Unit"
-        }
-    }
-    if ($numeric -gt
-            ([uint64]::MaxValue / $multiplier)) {
-        throw "QNX map size overflows uint64 value=$Value unit=$Unit"
-    }
-    return [uint64]($numeric * $multiplier)
-}
-
-function Get-EngineTextMapping {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string[]]$MapLines,
-
-        [Parameter(Mandatory = $true)]
-        [int]$ProcessId
-    )
-
-    $allMappings = @()
-    $namedEngineMappings = @()
-    $mapPattern =
-        '^\s+(?<image>\S+)\s+@\s*(?<base>[0-9A-Fa-f]{1,8})\s+(?<code>[0-9]+)(?<code_unit>[KMG]?)\s+(?<data>[0-9]+)(?<data_unit>[KMG]?)\s*$'
-    foreach ($line in $MapLines) {
-        $match = [regex]::Match("$line", $mapPattern)
-        if (-not $match.Success) {
-            continue
-        }
-        $mapping = [pscustomobject][ordered]@{
-            line = "$line"
-            image = $match.Groups['image'].Value
-            base = [Convert]::ToUInt64(
-                $match.Groups['base'].Value,
-                16)
-            code_bytes = Convert-QnxMapSizeToBytes `
-                -Value $match.Groups['code'].Value `
-                -Unit $match.Groups['code_unit'].Value
-            data_bytes = Convert-QnxMapSizeToBytes `
-                -Value $match.Groups['data'].Value `
-                -Unit $match.Groups['data_unit'].Value
-        }
-        $allMappings += $mapping
-        if ($mapping.image -cmatch
-                '^(?:lib)?WPEWebKit-2[.]0[.]so[.]1$') {
-            $namedEngineMappings += $mapping
-        }
-    }
-    if ($allMappings.Count -lt 1) {
-        throw "No executable mapping rows were parsed pid=$ProcessId"
-    }
-    $minimumEngineTextBytes = [uint64]67108864
-    $candidates = @($namedEngineMappings | Where-Object {
-            [uint64]$_.code_bytes -ge $minimumEngineTextBytes
-        })
-    $selectionPolicy = 'named-wpewebkit-large-text'
-    if ($candidates.Count -eq 0) {
-        $candidates = @($allMappings | Where-Object {
-                [uint64]$_.code_bytes -ge
-                    $minimumEngineTextBytes -and
-                ([uint64]$_.base -band [uint64]0xfff) -eq 0
-            })
-        $selectionPolicy =
-            'unique-largest-large-text-opcode-verified'
-    }
-    if ($candidates.Count -lt 1) {
-        throw "No large engine text mapping candidate was parsed pid=$ProcessId named_rows=$($namedEngineMappings.line -join ' | ')"
-    }
-    $ordered = @($candidates |
-        Sort-Object -Property code_bytes -Descending)
-    if ($ordered.Count -gt 1 -and
-            [uint64]$ordered[0].code_bytes -eq
-                [uint64]$ordered[1].code_bytes) {
-        throw "Largest engine text mapping candidate is tied pid=$ProcessId policy=$selectionPolicy rows=$($ordered.line -join ' | ')"
-    }
-    $selected = $ordered[0]
-    Add-Member -InputObject $selected `
-        -NotePropertyName selection_policy `
-        -NotePropertyValue $selectionPolicy
-    if ([uint64]$selected.code_bytes -lt
-            $minimumEngineTextBytes) {
-        throw "Largest engine text mapping is too small pid=$ProcessId bytes=$($selected.code_bytes)"
-    }
-    if (([uint64]$selected.base -band [uint64]0xfff) -ne 0) {
-        throw "Engine text base is not page aligned pid=$ProcessId base=$($selected.base)"
-    }
-    if ($profileDumpOffset + [uint64]16 -gt
-            [uint64]$selected.code_bytes -or
-            $profileDumpReturnGadgetOffset + [uint64]2 -gt
-            [uint64]$selected.code_bytes) {
-        throw "Profile dump or return gadget offset is outside engine text mapping pid=$ProcessId dump_offset=$profileDumpOffset return_gadget_offset=$profileDumpReturnGadgetOffset code_bytes=$($selected.code_bytes)"
-    }
-    if ([uint64]$selected.base -gt [uint64]4294967295 -or
-            [uint64]$selected.base + $profileDumpOffset +
-                [uint64]16 -gt [uint64]4294967295 -or
-            [uint64]$selected.base +
-                $profileDumpReturnGadgetOffset +
-                [uint64]2 -gt [uint64]4294967295) {
-        throw "Computed profile dump or return gadget address exceeds QNX ARM address space pid=$ProcessId"
-    }
-    return $selected
-}
-
-function Invoke-OneCoreProfileDump {
-    param(
-        [Parameter(Mandatory = $true)]
-        [System.Collections.IDictionary]$RunContext,
-
-        [Parameter(Mandatory = $true)]
-        [object]$TargetRecord
-    )
-
-    $processId = [int]$TargetRecord.pid
-    $role = "$($TargetRecord.role)"
-    if ($role -cnotin @('ui', 'web', 'network')) {
-        throw "Unsupported profile dump role pid=$processId role=$role"
-    }
-
-    $mapRecords = @($RunContext.MapRecords | Where-Object {
-            $_.checkpoint -ceq 'pre-term' -and
-            [int]$_.pid -eq $processId -and
-            "$($_.role)" -ceq $role -and
-            [bool]$_.engine_mapped
-        })
-    if ($mapRecords.Count -ne 1) {
-        throw "Expected one verified pre-TERM map record pid=$processId role=$role count=$($mapRecords.Count)"
-    }
-    $mapPath = Join-Path $RunContext.LocalDirectory `
-        "maps\pre-term\pid-$processId-map.txt"
-    if (-not (Test-Path -LiteralPath $mapPath -PathType Leaf)) {
-        throw "Verified pre-TERM map file is missing pid=$processId path=$mapPath"
-    }
-    $mapHash = (Get-FileHash -Algorithm SHA256 `
-        -LiteralPath $mapPath).Hash.ToLowerInvariant()
-    if ($mapHash -cne "$($mapRecords[0].map_sha256)") {
-        throw "Pre-TERM map SHA changed before dump pid=$processId"
-    }
-
-    $engineTextMapping = Get-EngineTextMapping `
-        -MapLines ([IO.File]::ReadAllLines($mapPath)) `
-        -ProcessId $processId
-    $textBase = [uint64]$engineTextMapping.base
-    $dumpAddress = $textBase + $profileDumpOffset
-    if ($dumpAddress -lt $textBase -or
-            ($dumpAddress -band [uint64]1) -ne 0) {
-        throw "Profile dump address overflow or alignment failure pid=$processId base=$textBase offset=$profileDumpOffset"
-    }
-    $thumbCallAddress = $dumpAddress -bor [uint64]1
-    $returnGadgetAddress =
-        $textBase + $profileDumpReturnGadgetOffset
-    if ($returnGadgetAddress -lt $textBase -or
-            ($returnGadgetAddress -band [uint64]1) -ne 0) {
-        throw "Profile return gadget address overflow or alignment failure pid=$processId base=$textBase offset=$profileDumpReturnGadgetOffset"
-    }
-    $returnGadgetThumbAddress =
-        $returnGadgetAddress -bor [uint64]1
-    $filenameStateAddress =
-        $textBase + $profileDumpFilenameStateOffset
-    $profileDumpedAddress =
-        $textBase + $profileDumpProfileDumpedOffset
-    foreach ($runtimeAddress in @(
-        $filenameStateAddress,
-        $profileDumpedAddress
-    )) {
-        if ($runtimeAddress -lt $textBase -or
-                $runtimeAddress -gt [uint64]4294967295) {
-            throw "Profile runtime state address overflow pid=$processId address=$runtimeAddress"
-        }
-    }
-
-    $liveMatches = @(Get-DNameProcesses | Where-Object {
-            [int]$_.Pid -eq $processId
-        })
-    if ($liveMatches.Count -ne 1 -or
-            (Get-ProcessRole -Process $liveMatches[0]) -cne $role) {
-        throw "Profile dump target changed after pre-TERM map pid=$processId role=$role"
-    }
-    Assert-PdebugIdle -Stage "before-$($RunContext.Id)-$processId"
-
-    $dumpDirectory = Join-Path `
-        $RunContext.LocalDirectory 'profile-dump'
-    New-Item -ItemType Directory -Force `
-        -Path $dumpDirectory | Out-Null
-    $stem = "pid-$processId-$role"
-    $gdbCommandPath = Join-Path $dumpDirectory "$stem.gdb"
-    $gdbStdoutPath = Join-Path $dumpDirectory "$stem.stdout.txt"
-    $gdbStderrPath = Join-Path $dumpDirectory "$stem.stderr.txt"
-    $localPdebugLog = Join-Path $dumpDirectory "$stem.pdebug.log"
-    foreach ($freshPath in @(
-        $gdbCommandPath,
-        $gdbStdoutPath,
-        $gdbStderrPath,
-        $localPdebugLog
-    )) {
-        if (Test-Path -LiteralPath $freshPath) {
-            throw "Fresh profile dump evidence path already exists: $freshPath"
-        }
-    }
-
-    $opcodeChecks = @()
-    for ($opcodeIndex = 0;
-            $opcodeIndex -lt $profileDumpExpectedHalfwords.Count;
-            $opcodeIndex++) {
-        $opcodeChecks +=
-            ('$bb10_dump_address[{0}] == 0x{1}' -f
-                $opcodeIndex,
-                $profileDumpExpectedHalfwords[$opcodeIndex])
-    }
-    $gdbProgramContract =
-        $profileDumpGdbProgramContracts[$role]
-    if ($null -eq $gdbProgramContract) {
-        throw "Pinned GDB inferior executable is missing for role=$role"
-    }
-    $gdbProgramPath =
-        "$($gdbProgramContract.path)".Replace('\', '/')
-    $gdbLines = @(
-        'set confirm off',
-        'set pagination off',
-        'set verbose off',
-        'set language c',
-        'set remotetimeout 30',
-        ('file "{0}"' -f $gdbProgramPath),
-        "target qnx ${DeviceHost}:$PdebugPort",
-        "attach $processId",
-        ('set $bb10_filename_pattern = *(unsigned int *)0x{0:x}' -f
-            $filenameStateAddress),
-        ('set $bb10_profile_dumped_before = *(unsigned int *)0x{0:x}' -f
-            $profileDumpedAddress),
-        'printf "BB10_PGO_PROFILE_DUMPED_BEFORE=%u\n", $bb10_profile_dumped_before',
-        'if $bb10_filename_pattern != 0',
-        'printf "BB10_PGO_FILENAME_PATTERN=%s\n", (char *)$bb10_filename_pattern',
-        'else',
-        'printf "BB10_PGO_FILENAME_PATTERN=ABSENT\n"',
-        'end',
-        ('set $bb10_dump_address = (unsigned short *)0x{0:x}' -f
-            $dumpAddress),
-        ('set $bb10_return_gadget = (unsigned short *)0x{0:x}' -f
-            $returnGadgetAddress),
-        ('printf "BB10_PGO_OPCODE_OBSERVED=%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x\n", $bb10_dump_address[0], $bb10_dump_address[1], $bb10_dump_address[2], $bb10_dump_address[3], $bb10_dump_address[4], $bb10_dump_address[5], $bb10_dump_address[6], $bb10_dump_address[7]'),
-        'printf "BB10_PGO_RETURN_GADGET_OBSERVED=%04x\n", $bb10_return_gadget[0]',
-        ('if {0} && $bb10_return_gadget[0] == 0x{1}' -f
-            ($opcodeChecks -join ' && '),
-            $profileDumpReturnGadgetHalfword),
-        ('printf "BB10_PGO_OPCODE_OK=1\n"'),
-        ('printf "BB10_PGO_OPCODE_MATCH={0}\n"' -f
-            $profileDumpExpectedOpcodeCsv),
-        ('printf "BB10_PGO_RETURN_GADGET_OK={0}\n"' -f
-            $profileDumpReturnGadgetHalfword),
-        'set $bb10_saved_r0 = (unsigned int)$r0',
-        'set $bb10_saved_r1 = (unsigned int)$r1',
-        'set $bb10_saved_r2 = (unsigned int)$r2',
-        'set $bb10_saved_r3 = (unsigned int)$r3',
-        'set $bb10_saved_r4 = (unsigned int)$r4',
-        'set $bb10_saved_r5 = (unsigned int)$r5',
-        'set $bb10_saved_r6 = (unsigned int)$r6',
-        'set $bb10_saved_r7 = (unsigned int)$r7',
-        'set $bb10_saved_r8 = (unsigned int)$r8',
-        'set $bb10_saved_r9 = (unsigned int)$r9',
-        'set $bb10_saved_r10 = (unsigned int)$r10',
-        'set $bb10_saved_r11 = (unsigned int)$r11',
-        'set $bb10_saved_r12 = (unsigned int)$r12',
-        'set $bb10_saved_sp = (unsigned int)$sp',
-        'set $bb10_saved_lr = (unsigned int)$lr',
-        'set $bb10_saved_pc = (unsigned int)$pc',
-        'set $bb10_saved_cpsr = (unsigned int)$cpsr',
-        'printf "BB10_PGO_ORIGINAL_CONTEXT=pc:%08x,cpsr:%08x\n", $bb10_saved_pc, $bb10_saved_cpsr',
-        'set $bb10_original_resume_address = (unsigned int)$bb10_saved_pc',
-        'set $bb10_call_return_pc = (unsigned int)$bb10_saved_pc + 4',
-        'if ((unsigned int)$bb10_saved_cpsr & 0x20) != 0',
-        'set $bb10_original_resume_address = (unsigned int)$bb10_original_resume_address | 1',
-        'set $bb10_call_return_pc = (unsigned int)$bb10_saved_pc + 2',
-        'end',
-        'set $bb10_call_return_address = (unsigned int)$bb10_call_return_pc',
-        'if ((unsigned int)$bb10_saved_cpsr & 0x20) != 0',
-        'set $bb10_call_return_address = (unsigned int)$bb10_call_return_address | 1',
-        'end',
-        'printf "BB10_PGO_RESUME_MATH_OK=1\n"',
-        'set $bb10_dump_thread = $_thread',
-        'printf "BB10_PGO_DUMP_THREAD=%d\n", $bb10_dump_thread',
-        'set scheduler-locking step',
-        'printf "BB10_PGO_DUMP_SCHEDULER=step\n"',
-        'handle SIGSEGV stop nopass print',
-        'handle SIGBUS stop nopass print',
-        'handle SIGILL stop nopass print',
-        'tbreak *$bb10_call_return_pc if $_thread == $bb10_dump_thread',
-        'printf "BB10_PGO_CALL_BEGIN=1\n"',
-        'printf "BB10_PGO_REGISTER_CALL=1\n"',
-        'set $lr = (unsigned int)$bb10_call_return_address',
-        'printf "BB10_PGO_LR_SET=1\n"',
-        ('printf "BB10_PGO_PRECALL_CONTEXT=pc:%08x,lr:%08x,sp:%08x,cpsr:%08x,target:0x{0:x},return_pc:%08x\n", $pc, $lr, $sp, $cpsr, $bb10_call_return_pc' -f
-            $thumbCallAddress),
-        ('jump *0x{0:x}' -f $thumbCallAddress),
-        'set scheduler-locking on',
-        'printf "BB10_PGO_RECOVERY_SCHEDULER=on\n"',
-        'set $bb10_return_thread = $_thread',
-        'printf "BB10_PGO_RETURN_THREAD=%d\n", $bb10_return_thread',
-        'if $bb10_return_thread == $bb10_dump_thread',
-        'printf "BB10_PGO_RETURN_THREAD_OK=1\n"',
-        'else',
-        'printf "BB10_PGO_RETURN_THREAD_OK=0\n"',
-        'end',
-        'set $bb10_return_pc = (unsigned int)$r15',
-        'set $bb10_dump_rc = (unsigned int)$r0',
-        ('set $bb10_profile_dumped_after = *(unsigned int *)0x{0:x}' -f
-            $profileDumpedAddress),
-        'printf "BB10_PGO_RETURN_CONTEXT=pc:%08x,rc:%d\n", $bb10_return_pc, $bb10_dump_rc',
-        'printf "BB10_PGO_PROFILE_DUMPED_AFTER=%u\n", $bb10_profile_dumped_after',
-        'if $bb10_return_pc == $bb10_call_return_pc',
-        'printf "BB10_PGO_RETURN_OK=1\n"',
-        'else',
-        'printf "BB10_PGO_RETURN_OK=0\n"',
-        'end',
-        'delete breakpoints',
-        'set $r0 = $bb10_saved_r0',
-        'set $r1 = $bb10_saved_r1',
-        'set $r2 = $bb10_saved_r2',
-        'set $r3 = $bb10_saved_r3',
-        'set $r4 = $bb10_saved_r4',
-        'set $r5 = $bb10_saved_r5',
-        'set $r6 = $bb10_saved_r6',
-        'set $r7 = $bb10_saved_r7',
-        'set $r8 = $bb10_saved_r8',
-        'set $r9 = $bb10_saved_r9',
-        'set $r10 = $bb10_saved_r10',
-        'set $r11 = $bb10_saved_r11',
-        'set $r12 = $bb10_saved_r12',
-        'set $sp = (unsigned int)$bb10_saved_sp',
-        'set $lr = (unsigned int)$bb10_saved_lr',
-        'set $cpsr = (unsigned int)$bb10_saved_cpsr',
-        'printf "BB10_PGO_RECOVERY_JUMP_BEGIN=1\n"',
-        'tbreak *$bb10_saved_pc if $_thread == $bb10_dump_thread',
-        'set $lr = (unsigned int)$bb10_original_resume_address',
-        ('jump *0x{0:x}' -f $returnGadgetThumbAddress),
-        'set $bb10_recovery_thread = $_thread',
-        'printf "BB10_PGO_RECOVERY_THREAD=%d\n", $bb10_recovery_thread',
-        'if $bb10_recovery_thread == $bb10_dump_thread',
-        'printf "BB10_PGO_RECOVERY_THREAD_OK=1\n"',
-        'else',
-        'printf "BB10_PGO_RECOVERY_THREAD_OK=0\n"',
-        'end',
-        'set $bb10_recovery_pc = (unsigned int)$r15',
-        'set $bb10_recovery_cpsr = (unsigned int)$cpsr',
-        'printf "BB10_PGO_RECOVERY_CONTEXT=pc:%08x,cpsr:%08x\n", $bb10_recovery_pc, $bb10_recovery_cpsr',
-        'if $bb10_recovery_pc == $bb10_saved_pc && ($bb10_recovery_cpsr & 0x20) == ($bb10_saved_cpsr & 0x20)',
-        'printf "BB10_PGO_RECOVERY_JUMP_OK=1\n"',
-        'else',
-        'printf "BB10_PGO_RECOVERY_JUMP_OK=0\n"',
-        'end',
-        'set $lr = (unsigned int)$bb10_saved_lr',
-        'set scheduler-locking step',
-        'printf "BB10_PGO_DUMP_RC=%d\n", $bb10_dump_rc',
-        'printf "BB10_PGO_CALL_END=1\n"',
-        'else',
-        'printf "BB10_PGO_OPCODE_OK=0\n"',
-        'printf "BB10_PGO_OPCODE_MISMATCH\n"',
-        'end',
-        'detach',
-        'printf "BB10_PGO_DETACHED=1\n"',
-        'quit'
-    )
-    if (@($gdbLines | Where-Object {
-                $_ -match
-                    '^jump [*]0x[0-9a-f]+$'
-            }).Count -ne 2 -or
-            @($gdbLines | Where-Object {
-                $_ -match
-                    '^jump [*][$]bb10_'
-            }).Count -ne 0 -or
-            @($gdbLines | Where-Object {
-                $_ -match '[(][(]int [(][*][)][(][)][)]'
-            }).Count -ne 0) {
-        throw "GDB command must contain one profile dump jump and one recovery jump pid=$processId"
-    }
-    [IO.File]::WriteAllLines(
-        $gdbCommandPath,
-        [string[]]$gdbLines,
-        $utf8NoBom)
-    $gdbCommandSha256 = (Get-FileHash -Algorithm SHA256 `
-        -LiteralPath $gdbCommandPath).Hash.ToLowerInvariant()
-
-    $remotePdebugLog =
-        "/var/tmp/bb10browser44-pgo-$token-$($RunContext.Id)-$stem-pdebug.log"
-    $remotePdebugOwner =
-        "/var/tmp/bb10browser44-pgo-$token-$($RunContext.Id)-$stem-pdebug.pid"
-    [void]$script:pdebugDiagnosticFiles.Add($remotePdebugLog)
-    [void]$script:pdebugDiagnosticFiles.Add($remotePdebugOwner)
-    $script:activeOneShotPdebugOwnerFile =
-        $remotePdebugOwner
-    $script:activeOneShotPdebugLogFile =
-        $remotePdebugLog
-    if ($null -ne $script:currentProfileDumpTarget) {
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName gdb_command_relative_path `
-            -NotePropertyValue `
-                "runs/$($RunContext.Id)/profile-dump/$stem.gdb"
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName gdb_command_sha256 `
-            -NotePropertyValue $gdbCommandSha256
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName gdb_program_path `
-            -NotePropertyValue "$($gdbProgramContract.path)"
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName gdb_program_sha256 `
-            -NotePropertyValue "$($gdbProgramContract.sha256)"
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName gdb_stdout_relative_path `
-            -NotePropertyValue `
-                "runs/$($RunContext.Id)/profile-dump/$stem.stdout.txt"
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName gdb_stderr_relative_path `
-            -NotePropertyValue `
-                "runs/$($RunContext.Id)/profile-dump/$stem.stderr.txt"
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName remote_pdebug_log `
-            -NotePropertyValue $remotePdebugLog
-        $script:currentProfileDumpTarget | Add-Member `
-            -NotePropertyName remote_pdebug_owner `
-            -NotePropertyValue $remotePdebugOwner
-    }
-    $operationError = $null
-    $cleanupError = $null
-    $pdebugReady = $null
-    $pdebugLauncherPid = 0
-    $pdebugFdEvidence = $null
-    $pdebugExitElapsedMs = [long]0
-    $gdbExitCode = -1
-    $dumpWatch = [Diagnostics.Stopwatch]::StartNew()
-    try {
-        if ((Get-RemoteRegularFileState `
-                -Path $remotePdebugLog) -cne 'ABSENT') {
-            throw "Fresh remote pdebug log already exists: $remotePdebugLog"
-        }
-        if ((Get-RemoteRegularFileState `
-                -Path $remotePdebugOwner) -cne 'ABSENT') {
-            throw "Fresh remote pdebug owner already exists: $remotePdebugOwner"
-        }
-        $startOutput = @(Invoke-Device `
-            "set -e; if pidin ar | grep '[p]debug' >/dev/null; then echo PDEBUG_PROCESS_BUSY; exit 90; fi; if netstat -an | grep -E '[.]$PdebugPort[[:space:]].*[[:space:]]LISTEN[[:space:]]*$' >/dev/null; then echo PDEBUG_PORT_BUSY; exit 90; fi; umask 077; echo '$token|pending|pending|$PdebugPort' > '$remotePdebugOwner'; test -f '$remotePdebugOwner'; test ! -L '$remotePdebugOwner'; ( exec pdebug -1 $PdebugPort ) > '$remotePdebugLog' 2>&1 & launcher=`$!; echo '$token|'`$launcher'|pending|$PdebugPort' > '$remotePdebugOwner'; sync; echo PDEBUG_START_REQUESTED:`$launcher")
-        if ($startOutput.Count -ne 1 -or
-                $startOutput[0] -notmatch
-                    '^PDEBUG_START_REQUESTED:(?<launcher>[1-9][0-9]*)$') {
-            throw "One-shot pdebug start was not confirmed pid=$processId"
-        }
-        $pdebugLauncherPid =
-            [int]$Matches['launcher']
-        $pdebugReady = Wait-OwnedOneShotPdebugReady
-        $pdebugFdEvidence = Get-PdebugLogFdEvidence `
-            -ProcessId ([int]$pdebugReady.pid) `
-            -LogFile $remotePdebugLog
-        $pdebugRegistration = @(Invoke-Device `
-            "set -e; test -f '$remotePdebugOwner'; test ! -L '$remotePdebugOwner'; test `"`$(cat '$remotePdebugOwner')`" = '$token|$pdebugLauncherPid|pending|$PdebugPort'; pidin ar | grep -E '^[[:space:]]*$($pdebugReady.pid)[[:space:]]+pdebug[[:space:]]+-1[[:space:]]+$PdebugPort[[:space:]]*$' >/dev/null; echo '$token|$pdebugLauncherPid|$($pdebugReady.pid)|$PdebugPort' > '$remotePdebugOwner'; sync; test `"`$(cat '$remotePdebugOwner')`" = '$token|$pdebugLauncherPid|$($pdebugReady.pid)|$PdebugPort'; echo PDEBUG_OWNER_REGISTERED")
-        if ($pdebugRegistration -notcontains
-                'PDEBUG_OWNER_REGISTERED') {
-            throw "One-shot pdebug PID registration failed pid=$processId"
-        }
-
-        $gdbProcess = Start-Process -FilePath $GdbPath `
-            -ArgumentList @(
-                '-nx',
-                '-batch',
-                '-x',
-                $gdbCommandPath
-            ) `
-            -PassThru -NoNewWindow `
-            -RedirectStandardOutput $gdbStdoutPath `
-            -RedirectStandardError $gdbStderrPath
-        if (-not $gdbProcess.WaitForExit(120000)) {
-            $gdbProcess.Kill()
-            $gdbProcess.WaitForExit()
-            throw "GDB profile dump timed out pid=$processId role=$role"
-        }
-        $gdbProcess.WaitForExit()
-        $gdbExitCode = [int]$gdbProcess.ExitCode
-        $pdebugExitElapsedMs = Wait-OwnedOneShotPdebugExit
-    }
-    catch {
-        $operationError = $_
-    }
-    finally {
-        try {
-            Stop-OwnedOneShotPdebug `
-                -OwnerFile $remotePdebugOwner `
-                -LogFile $remotePdebugLog `
-                -PreserveDiagnostics:($null -ne
-                    $operationError)
-        }
-        catch {
-            $cleanupError = $_
-        }
-        if ($null -ne $script:currentProfileDumpTarget) {
-            foreach ($artifactContract in @(
-                [pscustomobject]@{
-                    Name = 'gdb_stdout_sha256'
-                    Path = $gdbStdoutPath
-                },
-                [pscustomobject]@{
-                    Name = 'gdb_stderr_sha256'
-                    Path = $gdbStderrPath
-                }
-            )) {
-                $artifactHash = if (Test-Path `
-                        -LiteralPath $artifactContract.Path `
-                        -PathType Leaf) {
-                    (Get-FileHash -Algorithm SHA256 `
-                        -LiteralPath $artifactContract.Path).Hash.ToLowerInvariant()
-                }
-                else {
-                    'absent'
-                }
-                $script:currentProfileDumpTarget | Add-Member `
-                    -NotePropertyName $artifactContract.Name `
-                    -NotePropertyValue $artifactHash
-            }
-        }
-        $dumpWatch.Stop()
-    }
-    if ($null -ne $operationError) {
-        $cleanupMessage = if ($null -eq $cleanupError) {
-            'none'
-        }
-        else {
-            $cleanupError.Exception.Message
-        }
-        throw "Explicit profile dump failed pid=$processId role=$role error=$($operationError.Exception.Message) cleanup=$cleanupMessage"
-    }
-    if ($null -ne $cleanupError) {
-        throw "Explicit profile dump cleanup failed pid=$processId role=$role error=$($cleanupError.Exception.Message)"
-    }
-
-    $gdbStdout = @([IO.File]::ReadAllLines($gdbStdoutPath))
-    $gdbStderr = @([IO.File]::ReadAllLines($gdbStderrPath))
-    $opcodeObservedMarker =
-        "BB10_PGO_OPCODE_OBSERVED=$profileDumpExpectedOpcodeCsv"
-    $opcodeMarker =
-        "BB10_PGO_OPCODE_MATCH=$profileDumpExpectedOpcodeCsv"
-    $cleanReturnCount = @($gdbStdout |
-        Where-Object {
-            $_.Trim() -ceq 'BB10_PGO_RETURN_OK=1'
-        }).Count
-    $recoveredReturnCount = @($gdbStdout |
-        Where-Object {
-            $_.Trim() -ceq 'BB10_PGO_RETURN_OK=0'
-        }).Count
-    $returnSignalLines = @($gdbStdout + $gdbStderr |
-        Where-Object {
-            $_ -match '^Program received signal '
-        })
-    $cleanReturn =
-        $cleanReturnCount -eq 1 -and
-        $recoveredReturnCount -eq 0 -and
-        $returnSignalLines.Count -eq 0
-    $recoveredSemanticReturn =
-        $cleanReturnCount -eq 0 -and
-        $recoveredReturnCount -eq 1 -and
-        $returnSignalLines.Count -eq 1 -and
-        $returnSignalLines[0].Trim() -ceq
-            'Program received signal SIGSEGV, Segmentation fault.'
-    $recoveryMarkersValid =
-        @($gdbStdout | Where-Object {
-                $_.Trim() -ceq
-                    'BB10_PGO_RECOVERY_JUMP_BEGIN=1'
-            }).Count -eq 1 -and
-        @($gdbStdout | Where-Object {
-                $_.Trim() -ceq
-                    'BB10_PGO_RECOVERY_JUMP_OK=1'
-            }).Count -eq 1
-    $dumpThreadLines = @($gdbStdout | Where-Object {
-            $_.Trim() -match
-                '^BB10_PGO_DUMP_THREAD=(?<thread>[1-9][0-9]*)$'
-        })
-    $returnThreadLines = @($gdbStdout | Where-Object {
-            $_.Trim() -match
-                '^BB10_PGO_RETURN_THREAD=(?<thread>[1-9][0-9]*)$'
-        })
-    $recoveryThreadLines = @($gdbStdout | Where-Object {
-            $_.Trim() -match
-                '^BB10_PGO_RECOVERY_THREAD=(?<thread>[1-9][0-9]*)$'
-        })
-    $gdbThread = 0
-    $threadMarkersValid = $false
-    if ($dumpThreadLines.Count -eq 1 -and
-            $returnThreadLines.Count -eq 1 -and
-            $recoveryThreadLines.Count -eq 1) {
-        $dumpThreadMatch = [regex]::Match(
-            $dumpThreadLines[0].Trim(),
-            '^BB10_PGO_DUMP_THREAD=(?<thread>[1-9][0-9]*)$')
-        $returnThreadMatch = [regex]::Match(
-            $returnThreadLines[0].Trim(),
-            '^BB10_PGO_RETURN_THREAD=(?<thread>[1-9][0-9]*)$')
-        $recoveryThreadMatch = [regex]::Match(
-            $recoveryThreadLines[0].Trim(),
-            '^BB10_PGO_RECOVERY_THREAD=(?<thread>[1-9][0-9]*)$')
-        $gdbThread = [int]$dumpThreadMatch.Groups['thread'].Value
-        $threadMarkersValid =
-            $gdbThread -gt 0 -and
-            [int]$returnThreadMatch.Groups['thread'].Value -eq
-                $gdbThread -and
-            [int]$recoveryThreadMatch.Groups['thread'].Value -eq
-                $gdbThread
-    }
-    if ($gdbExitCode -ne 0 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq $opcodeObservedMarker
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq $opcodeMarker
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        "BB10_PGO_RETURN_GADGET_OBSERVED=$profileDumpReturnGadgetHalfword"
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        "BB10_PGO_RETURN_GADGET_OK=$profileDumpReturnGadgetHalfword"
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq 'BB10_PGO_OPCODE_OK=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        "BB10_PGO_FILENAME_PATTERN=$expectedProfileFile"
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_PROFILE_DUMPED_BEFORE=0'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq 'BB10_PGO_CALL_BEGIN=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_REGISTER_CALL=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_RESUME_MATH_OK=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_DUMP_SCHEDULER=step'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_RECOVERY_SCHEDULER=on'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_RETURN_THREAD_OK=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_RECOVERY_THREAD_OK=1'
-                }).Count -ne 1 -or
-            -not $threadMarkersValid -or
-            -not ($cleanReturn -or
-                $recoveredSemanticReturn) -or
-            -not $recoveryMarkersValid -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq
-                        'BB10_PGO_PROFILE_DUMPED_AFTER=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq 'BB10_PGO_DUMP_RC=0'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq 'BB10_PGO_CALL_END=1'
-                }).Count -ne 1 -or
-            @($gdbStdout | Where-Object {
-                    $_.Trim() -ceq 'BB10_PGO_DETACHED=1'
-                }).Count -ne 1 -or
-            @($gdbStdout + $gdbStderr | Where-Object {
-                    $_ -match
-                        'BB10_PGO_OPCODE_(?:MISMATCH|OK=0)'
-                }).Count -ne 0) {
-        throw "GDB profile dump markers are invalid pid=$processId role=$role rc=$gdbExitCode stdout=$($gdbStdout -join ' | ') stderr=$($gdbStderr -join ' | ')"
-    }
-
-    $postDumpMatches = @(Get-DNameProcesses | Where-Object {
-            [int]$_.Pid -eq $processId
-        })
-    if ($postDumpMatches.Count -ne 1 -or
-            (Get-ProcessRole -Process $postDumpMatches[0]) -cne
-                $role) {
-        throw "Profile dump target exited or changed after GDB detach pid=$processId role=$role"
-    }
-    [void](Invoke-Device 'sync')
-    $profileWatch = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $inventory = @(Get-ProfileInventory `
-            -Directory $remoteProfileDir)
-        $profileMatches = @($inventory | Where-Object {
-                [int]$_.pid -eq $processId -and
-                [long]$_.bytes -gt 0
-            })
-        $pidProfiles = @($inventory | Where-Object {
-                [int]$_.pid -eq $processId
-            })
-        if ($profileMatches.Count -eq 1 -and
-                $pidProfiles.Count -eq 1) {
-            break
-        }
-        Start-Sleep -Milliseconds 250
-    } while ($profileWatch.Elapsed.TotalSeconds -lt
-        $InventoryTimeoutSeconds)
-    $profileWatch.Stop()
-    if ($profileMatches.Count -ne 1 -or
-            $pidProfiles.Count -ne 1) {
-        throw "Explicit engine profile did not appear uniquely pid=$processId role=$role module_policy=$profileDumpModulePolicy inventory=$($inventory | ConvertTo-Json -Compress)"
-    }
-
-    if ((Get-RemoteRegularFileState `
-            -Path $remotePdebugLog) -cne 'REGULAR') {
-        throw "One-shot pdebug log is missing or unsafe: $remotePdebugLog"
-    }
-    Copy-FromDevice -Remote $remotePdebugLog `
-        -Local $localPdebugLog
-    $pdebugLogSha256 = (Get-FileHash -Algorithm SHA256 `
-        -LiteralPath $localPdebugLog).Hash.ToLowerInvariant()
-    Remove-RemoteFileVerified -Path $remotePdebugLog
-    [void]$script:pdebugDiagnosticFiles.Remove($remotePdebugLog)
-
-    return [pscustomobject][ordered]@{
-        method = $profileDumpMethod
-        pid = $processId
-        role = $role
-        engine_text_image =
-            "$($engineTextMapping.image)"
-        engine_text_selection_policy =
-            "$($engineTextMapping.selection_policy)"
-        engine_text_base =
-            ('0x{0:x8}' -f $textBase)
-        engine_text_bytes =
-            [uint64]$engineTextMapping.code_bytes
-        dump_offset =
-            ('0x{0:x8}' -f $profileDumpOffset)
-        dump_address =
-            ('0x{0:x8}' -f $dumpAddress)
-        thumb_call_address =
-            ('0x{0:x8}' -f $thumbCallAddress)
-        return_gadget_offset =
-            ('0x{0:x8}' -f
-                $profileDumpReturnGadgetOffset)
-        return_gadget_address =
-            ('0x{0:x8}' -f
-                $returnGadgetThumbAddress)
-        return_gadget_halfword =
-            $profileDumpReturnGadgetHalfword
-        opcode_halfwords = @($profileDumpExpectedHalfwords)
-        opcode_match_verified = $true
-        dump_return_code = 0
-        scheduler_policy =
-            'step-during-dump-on-during-register-recovery'
-        gdb_thread = $gdbThread
-        return_thread_verified = $threadMarkersValid
-        recovery_thread_verified = $threadMarkersValid
-        clean_return_trampoline = $cleanReturn
-        recovered_post_dump_sigsegv =
-            $recoveredSemanticReturn
-        recovery_jump_verified =
-            $recoveryMarkersValid
-        process_alive_after_detach = $true
-        pdebug_port = $PdebugPort
-        pdebug_pid = [int]$pdebugReady.pid
-        pdebug_launcher_pid = $pdebugLauncherPid
-        pdebug_process_line = "$($pdebugReady.line)"
-        pdebug_log_fd_ownership =
-            $pdebugFdEvidence
-        pdebug_ready_elapsed_ms =
-            [long]$pdebugReady.ready_elapsed_ms
-        pdebug_exit_elapsed_ms = $pdebugExitElapsedMs
-        pdebug_one_shot_exit_verified = $true
-        gdb_exit_code = $gdbExitCode
-        gdb_command_relative_path =
-            "runs/$($RunContext.Id)/profile-dump/$stem.gdb"
-        gdb_command_sha256 = $gdbCommandSha256
-        gdb_program_path =
-            "$($gdbProgramContract.path)"
-        gdb_program_sha256 =
-            "$($gdbProgramContract.sha256)"
-        gdb_stdout_relative_path =
-            "runs/$($RunContext.Id)/profile-dump/$stem.stdout.txt"
-        gdb_stdout_sha256 = (Get-FileHash -Algorithm SHA256 `
-            -LiteralPath $gdbStdoutPath).Hash.ToLowerInvariant()
-        gdb_stderr_relative_path =
-            "runs/$($RunContext.Id)/profile-dump/$stem.stderr.txt"
-        gdb_stderr_sha256 = (Get-FileHash -Algorithm SHA256 `
-            -LiteralPath $gdbStderrPath).Hash.ToLowerInvariant()
-        pdebug_log_relative_path =
-            "runs/$($RunContext.Id)/profile-dump/$stem.pdebug.log"
-        pdebug_log_sha256 = $pdebugLogSha256
-        profile_name = "$($profileMatches[0].name)"
-        profile_module = "$($profileMatches[0].module)"
-        profile_bytes = [long]$profileMatches[0].bytes
-        elapsed_ms = [long]$dumpWatch.ElapsedMilliseconds
-    }
-}
-
-function Invoke-CoreProfileDumps {
-    param(
-        [Parameter(Mandatory = $true)]
-        [System.Collections.IDictionary]$RunContext
-    )
-
-    $before = @(Get-ProfileInventory -Directory $remoteProfileDir)
-    if ($before.Count -ne 0) {
-        throw "Profile root must be empty immediately before explicit dumps run=$($RunContext.Id)"
-    }
-    Assert-PdebugIdle -Stage "before-core-dumps-$($RunContext.Id)"
-    $targets = @(Get-PreTermProfileDumpTargets `
-        -RunContext $RunContext)
-    $dumpRecords =
-        New-Object 'System.Collections.Generic.List[object]'
-    foreach ($role in @('web', 'network', 'ui')) {
-        foreach ($targetRecord in @($targets | Where-Object {
-                    $_.role -ceq $role
-                } | Sort-Object pid)) {
-            $script:currentProfileDumpTarget =
-                [pscustomobject][ordered]@{
-                    pid = [int]$targetRecord.pid
-                    role = "$($targetRecord.role)"
-                    state = 'started-not-retryable'
-                }
-            try {
-                $dumpRecord = Invoke-OneCoreProfileDump `
-                    -RunContext $RunContext `
-                    -TargetRecord $targetRecord
-            }
-            catch {
-                $script:currentProfileDumpError =
-                    $_.Exception.Message
-                throw
-            }
-            $dumpRecords.Add($dumpRecord)
-            $RunContext.ProfileDumpAttempts.Add($dumpRecord)
-            $script:currentProfileDumpTarget = $null
-        }
-    }
-    Assert-PdebugIdle -Stage "after-core-dumps-$($RunContext.Id)"
-    $stability = $null
-    $inventory = @(Wait-StableProfileInventory `
-        -Directory $remoteProfileDir -RequireNonEmpty `
-        -Evidence ([ref]$stability))
-    Assert-ProfilePidCoverage -RunContext $RunContext `
-        -Inventory $inventory
-    Assert-ExplicitEngineProfileCoverage `
-        -Targets $targets -Inventory $inventory
-    $cksum = @(Get-ProfileCksumSnapshot `
-        -Directory $remoteProfileDir -Inventory $inventory)
-    return [pscustomobject][ordered]@{
-        method = $profileDumpMethod
-        dump_before_term_verified = $true
-        target_count = $targets.Count
-        target_pids = @($targets | ForEach-Object {
-                [int]$_.pid
-            } | Sort-Object)
-        engine_module_policy = $profileDumpModulePolicy
-        engine_modules = @($dumpRecords | ForEach-Object {
-                "$($_.profile_module)"
-            } | Sort-Object -Unique)
-        observed_ui_exit_module_baseline =
-            $profileDumpObservedUiExitModuleBaseline
-        engine_source_sha256 =
-            $profileDumpSourceEngineSha256
-        engine_staged_sha256 =
-            $profileDumpStagedEngineSha256
-        dump_offset =
-            ('0x{0:x8}' -f $profileDumpOffset)
-        return_gadget_offset =
-            ('0x{0:x8}' -f
-                $profileDumpReturnGadgetOffset)
-        return_gadget_halfword =
-            $profileDumpReturnGadgetHalfword
-        expected_opcode_halfwords =
-            @($profileDumpExpectedHalfwords)
-        gdb_sha256 = $profileDumpGdbSha256
-        gdb_programs = @(
-            foreach ($programRole in
-                    $profileDumpGdbProgramContracts.Keys) {
-                $programContract =
-                    $profileDumpGdbProgramContracts[$programRole]
-                [pscustomobject][ordered]@{
-                    role = "$programRole"
-                    path = "$($programContract.path)"
-                    sha256 = "$($programContract.sha256)"
-                }
-            }
-        )
-        pdebug_sha256 = $profileDumpPdebugSha256
-        pdebug_one_shot = $true
-        dumps = $dumpRecords.ToArray()
-        pre_term_stability = $stability
-        pre_term_inventory = @($inventory)
-        pre_term_cksum = @($cksum)
-        pre_term_cksum_canonical_sha256 =
-            Get-TextSha256 -Value `
-                (Get-ProfileCksumCanonical -Snapshot $cksum)
     }
 }
 
@@ -2593,8 +1335,36 @@ function New-RunSettings {
         'memory-pressure-trace' = 'off'
         'jsc-compile-report' = 'off'
         'sampling-profiler' = 'off'
+        'jsc-jit' = if ($JitPolicy -ceq 'hot-baseline') {
+            'baseline'
+        }
+        else {
+            'off'
+        }
+        'jsc-concurrent-jit' = 'off'
+        'jsc-regexp-jit' = 'off'
+        'jsc-jit-scale' = '100'
+        'jsc-ram' = '768'
+        'jsc-baseline-threshold' = if (
+            $JitPolicy -ceq 'hot-baseline'
+        ) {
+            "$HotBaselineThreshold"
+        }
+        else {
+            'default'
+        }
+        'jsc-dfg-threshold' = 'default'
+        'webassembly' = 'off'
         'startup-smoke' = 'off'
         'startup-timing' = 'off'
+        'ram-http-cache' = 'on'
+        'ram-http-cache-limit-mb' = '192'
+        'ram-http-cache-persist' = 'off'
+        'memory-resource-cache-mb' = '128'
+        'page-cache' = 'on'
+        'chrome-view-smoke' = 'off'
+        'content-filter' = 'on'
+        'webfont-block' = 'on'
         'nettle-benchmark' = 'off'
         'gl-repro' = 'off'
         'child-log-dir' = '/dev/shmem'
@@ -3345,6 +2115,279 @@ function Get-InventoryBytes {
     return $total
 }
 
+function Assert-CooperativeProfileSet {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext,
+
+        [Parameter(Mandatory = $true)]
+        [object[]]$Inventory
+    )
+
+    $fixed = @($RunContext.FixedCoreProcesses)
+    if ($fixed.Count -ne 3 -or $Inventory.Count -ne 6) {
+        throw "Cooperative flush requires fixed UI1/Network1/Web1 and exactly six profiles run=$($RunContext.Id) processes=$($fixed.Count) profiles=$($Inventory.Count)"
+    }
+    $fixedPids = @($fixed | ForEach-Object { [int]$_.pid })
+    $foreign = @($Inventory | Where-Object {
+            [int]$_.pid -notin $fixedPids
+        })
+    if ($foreign.Count -gt 0) {
+        throw "Profile belongs to a new, stale, or respawned PID run=$($RunContext.Id) profiles=$($foreign | ConvertTo-Json -Compress)"
+    }
+
+    $roleEvidence =
+        New-Object 'System.Collections.Generic.List[object]'
+    foreach ($role in @('ui', 'network', 'web')) {
+        $roleProcesses = @($fixed | Where-Object {
+                "$($_.role)" -ceq $role
+            })
+        if ($roleProcesses.Count -ne 1) {
+            throw "Fixed process role is missing or duplicated run=$($RunContext.Id) role=$role count=$($roleProcesses.Count)"
+        }
+        $rolePid = [int]$roleProcesses[0].pid
+        $profiles = @($Inventory | Where-Object {
+                [int]$_.pid -eq $rolePid
+            } | Sort-Object name -CaseSensitive)
+        $expectedCount = [int]$expectedProfilesPerRole[$role]
+        if ($profiles.Count -ne $expectedCount) {
+            throw "Cooperative profile role count mismatch run=$($RunContext.Id) role=$role pid=$rolePid actual=$($profiles.Count) expected=$expectedCount profiles=$($profiles.name -join ',')"
+        }
+        $large = @($profiles | Where-Object {
+                [long]$_.bytes -gt $minimumLargeProfileBytes
+            })
+        if ($large.Count -lt 1) {
+            throw "Cooperative profile role has no large engine profile over 20 MiB run=$($RunContext.Id) role=$role pid=$rolePid sizes=$($profiles.bytes -join ',')"
+        }
+        $roleEvidence.Add([pscustomobject][ordered]@{
+                role = $role
+                pid = $rolePid
+                expected_profile_count = $expectedCount
+                actual_profile_count = $profiles.Count
+                profile_names = @($profiles.name)
+                large_profile_names = @($large.name)
+                minimum_large_profile_bytes =
+                    $minimumLargeProfileBytes
+                large_profile_verified = $true
+            })
+    }
+    return [pscustomobject][ordered]@{
+        method = $profileDumpMethod
+        exact_profile_count = 6
+        exact_role_counts = $expectedProfilesPerRole
+        fixed_core_processes = @($fixed)
+        role_evidence = $roleEvidence.ToArray()
+        verified = $true
+    }
+}
+
+function Invoke-DockerChecked {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$Operation
+    )
+
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $DockerPath @Arguments 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($rc -ne 0) {
+        throw "$Operation failed rc=$rc output=$($output -join ' | ')"
+    }
+    return @($output | ForEach-Object { "$_" })
+}
+
+function Assert-Llvm17ProfilesIndividually {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext,
+
+        [Parameter(Mandatory = $true)]
+        [object[]]$Profiles
+    )
+
+    if ($Profiles.Count -ne 6) {
+        throw "LLVM17 individual validation requires exactly six profiles run=$($RunContext.Id)"
+    }
+    $actualImageId = @(
+        Invoke-DockerChecked -Arguments @(
+            'image',
+            'inspect',
+            '--format',
+            '{{.Id}}',
+            $llvmImageRef
+        ) -Operation 'Inspect pinned LLVM17 image'
+    )
+    if ($actualImageId.Count -ne 1 -or
+            $actualImageId[0].Trim() -cne $llvmImageId) {
+        throw "Pinned LLVM17 image identity mismatch actual=$($actualImageId -join ' | ') expected=$llvmImageId"
+    }
+
+    $containerName = "bb10browser44-pgo-llvm-$(
+        $token.Replace('-', '')
+    )-$($RunContext.Id)"
+    if ($containerName -notmatch '^[A-Za-z0-9_.-]+$') {
+        throw "Unsafe LLVM17 validation container name: $containerName"
+    }
+    $existing = @(
+        Invoke-DockerChecked -Arguments @(
+            'ps',
+            '-a',
+            '--filter',
+            "name=^/$containerName$",
+            '--format',
+            '{{.ID}}'
+        ) -Operation 'Check LLVM17 validation container'
+    )
+    if (@($existing | Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_)
+            }).Count -ne 0) {
+        throw "LLVM17 validation container already exists: $containerName"
+    }
+
+    $scriptPath = Join-Path $RunContext.LocalDirectory `
+        'llvm17-validate-profiles.sh'
+    $evidencePath = Join-Path $RunContext.LocalDirectory `
+        'LLVM17_PROFILE_VALIDATION.txt'
+    foreach ($fresh in @($scriptPath, $evidencePath)) {
+        if (Test-Path -LiteralPath $fresh) {
+            throw "Fresh LLVM17 validation path already exists: $fresh"
+        }
+    }
+    $containerId = ''
+    try {
+        $created = @(
+            Invoke-DockerChecked -Arguments @(
+                'create',
+                '--name',
+                $containerName,
+                '--label',
+                'bb10browser.scope=wpe2444-pgo-llvm-validation',
+                '--label',
+                "bb10browser.token=$token",
+                $llvmImageId,
+                'bash',
+                '-lc',
+                'mkdir -p /work/raw /work/verified && exec tail -f /dev/null'
+            ) -Operation 'Create LLVM17 validation container'
+        )
+        if ($created.Count -ne 1 -or
+                $created[0].Trim() -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'Docker did not return one LLVM17 validation container ID'
+        }
+        $containerId = $created[0].Trim()
+        [void](Invoke-DockerChecked -Arguments @(
+                'start',
+                $containerId
+            ) -Operation 'Start LLVM17 validation container')
+        foreach ($profile in $Profiles) {
+            if ("$($profile.name)" -cnotmatch
+                    '^[A-Za-z0-9._-]+[.]profraw$') {
+                throw "Unsafe local profile name for LLVM17 validation: $($profile.name)"
+            }
+            $localProfile = Join-Path `
+                (Join-Path $RunContext.LocalDirectory 'profiles') `
+                "$($profile.name)"
+            [void](Invoke-DockerChecked -Arguments @(
+                    'cp',
+                    $localProfile,
+                    "${containerId}:/work/raw/$($profile.name)"
+                ) -Operation "Seed LLVM17 profile $($profile.name)")
+        }
+
+        $profileNames = @($Profiles |
+            Sort-Object name -CaseSensitive |
+            ForEach-Object { "$($_.name)" })
+        $quotedNames = @($profileNames | ForEach-Object {
+                "'$_'"
+            }) -join ' '
+        $program = @"
+set -euo pipefail
+llvm-profdata-17 --version | grep -Fq 'LLVM version 17.0.6'
+names=($quotedNames)
+test "`$`{#names[@]`}" -eq 6
+for name in "`$`{names[@]`"; do
+    raw="/work/raw/`$name"
+    out="/work/verified/`$name.profdata"
+    show="/work/verified/`$name.show"
+    test -s "`$raw"
+    LC_ALL=C llvm-profdata-17 merge -o "`$out" "`$raw"
+    test -s "`$out"
+    LC_ALL=C llvm-profdata-17 show --all-functions --counts "`$out" > "`$show"
+    grep -Eq 'Total functions: [1-9][0-9]*' "`$show"
+    sha=`$(sha256sum "`$out" | awk '{ print `$1 }')
+    printf 'LLVM17_PROFILE_OK:%s:%s\n' "`$name" "`$sha"
+done
+echo LLVM17_INDIVIDUAL_VALIDATION=PASS
+"@
+        $program = $program.Replace("`r`n", "`n").Replace("`r", "`n")
+        [IO.File]::WriteAllText(
+            $scriptPath,
+            $program,
+            $utf8NoBom)
+        [void](Invoke-DockerChecked -Arguments @(
+                'cp',
+                $scriptPath,
+                "${containerId}:/work/validate.sh"
+            ) -Operation 'Seed LLVM17 validation program')
+        $validationOutput = @(
+            Invoke-DockerChecked -Arguments @(
+                'exec',
+                $containerId,
+                'bash',
+                '/work/validate.sh'
+            ) -Operation 'Validate each profile with LLVM17'
+        )
+        $okLines = @($validationOutput | Where-Object {
+                $_ -cmatch
+                    '^LLVM17_PROFILE_OK:[A-Za-z0-9._-]+[.]profraw:[0-9a-f]{64}$'
+            })
+        if ($validationOutput -notcontains
+                'LLVM17_INDIVIDUAL_VALIDATION=PASS' -or
+                $okLines.Count -ne 6) {
+            throw "LLVM17 individual validation evidence is incomplete run=$($RunContext.Id) output=$($validationOutput -join ' | ')"
+        }
+        [IO.File]::WriteAllLines(
+            $evidencePath,
+            [string[]]$validationOutput,
+            $utf8NoBom)
+        return [pscustomobject][ordered]@{
+            verified = $true
+            llvm_version = '17.0.6'
+            image_ref = $llvmImageRef
+            image_id = $llvmImageId
+            individual_profile_count = 6
+            evidence_relative_path =
+                "runs/$($RunContext.Id)/LLVM17_PROFILE_VALIDATION.txt"
+            evidence_sha256 =
+                (Get-FileHash -Algorithm SHA256 `
+                    -LiteralPath $evidencePath).Hash.ToLowerInvariant()
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $scriptPath) {
+            Remove-Item -Force -LiteralPath $scriptPath
+        }
+        if (-not [string]::IsNullOrEmpty($containerId)) {
+            try {
+                [void](Invoke-DockerChecked -Arguments @(
+                        'rm',
+                        '-f',
+                        $containerId
+                    ) -Operation 'Remove LLVM17 validation container')
+            }
+            catch {
+                throw "LLVM17 validation container cleanup failed id=$containerId error=$($_.Exception.Message)"
+            }
+        }
+    }
+}
+
 function Assert-RunProfileBounds {
     param(
         [Parameter(Mandatory = $true)]
@@ -3820,16 +2863,8 @@ function New-Workloads {
             MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'local-core-dom-css-layout'
-                    Text = 'Wait for WPE2444_PGO_GENERAL_CORE_COMPLETE, then scroll through the generated card and list panels several times.'
-                },
-                [pscustomobject]@{
-                    Checkpoint = 'local-core-js-microtasks'
-                    Text = 'Confirm the completion marker remains visible and the status reports DOM, query, layout, frame, microtask, synthetic-editing, and a final Worker status.'
-                },
-                [pscustomobject]@{
-                    Checkpoint = 'local-core-input-raf'
-                    Text = "The fixture already ran deterministic in-page synthetic focus/input/change events during rAF; collector physical_input_injected remains false. Now physically type this non-sensitive phrase into the input, textarea, and contenteditable fields: $typingPhrase . Select and delete part of it once."
+                    Checkpoint = 'local-core-general-workload'
+                    Text = "Wait for WPE2444_PGO_GENERAL_CORE_COMPLETE and confirm the status reports DOM, query, layout, frame, microtask, synthetic-editing, and final Worker completion. Scroll the generated card/list panels several times. Then physically type this non-sensitive phrase into the input, textarea, and contenteditable fields: $typingPhrase . Select and delete part of it once."
                 }
             )
         },
@@ -3842,12 +2877,8 @@ function New-Workloads {
             MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'naver-load-scroll'
-                    Text = 'Wait for Naver home to settle, reload it once, open one ordinary content page, and make five full-screen scrolls.'
-                },
-                [pscustomobject]@{
-                    Checkpoint = 'naver-physical-typing'
-                    Text = "Focus the Naver search field and physically type: $typingPhrase . Submit the search once and scroll the result list. Do not type private text."
+                    Checkpoint = 'naver-general-workload'
+                    Text = "Wait for Naver home to settle, reload it once, open one ordinary content page, and make five full-screen scrolls. Focus Naver search, physically type: $typingPhrase . Submit once and scroll the result list. Do not type private text."
                 }
             )
         },
@@ -3860,12 +2891,8 @@ function New-Workloads {
             MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'wikipedia-load-scroll'
-                    Text = 'Wait for the article to settle, follow two internal article links, go back, and scroll long text and image sections.'
-                },
-                [pscustomobject]@{
-                    Checkpoint = 'wikipedia-navigation'
-                    Text = "Open Wikipedia search, physically type this non-sensitive phrase, inspect results, and return without editing content: $typingPhrase"
+                    Checkpoint = 'wikipedia-general-workload'
+                    Text = "Wait for the article to settle, follow two internal article links, go back, and scroll long text/image sections. Open Wikipedia search, physically type this non-sensitive phrase, inspect results, and return without editing content: $typingPhrase"
                 }
             )
         },
@@ -3878,12 +2905,8 @@ function New-Workloads {
             MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'youtube-list-scroll'
-                    Text = 'Wait for the mobile YouTube home/list UI, scroll five full screens, open search, and inspect the result list. Video playback is not required.'
-                },
-                [pscustomobject]@{
-                    Checkpoint = 'youtube-physical-typing'
-                    Text = "Physically type this non-sensitive phrase into YouTube search: $typingPhrase . Open only the list/results UI."
+                    Checkpoint = 'youtube-list-general-workload'
+                    Text = "Wait for the mobile YouTube home/list UI, scroll five full screens, open search, physically type: $typingPhrase , and inspect/open only list/results UI. Video playback is not required."
                 }
             )
         },
@@ -3896,12 +2919,8 @@ function New-Workloads {
             MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'telegram-list-scroll'
-                    Text = 'Allow the existing Telegram session to load, open one existing chat, and scroll the chat list and history. Do not send anything.'
-                },
-                [pscustomobject]@{
-                    Checkpoint = 'telegram-physical-typing'
-                    Text = "Use a Telegram search field, physically type: $typingPhrase , then delete it. Do not press Enter and do not send a message."
+                    Checkpoint = 'telegram-general-workload'
+                    Text = "Allow the existing Telegram session to load, open one existing chat, and scroll the chat list/history. Use a Telegram search field, physically type: $typingPhrase , then delete it. Do not press Enter or send anything."
                 }
             )
         },
@@ -3914,12 +2933,22 @@ function New-Workloads {
             MergeWeight = 1
             Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'slack-channel-scroll'
-                    Text = 'Allow 100 to 120 seconds for Slack to warm, open two existing channels, and scroll their lists. Do not send anything.'
-                },
+                    Checkpoint = 'slack-general-workload'
+                    Text = "Allow 100 to 120 seconds for Slack to warm, open two existing channels, and scroll their lists. Use Slack search, physically type: $typingPhrase , then delete it. Do not press Enter or send anything."
+                }
+            )
+        },
+        [pscustomobject][ordered]@{
+            Id = 'r07-release-daum'
+            WorkloadId = 'release-daum-general-navigation'
+            Site = 'daum'
+            Url = 'https://m.daum.net/'
+            MergeCandidate = $true
+            MergeWeight = 1
+            Instructions = @(
                 [pscustomobject]@{
-                    Checkpoint = 'slack-physical-typing'
-                    Text = "Use Slack search, physically type: $typingPhrase , then delete it. Do not press Enter and do not send a message."
+                    Checkpoint = 'daum-general-workload'
+                    Text = "Wait for Daum mobile home to settle, reload it once, open two ordinary content pages, go back, and scroll their lists/articles. Focus Daum search, physically type: $typingPhrase . Submit once and scroll the result list. Do not type private text."
                 }
             )
         }
@@ -3943,27 +2972,10 @@ foreach ($required in @(
     $plink,
     $pscp,
     $KeyPath,
-    $GdbPath
+    $DockerPath
 )) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required Windows/device tool is missing: $required"
-    }
-}
-$gdbSha256 = (Get-FileHash -Algorithm SHA256 `
-    -LiteralPath $GdbPath).Hash.ToLowerInvariant()
-if ($gdbSha256 -cne $profileDumpGdbSha256) {
-    throw "Pinned QNX GDB SHA mismatch actual=$gdbSha256 expected=$profileDumpGdbSha256 path=$GdbPath"
-}
-foreach ($role in $profileDumpGdbProgramContracts.Keys) {
-    $contract = $profileDumpGdbProgramContracts[$role]
-    if (-not (Test-Path -LiteralPath $contract.path -PathType Leaf)) {
-        throw "Pinned GDB inferior executable is missing flavor=$BuildFlavor role=$role path=$($contract.path)"
-    }
-    $actualProgramHash =
-        (Get-FileHash -Algorithm SHA256 `
-            -LiteralPath $contract.path).Hash.ToLowerInvariant()
-    if ($actualProgramHash -cne $contract.sha256) {
-        throw "Pinned GDB inferior executable SHA mismatch flavor=$BuildFlavor role=$role actual=$actualProgramHash expected=$($contract.sha256) path=$($contract.path)"
     }
 }
 if ($resumeDebug) {
@@ -4090,7 +3102,7 @@ if ($runtimeAppVersion -cne 'b141-e1-runtime-r1') {
 }
 $packageProfile =
     "$(Get-RequiredProperty -Object $provenance -Name 'package_profile')"
-$expectedPackageProfile = "b$ExpectedBuildId-e2-pgo-generate-r2"
+$expectedPackageProfile = "b$ExpectedBuildId-e2-pgo-generate-r3"
 if ($packageProfile -cne $expectedPackageProfile) {
     throw "PGO collector package profile mismatch actual=$packageProfile expected=$expectedPackageProfile"
 }
@@ -4157,6 +3169,11 @@ $stageEvidence = [ordered]@{
         hash_field = 'pgo_stage_tools_hash_manifest_sha256'
         expected_name = 'e2-pgo-generate-tools-sha256.txt'
     }
+    postbuild_finalization = [ordered]@{
+        name_field = 'e2_postbuild_finalization_manifest'
+        hash_field = 'e2_postbuild_finalization_manifest_sha256'
+        expected_name = 'E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt'
+    }
     allocator_evidence = [ordered]@{
         name_field = 'pgo_allocator_evidence'
         hash_field = 'pgo_allocator_evidence_sha256'
@@ -4182,19 +3199,54 @@ $pgoStageSourceEngineSha256 = Normalize-Sha256 "$(
         -Name 'pgo_stage_source_engine_sha256'
 )"
 $pgoStageStagedEngineSha256 = Normalize-Sha256 "$(
-    Get-RequiredProperty -Object $provenance `
+        Get-RequiredProperty -Object $provenance `
         -Name 'pgo_stage_staged_engine_sha256'
 )"
+$pgoCompiledToolGitHead =
+    "$(Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_compiled_tool_git_head')"
+$pgoCompiledToolTree =
+    "$(Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_compiled_tool_tree')"
+$pgoValidatorToolGitHead =
+    "$(Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_validator_tool_git_head')"
+$pgoValidatorToolTree =
+    "$(Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_validator_tool_tree')"
+foreach ($toolIdentity in @(
+        @('pgo_compiled_tool_git_head', $pgoCompiledToolGitHead),
+        @('pgo_compiled_tool_tree', $pgoCompiledToolTree),
+        @('pgo_validator_tool_git_head', $pgoValidatorToolGitHead),
+        @('pgo_validator_tool_tree', $pgoValidatorToolTree)
+    )) {
+    if ("$($toolIdentity[1])" -cnotmatch '^[0-9a-f]{40}$') {
+        throw "Invalid E2 tool identity: $($toolIdentity[0])"
+    }
+}
+$pgoCompiledToolBundleSha256 = Normalize-Sha256 "$(
+    Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_compiled_tool_bundle_sha256'
+)"
+$pgoCompiledToolArchiveSha256 = Normalize-Sha256 "$(
+    Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_compiled_tool_archive_sha256'
+)"
+$pgoValidatorToolBundleSha256 = Normalize-Sha256 "$(
+    Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_validator_tool_bundle_sha256'
+)"
+$pgoValidatorToolArchiveSha256 = Normalize-Sha256 "$(
+    Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_validator_tool_archive_sha256'
+)"
+$pgoEngineRecompiledDuringFinalization = Get-JsonInteger `
+    (Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_engine_recompiled_during_finalization') `
+    0 0 'pgo_engine_recompiled_during_finalization'
 if ($pgoStageStagedEngineSha256 -ne $expected.engine) {
     throw "Packaged staged-engine/provenance engine SHA mismatch staged=$pgoStageStagedEngineSha256 engine=$($expected.engine)"
 }
-if ($pgoStageSourceEngineSha256 -cne
-        $profileDumpSourceEngineSha256 -or
-        $pgoStageStagedEngineSha256 -cne
-            $profileDumpStagedEngineSha256) {
-    throw "Explicit dump offset is pinned to one exact E2 engine source=$pgoStageSourceEngineSha256 staged=$pgoStageStagedEngineSha256"
-}
-
 $packagedDescriptorVerified = $false
 $installedDescriptorVerified = $false
 $barDescriptorText = Get-BarDescriptorText -BarPath $bar `
@@ -4258,10 +3310,16 @@ if ($BuildFlavor -eq 'Release') {
             WorkloadId = 'release-slack-webapp-input'
             Site = 'slack'
             Url = 'https://app.slack.com/client/'
+        },
+        [pscustomobject]@{
+            Id = 'r07-release-daum'
+            WorkloadId = 'release-daum-general-navigation'
+            Site = 'daum'
+            Url = 'https://m.daum.net/'
         }
     )
     if ($workloads.Count -ne $expectedReleaseRuns.Count) {
-        throw "Release workload policy must contain exactly six runs actual=$($workloads.Count)"
+        throw "Release workload policy must contain exactly seven runs actual=$($workloads.Count)"
     }
     for ($policyIndex = 0;
             $policyIndex -lt $expectedReleaseRuns.Count;
@@ -4296,8 +3354,8 @@ if ($BuildFlavor -eq 'Release') {
     }
     $totalWeight = [int](($workloads |
             Measure-Object -Property MergeWeight -Sum).Sum)
-    if ($totalWeight -ne 6) {
-        throw "Release workload policy must have six equal weight units actual=$totalWeight"
+    if ($totalWeight -ne 7) {
+        throw "Release workload policy must have seven equal weight units actual=$totalWeight"
     }
 }
 else {
@@ -4337,15 +3395,6 @@ $script:restoreJournalCreationAttempted = $false
 $script:restoreJournalCreationState = 'not-attempted'
 $script:remoteTemporaryFiles =
     New-Object 'System.Collections.Generic.List[string]'
-$script:pdebugDiagnosticFiles =
-    New-Object 'System.Collections.Generic.List[string]'
-$script:activeOneShotPdebugPid = 0
-$script:activeOneShotPdebugOwnerFile = ''
-$script:activeOneShotPdebugLogFile = ''
-$script:currentProfileDumpAttempts =
-    New-Object 'System.Collections.Generic.List[object]'
-$script:currentProfileDumpTarget = $null
-$script:currentProfileDumpError = ''
 $lockHeld = $false
 $deviceSessionStarted = $false
 $mutationStarted = $false
@@ -4369,23 +3418,15 @@ $validatedElfCountText = '0'
 $allocatorBuildGraphSha256 = 'none'
 $installedLocalFixtureSha256 = 'none'
 $installedLocalFixtureVerified = $false
-$devicePdebugSha256 = 'none'
 $currentRunId = ''
 $currentRunContext = $null
-$currentRunDumpEvidence = $null
+$currentRunFlushEvidence = $null
 $currentRunTerminationEvidence = $null
 $provisionalProfileInventory = @()
 
 try {
     [void](Invoke-Device 'echo DEVICE_SSH_OK; date; uname -a')
     $deviceSessionStarted = $true
-    Assert-PdebugIdle -Stage 'collector-preflight'
-    $devicePdebugSha256 =
-        Get-DeviceSha256 -RemotePath $pdebugPath
-    if ($devicePdebugSha256 -cne
-            $profileDumpPdebugSha256) {
-        throw "Pinned device pdebug SHA mismatch actual=$devicePdebugSha256 expected=$profileDumpPdebugSha256"
-    }
     $storageSamples += Assert-DeviceStorage -Stage 'preflight'
     if ($resumeDebug) {
         $preflightBrightness = Get-DisplayBrightness
@@ -4465,7 +3506,7 @@ try {
     $installedStageManifestText = [IO.File]::ReadAllText(
         $stageEvidence.manifest.local_path)
     Assert-UniqueLiteralLine -Text $installedStageManifestText `
-        -Line 'profile=bb10browser-2444-e2-pgo-generate-r2' `
+        -Line 'profile=bb10browser-2444-e2-pgo-generate-r3' `
         -Label 'Installed E2 stage manifest'
     Assert-UniqueLiteralLine -Text $installedStageManifestText `
         -Line 'stage=e2-generate' -Label 'Installed E2 stage manifest'
@@ -4519,6 +3560,121 @@ try {
     Assert-UniqueLiteralLine -Text $installedArtifactGateText `
         -Line 'mimalloc_compile_time=off' `
         -Label 'Installed E2 artifact gate'
+    $installedFinalizationText = [IO.File]::ReadAllText(
+        $stageEvidence.postbuild_finalization.local_path)
+    foreach ($finalizationContract in @(
+        'schema=wpe2444-e2-postbuild-finalization-v1',
+        'profile=bb10browser-2444-e2-pgo-generate-r3',
+        'stage=e2-generate',
+        'recovery_scope=postbuild-validation-only',
+        'source_mount=readonly',
+        'build_mount=readonly',
+        'ccache_mount=readonly',
+        'artifact_mount=writable-only-output',
+        'network=none',
+        'cmake_configure_invocations=0',
+        'cmake_build_invocations=0',
+        'cmake_install_invocations=0',
+        'ninja_build_invocations=0',
+        'ccache_invocations=1',
+        'ccache_mode=disabled-passthrough',
+        'ccache_cache_mutations=0',
+        'engine_recompiled=0',
+        'engine_relinked=0',
+        'install_invoked=0',
+        'status=pass'
+    )) {
+        Assert-UniqueLiteralLine -Text $installedFinalizationText `
+            -Line $finalizationContract `
+            -Label 'Installed E2 postbuild finalization manifest'
+    }
+    foreach ($identityContract in @(
+        @('compiled_tool_git_head', $pgoCompiledToolGitHead, 40),
+        @('compiled_tool_tree', $pgoCompiledToolTree, 40),
+        @(
+            'compiled_tool_bundle_sha256',
+            $pgoCompiledToolBundleSha256,
+            64
+        ),
+        @(
+            'compiled_tool_archive_sha256',
+            $pgoCompiledToolArchiveSha256,
+            64
+        ),
+        @(
+            'validator_tool_git_head',
+            $pgoValidatorToolGitHead,
+            40
+        ),
+        @('validator_tool_tree', $pgoValidatorToolTree, 40),
+        @(
+            'validator_tool_bundle_sha256',
+            $pgoValidatorToolBundleSha256,
+            64
+        ),
+        @(
+            'validator_tool_archive_sha256',
+            $pgoValidatorToolArchiveSha256,
+            64
+        )
+    )) {
+        $field = "$($identityContract[0])"
+        $expectedIdentity = "$($identityContract[1])"
+        $hexLength = [int]$identityContract[2]
+        $finalizedIdentity = Get-UniqueRegexCapture `
+            -Text $installedFinalizationText `
+            -Pattern "(?m)^$([regex]::Escape($field))=([0-9a-f]{$hexLength})\r?`$" `
+            -Label "Installed E2 finalization $field"
+        if ($finalizedIdentity -cne $expectedIdentity) {
+            throw "Installed E2 finalization/provenance identity mismatch: $field"
+        }
+        foreach ($identityText in @(
+                $installedStageManifestText,
+                $installedArtifactGateText
+            )) {
+            $carriedIdentity = Get-UniqueRegexCapture `
+                -Text $identityText `
+                -Pattern "(?m)^$([regex]::Escape($field))=([0-9a-f]{$hexLength})\r?`$" `
+                -Label "Installed E2 carried identity $field"
+            if ($carriedIdentity -cne $expectedIdentity) {
+                throw "Installed E2 manifest/gate identity mismatch: $field"
+            }
+        }
+    }
+    $finalizationManifestSha256 =
+        $stageEvidence.postbuild_finalization.sha256
+    foreach ($identityText in @(
+            $installedStageManifestText,
+            $installedArtifactGateText
+        )) {
+        $carriedFinalizationSha256 = Normalize-Sha256 `
+            (Get-UniqueRegexCapture -Text $identityText `
+                -Pattern '(?m)^postbuild_finalization_manifest_sha256=([0-9a-f]{64})\r?$' `
+                -Label 'Installed E2 carried finalization SHA')
+        if ($carriedFinalizationSha256 -cne
+                $finalizationManifestSha256) {
+            throw 'Installed E2 postbuild finalization SHA cross-link mismatch'
+        }
+        Assert-UniqueLiteralLine -Text $identityText `
+            -Line 'engine_recompiled_during_finalization=0' `
+            -Label 'Installed E2 finalization recompile contract'
+    }
+    $finalizedEngineSha256 = Normalize-Sha256 `
+        (Get-UniqueRegexCapture -Text $installedFinalizationText `
+            -Pattern '(?m)^engine_sha256=([0-9a-f]{64})\r?$' `
+            -Label 'Installed E2 finalized engine')
+    if ($finalizedEngineSha256 -cne $pgoStageSourceEngineSha256) {
+        throw 'Installed E2 finalization/source-engine SHA mismatch'
+    }
+    foreach ($processField in @(
+            'web_process_sha256',
+            'network_process_sha256'
+        )) {
+        [void](Normalize-Sha256 `
+            (Get-UniqueRegexCapture -Text $installedFinalizationText `
+                -Pattern "(?m)^$processField=([0-9a-f]{64})\r?`$" `
+                -Label "Installed E2 finalization $processField"))
+    }
     $manifestAllocatorEvidenceSha256 = Normalize-Sha256 `
         (Get-UniqueRegexCapture -Text $installedStageManifestText `
             -Pattern '(?m)^system_allocator_evidence_sha256=([0-9a-f]{64})\r?$' `
@@ -4740,13 +3896,9 @@ try {
         $workload = $workloads[$runIndex]
         $runId = "$($workload.Id)"
         $currentRunId = $runId
-        $currentRunDumpEvidence = $null
+        $currentRunFlushEvidence = $null
         $currentRunTerminationEvidence = $null
         $provisionalProfileInventory = @()
-        $script:currentProfileDumpAttempts =
-            New-Object 'System.Collections.Generic.List[object]'
-        $script:currentProfileDumpTarget = $null
-        $script:currentProfileDumpError = ''
         $runDirectory = Join-Path $runsLocal $runId
         New-Item -ItemType Directory -Force $runDirectory | Out-Null
         $workloadUri = [Uri]"$($workload.Url)"
@@ -4766,8 +3918,10 @@ try {
                 New-Object 'System.Collections.Generic.HashSet[int]'
             MapRecords =
                 New-Object 'System.Collections.Generic.List[object]'
-            ProfileDumpAttempts =
-                $script:currentProfileDumpAttempts
+            FixedCoreProcessCanonical = ''
+            FixedCoreProcesses = @()
+            TermAttempted = $false
+            TermTargetPid = 0
             OperatorConfirmations = 0
             OperatorAttestations =
                 New-Object 'System.Collections.Generic.List[object]'
@@ -4870,7 +4024,6 @@ try {
             }
         }
         else {
-            [void](Stop-DNameProcesses)
             Assert-DNameStopped
             Assert-NoSiblingBrowser
             [void](Assert-DisplayAwake)
@@ -4906,16 +4059,16 @@ try {
             -Checkpoint 'pre-term' `
             -AllowDisplayOff:$resumeDebug
 
-        $currentRunDumpEvidence =
-            Invoke-CoreProfileDumps -RunContext $runContext
-        $provisionalProfileInventory =
-            @($currentRunDumpEvidence.pre_term_inventory)
-        Capture-ProcessMaps -RunContext $runContext `
-            -Checkpoint 'post-dump' `
-            -AllowDisplayOff:$resumeDebug
+        $preTermInventory =
+            @(Get-ProfileInventory -Directory $remoteProfileDir)
+        if ($preTermInventory.Count -ne 0) {
+            throw "Cooperative r3 run emitted profiles before UI TERM run=$runId profiles=$($preTermInventory | ConvertTo-Json -Compress)"
+        }
 
         $currentRunTerminationEvidence = Stop-DNameProcesses `
-            -RequireRunning -RequireTermSent
+            -RequireRunning -RequireTermSent `
+            -ExpectedCoreProcesses $runContext.FixedCoreProcesses `
+            -RunContext $runContext
         $terminationEvidence = $currentRunTerminationEvidence
         Assert-DNameStopped
         [void](Invoke-Device 'sync')
@@ -4925,33 +4078,22 @@ try {
             -Evidence ([ref]$postTermStability))
         Assert-ProfilePidCoverage -RunContext $runContext `
             -Inventory $inventory
-        $explicitTargets = @(Get-PreTermProfileDumpTargets `
-            -RunContext $runContext)
-        Assert-ExplicitEngineProfileCoverage `
-            -Targets $explicitTargets -Inventory $inventory
-        $postTermCksum = @(Get-ProfileCksumSnapshot `
-            -Directory $remoteProfileDir -Inventory $inventory)
-        $preTermCksumCanonical = Get-ProfileCksumCanonical `
-            -Snapshot $currentRunDumpEvidence.pre_term_cksum
-        $postTermCksumCanonical = Get-ProfileCksumCanonical `
-            -Snapshot $postTermCksum
-        if ($postTermCksumCanonical -cne
-                $preTermCksumCanonical) {
-            throw "Explicitly dumped profile set changed across UI TERM run=$runId before=$preTermCksumCanonical after=$postTermCksumCanonical"
+        $cooperativeProfileEvidence =
+            Assert-CooperativeProfileSet `
+                -RunContext $runContext -Inventory $inventory
+        $currentRunFlushEvidence = [pscustomobject][ordered]@{
+            method = $profileDumpMethod
+            pre_term_profile_count = 0
+            pre_term_empty_verified = $true
+            fixed_core_processes =
+                @($runContext.FixedCoreProcesses)
+            only_fixed_ui_received_term = $true
+            no_forced_termination = $true
+            no_respawn_or_new_pid = $true
+            post_term_inventory = @($inventory)
+            post_term_stability = $postTermStability
+            profile_contract = $cooperativeProfileEvidence
         }
-        $currentRunDumpEvidence | Add-Member `
-            -NotePropertyName post_term_inventory `
-            -NotePropertyValue @($inventory)
-        $currentRunDumpEvidence | Add-Member `
-            -NotePropertyName post_term_cksum `
-            -NotePropertyValue @($postTermCksum)
-        $currentRunDumpEvidence | Add-Member `
-            -NotePropertyName post_term_cksum_canonical_sha256 `
-            -NotePropertyValue `
-                (Get-TextSha256 -Value $postTermCksumCanonical)
-        $currentRunDumpEvidence | Add-Member `
-            -NotePropertyName profile_unchanged_across_term_verified `
-            -NotePropertyValue $true
         $runBytes = Assert-RunProfileBounds `
             -Inventory $inventory -PriorTotalBytes $totalProfileBytes
         if ($totalProfileCount + $inventory.Count -gt
@@ -4967,6 +4109,8 @@ try {
             -RemoteRunDirectory $archive.remote_directory `
             -Inventory $archive.inventory `
             -PostCopyStability ([ref]$postCopyStability))
+        $llvm17Evidence = Assert-Llvm17ProfilesIndividually `
+            -RunContext $runContext -Profiles $profileRecords
         Remove-RemoteFileVerified -Path $remoteLaunch
         [void]$script:remoteTemporaryFiles.Remove($remoteLaunch)
 
@@ -4988,15 +4132,14 @@ try {
             [bool]$terminationEvidence.child_exit_verified -and
             [bool]$terminationEvidence.exact_dname_exit_verified
         $profileStableVerified =
-            [bool]$currentRunDumpEvidence.pre_term_stability.verified -and
-            [int]$currentRunDumpEvidence.pre_term_stability.observed_consecutive_samples -ge 3 -and
-            [bool]$currentRunDumpEvidence.profile_unchanged_across_term_verified -and
             [bool]$postTermStability.verified -and
             [int]$postTermStability.observed_consecutive_samples -ge 3 -and
             [bool]$archive.archive_stability.verified -and
             [int]$archive.archive_stability.observed_consecutive_samples -ge 3 -and
             [bool]$postCopyStability.verified -and
-            [int]$postCopyStability.observed_consecutive_samples -ge 3
+            [int]$postCopyStability.observed_consecutive_samples -ge 3 -and
+            [bool]$cooperativeProfileEvidence.verified -and
+            [bool]$llvm17Evidence.verified
         if (-not $normalTermVerified -or
                 -not $childExitVerified -or
                 -not $profileStableVerified) {
@@ -5008,8 +4151,8 @@ try {
         $storageSamples +=
             Assert-DeviceStorage -Stage "after-$runId"
         $runResult = [pscustomobject][ordered]@{
-            schema_version = 2
-            schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v2'
+            schema_version = 3
+            schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v3'
             collector_result_required = $true
             profile_policy = $profilePolicy
             collector_sha256 = $collectorSha256
@@ -5020,6 +4163,24 @@ try {
             engine_sha256 = $expected.engine
             settings_sha256 = $expected.settings
             profile_runtime_sha256 = $expected.profile_runtime
+            jit_training_policy = $jitTrainingPolicy
+            jit_tier = if ($JitPolicy -ceq 'hot-baseline') {
+                'baseline'
+            }
+            else {
+                'off'
+            }
+            jit_baseline_threshold = if (
+                $JitPolicy -ceq 'hot-baseline'
+            ) {
+                [int]$HotBaselineThreshold
+            }
+            else {
+                'default'
+            }
+            jit_dfg = $false
+            jit_concurrent = $false
+            jit_regexp = $false
             run_id = $runId
             workload_id = "$($workload.WorkloadId)"
             site = "$($workload.Site)"
@@ -5042,11 +4203,14 @@ try {
             engine_mapped_pids = @($runContext.MappedPids |
                 Sort-Object)
             map_records = $runContext.MapRecords.ToArray()
-            explicit_profile_dump_evidence =
-                $currentRunDumpEvidence
+            fixed_core_processes =
+                @($runContext.FixedCoreProcesses)
+            cooperative_profile_flush_evidence =
+                $currentRunFlushEvidence
             normal_term_verified = $normalTermVerified
             child_exit_verified = $childExitVerified
             profile_stable_verified = $profileStableVerified
+            llvm17_individual_validation = $llvm17Evidence
             double_scp_sha256_verified =
                 [bool](@($profileRecords | Where-Object {
                             -not $_.double_scp_sha256_verified -or
@@ -5104,13 +4268,9 @@ try {
         $runResults += $runResult
         $currentRunId = ''
         $currentRunContext = $null
-        $currentRunDumpEvidence = $null
+        $currentRunFlushEvidence = $null
         $currentRunTerminationEvidence = $null
         $provisionalProfileInventory = @()
-        $script:currentProfileDumpAttempts =
-            New-Object 'System.Collections.Generic.List[object]'
-        $script:currentProfileDumpTarget = $null
-        $script:currentProfileDumpError = ''
     }
 
     Assert-DNameStopped
@@ -5149,20 +4309,6 @@ catch {
     $primaryError = $_
 }
 finally {
-    if (-not [string]::IsNullOrEmpty(
-            $script:activeOneShotPdebugOwnerFile)) {
-        try {
-            Stop-OwnedOneShotPdebug `
-                -OwnerFile $script:activeOneShotPdebugOwnerFile `
-                -LogFile $script:activeOneShotPdebugLogFile `
-                -PreserveDiagnostics
-        }
-        catch {
-            $recoveryErrors.Add(
-                "active one-shot pdebug reconciliation failed: $($_.Exception.Message)")
-        }
-    }
-
     if ($script:acquisitionAttempted -and -not $lockHeld -and
             -not $script:lockAcquisitionReconciled) {
         try {
@@ -5237,7 +4383,29 @@ finally {
     }
     if ($deviceSessionStarted -and $mutationStarted) {
         try {
-            [void](Stop-DNameProcesses)
+            if ($null -ne $currentRunContext) {
+                if (@($currentRunContext.FixedCoreProcesses).Count -ne 3) {
+                    $unfixed = @(Get-DNameProcesses)
+                    if ($unfixed.Count -gt 0) {
+                        throw "Final TERM withheld because the active run never fixed an exact UI/Network/Web PID set: $($unfixed.Line -join ' | ')"
+                    }
+                }
+                elseif ([bool]$currentRunContext.TermAttempted) {
+                    $alreadySignalled = @(Get-DNameProcesses)
+                    if ($alreadySignalled.Count -gt 0) {
+                        throw "Final TERM withheld because run=$($currentRunContext.Id) already attempted TERM once for UI PID=$($currentRunContext.TermTargetPid); remaining=$($alreadySignalled.Line -join ' | ')"
+                    }
+                }
+                else {
+                    [void](Stop-DNameProcesses `
+                        -ExpectedCoreProcesses `
+                            $currentRunContext.FixedCoreProcesses `
+                        -RunContext $currentRunContext)
+                }
+            }
+            else {
+                Assert-DNameStopped
+            }
             Assert-DNameStopped
             $finalStopVerified = $true
         }
@@ -5391,13 +4559,7 @@ finally {
         $profileCollectionVerified -and
         $restoreVerified -and
         $finalStopVerified -and
-        $profileDirectoryCreated -and
-        $script:activeOneShotPdebugPid -eq 0 -and
-        [string]::IsNullOrEmpty(
-            $script:activeOneShotPdebugOwnerFile) -and
-        [string]::IsNullOrEmpty(
-            $script:activeOneShotPdebugLogFile) -and
-        $script:pdebugDiagnosticFiles.Count -eq 0
+        $profileDirectoryCreated
     if ($safeForProfileCleanup) {
         try {
             Remove-ProfileDirectoryVerified
@@ -5487,12 +4649,6 @@ $success =
     $script:restoreStageCreationState -ceq 'cleaned' -and
     $script:restoreJournalCreationState -ceq 'cleaned' -and
     -not $script:settingsMutationInFlight -and
-    $script:activeOneShotPdebugPid -eq 0 -and
-    [string]::IsNullOrEmpty(
-        $script:activeOneShotPdebugOwnerFile) -and
-    [string]::IsNullOrEmpty(
-        $script:activeOneShotPdebugLogFile) -and
-    $script:pdebugDiagnosticFiles.Count -eq 0 -and
     (-not $script:acquisitionAttempted -or
         $script:lockAcquisitionReconciled) -and
     -not $lockHeld
@@ -5582,15 +4738,22 @@ $failureRunEvidence = if (-not $success -and
         else {
             $currentRunContext.MapRecords.ToArray()
         }
-        completed_dump_attempts =
-            $script:currentProfileDumpAttempts.ToArray()
-        in_flight_dump_target =
-            $script:currentProfileDumpTarget
-        dump_error = $script:currentProfileDumpError
-        complete_dump_evidence =
-            $currentRunDumpEvidence
+        cooperative_flush_evidence =
+            $currentRunFlushEvidence
         termination_evidence =
             $currentRunTerminationEvidence
+        term_attempted_once = if ($null -eq $currentRunContext) {
+            $false
+        }
+        else {
+            [bool]$currentRunContext.TermAttempted
+        }
+        term_target_pid = if ($null -eq $currentRunContext) {
+            0
+        }
+        else {
+            [int]$currentRunContext.TermTargetPid
+        }
         provisional_profile_count =
             $provisionalProfileCount
         provisional_profile_bytes =
@@ -5604,8 +4767,8 @@ else {
 }
 
 $result = [pscustomobject][ordered]@{
-    schema_version = 2
-    schema = 'bb10browser44-wpe2444-e2-pgo-training-collector-v2'
+    schema_version = 3
+    schema = 'bb10browser44-wpe2444-e2-pgo-training-collector-v3'
     created_utc = [DateTime]::UtcNow.ToString('o')
     status = $resultStatus
     collection_status = $collectionStatus
@@ -5630,51 +4793,44 @@ $result = [pscustomobject][ordered]@{
     pgo_session = $PgoSession
     pgo_profile_pattern = $pgoProfilePattern
     pgo_profile_file = $expectedProfileFile
-    profile_dump_method = $profileDumpMethod
-    profile_dump_engine_module_policy =
-        $profileDumpModulePolicy
-    profile_dump_observed_ui_exit_module_baseline =
-        $profileDumpObservedUiExitModuleBaseline
-    profile_dump_offset =
-        ('0x{0:x8}' -f $profileDumpOffset)
-    profile_dump_return_gadget_offset =
-        ('0x{0:x8}' -f
-            $profileDumpReturnGadgetOffset)
-    profile_dump_return_gadget_halfword =
-        $profileDumpReturnGadgetHalfword
-    profile_dump_expected_opcode_halfwords =
-        @($profileDumpExpectedHalfwords)
-    profile_dump_source_engine_sha256 =
-        $profileDumpSourceEngineSha256
-    profile_dump_staged_engine_sha256 =
-        $profileDumpStagedEngineSha256
-    profile_dump_gdb_path = $GdbPath
-    profile_dump_gdb_sha256 = $gdbSha256
-    profile_dump_gdb_programs = @(
-        foreach ($programRole in
-                $profileDumpGdbProgramContracts.Keys) {
-            $programContract =
-                $profileDumpGdbProgramContracts[$programRole]
-            [pscustomobject][ordered]@{
-                role = "$programRole"
-                path = "$($programContract.path)"
-                sha256 = "$($programContract.sha256)"
-            }
+    jit_training_policy = $jitTrainingPolicy
+    jit_training = [pscustomobject][ordered]@{
+        requested_policy = $JitPolicy
+        tier = if ($JitPolicy -ceq 'hot-baseline') {
+            'baseline'
         }
-    )
-    profile_dump_pdebug_path = $pdebugPath
-    profile_dump_pdebug_sha256 =
-        $devicePdebugSha256
-    profile_dump_pdebug_port = $PdebugPort
-    profile_dump_pdebug_one_shot = $true
-    profile_dump_reconciled =
-        [bool]($script:activeOneShotPdebugPid -eq 0 -and
-            [string]::IsNullOrEmpty(
-                $script:activeOneShotPdebugOwnerFile) -and
-            [string]::IsNullOrEmpty(
-                $script:activeOneShotPdebugLogFile))
-    pdebug_diagnostic_paths =
-        $script:pdebugDiagnosticFiles.ToArray()
+        else {
+            'off'
+        }
+        baseline_threshold = if (
+            $JitPolicy -ceq 'hot-baseline'
+        ) {
+            [int]$HotBaselineThreshold
+        }
+        else {
+            'default'
+        }
+        dfg = $false
+        concurrent = $false
+        regexp = $false
+        policy_scale_percent = 100
+        webassembly = $false
+        compile_reporting = $false
+        sampling_profiler = $false
+    }
+    profile_dump_method = $profileDumpMethod
+    cooperative_profile_contract = [pscustomobject][ordered]@{
+        exact_total_profiles = 6
+        exact_profiles_per_role = $expectedProfilesPerRole
+        minimum_large_profile_bytes_per_role =
+            $minimumLargeProfileBytes
+        only_fixed_ui_receives_term = $true
+        debugger_injected_dump_allowed = $false
+        forced_device_termination_allowed = $false
+        llvm17_individual_validation_required = $true
+    }
+    llvm17_image_ref = $llvmImageRef
+    llvm17_image_id = $llvmImageId
     profile_runtime_sha256 = $expected.profile_runtime
     parent_e1_git_head = $parentE1GitHead
     parent_e1_webkit_sha256 = $parentE1WebKitSha256
@@ -5720,7 +4876,25 @@ $result = [pscustomobject][ordered]@{
         $stageEvidence.tools_hash_manifest.name
     pgo_stage_tools_hash_manifest_sha256 =
         $stageEvidence.tools_hash_manifest.sha256
+    e2_postbuild_finalization_manifest =
+        $stageEvidence.postbuild_finalization.name
+    e2_postbuild_finalization_manifest_sha256 =
+        $stageEvidence.postbuild_finalization.sha256
     pgo_tool_bundle_sha256 = $manifestToolBundleSha256
+    pgo_compiled_tool_git_head = $pgoCompiledToolGitHead
+    pgo_compiled_tool_tree = $pgoCompiledToolTree
+    pgo_compiled_tool_bundle_sha256 =
+        $pgoCompiledToolBundleSha256
+    pgo_compiled_tool_archive_sha256 =
+        $pgoCompiledToolArchiveSha256
+    pgo_validator_tool_git_head = $pgoValidatorToolGitHead
+    pgo_validator_tool_tree = $pgoValidatorToolTree
+    pgo_validator_tool_bundle_sha256 =
+        $pgoValidatorToolBundleSha256
+    pgo_validator_tool_archive_sha256 =
+        $pgoValidatorToolArchiveSha256
+    pgo_engine_recompiled_during_finalization =
+        [int64]$pgoEngineRecompiledDuringFinalization
     pgo_shipped_elf_count = [int64]$shippedElfCountText
     pgo_validated_elf_count = [int64]$validatedElfCountText
     pgo_allocator_policy = $pgoAllocatorPolicy

@@ -50,6 +50,22 @@ expected_pgo_historical_flat_shm_engine_sha256=47604158ccb717f9d497e349347d9c75a
 pgo_parent_e1_lineage_overlay_name=PGO_PARENT_E1_LINEAGE_OVERLAY.txt
 pgo_parent_e1_lineage_overlay_active=0
 
+read_exact_manifest_value() {
+    local input=$1
+    local key=$2
+    awk -F= -v key="$key" '
+        $1 == key && NF == 2 {
+            value=$2
+            count++
+        }
+        END {
+            if (count != 1)
+                exit 1
+            print value
+        }
+    ' "$input"
+}
+
 case "$require_wasm_llint:$require_brotli" in
     0:0|0:1|1:0|1:1) ;;
     *) echo "Capability requirements must be 0 or 1" >&2; exit 36 ;;
@@ -381,6 +397,7 @@ for manifest in \
     E1_INTEGRATED_ARTIFACT_GATE.txt \
     E2_PGO_GENERATE_BUILD_MANIFEST.txt \
     E2_PGO_GENERATE_ARTIFACT_GATE.txt \
+    E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt \
     E3_PGO_USE_BUILD_MANIFEST.txt \
     E3_PGO_USE_ARTIFACT_GATE.txt \
     E3_PGO_PROFILE_INPUT_MANIFEST.txt \
@@ -1286,6 +1303,7 @@ integrated_top_evidence=(
     e1-integrated-library-sha256.txt
     E2_PGO_GENERATE_BUILD_MANIFEST.txt
     E2_PGO_GENERATE_ARTIFACT_GATE.txt
+    E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt
     e2-pgo-generate-library-sha256.txt
     e2-pgo-generate-tools-sha256.txt
     E3_PGO_USE_BUILD_MANIFEST.txt
@@ -1293,6 +1311,13 @@ integrated_top_evidence=(
     e3-pgo-use-library-sha256.txt
     e3-pgo-use-tools-sha256.txt
 )
+e2_postbuild_finalization_name=E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt
+e2_postbuild_finalization="$runtime/lib/build-provenance/$e2_postbuild_finalization_name"
+if [[ "$integrated_stage" != e2-generate \
+    && -e "$e2_postbuild_finalization" ]]; then
+    echo "E2 postbuild finalization evidence is present outside E2" >&2
+    exit 105
+fi
 
 if [[ "$integrated_family" == 1 ]]; then
     case "$integrated_stage" in
@@ -1351,6 +1376,10 @@ if [[ "$integrated_family" == 1 ]]; then
             || { echo "Required PGO tools SHA256 is missing: $integrated_tools_hash_name" >&2; exit 104; }
         integrated_tools_hash="$runtime/lib/build-provenance/$integrated_tools_hash_name"
     fi
+    if [[ "$integrated_stage" == e2-generate ]]; then
+        test -s "$e2_postbuild_finalization" \
+            || { echo "Required E2 postbuild finalization evidence is missing" >&2; exit 106; }
+    fi
     if [[ "$integrated_stage" == e1-off ]]; then
         test -s "$runtime/lib/build-provenance/e1-integrated-tools-sha256.txt" \
             || { echo "Required E1 integrated tools SHA256 is missing" >&2; exit 104; }
@@ -1369,6 +1398,12 @@ if [[ "$integrated_family" == 1 ]]; then
     for top_evidence_name in "${integrated_top_evidence[@]}"; do
         case "$top_evidence_name" in
             "$integrated_manifest_name"|"$integrated_artifact_gate_name"|"$integrated_library_hash_name"|"$integrated_tools_hash_name")
+                ;;
+            "$e2_postbuild_finalization_name")
+                if [[ "$integrated_stage" != e2-generate ]]; then
+                    echo "Non-selected integrated top evidence is present: $top_evidence_name" >&2
+                    exit 105
+                fi
                 ;;
             *)
                 if [[ -f "$runtime/lib/build-provenance/$top_evidence_name" ]]; then
@@ -1425,7 +1460,7 @@ if [[ "$integrated_family" == 1 ]]; then
             ;;
         e2-generate)
             for integrated_manifest_gate in \
-                'profile=bb10browser-2444-e2-pgo-generate-r2' \
+                'profile=bb10browser-2444-e2-pgo-generate-r3' \
                 'stage=e2-generate' \
                 'pgo_mode=generate' \
                 'pgo=generate-instrumented' \
@@ -1433,6 +1468,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 'profile_filename_pattern=%p-%m.profraw' \
                 'allocator_policy=system' \
                 'mimalloc_compile_time=off' \
+                'explicit_profile_dump=ui-web-network-cooperative-finalize-v1' \
                 'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'; do
                 grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
                     || { echo "Required E2 manifest gate is missing: $integrated_manifest_gate" >&2; exit 106; }
@@ -1454,7 +1490,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 exit 106
             fi
             e2_profile_runtime_sha256=${e2_profile_runtime_sha256_values[0]}
-            integrated_profile=bb10browser-2444-e2-pgo-generate-r2
+            integrated_profile=bb10browser-2444-e2-pgo-generate-r3
             integrated_baseline_artifact_gates=(
                 'public_abi=match-e1'
                 'needed_soname=match-e1'
@@ -1481,12 +1517,13 @@ if [[ "$integrated_family" == 1 ]]; then
             ;;
         e3-use)
             for integrated_manifest_gate in \
-                'profile=bb10browser-2444-e3-pgo-use-r2' \
+                'profile=bb10browser-2444-e3-pgo-use-r3' \
                 'stage=e3-use' \
                 'pgo_mode=use' \
                 'pgo=use-optimized' \
                 'allocator_policy=system' \
                 'mimalloc_compile_time=off' \
+                'explicit_profile_dump=ui-web-network-cooperative-finalize-v1' \
                 'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'; do
                 grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
                     || { echo "Required E3 manifest gate is missing: $integrated_manifest_gate" >&2; exit 108; }
@@ -1545,7 +1582,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 exit 108
             fi
             e3_build_profdata_sha256=${e3_build_profdata_sha256_values[0]}
-            integrated_profile=bb10browser-2444-e3-pgo-use-r2
+            integrated_profile=bb10browser-2444-e3-pgo-use-r3
             integrated_baseline_artifact_gates=(
                 'public_abi=match-e1'
                 'needed_soname=match-e1'
@@ -1574,6 +1611,23 @@ if [[ "$integrated_family" == 1 ]]; then
     esac
 
     if [[ "$integrated_stage" != e1-off ]]; then
+        grep -aFq 'bb10-e2-pgo-dump-ui-profile' \
+            "$runtime/lib/libWPEWebKit-2.0.so.1" \
+            || { echo "Integrated PGO runtime lacks the private UI profile-dump signal" >&2; exit 108; }
+        if [[ "$integrated_stage" == e2-generate ]]; then
+            grep -aFq \
+                'BB10_WPE2444_E2_PROFILE_DUMP_FAILED role=web-process rc=%d' \
+                "$runtime/lib/libWPEWebKit-2.0.so.1" \
+                || { echo "E2 runtime lacks the WebProcess profile finalizer" >&2; exit 106; }
+            grep -aFq \
+                'BB10_WPE2444_E2_PROFILE_DUMP_FAILED role=network-process rc=%d' \
+                "$runtime/lib/libWPEWebKit-2.0.so.1" \
+                || { echo "E2 runtime lacks the NetworkProcess profile finalizer" >&2; exit 106; }
+        elif grep -aFq 'BB10_WPE2444_E2_PROFILE_DUMP_FAILED role=' \
+                "$runtime/lib/libWPEWebKit-2.0.so.1"; then
+            echo "E3 runtime retained an E2 profile-generation finalizer" >&2
+            exit 108
+        fi
         pgo_allocator_evidence_path="$runtime/lib/build-provenance/$pgo_allocator_evidence"
         for allocator_key in \
             schema stage allocator_policy webkit_use_system_malloc \
@@ -1726,7 +1780,168 @@ if [[ "$integrated_family" == 1 ]]; then
         pgo_artifact_gates+=(
             "tool_bundle_sha256=$integrated_tools_hash_sha256"
         )
+        if [[ "$integrated_stage" == e2-generate ]]; then
+            for recovery_contract in \
+                'schema=wpe2444-e2-postbuild-finalization-v1' \
+                'profile=bb10browser-2444-e2-pgo-generate-r3' \
+                'stage=e2-generate' \
+                'checkpoint=post-link-install-5771-of-5771' \
+                'recovery_reason=p4-tune-probe-missing-e2-stage-macro' \
+                'recovery_scope=postbuild-validation-only' \
+                'toolchain_mount=readonly' \
+                'source_mount=readonly' \
+                'deps_mount=readonly' \
+                'build_mount=readonly' \
+                'ccache_mount=readonly' \
+                'e1_artifacts_mount=readonly' \
+                'profile_runtime_mount=readonly' \
+                'profile_runtime_artifacts_mount=readonly' \
+                'compiled_project_root=readonly' \
+                'validator_project_root=readonly' \
+                'artifact_mount=writable-only-output' \
+                'network=none' \
+                'ninja_tool_mode=commands-only' \
+                'cmake_configure_invocations=0' \
+                'cmake_build_invocations=0' \
+                'cmake_install_invocations=0' \
+                'ninja_build_invocations=0' \
+                'ccache_invocations=1' \
+                'ccache_mode=disabled-passthrough' \
+                'ccache_cache_mutations=0' \
+                'engine_recompiled=0' \
+                'engine_relinked=0' \
+                'install_invoked=0' \
+                'status=pass'; do
+                recovery_key=${recovery_contract%%=*}
+                recovery_value=${recovery_contract#*=}
+                [[ "$(read_exact_manifest_value \
+                    "$e2_postbuild_finalization" "$recovery_key")" \
+                    == "$recovery_value" ]] \
+                    || { echo "E2 recovery contract mismatch: $recovery_key" >&2; exit 106; }
+            done
+
+            compiled_tool_git_head=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" compiled_tool_git_head
+            )
+            compiled_tool_tree=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" compiled_tool_tree
+            )
+            compiled_tool_bundle_sha256=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" compiled_tool_bundle_sha256
+            )
+            compiled_tool_archive_sha256=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" compiled_tool_archive_sha256
+            )
+            validator_tool_git_head=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" validator_tool_git_head
+            )
+            validator_tool_tree=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" validator_tool_tree
+            )
+            validator_tool_bundle_sha256=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" validator_tool_bundle_sha256
+            )
+            validator_tool_archive_sha256=$(
+                read_exact_manifest_value \
+                    "$e2_postbuild_finalization" validator_tool_archive_sha256
+            )
+            [[ "$compiled_tool_git_head" =~ ^[0-9a-f]{40}$ \
+                && "$compiled_tool_tree" =~ ^[0-9a-f]{40}$ \
+                && "$compiled_tool_bundle_sha256" =~ ^[0-9a-f]{64}$ \
+                && "$compiled_tool_archive_sha256" =~ ^[0-9a-f]{64}$ \
+                && "$validator_tool_git_head" =~ ^[0-9a-f]{40}$ \
+                && "$validator_tool_tree" =~ ^[0-9a-f]{40}$ \
+                && "$validator_tool_bundle_sha256" =~ ^[0-9a-f]{64}$ \
+                && "$validator_tool_archive_sha256" =~ ^[0-9a-f]{64}$ ]] \
+                || { echo "E2 compiled/validator tool identity is malformed" >&2; exit 106; }
+            [[ "$compiled_tool_git_head" == \
+                    "$(read_exact_manifest_value "$integrated_manifest" tool_git_head)" \
+                && "$compiled_tool_tree" == \
+                    "$(read_exact_manifest_value "$integrated_manifest" tool_tree)" \
+                && "$compiled_tool_bundle_sha256" == \
+                    "$integrated_tools_hash_sha256" \
+                && "$compiled_tool_bundle_sha256" == \
+                    "$(read_exact_manifest_value "$integrated_manifest" tool_bundle_sha256)" \
+                && "$compiled_tool_bundle_sha256" == \
+                    "$(read_exact_manifest_value "$integrated_artifact_gate" tool_bundle_sha256)" \
+                && "$compiled_tool_archive_sha256" == \
+                    "$(read_exact_manifest_value "$integrated_manifest" compiled_tool_archive_sha256)" \
+                && "$compiled_tool_archive_sha256" == \
+                    "$(read_exact_manifest_value "$integrated_artifact_gate" compiled_tool_archive_sha256)" ]] \
+                || { echo "E2 compiled tool identity changed during finalization" >&2; exit 106; }
+            for validator_key in \
+                validator_tool_git_head validator_tool_tree \
+                validator_tool_bundle_sha256 validator_tool_archive_sha256; do
+                recovery_validator_value=$(
+                    read_exact_manifest_value \
+                        "$e2_postbuild_finalization" "$validator_key"
+                )
+                [[ "$recovery_validator_value" == \
+                        "$(read_exact_manifest_value "$integrated_manifest" "$validator_key")" \
+                    && "$recovery_validator_value" == \
+                        "$(read_exact_manifest_value "$integrated_artifact_gate" "$validator_key")" ]] \
+                    || { echo "E2 validator identity differs across recovery evidence: $validator_key" >&2; exit 106; }
+            done
+            recovery_sha256=$(
+                sha256sum "$e2_postbuild_finalization" \
+                    | awk '{ print tolower($1) }'
+            )
+            [[ "$recovery_sha256" == \
+                    "$(read_exact_manifest_value "$integrated_manifest" postbuild_finalization_manifest_sha256)" \
+                && "$recovery_sha256" == \
+                    "$(read_exact_manifest_value "$integrated_artifact_gate" postbuild_finalization_manifest_sha256)" \
+                && "$(read_exact_manifest_value "$integrated_manifest" engine_recompiled_during_finalization)" == 0 \
+                && "$(read_exact_manifest_value "$integrated_artifact_gate" engine_recompiled_during_finalization)" == 0 \
+                && "$(read_exact_manifest_value "$e2_postbuild_finalization" engine_sha256)" == "$active_artifact_engine_hash" \
+                && "$(read_exact_manifest_value "$e2_postbuild_finalization" web_process_sha256)" == \
+                    "$(sha256sum "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" | awk '{ print tolower($1) }')" \
+                && "$(read_exact_manifest_value "$e2_postbuild_finalization" network_process_sha256)" == \
+                    "$(sha256sum "$artifacts/libexec/wpe-webkit-2.0/WPENetworkProcess" | awk '{ print tolower($1) }')" ]] \
+                || { echo "E2 postbuild finalization hash/engine contract mismatch" >&2; exit 106; }
+        fi
         if [[ "$integrated_stage" == e3-use ]]; then
+            [[ "$(read_exact_manifest_value \
+                "$e3_profile_input_manifest" schema)" == \
+                    wpe2444-pgo-profile-promotion-v3 ]] \
+                || { echo "E3 profile input schema is not promotion v3" >&2; exit 108; }
+            jit_training_policy=$(
+                read_exact_manifest_value \
+                    "$e3_profile_input_manifest" jit_training_policy
+            )
+            jit_baseline_threshold=$(
+                read_exact_manifest_value \
+                    "$e3_profile_input_manifest" jit_baseline_threshold
+            )
+            case "$jit_baseline_threshold" in
+                1000|2000|4000) ;;
+                *) echo "E3 JIT baseline threshold is invalid" >&2; exit 108 ;;
+            esac
+            [[ "$jit_training_policy" == \
+                "hot-baseline-threshold-$jit_baseline_threshold-concurrent-off-v1" ]] \
+                || { echo "E3 JIT training policy/threshold mismatch" >&2; exit 108; }
+            for jit_input_contract in \
+                'jit_tier=baseline' \
+                'jit_dfg=off' \
+                'jit_concurrent=off' \
+                'jit_regexp=off' \
+                'jsc_ram_mb=768' \
+                'ram_http_cache_limit_mb=192' \
+                'memory_resource_cache_mb=128' \
+                'page_cache=on'; do
+                jit_input_key=${jit_input_contract%%=*}
+                jit_input_value=${jit_input_contract#*=}
+                [[ "$(read_exact_manifest_value \
+                    "$e3_profile_input_manifest" "$jit_input_key")" == \
+                    "$jit_input_value" ]] \
+                    || { echo "E3 JIT/RAM/cache input mismatch: $jit_input_key" >&2; exit 108; }
+            done
             for training_app_key in \
                 training_runtime_app_version training_package_profile; do
                 [[ $(grep -Ec "^${training_app_key}=" \
@@ -1735,7 +1950,7 @@ if [[ "$integrated_family" == 1 ]]; then
             done
             for training_app_contract in \
                 'training_runtime_app_version=b141-e1-runtime-r1' \
-                'training_package_profile=b142-e2-pgo-generate-r2'; do
+                'training_package_profile=b142-e2-pgo-generate-r3'; do
                 [[ $(grep -Fxc "$training_app_contract" \
                     "$e3_profile_input_manifest" || true) -eq 1 ]] \
                     || { echo "E3 training app lineage is missing or duplicated: $training_app_contract" >&2; exit 108; }

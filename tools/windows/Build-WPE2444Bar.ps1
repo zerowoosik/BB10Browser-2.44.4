@@ -42,6 +42,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$expectedE2PgoGenerateManifestSha256 =
+    'bdb25011c393a673b310abca27d96ba54512e4560acca168299e4bd501364479'
+$expectedE2PgoGenerateArtifactGateSha256 =
+    '04578e06f860f7613806d1b15872a61fc5218d90d1d76cbdf40172f4e71cf543'
+$expectedE2PostbuildFinalizationSha256 =
+    'ab911d3c0cfa63c8fae7e3657ef86a20e984743d2d884fe1e62eda0e9017c045'
+$expectedE2PgoGenerateEngineSha256 =
+    'e5bac98a243e7caa27baeda094b8a4091801677a6b74a61b8824c5d413b89d30'
 if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
         -not $PSBoundParameters.ContainsKey('RequireE1Integrated')) {
     # Preserve the historical E1 default while allowing an explicit PGO stage
@@ -113,10 +121,13 @@ if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
 if ($RequireE1Integrated -and $BuildId -ne 141) {
     throw 'The immutable E1 application provenance requires -BuildId 141.'
 }
+if ($RequireE2PgoGenerate -and $BuildId -ne 142) {
+    throw 'The recovered E2 training package requires -BuildId 142.'
+}
 $packageAppVersion = if ($RequireE2PgoGenerate) {
-    "b$BuildId-e2-pgo-generate-r2"
+    "b$BuildId-e2-pgo-generate-r3"
 } elseif ($RequireE3PgoUse) {
-    "b$BuildId-e3-pgo-use-r2"
+    "b$BuildId-e3-pgo-use-r3"
 } elseif ($RequireE1Integrated) {
     'b141-e1-runtime-r1'
 } else {
@@ -273,6 +284,26 @@ function Assert-AppSourcePinned {
     if ($currentTrackedChanges.Count -gt 0) {
         throw "Tracked app worktree changed after source archive pin: $($currentTrackedChanges -join '; ')"
     }
+}
+
+function Get-ExactManifestValue {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Text,
+        [Parameter(Mandatory = $true)]
+        [string]$Field,
+        [Parameter(Mandatory = $true)]
+        [string]$Context
+    )
+
+    $fieldPattern = [regex]::Escape($Field)
+    $fieldMatches = [regex]::Matches(
+        $Text,
+        "(?m)^$fieldPattern=([^\r\n]*)\r?$")
+    if ($fieldMatches.Count -ne 1) {
+        throw "$Context field is missing or duplicated: $Field"
+    }
+    return $fieldMatches[0].Groups[1].Value
 }
 
 if (Test-Path $barPath) {
@@ -1999,6 +2030,21 @@ $pgoStageLibraryHashSha256 = 'none'
 $pgoStageStagedHashSha256 = 'none'
 $pgoStageToolsHashSha256 = 'none'
 $pgoToolBundleSha256 = 'none'
+$pgoCompiledToolGitHead = 'none'
+$pgoCompiledToolTree = 'none'
+$pgoCompiledToolBundleSha256 = 'none'
+$pgoCompiledToolArchiveSha256 = 'none'
+$pgoValidatorToolGitHead = 'none'
+$pgoValidatorToolTree = 'none'
+$pgoValidatorToolBundleSha256 = 'none'
+$pgoValidatorToolArchiveSha256 = 'none'
+$pgoEngineRecompiledDuringFinalization = 'none'
+$e2PostbuildFinalizationEvidenceName =
+    'E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt'
+$e2PostbuildFinalizationManifestName = 'none'
+$e2PostbuildFinalizationManifestSha256 = 'none'
+$e2PostbuildFinalizationManifest = Join-Path $staging `
+    "lib\build-provenance\$e2PostbuildFinalizationEvidenceName"
 $pgoShippedElfCount = 'none'
 $pgoValidatedElfCount = 'none'
 $pgoSourceEngineSha256 = 'none'
@@ -2024,12 +2070,24 @@ $e3PgoProfileInputManifestName = 'none'
 $e3PgoProfileInputManifestSha256 = 'none'
 $e3PgoProfileInputManifest = Join-Path $staging `
     "lib\build-provenance\$e3PgoProfileInputEvidenceName"
+$pgoProfilePromotionSchema = 'none'
+$pgoJitTrainingPolicy = 'none'
+$pgoJitTier = 'none'
+$pgoJitBaselineThreshold = 'none'
+$pgoJitDfg = 'none'
+$pgoJitConcurrent = 'none'
+$pgoJitRegexp = 'none'
+$pgoJscRamMb = 'none'
+$pgoRamHttpCacheLimitMb = 'none'
+$pgoMemoryResourceCacheMb = 'none'
+$pgoPageCache = 'none'
 $integratedTopEvidenceNames = @(
     'E1_INTEGRATED_BUILD_MANIFEST.txt',
     'E1_INTEGRATED_ARTIFACT_GATE.txt',
     'e1-integrated-library-sha256.txt',
     'E2_PGO_GENERATE_BUILD_MANIFEST.txt',
     'E2_PGO_GENERATE_ARTIFACT_GATE.txt',
+    'E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt',
     'e2-pgo-generate-library-sha256.txt',
     'e2-pgo-generate-tools-sha256.txt',
     'E3_PGO_USE_BUILD_MANIFEST.txt',
@@ -2037,6 +2095,10 @@ $integratedTopEvidenceNames = @(
     'e3-pgo-use-library-sha256.txt',
     'e3-pgo-use-tools-sha256.txt'
 )
+if (-not $RequireE2PgoGenerate -and
+        (Test-Path $e2PostbuildFinalizationManifest)) {
+    throw 'E2 postbuild finalization evidence is valid only in E2'
+}
 if ($requireIntegratedFamily) {
     switch ($pgoStage) {
         'e1-off' {
@@ -2070,7 +2132,7 @@ if ($requireIntegratedFamily) {
             $pgoStageLibraryHashName = 'e2-pgo-generate-library-sha256.txt'
             $pgoStageStagedHashName = 'e2-pgo-generate-staged-sha256.txt'
             $pgoStageToolsHashName = 'e2-pgo-generate-tools-sha256.txt'
-            $pgoExpectedProfile = 'bb10browser-2444-e2-pgo-generate-r2'
+            $pgoExpectedProfile = 'bb10browser-2444-e2-pgo-generate-r3'
             $pgoManifestGates = @(
                 'stage=e2-generate',
                 'pgo_mode=generate',
@@ -2107,7 +2169,7 @@ if ($requireIntegratedFamily) {
             $pgoStageLibraryHashName = 'e3-pgo-use-library-sha256.txt'
             $pgoStageStagedHashName = 'e3-pgo-use-staged-sha256.txt'
             $pgoStageToolsHashName = 'e3-pgo-use-tools-sha256.txt'
-            $pgoExpectedProfile = 'bb10browser-2444-e3-pgo-use-r2'
+            $pgoExpectedProfile = 'bb10browser-2444-e3-pgo-use-r3'
             $pgoManifestGates = @(
                 'stage=e3-use',
                 'pgo_mode=use',
@@ -2146,6 +2208,7 @@ if ($requireIntegratedFamily) {
         $pgoManifestGates += @(
             'allocator_policy=system',
             'mimalloc_compile_time=off',
+            'explicit_profile_dump=ui-web-network-cooperative-finalize-v1',
             'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'
         )
         $pgoBaselineArtifactGates += @(
@@ -2174,6 +2237,12 @@ if ($requireIntegratedFamily) {
         $pgoStageToolsHash = Join-Path $staging `
             "lib\build-provenance\$pgoStageToolsHashName"
         $requiredIntegratedEvidencePaths += $pgoStageToolsHash
+    }
+    if ($RequireE2PgoGenerate) {
+        $requiredIntegratedEvidencePaths +=
+            $e2PostbuildFinalizationManifest
+        $e2PostbuildFinalizationManifestName =
+            $e2PostbuildFinalizationEvidenceName
     }
     if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
         $pgoAllocatorEvidence = Join-Path $staging `
@@ -2213,6 +2282,10 @@ if ($requireIntegratedFamily) {
     if ($pgoStageToolsHashName -cne 'none') {
         $selectedIntegratedTopEvidenceNames +=
             $pgoStageToolsHashName
+    }
+    if ($RequireE2PgoGenerate) {
+        $selectedIntegratedTopEvidenceNames +=
+            $e2PostbuildFinalizationEvidenceName
     }
     foreach ($integratedTopEvidenceName in $integratedTopEvidenceNames) {
         if ($integratedTopEvidenceName -notin
@@ -2332,6 +2405,68 @@ if ($requireIntegratedFamily) {
             $profdataMatches[0].Groups[1].Value
         $e3PgoProfileInputManifestText =
             [IO.File]::ReadAllText($e3PgoProfileInputManifest)
+        $e3PromotionSchema = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'schema' `
+            -Context 'E3 PGO profile input manifest'
+        if ($e3PromotionSchema -cne
+                'wpe2444-pgo-profile-promotion-v3') {
+            throw "E3 PGO profile input schema is not promotion v3: $e3PromotionSchema"
+        }
+        $pgoProfilePromotionSchema = $e3PromotionSchema
+        $pgoJitTrainingPolicy = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jit_training_policy' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoJitTier = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jit_tier' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoJitBaselineThreshold = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jit_baseline_threshold' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoJitDfg = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jit_dfg' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoJitConcurrent = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jit_concurrent' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoJitRegexp = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jit_regexp' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoJscRamMb = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'jsc_ram_mb' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoRamHttpCacheLimitMb = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'ram_http_cache_limit_mb' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoMemoryResourceCacheMb = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'memory_resource_cache_mb' `
+            -Context 'E3 PGO profile input manifest'
+        $pgoPageCache = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'page_cache' `
+            -Context 'E3 PGO profile input manifest'
+        if ($pgoJitBaselineThreshold -notin @('1000', '2000', '4000') -or
+                $pgoJitTrainingPolicy -cne
+                    "hot-baseline-threshold-$pgoJitBaselineThreshold-concurrent-off-v1" -or
+                $pgoJitTier -cne 'baseline' -or
+                $pgoJitDfg -cne 'off' -or
+                $pgoJitConcurrent -cne 'off' -or
+                $pgoJitRegexp -cne 'off' -or
+                $pgoJscRamMb -cne '768' -or
+                $pgoRamHttpCacheLimitMb -cne '192' -or
+                $pgoMemoryResourceCacheMb -cne '128' -or
+                $pgoPageCache -cne 'on') {
+            throw 'E3 PGO promotion JIT/RAM/cache contract is invalid'
+        }
         $e3InputStatusMatches = [regex]::Matches(
             $e3PgoProfileInputManifestText,
             '(?m)^status=pass\r?$')
@@ -2488,7 +2623,7 @@ if ($requireIntegratedFamily) {
             }
             foreach ($trainingAppContract in @(
                 'training_runtime_app_version=b141-e1-runtime-r1',
-                'training_package_profile=b142-e2-pgo-generate-r2'
+                'training_package_profile=b142-e2-pgo-generate-r3'
             )) {
                 if ([regex]::Matches(
                         $e3PgoProfileInputManifestText,
@@ -2625,6 +2760,195 @@ if ($requireIntegratedFamily) {
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
     if ($pgoLibraryEngineSha256 -cne $pgoSourceEngineSha256) {
         throw 'Integrated library SHA256 does not match the artifact candidate'
+    }
+    if ($RequireE2PgoGenerate) {
+        $e2RecoveryContext = 'E2 postbuild finalization manifest'
+        $e2RecoveryText = [IO.File]::ReadAllText(
+            $e2PostbuildFinalizationManifest)
+        foreach ($recoveryContract in @(
+            'schema=wpe2444-e2-postbuild-finalization-v1',
+            'profile=bb10browser-2444-e2-pgo-generate-r3',
+            'stage=e2-generate',
+            'checkpoint=post-link-install-5771-of-5771',
+            'recovery_reason=p4-tune-probe-missing-e2-stage-macro',
+            'recovery_scope=postbuild-validation-only',
+            'toolchain_mount=readonly',
+            'source_mount=readonly',
+            'deps_mount=readonly',
+            'build_mount=readonly',
+            'ccache_mount=readonly',
+            'e1_artifacts_mount=readonly',
+            'profile_runtime_mount=readonly',
+            'profile_runtime_artifacts_mount=readonly',
+            'compiled_project_root=readonly',
+            'validator_project_root=readonly',
+            'artifact_mount=writable-only-output',
+            'network=none',
+            'ninja_tool_mode=commands-only',
+            'cmake_configure_invocations=0',
+            'cmake_build_invocations=0',
+            'cmake_install_invocations=0',
+            'ninja_build_invocations=0',
+            'ccache_invocations=1',
+            'ccache_mode=disabled-passthrough',
+            'ccache_cache_mutations=0',
+            'engine_recompiled=0',
+            'engine_relinked=0',
+            'install_invoked=0',
+            'status=pass'
+        )) {
+            $recoveryContractParts = $recoveryContract.Split('=', 2)
+            $actualRecoveryValue = Get-ExactManifestValue `
+                -Text $e2RecoveryText `
+                -Field $recoveryContractParts[0] `
+                -Context $e2RecoveryContext
+            if ($actualRecoveryValue -cne $recoveryContractParts[1]) {
+                throw "E2 recovery contract mismatch: $($recoveryContractParts[0])"
+            }
+        }
+        $compiledToolGitHead = Get-ExactManifestValue `
+            -Text $e2RecoveryText -Field 'compiled_tool_git_head' `
+            -Context $e2RecoveryContext
+        $compiledToolTree = Get-ExactManifestValue `
+            -Text $e2RecoveryText -Field 'compiled_tool_tree' `
+            -Context $e2RecoveryContext
+        $compiledToolBundleSha256 = Get-ExactManifestValue `
+            -Text $e2RecoveryText `
+            -Field 'compiled_tool_bundle_sha256' `
+            -Context $e2RecoveryContext
+        $pgoCompiledToolGitHead = $compiledToolGitHead
+        $pgoCompiledToolTree = $compiledToolTree
+        $pgoCompiledToolBundleSha256 =
+            $compiledToolBundleSha256
+        $pgoCompiledToolArchiveSha256 = Get-ExactManifestValue `
+            -Text $e2RecoveryText `
+            -Field 'compiled_tool_archive_sha256' `
+            -Context $e2RecoveryContext
+        $pgoValidatorToolGitHead = Get-ExactManifestValue `
+            -Text $e2RecoveryText -Field 'validator_tool_git_head' `
+            -Context $e2RecoveryContext
+        $pgoValidatorToolTree = Get-ExactManifestValue `
+            -Text $e2RecoveryText -Field 'validator_tool_tree' `
+            -Context $e2RecoveryContext
+        $pgoValidatorToolBundleSha256 = Get-ExactManifestValue `
+            -Text $e2RecoveryText `
+            -Field 'validator_tool_bundle_sha256' `
+            -Context $e2RecoveryContext
+        $pgoValidatorToolArchiveSha256 = Get-ExactManifestValue `
+            -Text $e2RecoveryText `
+            -Field 'validator_tool_archive_sha256' `
+            -Context $e2RecoveryContext
+        foreach ($gitIdentity in @(
+            $compiledToolGitHead,
+            $compiledToolTree,
+            $pgoValidatorToolGitHead,
+            $pgoValidatorToolTree
+        )) {
+            if ($gitIdentity -cnotmatch '^[0-9a-f]{40}$') {
+                throw 'E2 recovery compiled/validator git identity is malformed'
+            }
+        }
+        foreach ($shaIdentity in @(
+            $compiledToolBundleSha256,
+            $pgoCompiledToolArchiveSha256,
+            $pgoValidatorToolBundleSha256,
+            $pgoValidatorToolArchiveSha256
+        )) {
+            if ($shaIdentity -cnotmatch '^[0-9a-f]{64}$') {
+                throw 'E2 recovery compiled/validator SHA256 identity is malformed'
+            }
+        }
+        if ($compiledToolGitHead -cne (Get-ExactManifestValue `
+                    -Text $pgoStageManifestText -Field 'tool_git_head' `
+                    -Context 'E2 build manifest') -or
+                $compiledToolTree -cne (Get-ExactManifestValue `
+                    -Text $pgoStageManifestText -Field 'tool_tree' `
+                    -Context 'E2 build manifest') -or
+                $compiledToolBundleSha256 -cne $pgoToolBundleSha256 -or
+                $compiledToolBundleSha256 -cne (Get-ExactManifestValue `
+                    -Text $pgoStageArtifactGateText `
+                    -Field 'tool_bundle_sha256' `
+                    -Context 'E2 artifact gate')) {
+            throw 'E2 compiled nine-tool identity changed during finalization'
+        }
+        foreach ($compiledEvidenceText in @(
+            $pgoStageManifestText,
+            $pgoStageArtifactGateText
+        )) {
+            if ($pgoCompiledToolArchiveSha256 -cne (
+                    Get-ExactManifestValue -Text $compiledEvidenceText `
+                        -Field 'compiled_tool_archive_sha256' `
+                        -Context 'E2 compiled tool evidence')) {
+                throw 'E2 compiled tool archive identity is inconsistent'
+            }
+        }
+        foreach ($validatorField in @(
+            'validator_tool_git_head',
+            'validator_tool_tree',
+            'validator_tool_bundle_sha256',
+            'validator_tool_archive_sha256'
+        )) {
+            $recoveryValidatorValue = Get-ExactManifestValue `
+                -Text $e2RecoveryText -Field $validatorField `
+                -Context $e2RecoveryContext
+            foreach ($validatorEvidenceText in @(
+                $pgoStageManifestText,
+                $pgoStageArtifactGateText
+            )) {
+                if ($recoveryValidatorValue -cne (
+                        Get-ExactManifestValue `
+                            -Text $validatorEvidenceText `
+                            -Field $validatorField `
+                            -Context 'E2 validator evidence')) {
+                    throw "E2 validator identity is inconsistent: $validatorField"
+                }
+            }
+        }
+        $e2PostbuildFinalizationManifestSha256 = (
+            Get-FileHash -Algorithm SHA256 `
+                $e2PostbuildFinalizationManifest
+        ).Hash.ToLowerInvariant()
+        foreach ($recoveryEvidenceText in @(
+            $pgoStageManifestText,
+            $pgoStageArtifactGateText
+        )) {
+            if ($e2PostbuildFinalizationManifestSha256 -cne (
+                    Get-ExactManifestValue `
+                        -Text $recoveryEvidenceText `
+                        -Field 'postbuild_finalization_manifest_sha256' `
+                        -Context 'E2 recovery evidence') -or
+                    (Get-ExactManifestValue `
+                        -Text $recoveryEvidenceText `
+                        -Field 'engine_recompiled_during_finalization' `
+                        -Context 'E2 recovery evidence') -cne '0') {
+                throw 'E2 postbuild finalization provenance is inconsistent'
+            }
+        }
+        $pgoEngineRecompiledDuringFinalization = '0'
+        $stagedWebProcess = Join-Path $staging `
+            'libexec\wpe-webkit-2.0\WPEWebProcess.bin'
+        $stagedNetworkProcess = Join-Path $staging `
+            'libexec\wpe-webkit-2.0\WPENetworkProcess.bin'
+        $stagedWebProcessSha256 = (
+            Get-FileHash -Algorithm SHA256 $stagedWebProcess
+        ).Hash.ToLowerInvariant()
+        $stagedNetworkProcessSha256 = (
+            Get-FileHash -Algorithm SHA256 $stagedNetworkProcess
+        ).Hash.ToLowerInvariant()
+        if ((Get-ExactManifestValue `
+                    -Text $e2RecoveryText -Field 'engine_sha256' `
+                    -Context $e2RecoveryContext) -cne
+                $pgoSourceEngineSha256 -or
+                (Get-ExactManifestValue `
+                    -Text $e2RecoveryText -Field 'web_process_sha256' `
+                    -Context $e2RecoveryContext) -cne
+                $stagedWebProcessSha256 -or
+                (Get-ExactManifestValue `
+                    -Text $e2RecoveryText -Field 'network_process_sha256' `
+                    -Context $e2RecoveryContext) -cne
+                $stagedNetworkProcessSha256) {
+            throw 'E2 recovery engine/process hashes do not match staged inputs'
+        }
     }
     if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
         $pgoParentE1LineageOverlayText =
@@ -2782,6 +3106,17 @@ if ($requireIntegratedFamily) {
         $pgoStageManifest).Hash.ToLowerInvariant()
     $pgoStageArtifactGateSha256 = (Get-FileHash -Algorithm SHA256 `
         $pgoStageArtifactGate).Hash.ToLowerInvariant()
+    if ($RequireE2PgoGenerate -and (
+            $pgoStageManifestSha256 -cne
+                $expectedE2PgoGenerateManifestSha256 -or
+            $pgoStageArtifactGateSha256 -cne
+                $expectedE2PgoGenerateArtifactGateSha256 -or
+            $e2PostbuildFinalizationManifestSha256 -cne
+                $expectedE2PostbuildFinalizationSha256 -or
+            $pgoSourceEngineSha256 -cne
+                $expectedE2PgoGenerateEngineSha256)) {
+        throw 'B142 requires the exact finalized E2 PGO-generate artifact set'
+    }
     $pgoStageLibraryHashSha256 = (Get-FileHash -Algorithm SHA256 `
         $pgoStageLibraryHash).Hash.ToLowerInvariant()
     $pgoStageStagedHashSha256 = (Get-FileHash -Algorithm SHA256 `
@@ -2871,6 +3206,28 @@ Assert-AppSourcePinned
     "pgo_stage_tools_hash_manifest=$pgoStageToolsHashName"
     "pgo_stage_tools_hash_manifest_sha256=$pgoStageToolsHashSha256"
     "pgo_tool_bundle_sha256=$pgoToolBundleSha256"
+    "pgo_compiled_tool_git_head=$pgoCompiledToolGitHead"
+    "pgo_compiled_tool_tree=$pgoCompiledToolTree"
+    "pgo_compiled_tool_bundle_sha256=$pgoCompiledToolBundleSha256"
+    "pgo_compiled_tool_archive_sha256=$pgoCompiledToolArchiveSha256"
+    "pgo_validator_tool_git_head=$pgoValidatorToolGitHead"
+    "pgo_validator_tool_tree=$pgoValidatorToolTree"
+    "pgo_validator_tool_bundle_sha256=$pgoValidatorToolBundleSha256"
+    "pgo_validator_tool_archive_sha256=$pgoValidatorToolArchiveSha256"
+    "pgo_engine_recompiled_during_finalization=$pgoEngineRecompiledDuringFinalization"
+    "e2_postbuild_finalization_manifest=$e2PostbuildFinalizationManifestName"
+    "e2_postbuild_finalization_manifest_sha256=$e2PostbuildFinalizationManifestSha256"
+    "pgo_profile_promotion_schema=$pgoProfilePromotionSchema"
+    "jit_training_policy=$pgoJitTrainingPolicy"
+    "jit_tier=$pgoJitTier"
+    "jit_baseline_threshold=$pgoJitBaselineThreshold"
+    "jit_dfg=$pgoJitDfg"
+    "jit_concurrent=$pgoJitConcurrent"
+    "jit_regexp=$pgoJitRegexp"
+    "jsc_ram_mb=$pgoJscRamMb"
+    "ram_http_cache_limit_mb=$pgoRamHttpCacheLimitMb"
+    "memory_resource_cache_mb=$pgoMemoryResourceCacheMb"
+    "page_cache=$pgoPageCache"
     "pgo_shipped_elf_count=$pgoShippedElfCount"
     "pgo_validated_elf_count=$pgoValidatedElfCount"
     "pgo_allocator_policy=$pgoAllocatorPolicy"
@@ -2973,8 +3330,8 @@ Assert-AppSourcePinned
     "runtime_webassembly_default=off"
     "jsc_jit_default=off"
     "jsc_regexp_jit_default=off"
-    "jsc_concurrent_gc_default=off"
-    "jsc_gc_markers_default=1"
+    "jsc_concurrent_gc_default=auto"
+    "jsc_gc_markers_default=auto"
     "idle_frame_ms_default=33"
     "idle_animation_frame_ms_default=100"
     "page_animation_frame_ms_default=33"
@@ -3306,6 +3663,35 @@ $provenance = [pscustomobject]@{
     pgo_stage_tools_hash_manifest_sha256 = `
         $pgoStageToolsHashSha256
     pgo_tool_bundle_sha256 = $pgoToolBundleSha256
+    pgo_compiled_tool_git_head = $pgoCompiledToolGitHead
+    pgo_compiled_tool_tree = $pgoCompiledToolTree
+    pgo_compiled_tool_bundle_sha256 = `
+        $pgoCompiledToolBundleSha256
+    pgo_compiled_tool_archive_sha256 = `
+        $pgoCompiledToolArchiveSha256
+    pgo_validator_tool_git_head = $pgoValidatorToolGitHead
+    pgo_validator_tool_tree = $pgoValidatorToolTree
+    pgo_validator_tool_bundle_sha256 = `
+        $pgoValidatorToolBundleSha256
+    pgo_validator_tool_archive_sha256 = `
+        $pgoValidatorToolArchiveSha256
+    pgo_engine_recompiled_during_finalization = `
+        $pgoEngineRecompiledDuringFinalization
+    e2_postbuild_finalization_manifest = `
+        $e2PostbuildFinalizationManifestName
+    e2_postbuild_finalization_manifest_sha256 = `
+        $e2PostbuildFinalizationManifestSha256
+    pgo_profile_promotion_schema = $pgoProfilePromotionSchema
+    jit_training_policy = $pgoJitTrainingPolicy
+    jit_tier = $pgoJitTier
+    jit_baseline_threshold = $pgoJitBaselineThreshold
+    jit_dfg = $pgoJitDfg
+    jit_concurrent = $pgoJitConcurrent
+    jit_regexp = $pgoJitRegexp
+    jsc_ram_mb = $pgoJscRamMb
+    ram_http_cache_limit_mb = $pgoRamHttpCacheLimitMb
+    memory_resource_cache_mb = $pgoMemoryResourceCacheMb
+    page_cache = $pgoPageCache
     pgo_shipped_elf_count = $pgoShippedElfCount
     pgo_validated_elf_count = $pgoValidatedElfCount
     pgo_allocator_policy = $pgoAllocatorPolicy
@@ -3459,8 +3845,8 @@ $provenance = [pscustomobject]@{
     scroll_animation_fallback = 'qnx-scrolling-thread-16ms-guard12'
     jsc_jit_default = 'off'
     jsc_regexp_jit_default = 'off'
-    jsc_concurrent_gc_default = 'off'
-    jsc_gc_markers_default = 1
+    jsc_concurrent_gc_default = 'auto'
+    jsc_gc_markers_default = 'auto'
     idle_frame_ms_default = 33
     idle_animation_frame_ms_default = 100
     page_animation_frame_ms_default = 33
