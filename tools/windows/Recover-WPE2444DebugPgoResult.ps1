@@ -823,7 +823,29 @@ $archiveStability = Get-StabilityEvidence `
     -Directory $remoteRunProfileDir `
     -ExpectedInventory $sourceInventory
 
-New-Item -ItemType Directory -Path $profilesLocal | Out-Null
+if (Test-Path -LiteralPath $profilesLocal) {
+    $localProfileItems = @(
+        Get-ChildItem -LiteralPath $profilesLocal -Force
+    )
+    $expectedLocalProfileNames = @($sourceInventory |
+        ForEach-Object { "$($_.name)" } |
+        Sort-Object -CaseSensitive)
+    $actualLocalProfileNames = @($localProfileItems |
+        ForEach-Object { "$($_.Name)" } |
+        Sort-Object -CaseSensitive)
+    if (@($localProfileItems | Where-Object {
+                $_.PSIsContainer -or
+                $_.Name -cnotin $expectedLocalProfileNames
+            }).Count -ne 0 -or
+            ($actualLocalProfileNames -join "`n") -cne
+                ($expectedLocalProfileNames -join "`n")) {
+        throw 'Existing recovery profile directory is not an exact resumable state'
+    }
+}
+else {
+    New-Item -ItemType Directory -Path $profilesLocal |
+        Out-Null
+}
 $profileRecords = @()
 foreach ($profile in $sourceInventory) {
     $remoteProfile =
@@ -835,8 +857,7 @@ foreach ($profile in $sourceInventory) {
     $finalProfile = Join-Path $profilesLocal $profile.name
     foreach ($fresh in @(
         $firstPartial,
-        $secondPartial,
-        $finalProfile
+        $secondPartial
     )) {
         if (Test-Path -LiteralPath $fresh) {
             throw "Recovery profile output already exists: $fresh"
@@ -866,10 +887,23 @@ foreach ($profile in $sourceInventory) {
                 $firstSha -cne $secondSha) {
             throw "Recovery double-copy verification failed profile=$($profile.name)"
         }
-        Move-Item -LiteralPath $firstPartial `
-            -Destination $finalProfile
-        $finalSha = (Get-FileHash -Algorithm SHA256 `
-            -LiteralPath $finalProfile).Hash.ToLowerInvariant()
+        if (Test-Path -LiteralPath $finalProfile) {
+            $finalItem = Get-Item -LiteralPath $finalProfile
+            $finalSha = (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $finalProfile).Hash.ToLowerInvariant()
+            if ([long]$finalItem.Length -ne
+                    [long]$profile.bytes -or
+                    $finalSha -cne $firstSha) {
+                throw "Existing recovery profile does not match the fresh double copy: $($profile.name)"
+            }
+            Remove-Item -Force -LiteralPath $firstPartial
+        }
+        else {
+            Move-Item -LiteralPath $firstPartial `
+                -Destination $finalProfile
+            $finalSha = (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $finalProfile).Hash.ToLowerInvariant()
+        }
         if ($finalSha -cne $firstSha) {
             throw "Recovery final profile hash mismatch: $($profile.name)"
         }
@@ -927,6 +961,11 @@ if ($actualImageId.Count -ne 1 -or
 }
 $containerName =
     "bb10browser44-debug-recovery-$($Token.Replace('-', ''))"
+$llvmProgramPath = Join-Path $work `
+    "recovery-llvm-$Token.sh"
+if (Test-Path -LiteralPath $llvmProgramPath) {
+    throw "Recovery LLVM program already exists: $llvmProgramPath"
+}
 $existingContainer = @(
     Invoke-DockerChecked -Arguments @(
         'ps',
@@ -999,13 +1038,25 @@ grep -E 'Total functions: [1-9][0-9]*' /work/debug.show.txt | tail -n 1
 printf 'DEBUG_PROFDATA_SHA256=%s\n' "`$(sha256sum /work/debug.first.profdata | awk '{ print `$1 }')"
 echo DEBUG_RECOVERY_LLVM_VALIDATION=PASS
 "@
+    $llvmProgram =
+        $llvmProgram.Replace("`r`n", "`n")
+    $llvmProgram =
+        $llvmProgram.Replace("`r", "`n")
+    [IO.File]::WriteAllText(
+        $llvmProgramPath,
+        $llvmProgram,
+        $utf8NoBom)
+    [void](Invoke-DockerChecked -Arguments @(
+            'cp',
+            $llvmProgramPath,
+            "${containerId}:/work/validate.sh"
+        ) -Operation 'Seed Debug recovery LLVM validation program')
     $llvmOutput = @(
         Invoke-DockerChecked -Arguments @(
             'exec',
             $containerId,
             'bash',
-            '-lc',
-            $llvmProgram
+            '/work/validate.sh'
         ) -Operation 'Validate recovered Debug profiles'
     )
     if ($llvmOutput -notcontains
@@ -1022,6 +1073,9 @@ echo DEBUG_RECOVERY_LLVM_VALIDATION=PASS
     }
 }
 finally {
+    if (Test-Path -LiteralPath $llvmProgramPath) {
+        Remove-Item -Force -LiteralPath $llvmProgramPath
+    }
     if (-not [string]::IsNullOrEmpty($containerId)) {
         try {
             [void](Invoke-DockerChecked -Arguments @(
