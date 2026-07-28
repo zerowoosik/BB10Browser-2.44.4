@@ -20838,7 +20838,7 @@ static void shutdown_webkit_for_pgo_training(void)
      * custom NetworkSession that own the remaining process-pool state.
      */
     drain_started_ms = now_ms();
-    while (now_ms() - drain_started_ms < 2000) {
+    while (now_ms() - drain_started_ms < 500) {
         pump_glib_main_context("pgo-webkit-view-close", 4);
         usleep(20000);
     }
@@ -20855,7 +20855,7 @@ static void shutdown_webkit_for_pgo_training(void)
         g_object_unref(context);
 
     drain_started_ms = now_ms();
-    while (now_ms() - drain_started_ms < 4000) {
+    while (now_ms() - drain_started_ms < 500) {
         pump_glib_main_context("pgo-webkit-process-close", 4);
         usleep(20000);
     }
