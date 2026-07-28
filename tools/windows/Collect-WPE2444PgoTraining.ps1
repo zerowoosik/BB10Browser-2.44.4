@@ -2560,15 +2560,27 @@ function Copy-AndVerifyRunProfiles {
     $profilesLocal = Join-Path $RunContext.LocalDirectory 'profiles'
     New-Item -ItemType Directory -Force $profilesLocal | Out-Null
     $profileRecords = @()
+    $copyIndex = 0
     foreach ($record in $Inventory) {
+        $copyIndex++
         $remotePath = "$RemoteRunDirectory/$($record.name)"
         $remoteCksumBefore =
             Get-DeviceCksum -RemotePath $remotePath
-        $firstPartial = Join-Path $profilesLocal `
-            "$($record.name).scp1-partial-$token"
-        $secondPartial = Join-Path $profilesLocal `
-            "$($record.name).scp2-partial-$token"
+        # Windows PowerShell 5 and PSCP still hit the legacy MAX_PATH limit.
+        # The canonical profile destination is safe, but adding the original
+        # filename plus token to both partial names exceeded 260 characters.
+        # Keep the two untrusted copies in the shorter run root and promote
+        # only after their hashes and remote cksums agree.
+        $firstPartial = Join-Path $RunContext.LocalDirectory `
+            "pgo-copy-$copyIndex-a.tmp"
+        $secondPartial = Join-Path $RunContext.LocalDirectory `
+            "pgo-copy-$copyIndex-b.tmp"
         $final = Join-Path $profilesLocal $record.name
+        if ($firstPartial.Length -ge 240 -or
+                $secondPartial.Length -ge 240 -or
+                $final.Length -ge 240) {
+            throw "Local profile path exceeds the conservative PSCP limit run=$($RunContext.Id) first_length=$($firstPartial.Length) second_length=$($secondPartial.Length) final_length=$($final.Length)"
+        }
         foreach ($freshPath in @(
             $firstPartial,
             $secondPartial,
