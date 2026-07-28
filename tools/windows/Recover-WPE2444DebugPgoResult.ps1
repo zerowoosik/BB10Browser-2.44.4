@@ -544,7 +544,7 @@ $sourceInventory =
 if ($sourceInventory.Count -ne 3) {
     throw 'Debug recovery requires exactly three profiles'
 }
-$postTermStability = Get-StabilityEvidence `
+$preservedPreflightStability = Get-StabilityEvidence `
     -Directory $remotePreservedProfileDir `
     -ExpectedInventory $sourceInventory
 
@@ -676,7 +676,8 @@ foreach ($stdoutFile in @(
         clean_return_trampoline = $cleanReturn
         recovered_post_dump_sigsegv = $recoveredReturn
         recovery_jump_verified = $true
-        pdebug_one_shot_exit_verified = $true
+        pdebug_log_persisted = $true
+        pdebug_one_shot_exit_verified = $false
         gdb_exit_code_persisted = $false
         original_collector_marker_gate_pass_inferred =
             $true
@@ -1130,13 +1131,16 @@ $profileBytes = [long](($profileRecords |
         Measure-Object -Property bytes -Sum).Sum)
 $dumpEvidence = [pscustomobject][ordered]@{
     method = "$($template.profile_dump_method)"
-    dump_before_term_verified = $true
+    dump_before_term_verified = $false
+    dump_completed_before_collector_failure_verified =
+        $true
     target_count = 3
     target_pids = $dumpPids
     engine_module_policy =
         "$($template.profile_dump_engine_module_policy)"
     dumps = $dumpRecords
-    pre_term_inventory = $sourceInventory
+    preserved_inventory_at_recovery_preflight =
+        $sourceInventory
     recovery_mode =
         'post-dump-ps51-list-serialization-failure'
     profile_unchanged_across_term_verified = $false
@@ -1208,7 +1212,8 @@ $runResult = [pscustomobject][ordered]@{
     double_scp_sha256_verified = $true
     termination_evidence = $terminationEvidence
     profile_stability_evidence = [pscustomobject][ordered]@{
-        post_term = $postTermStability
+        preserved_at_recovery_preflight =
+            $preservedPreflightStability
         source_empty_after_move = $sourceEmptyStability
         archived_after_move = $archiveStability
         archived_after_double_scp = $postCopyStability
