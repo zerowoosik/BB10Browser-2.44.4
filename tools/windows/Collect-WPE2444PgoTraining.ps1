@@ -2362,7 +2362,7 @@ set -euo pipefail
 llvm-profdata-17 --version | grep -Fq 'LLVM version 17.0.6'
 names=($quotedNames)
 test "`$`{#names[@]`}" -eq 6
-for name in "`$`{names[@]`"; do
+for name in "`$`{names[@]`}" ; do
     raw="/work/raw/`$name"
     out="/work/verified/`$name.profdata"
     show="/work/verified/`$name.show"
