@@ -4071,6 +4071,81 @@ try {
         if ($finalizedIdentity -cne $expectedIdentity) {
             throw "Installed E2 finalization/provenance identity mismatch: $field"
         }
+    }
+    foreach ($carriedIdentityContract in @(
+        @(
+            $installedStageManifestText,
+            'tool_git_head',
+            $pgoCompiledToolGitHead,
+            40,
+            'manifest'
+        ),
+        @(
+            $installedStageManifestText,
+            'tool_tree',
+            $pgoCompiledToolTree,
+            40,
+            'manifest'
+        ),
+        @(
+            $installedStageManifestText,
+            'tool_bundle_sha256',
+            $pgoCompiledToolBundleSha256,
+            64,
+            'manifest'
+        ),
+        @(
+            $installedArtifactGateText,
+            'tool_bundle_sha256',
+            $pgoCompiledToolBundleSha256,
+            64,
+            'artifact-gate'
+        ),
+        @(
+            $installedStageManifestText,
+            'compiled_tool_archive_sha256',
+            $pgoCompiledToolArchiveSha256,
+            64,
+            'manifest'
+        ),
+        @(
+            $installedArtifactGateText,
+            'compiled_tool_archive_sha256',
+            $pgoCompiledToolArchiveSha256,
+            64,
+            'artifact-gate'
+        )
+    )) {
+        $identityText = "$($carriedIdentityContract[0])"
+        $field = "$($carriedIdentityContract[1])"
+        $expectedIdentity = "$($carriedIdentityContract[2])"
+        $hexLength = [int]$carriedIdentityContract[3]
+        $evidenceName = "$($carriedIdentityContract[4])"
+        $carriedIdentity = Get-UniqueRegexCapture `
+            -Text $identityText `
+            -Pattern "(?m)^$([regex]::Escape($field))=([0-9a-f]{$hexLength})\r?`$" `
+            -Label "Installed E2 $evidenceName identity $field"
+        if ($carriedIdentity -cne $expectedIdentity) {
+            throw "Installed E2 $evidenceName/provenance identity mismatch: $field"
+        }
+    }
+    foreach ($validatorContract in @(
+        @('validator_tool_git_head', $pgoValidatorToolGitHead, 40),
+        @('validator_tool_tree', $pgoValidatorToolTree, 40),
+        @(
+            'validator_tool_bundle_sha256',
+            $pgoValidatorToolBundleSha256,
+            64
+        ),
+        @(
+            'validator_tool_archive_sha256',
+            $pgoValidatorToolArchiveSha256,
+            64
+        )
+    )) {
+        $field = "$($validatorContract[0])"
+        $expectedIdentity = "$($validatorContract[1])"
+        $hexLength = [int]$validatorContract[2]
         foreach ($identityText in @(
                 $installedStageManifestText,
                 $installedArtifactGateText
