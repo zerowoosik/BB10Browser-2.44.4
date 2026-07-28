@@ -462,7 +462,9 @@ function Remove-RemoteOwnedDirectory {
     foreach ($name in $expected) {
         $commands += "rm -f '$Directory/$name'"
     }
-    $commands += "rmdir '$Directory'"
+    $commands += "entries=`$(LC_ALL=C ls -1A '$Directory' || true)"
+    $commands += "test -z `"`$entries`""
+    $commands += "rm -r '$Directory'"
     $commands += "sync"
     $commands += "test ! -e '$Directory'"
     $commands += "test ! -L '$Directory'"
@@ -534,7 +536,7 @@ function Stop-DNameProcesses {
 }
 
 function Acquire-DeviceLock {
-    $command = "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; if ! echo '$token' > '$remoteLock/owner'; then rm -f '$remoteLock/owner'; rmdir '$remoteLock'; exit 75; fi; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; sync; echo LOCK_ACQUIRED"
+    $command = "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; if ! echo '$token' > '$remoteLock/owner'; then rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; exit 75; fi; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; sync; echo LOCK_ACQUIRED"
     $output = Invoke-Device $command
     if ($output -notcontains 'LOCK_ACQUIRED') {
         throw "Device lock did not confirm acquisition: $($output -join ' | ')"
@@ -542,7 +544,7 @@ function Acquire-DeviceLock {
 }
 
 function Release-DeviceLock {
-    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -f '$remoteLock/owner'; rmdir '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
+    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
     $output = Invoke-Device $command
     if ($output -notcontains 'LOCK_RELEASED') {
         throw "Device lock did not confirm release: $($output -join ' | ')"
@@ -566,7 +568,7 @@ function Get-DeviceLockOwnershipState {
 }
 
 function Remove-OwnedDeviceLockFragment {
-    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); test `"`$owner`" = '$token'; rm -f '$remoteLock/owner'; rmdir '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_FRAGMENT_RELEASED"
+    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); test `"`$owner`" = '$token'; rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_FRAGMENT_RELEASED"
     $output = @(Invoke-Device $command)
     if ($output -notcontains 'LOCK_FRAGMENT_RELEASED') {
         throw 'Owned interaction A/B device lock fragment release was not verified'
