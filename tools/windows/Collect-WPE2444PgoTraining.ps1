@@ -107,11 +107,16 @@ param(
     [ValidatePattern('^(?:|[0-9]{8}-[0-9]{6}-[0-9a-f]{8})$')]
     [string]$ResumeDebugToken = '',
 
-    [switch]$ResumeDebugCheckpointAttested
+    [switch]$ResumeDebugCheckpointAttested,
+
+    [ValidateSet('manual-interactive', 'unattended-load-only')]
+    [string]$CollectionMode = 'manual-interactive'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$unattendedLoadOnly =
+    $CollectionMode -ceq 'unattended-load-only'
 if ($ExpectedBuildId -ne 142) {
     throw "E2 PGO training collector requires exact app build B142: $ExpectedBuildId"
 }
@@ -123,6 +128,12 @@ if ($resumeDebug -and
 }
 if (-not $resumeDebug -and $ResumeDebugCheckpointAttested) {
     throw 'Debug checkpoint attestation cannot be supplied without a recovery token'
+}
+if ($resumeDebug -and $unattendedLoadOnly) {
+    throw 'Unattended load-only collection cannot resume a manually attested Debug checkpoint'
+}
+if ($unattendedLoadOnly -and $JitPolicy -cne 'hot-baseline') {
+    throw 'Unattended load-only collection requires Hot-baseline JIT training'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -167,6 +178,21 @@ $installedEntry = "$installedNative/BB10Browser44"
 $installedEngine = "$installedNative/lib/libWPEWebKit-2.0.so.1"
 $installedSettings = "$installedNative/data/settings.conf"
 $profilePolicy = 'general-web-v1'
+$collectionPolicy = if ($unattendedLoadOnly) {
+    'general-web-unattended-load-only-v1'
+}
+else {
+    $profilePolicy
+}
+$promotionScope = if ($unattendedLoadOnly) {
+    'candidate-unattended-only'
+}
+else {
+    'canonical-manual-interactive'
+}
+$loadObservationPolicy =
+    'fixed-start-url-core-residency-display-awake-v1'
+$manualAttestationRequired = -not $unattendedLoadOnly
 $localFixtureAssetName = 'pgo-general-core.html'
 $localFixtureBarPath = "native/assets/$localFixtureAssetName"
 $installedLocalFixture =
@@ -1126,6 +1152,31 @@ function Reconcile-UnconfirmedDeviceLockAcquisition {
         throw "Device lock acquisition remains unresolved; no foreign or incomplete lock was removed: $($remainingStates -join ',')"
     }
     $script:lockAcquisitionReconciled = $true
+}
+
+function Get-CoreProcessSetSnapshot {
+    $processes = @(Get-DNameProcesses)
+    $records = @($processes | ForEach-Object {
+            [pscustomobject][ordered]@{
+                pid = [int]$_.Pid
+                image = "$($_.Image)"
+                role = Get-ProcessRole -Process $_
+            }
+        })
+    $ui = @($records | Where-Object { $_.role -ceq 'ui' })
+    $web = @($records | Where-Object { $_.role -ceq 'web' })
+    $network = @($records | Where-Object {
+            $_.role -ceq 'network'
+        })
+    $other = @($records | Where-Object {
+            $_.role -ceq 'other'
+        })
+    if ($ui.Count -ne 1 -or $web.Count -ne 1 -or
+            $network.Count -ne 1 -or $other.Count -ne 0 -or
+            $records.Count -ne 3) {
+        throw "Immediate core process snapshot is not exact UI1/Network1/Web1: $($records | ConvertTo-Json -Compress)"
+    }
+    return @($records | Sort-Object role, pid)
 }
 
 function Wait-CoreProcessSet {
@@ -2830,7 +2881,314 @@ function Invoke-ManualCheckpoint {
         })
 }
 
+function Invoke-UnattendedCheckpoint {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$RunContext,
+
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^[a-z0-9][a-z0-9-]*$')]
+        [string]$Checkpoint,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateRange(15, 180)]
+        [int]$DwellSeconds
+    )
+
+    if (-not [bool]$RunContext.StartUrlSettingsVerified -or
+            -not [bool]$RunContext.NavigatorLaunchRequested) {
+        throw "Unattended launch evidence is incomplete run=$($RunContext.Id)"
+    }
+    if ([string]::IsNullOrEmpty(
+            "$($RunContext.FixedCoreProcessCanonical)") -or
+            @($RunContext.FixedCoreProcesses).Count -ne 3) {
+        throw "Unattended fixed process identity is absent run=$($RunContext.Id)"
+    }
+
+    $sampleIntervalMilliseconds = 5000
+    $sampleIntervalToleranceMilliseconds = 2500
+    $samples =
+        New-Object 'System.Collections.Generic.List[object]'
+    $brightnessBefore = Assert-DisplayAwake
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $requiredSampleCount =
+        [int](($DwellSeconds * 1000) /
+            $sampleIntervalMilliseconds)
+    for ($sampleIndex = 1;
+            $sampleIndex -le $requiredSampleCount;
+            $sampleIndex++) {
+        $sampleTargetMilliseconds =
+            [long]$sampleIndex *
+                [long]$sampleIntervalMilliseconds
+        $remainingMilliseconds =
+            [Math]::Max(
+                0,
+                $sampleTargetMilliseconds -
+                    [long]$watch.ElapsedMilliseconds)
+        if ($remainingMilliseconds -gt 0) {
+            Start-Sleep -Milliseconds (
+                [int]$remainingMilliseconds)
+        }
+        $sampleBrightness = Assert-DisplayAwake
+        $sampleProcesses = @(Get-CoreProcessSetSnapshot)
+        $sampleElapsedMilliseconds =
+            [long]$watch.ElapsedMilliseconds
+        $sampleLatenessMilliseconds =
+            $sampleElapsedMilliseconds -
+                $sampleTargetMilliseconds
+        if ($sampleLatenessMilliseconds -gt
+                $sampleIntervalToleranceMilliseconds) {
+            throw "Unattended sample missed its fixed interval run=$($RunContext.Id) checkpoint=$Checkpoint target_ms=$sampleTargetMilliseconds actual_ms=$sampleElapsedMilliseconds tolerance_ms=$sampleIntervalToleranceMilliseconds"
+        }
+        $sampleCanonical = @(
+            $sampleProcesses |
+                Sort-Object role, pid |
+                ForEach-Object {
+                    "$($_.role)|$($_.pid)|$($_.image)"
+                }
+        ) -join "`n"
+        if ("$($RunContext.FixedCoreProcessCanonical)" -cne
+                $sampleCanonical) {
+            throw "Unattended core PID identity changed run=$($RunContext.Id) checkpoint=$Checkpoint expected=$($RunContext.FixedCoreProcessCanonical) actual=$sampleCanonical"
+        }
+        $samples.Add([pscustomobject][ordered]@{
+                target_elapsed_ms =
+                    $sampleTargetMilliseconds
+                actual_elapsed_ms =
+                    $sampleElapsedMilliseconds
+                lateness_ms =
+                    $sampleLatenessMilliseconds
+                display_brightness = $sampleBrightness
+                display_awake = [bool]($sampleBrightness -gt 0.0)
+                fixed_core_identity_verified = $true
+                core_processes = @($sampleProcesses)
+            })
+    }
+    $watch.Stop()
+
+    $actualDwellMilliseconds = [long]$watch.ElapsedMilliseconds
+    if ($actualDwellMilliseconds -lt ([long]$DwellSeconds * 1000)) {
+        throw "Unattended dwell window was short run=$($RunContext.Id) checkpoint=$Checkpoint actual_ms=$actualDwellMilliseconds requested_seconds=$DwellSeconds"
+    }
+    if ($samples.Count -ne $requiredSampleCount) {
+        throw "Unattended sampling window is incomplete run=$($RunContext.Id) checkpoint=$Checkpoint actual=$($samples.Count) expected=$requiredSampleCount"
+    }
+    Capture-ProcessMaps -RunContext $RunContext `
+        -Checkpoint $Checkpoint
+    $brightnessAfter = Assert-DisplayAwake
+    $startMapRecords = @($RunContext.MapRecords | Where-Object {
+            $_.checkpoint -ceq 'launch-ready' -and
+            $_.role -in @('ui', 'web', 'network')
+        })
+    $endMapRecords = @($RunContext.MapRecords | Where-Object {
+            $_.checkpoint -ceq $Checkpoint -and
+            $_.role -in @('ui', 'web', 'network')
+        })
+    $engineMappedAtStartAndEnd =
+        $startMapRecords.Count -eq 3 -and
+        $endMapRecords.Count -eq 3 -and
+        @(@($startMapRecords) + @($endMapRecords) | Where-Object {
+                -not $_.engine_mapped
+            }).Count -eq 0
+    if (-not $engineMappedAtStartAndEnd) {
+        throw "Unattended engine map evidence is incomplete run=$($RunContext.Id) checkpoint=$Checkpoint"
+    }
+    $fixtureDeadlineWindowCovered =
+        [bool]($RunContext.Site -cne 'local-core' -or
+            $actualDwellMilliseconds -ge 12000)
+    $RunContext['AutomaticCheckpointCount'] =
+        [int]$RunContext['AutomaticCheckpointCount'] + 1
+    $evidence = [pscustomobject][ordered]@{
+        checkpoint = $Checkpoint
+        requested_dwell_seconds = $DwellSeconds
+        actual_dwell_ms = $actualDwellMilliseconds
+        sample_interval_ms = $sampleIntervalMilliseconds
+        sample_interval_tolerance_ms =
+            $sampleIntervalToleranceMilliseconds
+        sample_count = $samples.Count
+        samples = $samples.ToArray()
+        start_url_settings_verified = $true
+        navigator_launch_requested = $true
+        display_awake_before = [bool]($brightnessBefore -gt 0.0)
+        display_awake_after = [bool]($brightnessAfter -gt 0.0)
+        display_brightness_before = $brightnessBefore
+        display_brightness_after = $brightnessAfter
+        display_awake_all_samples = $true
+        fixed_core_identity_all_samples = $true
+        engine_mapped_at_start_and_end =
+            $engineMappedAtStartAndEnd
+        navigation_completion_verified = $false
+        dom_completion_verified = $false
+        operator_interaction_requested = $false
+        collector_input_injected = $false
+        physical_user_interaction_observed = 'not-monitored'
+    }
+    if ($RunContext.Site -ceq 'local-core') {
+        $evidence | Add-Member -NotePropertyName `
+            fixture_auto_deadline_ms -NotePropertyValue 12000
+        $evidence | Add-Member -NotePropertyName `
+            fixture_deadline_window_covered `
+            -NotePropertyValue $fixtureDeadlineWindowCovered
+        $evidence | Add-Member -NotePropertyName `
+            fixture_dom_completion_observed `
+            -NotePropertyValue $false
+    }
+    $RunContext['UnattendedLoadEvidence'] = $evidence
+}
+
 function New-Workloads {
+    if ($unattendedLoadOnly) {
+        if ($BuildFlavor -eq 'Debug') {
+            return @(
+                [pscustomobject][ordered]@{
+                    Id = 'r01-debug-load-local-core-smoke'
+                    WorkloadId =
+                        'debug-load-local-core-flush-smoke'
+                    Site = 'local-core'
+                    Url = $localFixtureUrl
+                    MergeCandidate = $false
+                    MergeWeight = 0
+                    UnattendedDwellSeconds = 30
+                    Instructions = @(
+                        [pscustomobject]@{
+                            Checkpoint =
+                                'local-core-unattended-load-smoke'
+                            Text =
+                                'Timed local fixture load only; no operator action or DOM completion claim.'
+                        }
+                    )
+                }
+            )
+        }
+
+        return @(
+            [pscustomobject][ordered]@{
+                Id = 'r01-release-load-local-core'
+                WorkloadId =
+                    'release-load-local-core-js-dom-css-layout-raf'
+                Site = 'local-core'
+                Url = $localFixtureUrl
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 30
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint =
+                            'local-core-unattended-load'
+                        Text =
+                            'Timed local fixture load only; no operator action or DOM completion claim.'
+                    }
+                )
+            },
+            [pscustomobject][ordered]@{
+                Id = 'r02-release-load-naver'
+                WorkloadId =
+                    'release-load-naver-navigation'
+                Site = 'naver'
+                Url = 'https://m.naver.com/'
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 90
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint = 'naver-unattended-load'
+                        Text =
+                            'Timed Naver start-page load only; no navigation completion claim.'
+                    }
+                )
+            },
+            [pscustomobject][ordered]@{
+                Id = 'r03-release-load-wikipedia'
+                WorkloadId =
+                    'release-load-wikipedia-content'
+                Site = 'wikipedia'
+                Url =
+                    'https://en.m.wikipedia.org/wiki/Web_browser'
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 90
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint =
+                            'wikipedia-unattended-load'
+                        Text =
+                            'Timed Wikipedia article load only; no navigation completion claim.'
+                    }
+                )
+            },
+            [pscustomobject][ordered]@{
+                Id = 'r04-release-load-youtube'
+                WorkloadId =
+                    'release-load-youtube-list'
+                Site = 'youtube-list'
+                Url = 'https://m.youtube.com/'
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 120
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint =
+                            'youtube-unattended-load'
+                        Text =
+                            'Timed YouTube list load only; playback and navigation completion are not claimed.'
+                    }
+                )
+            },
+            [pscustomobject][ordered]@{
+                Id = 'r05-release-load-telegram'
+                WorkloadId =
+                    'release-load-telegram-webapp'
+                Site = 'telegram'
+                Url = 'https://web.telegram.org/k/'
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 150
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint =
+                            'telegram-unattended-load'
+                        Text =
+                            'Timed Telegram web-app load only; session navigation is not claimed.'
+                    }
+                )
+            },
+            [pscustomobject][ordered]@{
+                Id = 'r06-release-load-slack'
+                WorkloadId =
+                    'release-load-slack-webapp'
+                Site = 'slack'
+                Url = 'https://app.slack.com/client/'
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 180
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint = 'slack-unattended-load'
+                        Text =
+                            'Timed Slack web-app load only; session navigation is not claimed.'
+                    }
+                )
+            },
+            [pscustomobject][ordered]@{
+                Id = 'r07-release-load-daum'
+                WorkloadId =
+                    'release-load-daum-navigation'
+                Site = 'daum'
+                Url = 'https://m.daum.net/'
+                MergeCandidate = $true
+                MergeWeight = 1
+                UnattendedDwellSeconds = 90
+                Instructions = @(
+                    [pscustomobject]@{
+                        Checkpoint = 'daum-unattended-load'
+                        Text =
+                            'Timed Daum start-page load only; no navigation completion claim.'
+                    }
+                )
+            }
+        )
+    }
+
     $typingPhrase =
         'bb10 pgo typing 0123456789 abcdefghijklmnopqrstuvwxyz'
     if ($BuildFlavor -eq 'Debug') {
@@ -3273,51 +3631,110 @@ $packagedDescriptorVerified = $true
 $windowsFreeBefore = Assert-WindowsFreeSpace -Path $work
 $workloads = @(New-Workloads)
 if ($BuildFlavor -eq 'Release') {
-    $expectedReleaseRuns = @(
-        [pscustomobject]@{
-            Id = 'r01-release-local-core'
-            WorkloadId =
-                'release-local-core-js-dom-css-layout-input-raf'
-            Site = 'local-core'
-            Url = $localFixtureUrl
-        },
-        [pscustomobject]@{
-            Id = 'r02-release-naver'
-            WorkloadId = 'release-naver-general-navigation'
-            Site = 'naver'
-            Url = 'https://m.naver.com/'
-        },
-        [pscustomobject]@{
-            Id = 'r03-release-wikipedia'
-            WorkloadId = 'release-wikipedia-content-navigation'
-            Site = 'wikipedia'
-            Url = 'https://en.m.wikipedia.org/wiki/Web_browser'
-        },
-        [pscustomobject]@{
-            Id = 'r04-release-youtube-list'
-            WorkloadId = 'release-youtube-list-input'
-            Site = 'youtube-list'
-            Url = 'https://m.youtube.com/'
-        },
-        [pscustomobject]@{
-            Id = 'r05-release-telegram'
-            WorkloadId = 'release-telegram-webapp-input'
-            Site = 'telegram'
-            Url = 'https://web.telegram.org/k/'
-        },
-        [pscustomobject]@{
-            Id = 'r06-release-slack'
-            WorkloadId = 'release-slack-webapp-input'
-            Site = 'slack'
-            Url = 'https://app.slack.com/client/'
-        },
-        [pscustomobject]@{
-            Id = 'r07-release-daum'
-            WorkloadId = 'release-daum-general-navigation'
-            Site = 'daum'
-            Url = 'https://m.daum.net/'
-        }
-    )
+    $expectedReleaseRuns = if ($unattendedLoadOnly) {
+        @(
+            [pscustomobject]@{
+                Id = 'r01-release-load-local-core'
+                WorkloadId =
+                    'release-load-local-core-js-dom-css-layout-raf'
+                Site = 'local-core'
+                Url = $localFixtureUrl
+                UnattendedDwellSeconds = 30
+            },
+            [pscustomobject]@{
+                Id = 'r02-release-load-naver'
+                WorkloadId = 'release-load-naver-navigation'
+                Site = 'naver'
+                Url = 'https://m.naver.com/'
+                UnattendedDwellSeconds = 90
+            },
+            [pscustomobject]@{
+                Id = 'r03-release-load-wikipedia'
+                WorkloadId = 'release-load-wikipedia-content'
+                Site = 'wikipedia'
+                Url =
+                    'https://en.m.wikipedia.org/wiki/Web_browser'
+                UnattendedDwellSeconds = 90
+            },
+            [pscustomobject]@{
+                Id = 'r04-release-load-youtube'
+                WorkloadId = 'release-load-youtube-list'
+                Site = 'youtube-list'
+                Url = 'https://m.youtube.com/'
+                UnattendedDwellSeconds = 120
+            },
+            [pscustomobject]@{
+                Id = 'r05-release-load-telegram'
+                WorkloadId = 'release-load-telegram-webapp'
+                Site = 'telegram'
+                Url = 'https://web.telegram.org/k/'
+                UnattendedDwellSeconds = 150
+            },
+            [pscustomobject]@{
+                Id = 'r06-release-load-slack'
+                WorkloadId = 'release-load-slack-webapp'
+                Site = 'slack'
+                Url = 'https://app.slack.com/client/'
+                UnattendedDwellSeconds = 180
+            },
+            [pscustomobject]@{
+                Id = 'r07-release-load-daum'
+                WorkloadId = 'release-load-daum-navigation'
+                Site = 'daum'
+                Url = 'https://m.daum.net/'
+                UnattendedDwellSeconds = 90
+            }
+        )
+    }
+    else {
+        @(
+            [pscustomobject]@{
+                Id = 'r01-release-local-core'
+                WorkloadId =
+                    'release-local-core-js-dom-css-layout-input-raf'
+                Site = 'local-core'
+                Url = $localFixtureUrl
+            },
+            [pscustomobject]@{
+                Id = 'r02-release-naver'
+                WorkloadId = 'release-naver-general-navigation'
+                Site = 'naver'
+                Url = 'https://m.naver.com/'
+            },
+            [pscustomobject]@{
+                Id = 'r03-release-wikipedia'
+                WorkloadId =
+                    'release-wikipedia-content-navigation'
+                Site = 'wikipedia'
+                Url =
+                    'https://en.m.wikipedia.org/wiki/Web_browser'
+            },
+            [pscustomobject]@{
+                Id = 'r04-release-youtube-list'
+                WorkloadId = 'release-youtube-list-input'
+                Site = 'youtube-list'
+                Url = 'https://m.youtube.com/'
+            },
+            [pscustomobject]@{
+                Id = 'r05-release-telegram'
+                WorkloadId = 'release-telegram-webapp-input'
+                Site = 'telegram'
+                Url = 'https://web.telegram.org/k/'
+            },
+            [pscustomobject]@{
+                Id = 'r06-release-slack'
+                WorkloadId = 'release-slack-webapp-input'
+                Site = 'slack'
+                Url = 'https://app.slack.com/client/'
+            },
+            [pscustomobject]@{
+                Id = 'r07-release-daum'
+                WorkloadId = 'release-daum-general-navigation'
+                Site = 'daum'
+                Url = 'https://m.daum.net/'
+            }
+        )
+    }
     if ($workloads.Count -ne $expectedReleaseRuns.Count) {
         throw "Release workload policy must contain exactly seven runs actual=$($workloads.Count)"
     }
@@ -3331,6 +3748,9 @@ if ($BuildFlavor -eq 'Release') {
                     "$($expectedRun.WorkloadId)" -or
                 "$($actualRun.Site)" -cne "$($expectedRun.Site)" -or
                 "$($actualRun.Url)" -cne "$($expectedRun.Url)" -or
+                ($unattendedLoadOnly -and
+                    [int]$actualRun.UnattendedDwellSeconds -ne
+                        [int]$expectedRun.UnattendedDwellSeconds) -or
                 -not [bool]$actualRun.MergeCandidate -or
                 [int]$actualRun.MergeWeight -ne 1) {
             throw "Release workload policy mismatch index=$policyIndex id=$($actualRun.Id)"
@@ -3359,13 +3779,28 @@ if ($BuildFlavor -eq 'Release') {
     }
 }
 else {
+    $expectedDebugRunId = if ($unattendedLoadOnly) {
+        'r01-debug-load-local-core-smoke'
+    }
+    else {
+        'r01-debug-local-core-smoke'
+    }
+    $expectedDebugWorkloadId = if ($unattendedLoadOnly) {
+        'debug-load-local-core-flush-smoke'
+    }
+    else {
+        'debug-local-core-flush-smoke'
+    }
     if ($workloads.Count -ne 1 -or
             "$($workloads[0].Id)" -cne
-                'r01-debug-local-core-smoke' -or
+                $expectedDebugRunId -or
             "$($workloads[0].WorkloadId)" -cne
-                'debug-local-core-flush-smoke' -or
+                $expectedDebugWorkloadId -or
             "$($workloads[0].Site)" -cne 'local-core' -or
             "$($workloads[0].Url)" -cne $localFixtureUrl -or
+            ($unattendedLoadOnly -and
+                [int]$workloads[0].UnattendedDwellSeconds -ne
+                    30) -or
             ([Uri]"$($workloads[0].Url)").AbsolutePath -cne
                 $installedLocalFixture -or
             [bool]$workloads[0].MergeCandidate -or
@@ -3446,7 +3881,12 @@ try {
     }
     else {
         Assert-NoSiblingBrowser
-        $preflightBrightness = Confirm-DeviceUnlocked
+        $preflightBrightness = if ($unattendedLoadOnly) {
+            Assert-DisplayAwake
+        }
+        else {
+            Confirm-DeviceUnlocked
+        }
 
         $script:acquisitionAttempted = $true
         Acquire-DeviceLock
@@ -3925,6 +4365,10 @@ try {
             OperatorConfirmations = 0
             OperatorAttestations =
                 New-Object 'System.Collections.Generic.List[object]'
+            AutomaticCheckpointCount = 0
+            StartUrlSettingsVerified = $false
+            NavigatorLaunchRequested = $false
+            UnattendedLoadEvidence = $null
         }
         $currentRunContext = $runContext
 
@@ -4033,6 +4477,7 @@ try {
             $runSettingsHash =
                 Apply-RunSettings -LocalPath $runSettings `
                     -RunId $runId
+            $runContext['StartUrlSettingsVerified'] = $true
             [void]$script:remoteTemporaryFiles.Add($remoteLaunch)
             New-LaunchPayload -RunId $runId `
                 -LocalPath $launchLocal
@@ -4040,19 +4485,41 @@ try {
                 -Remote $remoteLaunch
             [void](Invoke-Device `
                 "cat '$remoteLaunch' > /pps/system/navigator/control")
+            $runContext['NavigatorLaunchRequested'] = $true
             Capture-ProcessMaps -RunContext $runContext `
                 -Checkpoint 'launch-ready'
 
             foreach ($instruction in $workload.Instructions) {
-                Invoke-ManualCheckpoint -RunContext $runContext `
-                    -Checkpoint "$($instruction.Checkpoint)" `
-                    -Instruction "$($instruction.Text)"
+                if ($unattendedLoadOnly) {
+                    Invoke-UnattendedCheckpoint `
+                        -RunContext $runContext `
+                        -Checkpoint "$($instruction.Checkpoint)" `
+                        -DwellSeconds (
+                            [int]$workload.UnattendedDwellSeconds)
+                }
+                else {
+                    Invoke-ManualCheckpoint -RunContext $runContext `
+                        -Checkpoint "$($instruction.Checkpoint)" `
+                        -Instruction "$($instruction.Text)"
+                }
             }
         }
-        if ([int]$runContext.OperatorConfirmations -ne
-                $workload.Instructions.Count -or
+        if ($unattendedLoadOnly) {
+            if ([int]$runContext.OperatorConfirmations -ne 0 -or
+                    $runContext.OperatorAttestations.Count -ne 0 -or
+                    [int]$runContext.AutomaticCheckpointCount -ne
+                        $workload.Instructions.Count -or
+                    $null -eq
+                        $runContext.UnattendedLoadEvidence) {
+                throw "Unattended workload checkpoint set is incomplete run=$runId"
+            }
+        }
+        elseif ([int]$runContext.OperatorConfirmations -ne
+                    $workload.Instructions.Count -or
                 $runContext.OperatorAttestations.Count -ne
-                    $workload.Instructions.Count) {
+                    $workload.Instructions.Count -or
+                [int]$runContext.AutomaticCheckpointCount -ne 0 -or
+                $null -ne $runContext.UnattendedLoadEvidence) {
             throw "Manual workload attestation set is incomplete run=$runId"
         }
         Capture-ProcessMaps -RunContext $runContext `
@@ -4151,8 +4618,13 @@ try {
         $storageSamples +=
             Assert-DeviceStorage -Stage "after-$runId"
         $runResult = [pscustomobject][ordered]@{
-            schema_version = 3
-            schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v3'
+            schema_version = if ($unattendedLoadOnly) { 4 } else { 3 }
+            schema = if ($unattendedLoadOnly) {
+                'bb10browser44-wpe2444-e2-pgo-run-fetch-v4'
+            }
+            else {
+                'bb10browser44-wpe2444-e2-pgo-run-fetch-v3'
+            }
             collector_result_required = $true
             profile_policy = $profilePolicy
             collector_sha256 = $collectorSha256
@@ -4241,6 +4713,35 @@ try {
             profile_count = $profileRecords.Count
             profile_bytes = $runBytes
             profiles = $profileRecords
+        }
+        if ($unattendedLoadOnly) {
+            $runResult | Add-Member -NotePropertyName `
+                execution_mode `
+                -NotePropertyValue 'unattended-load-only'
+            $runResult | Add-Member -NotePropertyName `
+                collection_policy `
+                -NotePropertyValue $collectionPolicy
+            $runResult | Add-Member -NotePropertyName `
+                promotion_scope `
+                -NotePropertyValue $promotionScope
+            $runResult | Add-Member -NotePropertyName `
+                canonical_promotion_allowed `
+                -NotePropertyValue $false
+            $runResult | Add-Member -NotePropertyName `
+                candidate_merge_eligible `
+                -NotePropertyValue $releaseMergeCandidate
+            $runResult | Add-Member -NotePropertyName `
+                profile_shutdown_drain_policy `
+                -NotePropertyValue `
+                    'view-close-750ms-process-close-8000ms-v1'
+            $runResult | Add-Member -NotePropertyName `
+                view_close_drain_ms -NotePropertyValue 750
+            $runResult | Add-Member -NotePropertyName `
+                process_close_drain_ms -NotePropertyValue 8000
+            $runResult | Add-Member -NotePropertyName `
+                unattended_load_evidence `
+                -NotePropertyValue `
+                    $runContext.UnattendedLoadEvidence
         }
         if ($workload.Site -ceq 'local-core') {
             $runResult | Add-Member -NotePropertyName `
@@ -4661,10 +5162,20 @@ else {
 }
 $collectionStatus = if ($success) {
     if ($BuildFlavor -eq 'Release') {
-        'release-training-fetched-restored-cleaned'
+        if ($unattendedLoadOnly) {
+            'release-unattended-load-only-fetched-restored-cleaned'
+        }
+        else {
+            'release-training-fetched-restored-cleaned'
+        }
     }
     else {
-        'debug-flush-smoke-fetched-restored-cleaned-excluded'
+        if ($unattendedLoadOnly) {
+            'debug-unattended-load-only-flush-smoke-fetched-restored-cleaned-excluded'
+        }
+        else {
+            'debug-flush-smoke-fetched-restored-cleaned-excluded'
+        }
     }
 }
 else {
@@ -4765,14 +5276,44 @@ $failureRunEvidence = if (-not $success -and
 else {
     $null
 }
+if ($unattendedLoadOnly -and
+        $null -ne $failureRunEvidence) {
+    $failureOperatorAttestations = if (
+        $null -eq $currentRunContext) {
+        @()
+    }
+    else {
+        $currentRunContext.OperatorAttestations.ToArray()
+    }
+    $failureUnattendedLoadEvidence = if (
+        $null -eq $currentRunContext) {
+        $null
+    }
+    else {
+        $currentRunContext.UnattendedLoadEvidence
+    }
+    $failureRunEvidence | Add-Member -NotePropertyName `
+        operator_attestations -NotePropertyValue `
+        $failureOperatorAttestations
+    $failureRunEvidence | Add-Member -NotePropertyName `
+        unattended_load_evidence -NotePropertyValue `
+        $failureUnattendedLoadEvidence
+}
 
 $result = [pscustomobject][ordered]@{
-    schema_version = 3
-    schema = 'bb10browser44-wpe2444-e2-pgo-training-collector-v3'
+    schema_version = if ($unattendedLoadOnly) { 4 } else { 3 }
+    schema = if ($unattendedLoadOnly) {
+        'bb10browser44-wpe2444-e2-pgo-training-collector-v4'
+    }
+    else {
+        'bb10browser44-wpe2444-e2-pgo-training-collector-v3'
+    }
     created_utc = [DateTime]::UtcNow.ToString('o')
     status = $resultStatus
     collection_status = $collectionStatus
-    mergeable = [bool]($success -and $BuildFlavor -eq 'Release')
+    mergeable = [bool]($success -and
+        $BuildFlavor -eq 'Release' -and
+        -not $unattendedLoadOnly)
     profile_policy = $profilePolicy
     collector_sha256 = $collectorSha256
     collector_relative_path =
@@ -4839,7 +5380,9 @@ $result = [pscustomobject][ordered]@{
     build_flavor = $BuildFlavor
     debug_profiles_excluded = [bool]($BuildFlavor -eq 'Debug')
     release_profiles_merge_candidates =
-        [bool]($success -and $BuildFlavor -eq 'Release')
+        [bool]($success -and
+            $BuildFlavor -eq 'Release' -and
+            -not $unattendedLoadOnly)
     dname = $DName
     application_id = $applicationId
     device_host = $DeviceHost
@@ -4913,7 +5456,7 @@ $result = [pscustomobject][ordered]@{
     installed_stage_evidence_relative_directory =
         'installed-build-provenance'
     physical_input_injected = $false
-    manual_attestation_required = $true
+    manual_attestation_required = $manualAttestationRequired
     privacy = 'no-dom-no-session-no-cookie-no-typed-text-capture'
     preflight_display_brightness = $preflightBrightness
     windows_free_bytes_before = $windowsFreeBefore
@@ -5009,6 +5552,46 @@ $result = [pscustomobject][ordered]@{
     result_directory = $work
 }
 
+if ($unattendedLoadOnly) {
+    $result | Add-Member -NotePropertyName collection_mode `
+        -NotePropertyValue 'unattended-load-only'
+    $result | Add-Member -NotePropertyName collection_policy `
+        -NotePropertyValue $collectionPolicy
+    $result | Add-Member -NotePropertyName promotion_scope `
+        -NotePropertyValue $promotionScope
+    $result | Add-Member -NotePropertyName `
+        operator_interaction_requested -NotePropertyValue $false
+    $result | Add-Member -NotePropertyName `
+        collector_input_injected -NotePropertyValue $false
+    $result | Add-Member -NotePropertyName `
+        physical_user_interaction_observed `
+        -NotePropertyValue 'not-monitored'
+    $result | Add-Member -NotePropertyName `
+        navigation_completion_verified -NotePropertyValue $false
+    $result | Add-Member -NotePropertyName `
+        load_observation_policy `
+        -NotePropertyValue $loadObservationPolicy
+    $result | Add-Member -NotePropertyName `
+        canonical_promotion_allowed -NotePropertyValue $false
+    $result | Add-Member -NotePropertyName `
+        candidate_merge_eligible -NotePropertyValue (
+            [bool]($success -and
+                $BuildFlavor -eq 'Release'))
+    $result | Add-Member -NotePropertyName `
+        candidate_release_profiles_merge_candidates `
+        -NotePropertyValue (
+            [bool]($success -and
+                $BuildFlavor -eq 'Release'))
+    $result | Add-Member -NotePropertyName `
+        profile_shutdown_drain_policy `
+        -NotePropertyValue `
+            'view-close-750ms-process-close-8000ms-v1'
+    $result | Add-Member -NotePropertyName `
+        view_close_drain_ms -NotePropertyValue 750
+    $result | Add-Member -NotePropertyName `
+        process_close_drain_ms -NotePropertyValue 8000
+}
+
 [IO.File]::WriteAllText(
     $(if ($success) { $finalManifestPath } else { $failureManifestPath }),
     (($result | ConvertTo-Json -Depth 14) + "`n"),
@@ -5027,10 +5610,22 @@ if (-not $success) {
 }
 
 if ($BuildFlavor -eq 'Release') {
-    Write-Output `
-        "WPE2444_E2_PGO_RELEASE_TRAINING_OK profiles=$totalProfileCount bytes=$totalProfileBytes result=$finalManifestPath"
+    if ($unattendedLoadOnly) {
+        Write-Output `
+            "WPE2444_E2_PGO_RELEASE_UNATTENDED_LOAD_ONLY_OK profiles=$totalProfileCount bytes=$totalProfileBytes result=$finalManifestPath"
+    }
+    else {
+        Write-Output `
+            "WPE2444_E2_PGO_RELEASE_TRAINING_OK profiles=$totalProfileCount bytes=$totalProfileBytes result=$finalManifestPath"
+    }
 }
 else {
-    Write-Output `
-        "WPE2444_E2_PGO_DEBUG_FLUSH_SMOKE_OK excluded_from_merge=true profiles=$totalProfileCount bytes=$totalProfileBytes result=$finalManifestPath"
+    if ($unattendedLoadOnly) {
+        Write-Output `
+            "WPE2444_E2_PGO_DEBUG_UNATTENDED_LOAD_ONLY_FLUSH_SMOKE_OK excluded_from_merge=true profiles=$totalProfileCount bytes=$totalProfileBytes result=$finalManifestPath"
+    }
+    else {
+        Write-Output `
+            "WPE2444_E2_PGO_DEBUG_FLUSH_SMOKE_OK excluded_from_merge=true profiles=$totalProfileCount bytes=$totalProfileBytes result=$finalManifestPath"
+    }
 }

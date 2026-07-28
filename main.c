@@ -20801,6 +20801,31 @@ static void shutdown_native_shell(void)
  * the long-proven suspend-only shutdown until this teardown has completed its
  * device validation, and E3 has no LLVM_PROFILE_FILE setting.
  */
+#define PGO_VIEW_CLOSE_DRAIN_MS 750LL
+#define PGO_PROCESS_CLOSE_DRAIN_MS 8000LL
+#define PGO_SHUTDOWN_PUMP_SLICE_US 20000
+#define PGO_SHUTDOWN_DRAIN_FALLBACK_SLICES 64U
+
+static void drain_glib_for_pgo_shutdown(const char *stage,
+        long long budget_ms)
+{
+    long long started_ms = now_ms();
+    unsigned max_slices = (unsigned)(budget_ms /
+            (PGO_SHUTDOWN_PUMP_SLICE_US / 1000)) +
+        PGO_SHUTDOWN_DRAIN_FALLBACK_SLICES;
+    unsigned slice;
+
+    for (slice = 0; slice < max_slices; slice++) {
+        long long current_ms = now_ms();
+
+        if (started_ms > 0 && current_ms > 0 &&
+                current_ms - started_ms >= budget_ms)
+            break;
+        pump_glib_main_context(stage, 4);
+        usleep(PGO_SHUTDOWN_PUMP_SLICE_US);
+    }
+}
+
 static bool shutdown_webkit_for_pgo_training(void)
 {
     const char *profile_file = getenv("LLVM_PROFILE_FILE");
@@ -20813,7 +20838,6 @@ static bool shutdown_webkit_for_pgo_training(void)
     gint profile_dump_result = -1;
     bool profile_dump_ok = false;
     long long teardown_started_ms;
-    long long drain_started_ms;
 
     if (!profile_file || !profile_file[0])
         return true;
@@ -20881,11 +20905,8 @@ static bool shutdown_webkit_for_pgo_training(void)
      * GLib-backed run loop. Drain that work before releasing the context and
      * custom NetworkSession that own the remaining process-pool state.
      */
-    drain_started_ms = now_ms();
-    while (now_ms() - drain_started_ms < 500) {
-        pump_glib_main_context("pgo-webkit-view-close", 4);
-        usleep(20000);
-    }
+    drain_glib_for_pgo_shutdown("pgo-webkit-view-close",
+            PGO_VIEW_CLOSE_DRAIN_MS);
 
     requested_network_session = g_webkit_requested_network_session;
     g_webkit_requested_network_session = NULL;
@@ -20912,11 +20933,15 @@ static bool shutdown_webkit_for_pgo_training(void)
     if (context)
         g_object_unref(context);
 
-    drain_started_ms = now_ms();
-    while (now_ms() - drain_started_ms < 500) {
-        pump_glib_main_context("pgo-webkit-process-close", 4);
-        usleep(20000);
-    }
+    /*
+     * Each child can synchronously write tens of megabytes from
+     * __llvm_profile_dump() in platformFinalize(). The former 500 ms window
+     * let the UI exit while WebProcess was part-way through its file and
+     * before NetworkProcess started. Keep the visible native window alive
+     * while the GLib loop delivers shutdown IPC and both children finish.
+     */
+    drain_glib_for_pgo_shutdown("pgo-webkit-process-close",
+            PGO_PROCESS_CLOSE_DRAIN_MS);
 
     app_log("GATE22_PGO_WEBKIT_TEARDOWN done elapsed_ms=%lld",
             now_ms() - teardown_started_ms);
