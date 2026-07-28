@@ -2446,7 +2446,7 @@ function Invoke-CoreProfileDumps {
         )
         pdebug_sha256 = $profileDumpPdebugSha256
         pdebug_one_shot = $true
-        dumps = @($dumpRecords)
+        dumps = $dumpRecords.ToArray()
         pre_term_stability = $stability
         pre_term_inventory = @($inventory)
         pre_term_cksum = @($cksum)
@@ -2641,7 +2641,7 @@ function Resolve-RunSettingsMutation {
         throw 'Live settings are absent after an ambiguous settings mutation'
     }
 
-    foreach ($temporaryPath in @($script:remoteTemporaryFiles)) {
+    foreach ($temporaryPath in $script:remoteTemporaryFiles.ToArray()) {
         if ($temporaryPath -notmatch
                 '^/accounts/1000/shared/misc/BB10Browser44/\.pgo-[A-Za-z0-9_.-]+-settings-new$') {
             continue
@@ -4961,12 +4961,12 @@ try {
             operator_confirmations =
                 [int]$runContext.OperatorConfirmations
             operator_attestations =
-                @($runContext.OperatorAttestations)
+                $runContext.OperatorAttestations.ToArray()
             observed_pids = @($runContext.ObservedPids |
                 Sort-Object)
             engine_mapped_pids = @($runContext.MappedPids |
                 Sort-Object)
-            map_records = @($runContext.MapRecords)
+            map_records = $runContext.MapRecords.ToArray()
             explicit_profile_dump_evidence =
                 $currentRunDumpEvidence
             normal_term_verified = $normalTermVerified
@@ -5505,10 +5505,10 @@ $failureRunEvidence = if (-not $success -and
             @()
         }
         else {
-            @($currentRunContext.MapRecords)
+            $currentRunContext.MapRecords.ToArray()
         }
         completed_dump_attempts =
-            @($script:currentProfileDumpAttempts)
+            $script:currentProfileDumpAttempts.ToArray()
         in_flight_dump_target =
             $script:currentProfileDumpTarget
         dump_error = $script:currentProfileDumpError
@@ -5599,7 +5599,7 @@ $result = [pscustomobject][ordered]@{
             [string]::IsNullOrEmpty(
                 $script:activeOneShotPdebugLogFile))
     pdebug_diagnostic_paths =
-        @($script:pdebugDiagnosticFiles)
+        $script:pdebugDiagnosticFiles.ToArray()
     profile_runtime_sha256 = $expected.profile_runtime
     parent_e1_git_head = $parentE1GitHead
     parent_e1_webkit_sha256 = $parentE1WebKitSha256
@@ -5756,7 +5756,7 @@ $result = [pscustomobject][ordered]@{
     failure_run_evidence = $failureRunEvidence
     runs = $runResults
     primary_error = $primaryErrorMessage
-    recovery_errors = @($recoveryErrors)
+    recovery_errors = $recoveryErrors.ToArray()
     result_directory = $work
 }
 
