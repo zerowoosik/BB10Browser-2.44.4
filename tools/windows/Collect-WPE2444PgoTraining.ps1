@@ -3598,10 +3598,13 @@ $pgoValidatorToolArchiveSha256 = Normalize-Sha256 "$(
     Get-RequiredProperty -Object $provenance `
         -Name 'pgo_validator_tool_archive_sha256'
 )"
-$pgoEngineRecompiledDuringFinalization = Get-JsonInteger `
-    (Get-RequiredProperty -Object $provenance `
-        -Name 'pgo_engine_recompiled_during_finalization') `
-    0 0 'pgo_engine_recompiled_during_finalization'
+$pgoEngineRecompiledDuringFinalizationText =
+    "$(Get-RequiredProperty -Object $provenance `
+        -Name 'pgo_engine_recompiled_during_finalization')"
+if ($pgoEngineRecompiledDuringFinalizationText -cne '0') {
+    throw "E2 provenance reports an engine recompile during finalization: $pgoEngineRecompiledDuringFinalizationText"
+}
+$pgoEngineRecompiledDuringFinalization = [int64]0
 if ($pgoStageStagedEngineSha256 -ne $expected.engine) {
     throw "Packaged staged-engine/provenance engine SHA mismatch staged=$pgoStageStagedEngineSha256 engine=$($expected.engine)"
 }
