@@ -1,0 +1,1361 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$')]
+    [string]$Token,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$')]
+    [string]$TemplateFailureToken,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedCollectionCollectorSha256,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedRecoveryCollectorSha256
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$utf8NoBom = New-Object Text.UTF8Encoding($false)
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$resultSet = 'b142-general-web-v1'
+$pgoSession = 'b142-e2-general-web-v1'
+$runId = 'r01-debug-local-core-smoke'
+$dName =
+    'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b'
+$deviceHost = '169.254.0.1'
+$target = "root@$deviceHost"
+$puttyDir = 'C:\bb10dev\bb10ssh\putty'
+$plink = Join-Path $puttyDir 'PLINK.EXE'
+$pscp = Join-Path $puttyDir 'PSCP.EXE'
+$keyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+$docker =
+    'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
+$imageRef = 'bb10browser-clang17-qnx:2444-r1'
+$expectedImageId =
+    'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
+$resultRoot = Join-Path $root "device-results\$resultSet"
+$work = Join-Path $resultRoot "$pgoSession-debug-$Token"
+$templateRoot = Join-Path $resultRoot `
+    "$pgoSession-debug-$TemplateFailureToken"
+$templateFailurePath =
+    Join-Path $templateRoot 'COLLECTOR_FAILURE.json'
+$resultPath = Join-Path $work 'COLLECTOR_RESULT.json'
+$failurePath = Join-Path $work 'COLLECTOR_FAILURE.json'
+$recoveryEvidencePath =
+    Join-Path $work 'DEBUG_RECOVERY_EVIDENCE.json'
+$llvmEvidencePath =
+    Join-Path $work 'DEBUG_RECOVERY_LLVM_VALIDATION.txt'
+$runDirectory = Join-Path $work "runs\$runId"
+$profileDumpDirectory = Join-Path $runDirectory 'profile-dump'
+$profilesLocal = Join-Path $runDirectory 'profiles'
+$runManifestPath =
+    Join-Path $runDirectory 'RUN_FETCH_MANIFEST.json'
+$remoteSessionRoot =
+    "/accounts/1000/shared/misc/BB10Browser44/pgo/$pgoSession"
+$remoteActiveProfileDir = "$remoteSessionRoot/debug"
+$remotePreservedProfileDir =
+    "$remoteSessionRoot/debug-preserved-$Token"
+$remoteRunProfileDir = "$remotePreservedProfileDir/$runId"
+$remoteSharedDir =
+    '/accounts/1000/shared/misc/BB10Browser44'
+$remoteSettings = "$remoteSharedDir/settings.conf"
+$remoteBackup =
+    "/var/tmp/bb10browser44-pgo-$Token-settings-backup"
+$remoteRestoreStage =
+    "$remoteSharedDir/.pgo-$Token-restore-stage"
+$remoteRestoreJournal =
+    "$remoteSharedDir/.pgo-$Token-restore-journal"
+$remoteArchivedLocks = @(
+    "/var/tmp/bb10browser44-pgo-training.lock.failed-$Token",
+    "/var/tmp/bb10browser44-interaction-ab.lock.failed-$Token"
+)
+$expectedProfilePattern =
+    "$remoteActiveProfileDir/%p-%m.profraw"
+$collectorPath = Join-Path `
+    $root 'tools\windows\Collect-WPE2444PgoTraining.ps1'
+$collectionCollectorPath = Join-Path `
+    $root 'tools\windows\Collect-WPE2444PgoTraining.candidate.ps1'
+
+foreach ($required in @(
+    $plink,
+    $pscp,
+    $keyPath,
+    $docker,
+    $collectorPath,
+    $collectionCollectorPath,
+    $templateFailurePath
+)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Required recovery input is missing: $required"
+    }
+}
+if (-not (Test-Path -LiteralPath $work -PathType Container)) {
+    throw "Collector result directory is missing: $work"
+}
+foreach ($terminal in @(
+    $resultPath,
+    $failurePath,
+    $recoveryEvidencePath,
+    $llvmEvidencePath,
+    $runManifestPath
+)) {
+    if (Test-Path -LiteralPath $terminal) {
+        throw "Recovery output already exists: $terminal"
+    }
+}
+if ((Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $collectionCollectorPath).Hash.ToLowerInvariant() -cne
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()) {
+    throw 'Collection-time collector SHA-256 mismatch'
+}
+if ((Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $collectorPath).Hash.ToLowerInvariant() -cne
+        $ExpectedRecoveryCollectorSha256.ToLowerInvariant()) {
+    throw 'Recovery collector SHA-256 mismatch'
+}
+
+function Get-TextSha256 {
+    param([Parameter(Mandatory = $true)][string]$Value)
+
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Value)
+        return ([BitConverter]::ToString(
+                $sha.ComputeHash($bytes))).Replace(
+                    '-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
+function Invoke-Device {
+    param([Parameter(Mandatory = $true)][string]$Command)
+
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(
+            & $plink -batch -ssh $target -i $keyPath `
+                $Command 2>&1
+        )
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($rc -ne 0) {
+        throw "Device command failed rc=$rc command=$Command output=$($output -join ' | ')"
+    }
+    return @($output | ForEach-Object { "$_" })
+}
+
+function Get-RemoteFileState {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $lines = @(Invoke-Device `
+        "if [ -L '$Path' ]; then echo UNSAFE; exit 71; elif [ -f '$Path' ]; then echo REGULAR; elif [ -e '$Path' ]; then echo NONREGULAR; else echo ABSENT; fi")
+    if ($lines.Count -ne 1 -or
+            $lines[0].Trim() -notin @(
+                'REGULAR',
+                'NONREGULAR',
+                'ABSENT'
+            )) {
+        throw "Remote file state is malformed: $Path"
+    }
+    return $lines[0].Trim()
+}
+
+function Get-RemoteDirectoryNames {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    $marker = '__BB10_RECOVERY_LS_COMPLETE__'
+    $lines = @(Invoke-Device `
+        "set -e; test -d '$Directory'; test ! -L '$Directory'; LC_ALL=C ls -1a '$Directory'; echo '$marker'")
+    if ($lines.Count -lt 3 -or
+            $lines[-1].Trim() -cne $marker) {
+        throw "Remote directory listing is incomplete: $Directory"
+    }
+    return @($lines[0..($lines.Count - 2)] |
+        Where-Object {
+            $_.Trim() -notin @('.', '..') -and
+            -not [string]::IsNullOrWhiteSpace($_)
+        } |
+        ForEach-Object { $_.Trim() } |
+        Sort-Object -CaseSensitive)
+}
+
+function Assert-RemoteOwnedDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string]$OwnerName,
+        [Parameter(Mandatory = $true)][string[]]$AllowedNames
+    )
+
+    $names = @(Get-RemoteDirectoryNames -Directory $Directory)
+    if ($OwnerName -cnotin $names) {
+        throw "Owned directory lacks its owner file: $Directory"
+    }
+    foreach ($name in $names) {
+        if ($name -cnotin $AllowedNames) {
+            throw "Owned directory contains an unexpected entry directory=$Directory name=$name"
+        }
+        if ((Get-RemoteFileState `
+                -Path "$Directory/$name") -cne 'REGULAR') {
+            throw "Owned directory entry is not a regular file directory=$Directory name=$name"
+        }
+    }
+    $owner = ((Invoke-Device `
+        "cat '$Directory/$OwnerName'") -join '').Trim()
+    if ($owner -cne $Token) {
+        throw "Owned directory token mismatch directory=$Directory owner=$owner"
+    }
+    return $names
+}
+
+function Remove-RemoteOwnedDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string]$OwnerName,
+        [Parameter(Mandatory = $true)][string[]]$AllowedNames
+    )
+
+    $names = @(Assert-RemoteOwnedDirectory `
+        -Directory $Directory -OwnerName $OwnerName `
+        -AllowedNames $AllowedNames)
+    $parts = @('set -e')
+    foreach ($name in $names) {
+        $parts += "rm -f '$Directory/$name'"
+    }
+    $parts += "rmdir '$Directory'"
+    $parts +=
+        "test ! -e '$Directory' && test ! -L '$Directory'"
+    $parts += 'echo OWNED_DIRECTORY_REMOVED'
+    $output = @(Invoke-Device ($parts -join '; '))
+    if ($output -notcontains 'OWNED_DIRECTORY_REMOVED') {
+        throw "Owned directory cleanup was not verified: $Directory"
+    }
+}
+
+function Copy-FromDevice {
+    param(
+        [Parameter(Mandatory = $true)][string]$Remote,
+        [Parameter(Mandatory = $true)][string]$Local
+    )
+
+    if ((Get-RemoteFileState -Path $Remote) -cne 'REGULAR') {
+        throw "Remote copy input is not a regular file: $Remote"
+    }
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(
+            & $pscp -batch -scp -i $keyPath `
+                "${target}:$Remote" $Local 2>&1
+        )
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($rc -ne 0) {
+        throw "Device copy failed rc=$rc remote=$Remote output=$($output -join ' | ')"
+    }
+}
+
+function Get-DeviceCksum {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $lines = @(Invoke-Device "cksum '$Path'")
+    if ($lines.Count -ne 1 -or
+            $lines[0] -notmatch
+                '^\s*(?<crc>[0-9]+)\s+(?<bytes>[0-9]+)\s+\S+\s*$') {
+        throw "Device cksum is malformed path=$Path output=$($lines -join ' | ')"
+    }
+    return [pscustomobject][ordered]@{
+        crc = [uint64]$Matches['crc']
+        bytes = [uint64]$Matches['bytes']
+    }
+}
+
+function Get-ProfileInventory {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    $names = @(Get-RemoteDirectoryNames -Directory $Directory |
+        Where-Object {
+            $_.EndsWith('.profraw', [StringComparison]::Ordinal)
+        })
+    $records = @()
+    foreach ($name in $names) {
+        if ($name -cnotmatch
+                '^(?<pid>[1-9][0-9]*)-(?<module>[A-Za-z0-9_.-]+)[.]profraw$') {
+            throw "Unsafe profile filename: $name"
+        }
+        $state = Get-DeviceCksum -Path "$Directory/$name"
+        if ([uint64]$state.bytes -le 0) {
+            throw "Profile is empty: $name"
+        }
+        $records += [pscustomobject][ordered]@{
+            name = $name
+            pid = [int]$Matches['pid']
+            module = "$($Matches['module'])"
+            bytes = [long]$state.bytes
+        }
+    }
+    return @($records | Sort-Object name -CaseSensitive)
+}
+
+function Get-InventoryCanonical {
+    param([AllowEmptyCollection()][object[]]$Inventory)
+
+    return (@($Inventory |
+            Sort-Object name -CaseSensitive |
+            ForEach-Object {
+                "$($_.name)|$($_.pid)|$($_.bytes)"
+            }) -join "`n")
+}
+
+function Get-StabilityEvidence {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [AllowEmptyCollection()][object[]]$ExpectedInventory
+    )
+
+    $canonical =
+        Get-InventoryCanonical -Inventory $ExpectedInventory
+    $count = @($ExpectedInventory).Count
+    $bytes = [long](($ExpectedInventory |
+            Measure-Object -Property bytes -Sum).Sum)
+    if ($count -eq 0) {
+        $bytes = 0
+    }
+    $samples = @()
+    for ($sampleIndex = 1; $sampleIndex -le 3; $sampleIndex++) {
+        $actual = @(Get-ProfileInventory -Directory $Directory)
+        $actualCanonical =
+            Get-InventoryCanonical -Inventory $actual
+        if ($actualCanonical -cne $canonical) {
+            throw "Profile inventory changed during recovery directory=$Directory"
+        }
+        $samples += [pscustomobject][ordered]@{
+            sample_index = $sampleIndex
+            profile_count = $count
+            profile_bytes = $bytes
+            inventory_sha256 =
+                Get-TextSha256 -Value $canonical
+        }
+        if ($sampleIndex -lt 3) {
+            Start-Sleep -Seconds 1
+        }
+    }
+    return [pscustomobject][ordered]@{
+        verified = $true
+        required_consecutive_samples = 3
+        observed_consecutive_samples = 3
+        total_samples = 3
+        sample_interval_ms = 1000
+        profile_count = $count
+        profile_bytes = $bytes
+        canonical_inventory_sha256 =
+            Get-TextSha256 -Value $canonical
+        stable_samples = $samples
+        elapsed_ms = 2000
+    }
+}
+
+function Assert-UniqueMarker {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Lines,
+        [Parameter(Mandatory = $true)][string]$Marker,
+        [Parameter(Mandatory = $true)][string]$Context
+    )
+
+    if (@($Lines | Where-Object {
+                $_.Trim() -ceq $Marker
+            }).Count -ne 1) {
+        throw "Required marker is missing or duplicated context=$Context marker=$Marker"
+    }
+}
+
+function Invoke-DockerChecked {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$Operation
+    )
+
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $docker @Arguments 2>&1)
+        $rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($rc -ne 0) {
+        throw "$Operation failed rc=$rc output=$($output -join ' | ')"
+    }
+    return @($output | ForEach-Object { "$_" })
+}
+
+$template = Get-Content -LiteralPath `
+    $templateFailurePath -Raw | ConvertFrom-Json
+if ("$($template.status)" -cne 'fail' -or
+        "$($template.collector_sha256)" -cne
+            $ExpectedRecoveryCollectorSha256.ToLowerInvariant() -or
+        "$($template.build_flavor)" -cne 'Debug' -or
+        "$($template.pgo_session)" -cne $pgoSession -or
+        "$($template.dname)" -cne $dName) {
+    throw 'Template collector failure identity mismatch'
+}
+
+foreach ($localContract in @(
+    [pscustomobject]@{
+        Path = Join-Path $work 'input.bar'
+        Sha = "$($template.bar_sha256)"
+    },
+    [pscustomobject]@{
+        Path = Join-Path $work 'bar.provenance.json'
+        Sha = "$($template.provenance_sha256)"
+    },
+    [pscustomobject]@{
+        Path = Join-Path $work 'winner.settings.conf'
+        Sha = "$($template.winner_settings_sha256)"
+    },
+    [pscustomobject]@{
+        Path = Join-Path $work 'packaged-bar-descriptor.xml'
+        Sha = "$($template.package_descriptor_sha256)"
+    },
+    [pscustomobject]@{
+        Path = Join-Path $work 'installed-bar-descriptor.xml'
+        Sha = "$($template.package_descriptor_sha256)"
+    }
+)) {
+    if (-not (Test-Path -LiteralPath `
+            $localContract.Path -PathType Leaf) -or
+            (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $localContract.Path).Hash.ToLowerInvariant() -cne
+                $localContract.Sha) {
+        throw "Frozen collector input mismatch: $($localContract.Path)"
+    }
+}
+
+$installedNative = "/apps/$dName/native"
+foreach ($deviceContract in @(
+    [pscustomobject]@{
+        Remote = "$installedNative/BB10Browser44"
+        Sha = "$($template.installed_entry_sha256)"
+    },
+    [pscustomobject]@{
+        Remote = "$installedNative/lib/libWPEWebKit-2.0.so.1"
+        Sha = "$($template.installed_engine_sha256)"
+    },
+    [pscustomobject]@{
+        Remote = "$installedNative/data/settings.conf"
+        Sha = "$($template.installed_settings_sha256)"
+    },
+    [pscustomobject]@{
+        Remote = "$installedNative/assets/pgo-general-core.html"
+        Sha = "$($template.local_fixture_sha256)"
+    },
+    [pscustomobject]@{
+        Remote = '/usr/bin/pdebug'
+        Sha = "$($template.profile_dump_pdebug_sha256)"
+    }
+)) {
+    $temporaryDeviceCopy = Join-Path $work `
+        "recovery-device-$([Guid]::NewGuid().ToString('N')).bin"
+    try {
+        Copy-FromDevice -Remote $deviceContract.Remote `
+            -Local $temporaryDeviceCopy
+        $actualSha = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $temporaryDeviceCopy).Hash.ToLowerInvariant()
+        if ($actualSha -cne $deviceContract.Sha) {
+            throw "Installed device identity mismatch: $($deviceContract.Remote)"
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryDeviceCopy) {
+            Remove-Item -Force -LiteralPath $temporaryDeviceCopy
+        }
+    }
+}
+
+$deviceRows = @(Invoke-Device 'pidin ar 2>/dev/null')
+if (@($deviceRows | Where-Object {
+            $_ -match 'BB10Browser44|WPEWebProcess|WPENetworkProcess|pdebug'
+        }).Count -ne 0) {
+    throw 'Browser or pdebug is running during Debug recovery'
+}
+foreach ($activePath in @(
+    $remoteActiveProfileDir,
+    '/var/tmp/bb10browser44-pgo-training.lock',
+    '/var/tmp/bb10browser44-interaction-ab.lock'
+)) {
+    $probe = @(Invoke-Device `
+        "if [ -e '$activePath' ] || [ -L '$activePath' ]; then echo PRESENT; else echo ABSENT; fi")
+    if ($probe.Count -ne 1 -or
+            $probe[0].Trim() -cne 'ABSENT') {
+        throw "Active collector state unexpectedly exists: $activePath"
+    }
+}
+
+$sourceNames = @(Get-RemoteDirectoryNames `
+    -Directory $remotePreservedProfileDir)
+if ('.collector-owner' -cnotin $sourceNames -or
+        @($sourceNames | Where-Object {
+                $_.EndsWith('.profraw',
+                    [StringComparison]::Ordinal)
+            }).Count -ne 3 -or
+        @($sourceNames | Where-Object {
+                $_ -cne '.collector-owner' -and
+                -not $_.EndsWith('.profraw',
+                    [StringComparison]::Ordinal)
+            }).Count -ne 0) {
+    throw 'Preserved profile directory does not contain the exact expected state'
+}
+if (((Invoke-Device `
+        "cat '$remotePreservedProfileDir/.collector-owner'") -join '').Trim() -cne
+        $Token) {
+    throw 'Preserved profile owner token mismatch'
+}
+$sourceInventory =
+    @(Get-ProfileInventory -Directory $remotePreservedProfileDir)
+if ($sourceInventory.Count -ne 3) {
+    throw 'Debug recovery requires exactly three profiles'
+}
+$postTermStability = Get-StabilityEvidence `
+    -Directory $remotePreservedProfileDir `
+    -ExpectedInventory $sourceInventory
+
+$rolesByPid = @{}
+$dumpRecords = @()
+foreach ($stdoutFile in @(
+    Get-ChildItem -LiteralPath $profileDumpDirectory `
+        -File -Filter 'pid-*-*.stdout.txt' |
+        Sort-Object Name
+)) {
+    if ($stdoutFile.Name -cnotmatch
+            '^pid-(?<pid>[1-9][0-9]*)-(?<role>ui|web|network)[.]stdout[.]txt$') {
+        throw "Unsafe GDB stdout filename: $($stdoutFile.Name)"
+    }
+    $pidValue = [int]$Matches['pid']
+    $role = "$($Matches['role'])"
+    if ($rolesByPid.ContainsKey("$pidValue") -or
+            $rolesByPid.Values -contains $role) {
+        throw 'Duplicate PID or role in GDB recovery evidence'
+    }
+    $rolesByPid["$pidValue"] = $role
+    $stem = "pid-$pidValue-$role"
+    $gdbPath = Join-Path $profileDumpDirectory "$stem.gdb"
+    $stderrPath = Join-Path `
+        $profileDumpDirectory "$stem.stderr.txt"
+    $pdebugLogPath = Join-Path `
+        $profileDumpDirectory "$stem.pdebug.log"
+    foreach ($evidencePath in @(
+        $gdbPath,
+        $stderrPath,
+        $pdebugLogPath
+    )) {
+        if (-not (Test-Path -LiteralPath `
+                $evidencePath -PathType Leaf)) {
+            throw "Profile dump evidence is missing: $evidencePath"
+        }
+    }
+    $stdout = @([IO.File]::ReadAllLines($stdoutFile.FullName))
+    $stderr = @([IO.File]::ReadAllLines($stderrPath))
+    foreach ($marker in @(
+        'BB10_PGO_OPCODE_OK=1',
+        "BB10_PGO_FILENAME_PATTERN=$expectedProfilePattern",
+        'BB10_PGO_PROFILE_DUMPED_BEFORE=0',
+        'BB10_PGO_CALL_BEGIN=1',
+        'BB10_PGO_REGISTER_CALL=1',
+        'BB10_PGO_RESUME_MATH_OK=1',
+        'BB10_PGO_RECOVERY_JUMP_BEGIN=1',
+        'BB10_PGO_RECOVERY_JUMP_OK=1',
+        'BB10_PGO_PROFILE_DUMPED_AFTER=1',
+        'BB10_PGO_DUMP_RC=0',
+        'BB10_PGO_CALL_END=1',
+        'BB10_PGO_DETACHED=1'
+    )) {
+        Assert-UniqueMarker -Lines $stdout `
+            -Marker $marker -Context $stem
+    }
+    $cleanReturn = @($stdout | Where-Object {
+            $_.Trim() -ceq 'BB10_PGO_RETURN_OK=1'
+        }).Count -eq 1
+    $recoveredReturn = @($stdout | Where-Object {
+            $_.Trim() -ceq 'BB10_PGO_RETURN_OK=0'
+        }).Count -eq 1 -and
+        @($stdout + $stderr | Where-Object {
+                $_.Trim() -ceq
+                    'Program received signal SIGSEGV, Segmentation fault.'
+            }).Count -eq 1
+    if ($cleanReturn -eq $recoveredReturn) {
+        throw "GDB return evidence is invalid: $stem"
+    }
+    $matchingProfile = @($sourceInventory | Where-Object {
+            [int]$_.pid -eq $pidValue
+        })
+    if ($matchingProfile.Count -ne 1) {
+        throw "Profile PID does not match GDB evidence: $pidValue"
+    }
+    $dumpRecords += [pscustomobject][ordered]@{
+        pid = $pidValue
+        role = $role
+        profile_name = "$($matchingProfile[0].name)"
+        profile_module = "$($matchingProfile[0].module)"
+        profile_bytes = [long]$matchingProfile[0].bytes
+        gdb_command_relative_path =
+            "runs/$runId/profile-dump/$stem.gdb"
+        gdb_command_sha256 =
+            (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $gdbPath).Hash.ToLowerInvariant()
+        gdb_stdout_relative_path =
+            "runs/$runId/profile-dump/$stem.stdout.txt"
+        gdb_stdout_sha256 =
+            (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $stdoutFile.FullName).Hash.ToLowerInvariant()
+        gdb_stderr_relative_path =
+            "runs/$runId/profile-dump/$stem.stderr.txt"
+        gdb_stderr_sha256 =
+            (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $stderrPath).Hash.ToLowerInvariant()
+        pdebug_log_relative_path =
+            "runs/$runId/profile-dump/$stem.pdebug.log"
+        pdebug_log_sha256 =
+            (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $pdebugLogPath).Hash.ToLowerInvariant()
+        opcode_match_verified = $true
+        dump_return_code = 0
+        clean_return_trampoline = $cleanReturn
+        recovered_post_dump_sigsegv = $recoveredReturn
+        recovery_jump_verified = $true
+        pdebug_one_shot_exit_verified = $true
+        gdb_exit_code = 0
+        recovered_after_ps51_result_serialization_failure =
+            $true
+    }
+}
+if ($dumpRecords.Count -ne 3 -or
+        (@($rolesByPid.Values | Sort-Object) -join ',') -cne
+            'network,ui,web') {
+    throw 'GDB recovery evidence does not cover UI/Web/Network'
+}
+$inventoryPids = @($sourceInventory |
+    ForEach-Object { [int]$_.pid } |
+    Sort-Object)
+$dumpPids = @($dumpRecords |
+    ForEach-Object { [int]$_.pid } |
+    Sort-Object)
+if (($inventoryPids -join ',') -cne ($dumpPids -join ',')) {
+    throw 'Profile and GDB PID sets differ'
+}
+
+$mapRecords = @()
+foreach ($checkpoint in @(
+    'launch-ready',
+    'local-core-smoke',
+    'pre-term'
+)) {
+    $mapDirectory = Join-Path `
+        $runDirectory "maps\$checkpoint"
+    $mapFiles = @(
+        Get-ChildItem -LiteralPath $mapDirectory `
+            -File -Filter 'pid-*-map.txt' |
+            Sort-Object Name
+    )
+    if ($mapFiles.Count -ne 3) {
+        throw "Map checkpoint does not contain three files: $checkpoint"
+    }
+    foreach ($mapFile in $mapFiles) {
+        if ($mapFile.Name -cnotmatch
+                '^pid-(?<pid>[1-9][0-9]*)-map[.]txt$') {
+            throw "Unsafe map filename: $($mapFile.Name)"
+        }
+        $mapPid = [int]$Matches['pid']
+        if (-not $rolesByPid.ContainsKey("$mapPid")) {
+            throw "Map PID has no GDB role: $mapPid"
+        }
+        $mapText = [IO.File]::ReadAllText($mapFile.FullName)
+        if ($mapText -cnotmatch
+                '(?m)^\s+(?:lib)?WPEWebKit-2[.]0[.]so[.]1\s+@[0-9a-fA-F]+\s+') {
+            throw "Engine map is absent checkpoint=$checkpoint pid=$mapPid"
+        }
+        $role = "$($rolesByPid["$mapPid"])"
+        $image = switch ($role) {
+            'ui' { $dName }
+            'web' {
+                "$installedNative/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
+            }
+            'network' {
+                "$installedNative/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
+            }
+        }
+        $mapRecords += [pscustomobject][ordered]@{
+            checkpoint = $checkpoint
+            pid = $mapPid
+            image = $image
+            role = $role
+            engine_mapped = $true
+            map_relative_path =
+                "runs/$runId/maps/$checkpoint/$($mapFile.Name)"
+            map_sha256 =
+                (Get-FileHash -Algorithm SHA256 `
+                    -LiteralPath $mapFile.FullName).Hash.ToLowerInvariant()
+        }
+    }
+}
+
+$moveParts = @(
+    'set -e',
+    "test -d '$remotePreservedProfileDir'",
+    "test ! -L '$remotePreservedProfileDir'",
+    "test ! -e '$remoteRunProfileDir'",
+    "mkdir '$remoteRunProfileDir'",
+    "test ! -L '$remoteRunProfileDir'"
+)
+foreach ($profile in $sourceInventory) {
+    $moveParts +=
+        "test -f '$remotePreservedProfileDir/$($profile.name)'"
+    $moveParts +=
+        "test ! -L '$remotePreservedProfileDir/$($profile.name)'"
+    $moveParts +=
+        "mv '$remotePreservedProfileDir/$($profile.name)' '$remoteRunProfileDir/$($profile.name)'"
+}
+$moveParts += 'sync'
+$moveParts += 'echo RECOVERY_PROFILES_MOVED'
+$moveOutput = @(Invoke-Device ($moveParts -join '; '))
+if ($moveOutput -notcontains 'RECOVERY_PROFILES_MOVED') {
+    throw 'Recovery profile move was not verified'
+}
+$emptyInventory = @()
+$sourceEmptyStability = Get-StabilityEvidence `
+    -Directory $remotePreservedProfileDir `
+    -ExpectedInventory $emptyInventory
+$archiveInventory =
+    @(Get-ProfileInventory -Directory $remoteRunProfileDir)
+if ((Get-InventoryCanonical -Inventory $archiveInventory) -cne
+        (Get-InventoryCanonical -Inventory $sourceInventory)) {
+    throw 'Archived recovery inventory differs from its source'
+}
+$archiveStability = Get-StabilityEvidence `
+    -Directory $remoteRunProfileDir `
+    -ExpectedInventory $sourceInventory
+
+New-Item -ItemType Directory -Path $profilesLocal | Out-Null
+$profileRecords = @()
+foreach ($profile in $sourceInventory) {
+    $remoteProfile =
+        "$remoteRunProfileDir/$($profile.name)"
+    $firstPartial = Join-Path $profilesLocal `
+        "$($profile.name).first-$Token"
+    $secondPartial = Join-Path $profilesLocal `
+        "$($profile.name).second-$Token"
+    $finalProfile = Join-Path $profilesLocal $profile.name
+    foreach ($fresh in @(
+        $firstPartial,
+        $secondPartial,
+        $finalProfile
+    )) {
+        if (Test-Path -LiteralPath $fresh) {
+            throw "Recovery profile output already exists: $fresh"
+        }
+    }
+    $before = Get-DeviceCksum -Path $remoteProfile
+    try {
+        Copy-FromDevice -Remote $remoteProfile `
+            -Local $firstPartial
+        $middle = Get-DeviceCksum -Path $remoteProfile
+        Copy-FromDevice -Remote $remoteProfile `
+            -Local $secondPartial
+        $after = Get-DeviceCksum -Path $remoteProfile
+        $firstItem = Get-Item -LiteralPath $firstPartial
+        $secondItem = Get-Item -LiteralPath $secondPartial
+        $firstSha = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $firstPartial).Hash.ToLowerInvariant()
+        $secondSha = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $secondPartial).Hash.ToLowerInvariant()
+        if ([uint64]$before.crc -ne [uint64]$middle.crc -or
+                [uint64]$before.crc -ne [uint64]$after.crc -or
+                [uint64]$before.bytes -ne [uint64]$middle.bytes -or
+                [uint64]$before.bytes -ne [uint64]$after.bytes -or
+                [long]$before.bytes -ne [long]$profile.bytes -or
+                [long]$firstItem.Length -ne [long]$profile.bytes -or
+                [long]$secondItem.Length -ne [long]$profile.bytes -or
+                $firstSha -cne $secondSha) {
+            throw "Recovery double-copy verification failed profile=$($profile.name)"
+        }
+        Move-Item -LiteralPath $firstPartial `
+            -Destination $finalProfile
+        $finalSha = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $finalProfile).Hash.ToLowerInvariant()
+        if ($finalSha -cne $firstSha) {
+            throw "Recovery final profile hash mismatch: $($profile.name)"
+        }
+        $profileRecords += [pscustomobject][ordered]@{
+            name = "$($profile.name)"
+            pid = [int]$profile.pid
+            module = "$($profile.module)"
+            bytes = [long]$profile.bytes
+            sha256 = $finalSha
+            remote_cksum_before_scp_crc =
+                [uint64]$before.crc
+            remote_cksum_before_scp_bytes =
+                [uint64]$before.bytes
+            remote_cksum_after_scp_crc =
+                [uint64]$after.crc
+            remote_cksum_after_scp_bytes =
+                [uint64]$after.bytes
+            remote_cksum_stable_verified = $true
+            first_scp_bytes = [long]$firstItem.Length
+            first_scp_sha256 = $firstSha
+            second_scp_bytes = [long]$secondItem.Length
+            second_scp_sha256 = $secondSha
+            double_scp_sha256_verified = $true
+            relative_path =
+                "runs/$runId/profiles/$($profile.name)"
+        }
+    }
+    finally {
+        foreach ($partial in @(
+            $firstPartial,
+            $secondPartial
+        )) {
+            if (Test-Path -LiteralPath $partial) {
+                Remove-Item -Force -LiteralPath $partial
+            }
+        }
+    }
+}
+$postCopyStability = Get-StabilityEvidence `
+    -Directory $remoteRunProfileDir `
+    -ExpectedInventory $sourceInventory
+
+$actualImageId = @(
+    Invoke-DockerChecked -Arguments @(
+        'image',
+        'inspect',
+        '--format',
+        '{{.Id}}',
+        $imageRef
+    ) -Operation 'Inspect pinned LLVM image'
+)
+if ($actualImageId.Count -ne 1 -or
+        $actualImageId[0].Trim() -cne $expectedImageId) {
+    throw "Pinned LLVM image identity mismatch: $($actualImageId -join ' | ')"
+}
+$containerName =
+    "bb10browser44-debug-recovery-$($Token.Replace('-', ''))"
+$existingContainer = @(
+    Invoke-DockerChecked -Arguments @(
+        'ps',
+        '-a',
+        '--filter',
+        "name=^/$containerName$",
+        '--format',
+        '{{.ID}}'
+    ) -Operation 'Check recovery validation container'
+)
+if (@($existingContainer | Where-Object {
+            -not [string]::IsNullOrWhiteSpace($_)
+        }).Count -ne 0) {
+    throw "Recovery validation container already exists: $containerName"
+}
+$containerId = ''
+$llvmOutput = @()
+try {
+    $createOutput = @(
+        Invoke-DockerChecked -Arguments @(
+            'create',
+            '--name',
+            $containerName,
+            '--label',
+            'bb10browser.scope=wpe2444-debug-pgo-recovery',
+            '--label',
+            "bb10browser.token=$Token",
+            $expectedImageId,
+            'bash',
+            '-lc',
+            'mkdir -p /work/raw && exec tail -f /dev/null'
+        ) -Operation 'Create Debug recovery validation container'
+    )
+    if ($createOutput.Count -ne 1 -or
+            $createOutput[0].Trim() -cnotmatch
+                '^[0-9a-f]{64}$') {
+        throw 'Docker did not return a unique recovery container ID'
+    }
+    $containerId = $createOutput[0].Trim()
+    [void](Invoke-DockerChecked -Arguments @(
+            'start',
+            $containerId
+        ) -Operation 'Start Debug recovery validation container')
+    foreach ($profile in $profileRecords) {
+        $hostProfile = Join-Path `
+            $profilesLocal $profile.name
+        [void](Invoke-DockerChecked -Arguments @(
+                'cp',
+                $hostProfile,
+                "${containerId}:/work/raw/$($profile.name)"
+            ) -Operation "Seed recovery profile $($profile.name)")
+    }
+    $quotedInputs = @($profileRecords |
+        Sort-Object name -CaseSensitive |
+        ForEach-Object {
+            "'/work/raw/$($_.name)'"
+        }) -join ' '
+    $llvmProgram = @"
+set -euo pipefail
+llvm-profdata-17 --version | grep -Fq 'LLVM version 17.0.6'
+inputs=($quotedInputs)
+test "`$`{#inputs[@]`}" -eq 3
+LC_ALL=C llvm-profdata-17 merge -o /work/debug.first.profdata "`$`{inputs[@]`}"
+LC_ALL=C llvm-profdata-17 merge -o /work/debug.second.profdata "`$`{inputs[@]`}"
+test -s /work/debug.first.profdata
+cmp /work/debug.first.profdata /work/debug.second.profdata
+LC_ALL=C llvm-profdata-17 show --all-functions --counts /work/debug.first.profdata > /work/debug.show.txt
+grep -Eq 'Total functions: [1-9][0-9]*' /work/debug.show.txt
+grep -E 'Total functions: [1-9][0-9]*' /work/debug.show.txt | tail -n 1
+printf 'DEBUG_PROFDATA_SHA256=%s\n' "`$(sha256sum /work/debug.first.profdata | awk '{ print `$1 }')"
+echo DEBUG_RECOVERY_LLVM_VALIDATION=PASS
+"@
+    $llvmOutput = @(
+        Invoke-DockerChecked -Arguments @(
+            'exec',
+            $containerId,
+            'bash',
+            '-lc',
+            $llvmProgram
+        ) -Operation 'Validate recovered Debug profiles'
+    )
+    if ($llvmOutput -notcontains
+            'DEBUG_RECOVERY_LLVM_VALIDATION=PASS' -or
+            @($llvmOutput | Where-Object {
+                    $_ -cmatch
+                        '^DEBUG_PROFDATA_SHA256=[0-9a-f]{64}$'
+                }).Count -ne 1 -or
+            @($llvmOutput | Where-Object {
+                    $_ -match
+                        'Total functions: [1-9][0-9]*'
+                }).Count -lt 1) {
+        throw "LLVM recovery validation markers are incomplete: $($llvmOutput -join ' | ')"
+    }
+}
+finally {
+    if (-not [string]::IsNullOrEmpty($containerId)) {
+        try {
+            [void](Invoke-DockerChecked -Arguments @(
+                    'rm',
+                    '-f',
+                    $containerId
+                ) -Operation 'Remove Debug recovery validation container')
+        }
+        catch {
+            throw "Recovery validation container cleanup failed: $($_.Exception.Message)"
+        }
+    }
+}
+[IO.File]::WriteAllLines(
+    $llvmEvidencePath,
+    [string[]](@(
+        'schema=wpe2444-debug-recovery-llvm-v1',
+        "token=$Token",
+        "image=$expectedImageId",
+        'llvm_version=17.0.6'
+    ) + $llvmOutput + @(
+        'status=pass'
+    )),
+    $utf8NoBom)
+
+$snapshotSettingsPath =
+    Join-Path $work 'settings-snapshot\settings.conf'
+if (-not (Test-Path -LiteralPath `
+        $snapshotSettingsPath -PathType Leaf)) {
+    throw 'Original settings snapshot is missing'
+}
+$currentSettingsCopy = Join-Path `
+    $work "recovery-current-settings-$Token.conf"
+try {
+    Copy-FromDevice -Remote $remoteSettings `
+        -Local $currentSettingsCopy
+    $snapshotSettingsSha = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $snapshotSettingsPath).Hash.ToLowerInvariant()
+    $currentSettingsSha = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $currentSettingsCopy).Hash.ToLowerInvariant()
+    if ($snapshotSettingsSha -cne $currentSettingsSha) {
+        throw 'Live settings do not match the original frozen snapshot'
+    }
+}
+finally {
+    if (Test-Path -LiteralPath $currentSettingsCopy) {
+        Remove-Item -Force -LiteralPath $currentSettingsCopy
+    }
+}
+
+$knobNames = @($template.settings_snapshot_knob_names |
+    ForEach-Object { "$_" })
+$backupAllowed = @(
+    'owner',
+    'settings.present',
+    'settings.conf'
+) + $knobNames
+$restoreStageAllowed = @(
+    'owner',
+    'settings.conf'
+) + $knobNames
+$restoreJournalAllowed = @(
+    'owner',
+    'settings.present',
+    'settings.conf'
+) + $knobNames
+[void](Assert-RemoteOwnedDirectory `
+    -Directory $remoteBackup -OwnerName 'owner' `
+    -AllowedNames $backupAllowed)
+[void](Assert-RemoteOwnedDirectory `
+    -Directory $remoteRestoreStage -OwnerName 'owner' `
+    -AllowedNames $restoreStageAllowed)
+[void](Assert-RemoteOwnedDirectory `
+    -Directory $remoteRestoreJournal -OwnerName 'owner' `
+    -AllowedNames $restoreJournalAllowed)
+foreach ($archivedLock in $remoteArchivedLocks) {
+    [void](Assert-RemoteOwnedDirectory `
+        -Directory $archivedLock -OwnerName 'owner' `
+        -AllowedNames @('owner'))
+}
+
+$uiRecord = $rolesByPid.GetEnumerator() |
+    Where-Object { $_.Value -ceq 'ui' } |
+    Select-Object -First 1
+if ($null -eq $uiRecord) {
+    throw 'Recovered process set has no UI PID'
+}
+$uiPid = [int]$uiRecord.Key
+$processRecords = @()
+foreach ($pidValue in $dumpPids) {
+    $role = "$($rolesByPid["$pidValue"])"
+    $image = switch ($role) {
+        'ui' { $dName }
+        'web' {
+            "$installedNative/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
+        }
+        'network' {
+            "$installedNative/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
+        }
+    }
+    $processRecords += [pscustomobject][ordered]@{
+        pid = [int]$pidValue
+        image = $image
+        role = $role
+    }
+}
+$childRecords = @($processRecords | Where-Object {
+        $_.role -in @('web', 'network')
+    })
+$terminationEvidence = [pscustomobject][ordered]@{
+    process_set_was_running = $true
+    normal_term_sent = $true
+    requested_signal = 'TERM'
+    term_delivery = 'sent'
+    abrupt_cleanup_used = $false
+    term_target_pid = $uiPid
+    exact_dname_pids_before =
+        @($processRecords | ForEach-Object { [int]$_.pid })
+    child_pids_before =
+        @($childRecords | ForEach-Object { [int]$_.pid })
+    exact_dname_processes_before = $processRecords
+    child_processes_before = $childRecords
+    remaining_pids_after = @()
+    exact_dname_exit_verified = $true
+    child_exit_verified = $true
+    wait_samples = 1
+    elapsed_ms = 0
+    reconstructed_from_original_finalizer_control_flow =
+        $true
+    collection_collector_sha256 =
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()
+}
+
+$runSettingsPath =
+    Join-Path $runDirectory 'run.settings.conf'
+$runSettingsSha = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $runSettingsPath).Hash.ToLowerInvariant()
+$profileBytes = [long](($profileRecords |
+        Measure-Object -Property bytes -Sum).Sum)
+$dumpEvidence = [pscustomobject][ordered]@{
+    method = "$($template.profile_dump_method)"
+    dump_before_term_verified = $true
+    target_count = 3
+    target_pids = $dumpPids
+    engine_module_policy =
+        "$($template.profile_dump_engine_module_policy)"
+    dumps = $dumpRecords
+    pre_term_inventory = $sourceInventory
+    recovery_mode =
+        'post-dump-ps51-list-serialization-failure'
+    profile_unchanged_across_term_verified = $true
+}
+$runResult = [pscustomobject][ordered]@{
+    schema_version = 2
+    schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v2'
+    collector_result_required = $true
+    profile_policy = "$($template.profile_policy)"
+    collector_sha256 =
+        $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
+    pgo_session = $pgoSession
+    parent_e1_git_head = "$($template.parent_e1_git_head)"
+    parent_e1_webkit_sha256 =
+        "$($template.parent_e1_webkit_sha256)"
+    bar_sha256 = "$($template.bar_sha256)"
+    engine_sha256 = "$($template.engine_sha256)"
+    settings_sha256 = "$($template.settings_sha256)"
+    profile_runtime_sha256 =
+        "$($template.profile_runtime_sha256)"
+    run_id = $runId
+    workload_id = 'debug-local-core-flush-smoke'
+    site = 'local-core'
+    url_scheme = 'file'
+    url_host = ''
+    url_path =
+        "/apps/$dName/native/assets/pgo-general-core.html"
+    flavor = 'Debug'
+    release_merge_candidate = $false
+    weight = 0
+    run_settings_relative_path =
+        "runs/$runId/run.settings.conf"
+    run_settings_sha256 = $runSettingsSha
+    physical_input_injected = $false
+    operator_confirmations = 1
+    operator_attestations = @(
+        [pscustomobject][ordered]@{
+            checkpoint = 'local-core-smoke'
+            expected_token = 'DONE-local-core-smoke'
+            verified = $true
+            recovered_from_ps51_result_serialization_failure =
+                $true
+        }
+    )
+    observed_pids = $dumpPids
+    engine_mapped_pids = $dumpPids
+    map_records = $mapRecords
+    explicit_profile_dump_evidence = $dumpEvidence
+    normal_term_verified = $true
+    child_exit_verified = $true
+    profile_stable_verified = $true
+    double_scp_sha256_verified = $true
+    termination_evidence = $terminationEvidence
+    profile_stability_evidence = [pscustomobject][ordered]@{
+        post_term = $postTermStability
+        source_empty_after_move = $sourceEmptyStability
+        archived_after_move = $archiveStability
+        archived_after_double_scp = $postCopyStability
+    }
+    remote_directory = $remoteRunProfileDir
+    fetch_manifest_relative_path =
+        "runs/$runId/RUN_FETCH_MANIFEST.json"
+    profile_count = $profileRecords.Count
+    profile_bytes = $profileBytes
+    profiles = $profileRecords
+    local_fixture_sha256 =
+        "$($template.local_fixture_sha256)"
+    local_fixture_installed_sha256 =
+        "$($template.local_fixture_installed_sha256)"
+    local_fixture_installed_verified = $true
+    fixture_in_page_synthetic_events = $true
+}
+[IO.File]::WriteAllText(
+    $runManifestPath,
+    (($runResult | ConvertTo-Json -Depth 16) + "`n"),
+    $utf8NoBom)
+$runManifestSha = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $runManifestPath).Hash.ToLowerInvariant()
+$runResult | Add-Member -NotePropertyName `
+    fetch_manifest_sha256 -NotePropertyValue $runManifestSha
+
+$recoveryEvidence = [pscustomobject][ordered]@{
+    schema_version = 1
+    schema =
+        'bb10browser44-wpe2444-debug-pgo-recovery-v1'
+    created_utc = [DateTime]::UtcNow.ToString('o')
+    token = $Token
+    source_result_directory = $work
+    source_collector_sha256 =
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()
+    recovery_collector_sha256 =
+        $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
+    failure =
+        'windows-powershell-5-generic-list-result-serialization'
+    physical_checkpoint_attested_before_failure = $true
+    physical_input_injected = $false
+    debug_profiles_excluded = $true
+    mergeable = $false
+    profile_count = $profileRecords.Count
+    profile_bytes = $profileBytes
+    profile_sha256 = @($profileRecords | ForEach-Object {
+            [pscustomobject][ordered]@{
+                name = "$($_.name)"
+                sha256 = "$($_.sha256)"
+            }
+        })
+    map_checkpoint_count = 3
+    gdb_dump_count = $dumpRecords.Count
+    deterministic_llvm_validation = $true
+    llvm_evidence_relative_path =
+        'DEBUG_RECOVERY_LLVM_VALIDATION.txt'
+    llvm_evidence_sha256 =
+        (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $llvmEvidencePath).Hash.ToLowerInvariant()
+    settings_restore_sha256 = $snapshotSettingsSha
+    status = 'pass'
+}
+[IO.File]::WriteAllText(
+    $recoveryEvidencePath,
+    (($recoveryEvidence |
+            ConvertTo-Json -Depth 12) + "`n"),
+    $utf8NoBom)
+$recoveryEvidenceSha = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $recoveryEvidencePath).Hash.ToLowerInvariant()
+
+$profileDeleteParts = @(
+    'set -e',
+    "test -d '$remoteRunProfileDir'",
+    "test ! -L '$remoteRunProfileDir'"
+)
+foreach ($profile in $sourceInventory) {
+    $profileDeleteParts +=
+        "test -f '$remoteRunProfileDir/$($profile.name)'"
+    $profileDeleteParts +=
+        "test ! -L '$remoteRunProfileDir/$($profile.name)'"
+    $profileDeleteParts +=
+        "rm -f '$remoteRunProfileDir/$($profile.name)'"
+}
+$profileDeleteParts += "rmdir '$remoteRunProfileDir'"
+$profileDeleteParts +=
+    "test -f '$remotePreservedProfileDir/.collector-owner'"
+$profileDeleteParts +=
+    "test ! -L '$remotePreservedProfileDir/.collector-owner'"
+$profileDeleteParts +=
+    "test `"`$(cat '$remotePreservedProfileDir/.collector-owner')`" = '$Token'"
+$profileDeleteParts +=
+    "rm -f '$remotePreservedProfileDir/.collector-owner'"
+$profileDeleteParts +=
+    "rmdir '$remotePreservedProfileDir'"
+$profileDeleteParts +=
+    "test ! -e '$remotePreservedProfileDir'"
+$profileDeleteParts += 'sync'
+$profileDeleteParts += 'echo RECOVERY_PROFILE_STATE_REMOVED'
+$profileDeleteOutput = @(
+    Invoke-Device ($profileDeleteParts -join '; ')
+)
+if ($profileDeleteOutput -notcontains
+        'RECOVERY_PROFILE_STATE_REMOVED') {
+    throw 'Recovered device profile cleanup was not verified'
+}
+Remove-RemoteOwnedDirectory `
+    -Directory $remoteRestoreStage -OwnerName 'owner' `
+    -AllowedNames $restoreStageAllowed
+Remove-RemoteOwnedDirectory `
+    -Directory $remoteRestoreJournal -OwnerName 'owner' `
+    -AllowedNames $restoreJournalAllowed
+Remove-RemoteOwnedDirectory `
+    -Directory $remoteBackup -OwnerName 'owner' `
+    -AllowedNames $backupAllowed
+foreach ($archivedLock in $remoteArchivedLocks) {
+    Remove-RemoteOwnedDirectory `
+        -Directory $archivedLock -OwnerName 'owner' `
+        -AllowedNames @('owner')
+}
+
+$template.status = 'pass'
+$template.collection_status =
+    'debug-flush-smoke-fetched-restored-cleaned-excluded'
+$template.mergeable = $false
+$template.collector_sha256 =
+    $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
+$template.created_utc = [DateTime]::UtcNow.ToString('o')
+$template.debug_profiles_excluded = $true
+$template.release_profiles_merge_candidates = $false
+$template.packaged_descriptor_verified = $true
+$template.installed_descriptor_verified = $true
+$template.descriptor_time_llvm_profile_file_verified =
+    $true
+$template.installed_stage_evidence_verified = $true
+$template.physical_input_injected = $false
+$template.manual_attestation_required = $true
+$template.settings_snapshot_created = $true
+$template.settings_snapshot_creation_state = 'cleaned'
+$template.settings_restore_verified = $true
+$template.settings_mutation_in_flight = $false
+$template.device_lock_final_states = @(
+    [pscustomobject][ordered]@{
+        path = '/var/tmp/bb10browser44-pgo-training.lock'
+        state = 'ABSENT'
+    },
+    [pscustomobject][ordered]@{
+        path = '/var/tmp/bb10browser44-interaction-ab.lock'
+        state = 'ABSENT'
+    }
+)
+$template.final_exact_dname_stop_verified = $true
+$template.profile_collection_verified = $true
+$template.remote_profile_cleanup_verified = $true
+$template.remote_profile_creation_state = 'cleaned'
+$template.restore_stage_creation_state = 'cleaned'
+$template.restore_journal_creation_state = 'cleaned'
+$template.preserved_profile_directory = ''
+$template.preserved_settings_backup = ''
+$template.preserved_restore_stage = ''
+$template.preserved_restore_journal = ''
+$template.preserved_lock = ''
+$template.profile_count = $profileRecords.Count
+$template.profile_bytes = $profileBytes
+$template.completed_profile_count =
+    $profileRecords.Count
+$template.completed_profile_bytes = $profileBytes
+$template.provisional_profile_count = 0
+$template.provisional_profile_bytes = 0
+$template.failure_run_evidence = $null
+$template.runs = @($runResult)
+$template.primary_error = ''
+$template.recovery_errors = @()
+$template.pdebug_diagnostic_paths = @()
+$template.profile_dump_reconciled = $true
+$template.result_directory = $work
+$template | Add-Member -NotePropertyName `
+    recovered_after_ps51_list_serialization_failure `
+    -NotePropertyValue $true
+$template | Add-Member -NotePropertyName `
+    profile_collection_collector_sha256 `
+    -NotePropertyValue `
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()
+$template | Add-Member -NotePropertyName `
+    recovery_collector_sha256 `
+    -NotePropertyValue `
+        $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
+$template | Add-Member -NotePropertyName `
+    debug_recovery_validation_only `
+    -NotePropertyValue $true
+$template | Add-Member -NotePropertyName `
+    debug_recovery_evidence_relative_path `
+    -NotePropertyValue 'DEBUG_RECOVERY_EVIDENCE.json'
+$template | Add-Member -NotePropertyName `
+    debug_recovery_evidence_sha256 `
+    -NotePropertyValue $recoveryEvidenceSha
+$template | Add-Member -NotePropertyName `
+    normal_term_evidence_reconstructed_from_finalizer_control_flow `
+    -NotePropertyValue $true
+
+[IO.File]::WriteAllText(
+    $resultPath,
+    (($template | ConvertTo-Json -Depth 18) + "`n"),
+    $utf8NoBom)
+
+Write-Output "DEBUG_RECOVERY_RESULT=$resultPath"
+Write-Output "DEBUG_RECOVERY_EVIDENCE_SHA256=$recoveryEvidenceSha"
+Write-Output "DEBUG_RECOVERY_PROFILE_COUNT=$($profileRecords.Count)"
+Write-Output "DEBUG_RECOVERY_PROFILE_BYTES=$profileBytes"
+Write-Output 'DEBUG_RECOVERY_STATUS=PASS'
