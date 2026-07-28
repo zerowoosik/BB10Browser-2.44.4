@@ -9607,6 +9607,8 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
     static int normal_budget_ms = BROWSER_MAIN_LOOP_GLIB_BUDGET_DEFAULT_MS;
     long long pump_started_ms = now_ms();
     bool main_loop_pump = reason && !strcmp(reason, "main-loop");
+    bool shutdown_pump = reason && !strncmp(reason, "pgo-", 4);
+    bool time_limited_pump = main_loop_pump || shutdown_pump;
     bool interaction_limited = g_interaction_scheduling_enabled &&
         main_loop_pump &&
         browser_interaction_priority_active(&g_state, pump_started_ms);
@@ -9646,7 +9648,7 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
         while (pumped < event_budget && g_main_context_iteration_fn(NULL, 0)) {
             pumped++;
             guard++;
-            if (main_loop_pump &&
+            if (time_limited_pump &&
                     now_ms() - pump_started_ms >= time_budget_ms)
                 capped = true;
             if (guard >= 64 || capped) {
@@ -9679,7 +9681,8 @@ static void pump_glib_main_context(const char *reason, unsigned passes)
                 now - last_activity_log_ms >= GLIB_ACTIVITY_LOG_INTERVAL_MS) {
             app_log("glib main context activity reason=%s calls=%u events=%llu capped=%u budget_ms=%d",
                     reason ? reason : "unknown", summary_calls, summary_events,
-                    summary_capped, main_loop_pump ? time_budget_ms : 0);
+                    summary_capped,
+                    time_limited_pump ? time_budget_ms : 0);
             last_activity_log_ms = now;
             summary_calls = 0;
             summary_events = 0;
@@ -20802,9 +20805,27 @@ static void shutdown_native_shell(void)
  * device validation, and E3 has no LLVM_PROFILE_FILE setting.
  */
 #define PGO_VIEW_CLOSE_DRAIN_MS 750LL
-#define PGO_PROCESS_CLOSE_DRAIN_MS 30000LL
+#define PGO_PROCESS_CLOSE_DRAIN_MS 120000LL
 #define PGO_SHUTDOWN_PUMP_SLICE_US 20000
 #define PGO_SHUTDOWN_DRAIN_FALLBACK_SLICES 64U
+#define PGO_PROFILE_SCAN_INTERVAL_SLICES 50U
+#define PGO_PROFILE_STABLE_SAMPLES 3U
+#define PGO_PROFILE_EXPECTED_COUNT 6U
+#define PGO_PROFILE_EXPECTED_PID_COUNT 3U
+#define PGO_PROFILE_EXPECTED_LARGE_COUNT 3U
+#define PGO_PROFILE_LARGE_MIN_BYTES (20ULL * 1024ULL * 1024ULL)
+
+typedef struct {
+    unsigned profile_count;
+    unsigned large_profile_count;
+    uint64_t profile_bytes;
+    uint64_t state_hash;
+    unsigned pid_count;
+    unsigned long pids[PGO_PROFILE_EXPECTED_PID_COUNT];
+    unsigned profiles_per_pid[PGO_PROFILE_EXPECTED_PID_COUNT];
+    unsigned large_profiles_per_pid[PGO_PROFILE_EXPECTED_PID_COUNT];
+    bool valid;
+} pgo_profile_inventory_t;
 
 static void drain_glib_for_pgo_shutdown(const char *stage,
         long long budget_ms)
@@ -20826,6 +20847,253 @@ static void drain_glib_for_pgo_shutdown(const char *stage,
     }
 }
 
+static bool pgo_profile_directory_from_pattern(const char *pattern,
+        char *directory, size_t directory_size)
+{
+    static const char suffix[] = "/%p-%m.profraw";
+    size_t pattern_length;
+    size_t suffix_length = sizeof(suffix) - 1;
+    size_t directory_length;
+
+    if (!pattern || !directory || directory_size < 2)
+        return false;
+    pattern_length = strlen(pattern);
+    if (pattern_length <= suffix_length ||
+            strcmp(pattern + pattern_length - suffix_length, suffix) != 0)
+        return false;
+    directory_length = pattern_length - suffix_length;
+    if (directory_length == 0 || directory_length >= directory_size)
+        return false;
+    memcpy(directory, pattern, directory_length);
+    directory[directory_length] = '\0';
+    return true;
+}
+
+static uint64_t pgo_profile_item_hash(const char *name, uint64_t bytes)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t index;
+
+    for (index = 0; name[index]; index++) {
+        hash ^= (unsigned char)name[index];
+        hash *= UINT64_C(1099511628211);
+    }
+    for (index = 0; index < sizeof(bytes); index++) {
+        hash ^= (unsigned char)(bytes >> (index * 8));
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static bool get_pgo_profile_inventory(const char *profile_pattern,
+        pgo_profile_inventory_t *inventory)
+{
+    char directory_path[768];
+    char profile_path[1024];
+    DIR *directory;
+    struct dirent *entry;
+
+    if (!inventory ||
+            !pgo_profile_directory_from_pattern(profile_pattern,
+                directory_path, sizeof(directory_path)))
+        return false;
+    memset(inventory, 0, sizeof(*inventory));
+    inventory->valid = true;
+    directory = opendir(directory_path);
+    if (!directory)
+        return false;
+    while ((entry = readdir(directory)) != NULL) {
+        struct stat metadata;
+        size_t name_length = strlen(entry->d_name);
+        char *pid_end = NULL;
+        unsigned long profile_pid;
+        unsigned pid_index;
+        int written;
+
+        if (name_length <= sizeof(".profraw") - 1 ||
+                strcmp(entry->d_name + name_length -
+                    (sizeof(".profraw") - 1), ".profraw") != 0)
+            continue;
+        inventory->profile_count++;
+        written = snprintf(profile_path, sizeof(profile_path),
+                "%s/%s", directory_path, entry->d_name);
+        if (written <= 0 || (size_t)written >= sizeof(profile_path) ||
+                lstat(profile_path, &metadata) != 0 ||
+                !S_ISREG(metadata.st_mode) || metadata.st_size < 0) {
+            inventory->valid = false;
+            continue;
+        }
+        errno = 0;
+        profile_pid = strtoul(entry->d_name, &pid_end, 10);
+        if (errno == ERANGE || pid_end == entry->d_name ||
+                !pid_end || *pid_end != '-' || profile_pid == 0) {
+            inventory->valid = false;
+            continue;
+        }
+        for (pid_index = 0; pid_index < inventory->pid_count;
+                pid_index++) {
+            if (inventory->pids[pid_index] == profile_pid)
+                break;
+        }
+        if (pid_index == inventory->pid_count) {
+            if (inventory->pid_count >=
+                    PGO_PROFILE_EXPECTED_PID_COUNT) {
+                inventory->valid = false;
+                continue;
+            }
+            inventory->pids[pid_index] = profile_pid;
+            inventory->pid_count++;
+        }
+        inventory->profiles_per_pid[pid_index]++;
+        inventory->profile_bytes += (uint64_t)metadata.st_size;
+        inventory->state_hash ^= pgo_profile_item_hash(
+                entry->d_name, (uint64_t)metadata.st_size);
+        if ((uint64_t)metadata.st_size >
+                PGO_PROFILE_LARGE_MIN_BYTES) {
+            inventory->large_profile_count++;
+            inventory->large_profiles_per_pid[pid_index]++;
+        }
+    }
+    closedir(directory);
+    return true;
+}
+
+static bool pgo_profile_process_exited(unsigned long pid)
+{
+    char process_path[64];
+    struct stat metadata;
+    int written = snprintf(process_path, sizeof(process_path),
+            "/proc/%lu", pid);
+
+    if (written <= 0 || (size_t)written >= sizeof(process_path))
+        return false;
+    if (lstat(process_path, &metadata) == 0)
+        return false;
+    return errno == ENOENT;
+}
+
+static bool pgo_profile_inventory_matches_contract(
+        const pgo_profile_inventory_t *inventory,
+        unsigned long ui_pid, bool *children_exited)
+{
+    unsigned index;
+    unsigned child_count_2 = 0;
+    unsigned child_count_3 = 0;
+    unsigned ui_groups = 0;
+    unsigned child_groups = 0;
+    bool exited = true;
+
+    if (children_exited)
+        *children_exited = false;
+    if (!inventory || !inventory->valid ||
+            inventory->profile_count != PGO_PROFILE_EXPECTED_COUNT ||
+            inventory->pid_count != PGO_PROFILE_EXPECTED_PID_COUNT ||
+            inventory->large_profile_count <
+                PGO_PROFILE_EXPECTED_LARGE_COUNT)
+        return false;
+    for (index = 0; index < inventory->pid_count; index++) {
+        if (inventory->pids[index] == ui_pid) {
+            ui_groups++;
+            if (inventory->profiles_per_pid[index] != 1 ||
+                    inventory->large_profiles_per_pid[index] < 1)
+                return false;
+            continue;
+        }
+        child_groups++;
+        if (inventory->large_profiles_per_pid[index] < 1)
+            return false;
+        if (inventory->profiles_per_pid[index] == 2)
+            child_count_2++;
+        else if (inventory->profiles_per_pid[index] == 3)
+            child_count_3++;
+        else
+            return false;
+        if (!pgo_profile_process_exited(inventory->pids[index]))
+            exited = false;
+    }
+    if (children_exited)
+        *children_exited = exited;
+    return ui_groups == 1 && child_groups == 2 &&
+        child_count_2 == 1 && child_count_3 == 1;
+}
+
+static bool drain_glib_for_pgo_profile_completion(const char *stage,
+        long long budget_ms, const char *profile_pattern)
+{
+    long long started_ms = now_ms();
+    unsigned max_slices = (unsigned)(budget_ms /
+            (PGO_SHUTDOWN_PUMP_SLICE_US / 1000)) +
+        PGO_SHUTDOWN_DRAIN_FALLBACK_SLICES;
+    unsigned slice;
+    pgo_profile_inventory_t inventory;
+    pgo_profile_inventory_t previous_inventory;
+    unsigned stable_samples = 0;
+    bool have_previous = false;
+    bool complete = false;
+    bool contract_matches = false;
+    bool children_exited = false;
+    unsigned long ui_pid = (unsigned long)getpid();
+
+    memset(&inventory, 0, sizeof(inventory));
+    memset(&previous_inventory, 0, sizeof(previous_inventory));
+
+    for (slice = 0; slice < max_slices; slice++) {
+        long long current_ms = now_ms();
+
+        if (started_ms > 0 && current_ms > 0 &&
+                current_ms - started_ms >= budget_ms)
+            break;
+        pump_glib_main_context(stage, 4);
+        if (slice % PGO_PROFILE_SCAN_INTERVAL_SLICES == 0) {
+            if (!get_pgo_profile_inventory(profile_pattern,
+                        &inventory)) {
+                have_previous = false;
+                stable_samples = 0;
+                usleep(PGO_SHUTDOWN_PUMP_SLICE_US);
+                continue;
+            }
+            contract_matches =
+                pgo_profile_inventory_matches_contract(
+                        &inventory, ui_pid, &children_exited);
+            if (contract_matches && children_exited) {
+                if (have_previous &&
+                        inventory.profile_count ==
+                            previous_inventory.profile_count &&
+                        inventory.large_profile_count ==
+                            previous_inventory.large_profile_count &&
+                        inventory.profile_bytes ==
+                            previous_inventory.profile_bytes &&
+                        inventory.state_hash ==
+                            previous_inventory.state_hash)
+                    stable_samples++;
+                else
+                    stable_samples = 1;
+                if (stable_samples >= PGO_PROFILE_STABLE_SAMPLES) {
+                    complete = true;
+                    break;
+                }
+                previous_inventory = inventory;
+                have_previous = true;
+            } else {
+                stable_samples = 0;
+                have_previous = false;
+            }
+        }
+        usleep(PGO_SHUTDOWN_PUMP_SLICE_US);
+    }
+    app_log("GATE22_PGO_PROFILE_DRAIN complete=%d elapsed_ms=%lld max_ms=%lld profiles=%u large_profiles=%u pids=%u bytes=%llu state=%016llx contract=%d children_exited=%d stable_samples=%u",
+            complete ? 1 : 0,
+            now_ms() - started_ms, budget_ms,
+            inventory.profile_count, inventory.large_profile_count,
+            inventory.pid_count,
+            (unsigned long long)inventory.profile_bytes,
+            (unsigned long long)inventory.state_hash,
+            contract_matches ? 1 : 0,
+            children_exited ? 1 : 0, stable_samples);
+    flush_runtime_logs_if_due(true);
+    return complete;
+}
+
 static bool shutdown_webkit_for_pgo_training(void)
 {
     const char *profile_file = getenv("LLVM_PROFILE_FILE");
@@ -20837,6 +21105,7 @@ static bool shutdown_webkit_for_pgo_training(void)
     guint profile_dump_signal_id = 0;
     gint profile_dump_result = -1;
     bool profile_dump_ok = false;
+    bool profile_drain_ok = false;
     bool session_ownership_verified;
     long long teardown_started_ms;
 
@@ -20944,20 +21213,22 @@ static bool shutdown_webkit_for_pgo_training(void)
         g_object_unref(context);
 
     /*
-     * Each child can synchronously write tens of megabytes from
-     * __llvm_profile_dump() in platformFinalize(). The former 500 ms window
-     * let the UI exit while WebProcess was part-way through its file and
-     * before NetworkProcess started. Keep the visible native window alive
-     * while the GLib loop delivers shutdown IPC and both children finish.
+     * NetworkProcess first tears down its active Soup session and only then
+     * performs the synchronous LLVM dump. A fixed short delay truncated the
+     * large NetworkProcess profile on active sites such as Naver. Keep the UI
+     * and GLib loop alive until the expected per-PID 1/2/3 inventory has one
+     * large profile per process, both children have exited, and every file
+     * has remained stable across three one-second samples.
      */
-    drain_glib_for_pgo_shutdown("pgo-webkit-process-close",
-            PGO_PROCESS_CLOSE_DRAIN_MS);
+    profile_drain_ok = drain_glib_for_pgo_profile_completion(
+            "pgo-webkit-process-close",
+            PGO_PROCESS_CLOSE_DRAIN_MS, profile_file);
 
     app_log("GATE22_PGO_WEBKIT_TEARDOWN done elapsed_ms=%lld session_ownership_verified=%d",
             now_ms() - teardown_started_ms,
             session_ownership_verified ? 1 : 0);
     flush_runtime_logs_if_due(true);
-    return profile_dump_ok;
+    return profile_dump_ok && profile_drain_ok;
 }
 
 /* GLES2 core lacks these; values match GL_EXT_unpack_subimage. */

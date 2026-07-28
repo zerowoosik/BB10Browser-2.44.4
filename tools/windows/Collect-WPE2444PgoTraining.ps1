@@ -86,7 +86,7 @@ param(
     [int]$LaunchTimeoutSeconds = 60,
 
     [ValidateRange(20, 180)]
-    [int]$StopTimeoutSeconds = 60,
+    [int]$StopTimeoutSeconds = 180,
 
     [ValidateRange(10, 120)]
     [int]$InventoryTimeoutSeconds = 30,
@@ -134,6 +134,9 @@ if ($resumeDebug -and $unattendedLoadOnly) {
 }
 if ($unattendedLoadOnly -and $JitPolicy -cne 'hot-baseline') {
     throw 'Unattended load-only collection requires Hot-baseline JIT training'
+}
+if ($StopTimeoutSeconds -lt 180) {
+    throw 'PGO collection requires StopTimeoutSeconds=180 for the bounded 120-second cooperative profile drain'
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -4786,6 +4789,7 @@ try {
                                 [long]$_.bytes
                         }).Count -eq 0)
             termination_evidence = $terminationEvidence
+            stop_timeout_seconds = $StopTimeoutSeconds
             profile_stability_evidence = [pscustomobject][ordered]@{
                 post_term = $postTermStability
                 source_empty_after_move = $archive.source_stability
@@ -4818,11 +4822,11 @@ try {
             $runResult | Add-Member -NotePropertyName `
                 profile_shutdown_drain_policy `
                 -NotePropertyValue `
-                    'view-close-750ms-process-close-30000ms-v2'
+                    'view-close-750ms-pid-shape-child-exit-stable-or-120000ms-v4'
             $runResult | Add-Member -NotePropertyName `
                 view_close_drain_ms -NotePropertyValue 750
             $runResult | Add-Member -NotePropertyName `
-                process_close_drain_ms -NotePropertyValue 30000
+                process_close_drain_ms -NotePropertyValue 120000
             $runResult | Add-Member -NotePropertyName `
                 unattended_load_evidence `
                 -NotePropertyValue `
@@ -5445,6 +5449,8 @@ $result = [pscustomobject][ordered]@{
         sampling_profiler = $false
     }
     profile_dump_method = $profileDumpMethod
+    stop_timeout_seconds = $StopTimeoutSeconds
+    inventory_timeout_seconds = $InventoryTimeoutSeconds
     cooperative_profile_contract = [pscustomobject][ordered]@{
         exact_total_profiles = 6
         exact_profiles_per_role = $expectedProfilesPerRole
@@ -5453,6 +5459,11 @@ $result = [pscustomobject][ordered]@{
         only_fixed_ui_receives_term = $true
         debugger_injected_dump_allowed = $false
         forced_device_termination_allowed = $false
+        app_drain_requires_pid_shape = $true
+        app_drain_requires_child_exit = $true
+        app_drain_stable_samples = 3
+        app_drain_sample_interval_nominal_ms = 1000
+        app_drain_max_ms = 120000
         llvm17_individual_validation_required = $true
     }
     llvm17_image_ref = $llvmImageRef
@@ -5670,11 +5681,11 @@ if ($unattendedLoadOnly) {
     $result | Add-Member -NotePropertyName `
         profile_shutdown_drain_policy `
         -NotePropertyValue `
-            'view-close-750ms-process-close-30000ms-v2'
+            'view-close-750ms-pid-shape-child-exit-stable-or-120000ms-v4'
     $result | Add-Member -NotePropertyName `
         view_close_drain_ms -NotePropertyValue 750
     $result | Add-Member -NotePropertyName `
-        process_close_drain_ms -NotePropertyValue 30000
+        process_close_drain_ms -NotePropertyValue 120000
 }
 
 [IO.File]::WriteAllText(
