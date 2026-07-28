@@ -20837,6 +20837,7 @@ static bool shutdown_webkit_for_pgo_training(void)
     guint profile_dump_signal_id = 0;
     gint profile_dump_result = -1;
     bool profile_dump_ok = false;
+    bool session_ownership_verified;
     long long teardown_started_ms;
 
     if (!profile_file || !profile_file[0])
@@ -20851,18 +20852,27 @@ static bool shutdown_webkit_for_pgo_training(void)
             g_webkit_web_view_get_network_session_fn(
                     g_chrome_webkit_view);
     }
-    if (!g_webkit_requested_network_session ||
-            g_webkit_network_session !=
-                g_webkit_requested_network_session ||
-            (g_chrome_webkit_view &&
-                chrome_network_session !=
-                    g_webkit_requested_network_session)) {
-        app_log("GATE22_PGO_WEBKIT_TEARDOWN skipped reason=session-ownership requested=%p site=%p chrome=%p chrome_view=%p",
+    session_ownership_verified =
+        g_webkit_requested_network_session &&
+        g_webkit_network_session ==
+            g_webkit_requested_network_session &&
+        (!g_chrome_webkit_view ||
+            chrome_network_session ==
+                g_webkit_requested_network_session);
+    if (!session_ownership_verified) {
+        /*
+         * A failed construct-only NetworkSession attachment leaves the Site
+         * View on its context-owned default session and the separately
+         * requested session on our own constructor reference. Both remain
+         * safe to release through their respective owners. Skipping the
+         * entire teardown here made Release exit before either auxiliary
+         * process could reach its LLVM atexit flush.
+         */
+        app_log("GATE22_PGO_WEBKIT_TEARDOWN degraded reason=session-ownership requested=%p site=%p chrome=%p chrome_view=%p action=continue-owned-release",
                 g_webkit_requested_network_session,
                 g_webkit_network_session, chrome_network_session,
                 g_chrome_webkit_view);
         flush_runtime_logs_if_due(true);
-        return false;
     }
 
     teardown_started_ms = now_ms();
@@ -20943,8 +20953,9 @@ static bool shutdown_webkit_for_pgo_training(void)
     drain_glib_for_pgo_shutdown("pgo-webkit-process-close",
             PGO_PROCESS_CLOSE_DRAIN_MS);
 
-    app_log("GATE22_PGO_WEBKIT_TEARDOWN done elapsed_ms=%lld",
-            now_ms() - teardown_started_ms);
+    app_log("GATE22_PGO_WEBKIT_TEARDOWN done elapsed_ms=%lld session_ownership_verified=%d",
+            now_ms() - teardown_started_ms,
+            session_ownership_verified ? 1 : 0);
     flush_runtime_logs_if_due(true);
     return profile_dump_ok;
 }
