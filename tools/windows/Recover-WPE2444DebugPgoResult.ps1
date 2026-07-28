@@ -14,7 +14,11 @@ param(
 
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9A-Fa-f]{64}$')]
-    [string]$ExpectedRecoveryCollectorSha256
+    [string]$ExpectedRecoveryCollectorSha256,
+
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedRecoveryScriptSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,7 +48,7 @@ $templateRoot = Join-Path $resultRoot `
     "$pgoSession-debug-$TemplateFailureToken"
 $templateFailurePath =
     Join-Path $templateRoot 'COLLECTOR_FAILURE.json'
-$resultPath = Join-Path $work 'COLLECTOR_RESULT.json'
+$resultPath = Join-Path $work 'DEBUG_RECOVERY_RESULT.json'
 $failurePath = Join-Path $work 'COLLECTOR_FAILURE.json'
 $recoveryEvidencePath =
     Join-Path $work 'DEBUG_RECOVERY_EVIDENCE.json'
@@ -76,6 +80,9 @@ $remoteArchivedLocks = @(
 )
 $expectedProfilePattern =
     "$remoteActiveProfileDir/%p-%m.profraw"
+$expectedOpcodeCsv =
+    'b5d0,af02,480c,490d,4478,4479,6800,f8d1'
+$expectedReturnGadgetHalfword = '4770'
 $collectorPath = Join-Path `
     $root 'tools\windows\Collect-WPE2444PgoTraining.ps1'
 $collectionCollectorPath = Join-Path `
@@ -117,6 +124,12 @@ if ((Get-FileHash -Algorithm SHA256 `
         -LiteralPath $collectorPath).Hash.ToLowerInvariant() -cne
         $ExpectedRecoveryCollectorSha256.ToLowerInvariant()) {
     throw 'Recovery collector SHA-256 mismatch'
+}
+$recoveryScriptSha256 = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $PSCommandPath).Hash.ToLowerInvariant()
+if ($recoveryScriptSha256 -cne
+        $ExpectedRecoveryScriptSha256.ToLowerInvariant()) {
+    throw 'Recovery script SHA-256 mismatch'
 }
 
 function Get-TextSha256 {
@@ -573,10 +586,15 @@ foreach ($stdoutFile in @(
     $stderr = @([IO.File]::ReadAllLines($stderrPath))
     foreach ($marker in @(
         'BB10_PGO_OPCODE_OK=1',
+        "BB10_PGO_OPCODE_OBSERVED=$expectedOpcodeCsv",
+        "BB10_PGO_OPCODE_MATCH=$expectedOpcodeCsv",
+        "BB10_PGO_RETURN_GADGET_OBSERVED=$expectedReturnGadgetHalfword",
+        "BB10_PGO_RETURN_GADGET_OK=$expectedReturnGadgetHalfword",
         "BB10_PGO_FILENAME_PATTERN=$expectedProfilePattern",
         'BB10_PGO_PROFILE_DUMPED_BEFORE=0',
         'BB10_PGO_CALL_BEGIN=1',
         'BB10_PGO_REGISTER_CALL=1',
+        'BB10_PGO_LR_SET=1',
         'BB10_PGO_RESUME_MATH_OK=1',
         'BB10_PGO_RECOVERY_JUMP_BEGIN=1',
         'BB10_PGO_RECOVERY_JUMP_OK=1',
@@ -588,12 +606,29 @@ foreach ($stdoutFile in @(
         Assert-UniqueMarker -Lines $stdout `
             -Marker $marker -Context $stem
     }
+    if (@($stdout + $stderr | Where-Object {
+                $_ -match 'BB10_PGO_OPCODE_(?:MISMATCH|OK=0)'
+            }).Count -ne 0) {
+        throw "GDB opcode mismatch evidence is present: $stem"
+    }
     $cleanReturn = @($stdout | Where-Object {
             $_.Trim() -ceq 'BB10_PGO_RETURN_OK=1'
-        }).Count -eq 1
+        }).Count -eq 1 -and
+        @($stdout | Where-Object {
+                $_.Trim() -ceq 'BB10_PGO_RETURN_OK=0'
+            }).Count -eq 0 -and
+        @($stdout + $stderr | Where-Object {
+                $_ -match '^Program received signal '
+            }).Count -eq 0
     $recoveredReturn = @($stdout | Where-Object {
             $_.Trim() -ceq 'BB10_PGO_RETURN_OK=0'
         }).Count -eq 1 -and
+        @($stdout | Where-Object {
+                $_.Trim() -ceq 'BB10_PGO_RETURN_OK=1'
+            }).Count -eq 0 -and
+        @($stdout + $stderr | Where-Object {
+                $_ -match '^Program received signal '
+            }).Count -eq 1 -and
         @($stdout + $stderr | Where-Object {
                 $_.Trim() -ceq
                     'Program received signal SIGSEGV, Segmentation fault.'
@@ -634,12 +669,17 @@ foreach ($stdoutFile in @(
             (Get-FileHash -Algorithm SHA256 `
                 -LiteralPath $pdebugLogPath).Hash.ToLowerInvariant()
         opcode_match_verified = $true
+        opcode_halfwords = @($expectedOpcodeCsv -split ',')
+        return_gadget_halfword =
+            $expectedReturnGadgetHalfword
         dump_return_code = 0
         clean_return_trampoline = $cleanReturn
         recovered_post_dump_sigsegv = $recoveredReturn
         recovery_jump_verified = $true
         pdebug_one_shot_exit_verified = $true
-        gdb_exit_code = 0
+        gdb_exit_code_persisted = $false
+        original_collector_marker_gate_pass_inferred =
+            $true
         recovered_after_ps51_result_serialization_failure =
             $true
     }
@@ -1059,25 +1099,25 @@ $childRecords = @($processRecords | Where-Object {
         $_.role -in @('web', 'network')
     })
 $terminationEvidence = [pscustomobject][ordered]@{
-    process_set_was_running = $true
-    normal_term_sent = $true
-    requested_signal = 'TERM'
-    term_delivery = 'sent'
+    process_set_observed_during_profile_dump = $true
+    normal_term_evidence_persisted = $false
+    normal_term_sent = $false
+    requested_signal = 'not-persisted'
+    term_delivery = 'not-persisted'
     abrupt_cleanup_used = $false
-    term_target_pid = $uiPid
-    exact_dname_pids_before =
+    observed_ui_pid_during_profile_dump = $uiPid
+    observed_exact_dname_pids_during_profile_dump =
         @($processRecords | ForEach-Object { [int]$_.pid })
-    child_pids_before =
+    observed_child_pids_during_profile_dump =
         @($childRecords | ForEach-Object { [int]$_.pid })
-    exact_dname_processes_before = $processRecords
-    child_processes_before = $childRecords
-    remaining_pids_after = @()
-    exact_dname_exit_verified = $true
-    child_exit_verified = $true
-    wait_samples = 1
-    elapsed_ms = 0
-    reconstructed_from_original_finalizer_control_flow =
-        $true
+    observed_exact_dname_processes_during_profile_dump =
+        $processRecords
+    observed_child_processes_during_profile_dump =
+        $childRecords
+    exact_dname_exit_after_term_verified = $false
+    child_exit_after_term_verified = $false
+    browser_absent_at_recovery_preflight = $true
+    reconstruction_policy = 'do-not-infer-unpersisted-term'
     collection_collector_sha256 =
         $ExpectedCollectionCollectorSha256.ToLowerInvariant()
 }
@@ -1099,15 +1139,30 @@ $dumpEvidence = [pscustomobject][ordered]@{
     pre_term_inventory = $sourceInventory
     recovery_mode =
         'post-dump-ps51-list-serialization-failure'
-    profile_unchanged_across_term_verified = $true
+    profile_unchanged_across_term_verified = $false
+    profile_unchanged_across_term_evidence_persisted =
+        $false
+    preserved_profile_stable_at_recovery_verified =
+        $true
 }
 $runResult = [pscustomobject][ordered]@{
-    schema_version = 2
-    schema = 'bb10browser44-wpe2444-e2-pgo-run-fetch-v2'
-    collector_result_required = $true
+    schema_version = 1
+    schema =
+        'bb10browser44-wpe2444-debug-pgo-recovery-run-v1'
+    result_kind = 'debug-recovery-only'
+    collector_result_required = $false
+    formal_collector_pass = $false
+    recovery_only = $true
+    mergeable = $false
+    e3_eligible = $false
     profile_policy = "$($template.profile_policy)"
     collector_sha256 =
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()
+    collection_collector_sha256 =
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()
+    serialization_fixed_collector_sha256 =
         $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
+    recovery_script_sha256 = $recoveryScriptSha256
     pgo_session = $pgoSession
     parent_e1_git_head = "$($template.parent_e1_git_head)"
     parent_e1_webkit_sha256 =
@@ -1145,9 +1200,11 @@ $runResult = [pscustomobject][ordered]@{
     engine_mapped_pids = $dumpPids
     map_records = $mapRecords
     explicit_profile_dump_evidence = $dumpEvidence
-    normal_term_verified = $true
-    child_exit_verified = $true
-    profile_stable_verified = $true
+    normal_term_verified = $false
+    child_exit_after_term_verified = $false
+    profile_stable_across_term_verified = $false
+    preserved_profile_stable_at_recovery_verified =
+        $true
     double_scp_sha256_verified = $true
     termination_evidence = $terminationEvidence
     profile_stability_evidence = [pscustomobject][ordered]@{
@@ -1187,14 +1244,26 @@ $recoveryEvidence = [pscustomobject][ordered]@{
     source_result_directory = $work
     source_collector_sha256 =
         $ExpectedCollectionCollectorSha256.ToLowerInvariant()
-    recovery_collector_sha256 =
+    serialization_fixed_collector_sha256 =
         $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
+    recovery_script_sha256 = $recoveryScriptSha256
+    template_failure_token = $TemplateFailureToken
+    template_failure_sha256 =
+        (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $templateFailurePath).Hash.ToLowerInvariant()
     failure =
         'windows-powershell-5-generic-list-result-serialization'
     physical_checkpoint_attested_before_failure = $true
     physical_input_injected = $false
     debug_profiles_excluded = $true
     mergeable = $false
+    formal_collector_result_created = $false
+    e3_eligible = $false
+    normal_term_evidence_persisted = $false
+    profile_unchanged_across_term_evidence_persisted =
+        $false
+    gdb_exact_marker_revalidation = $true
+    gdb_exit_code_persisted = $false
     profile_count = $profileRecords.Count
     profile_bytes = $profileBytes
     profile_sha256 = @($profileRecords | ForEach-Object {
@@ -1212,7 +1281,8 @@ $recoveryEvidence = [pscustomobject][ordered]@{
         (Get-FileHash -Algorithm SHA256 `
             -LiteralPath $llvmEvidencePath).Hash.ToLowerInvariant()
     settings_restore_sha256 = $snapshotSettingsSha
-    status = 'pass'
+    validation_status = 'pass'
+    device_cleanup_status = 'pending-finalizer'
 }
 [IO.File]::WriteAllText(
     $recoveryEvidencePath,
@@ -1272,92 +1342,70 @@ foreach ($archivedLock in $remoteArchivedLocks) {
         -AllowedNames @('owner')
 }
 
-$template.status = 'pass'
-$template.collection_status =
-    'debug-flush-smoke-fetched-restored-cleaned-excluded'
-$template.mergeable = $false
-$template.collector_sha256 =
-    $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
-$template.created_utc = [DateTime]::UtcNow.ToString('o')
-$template.debug_profiles_excluded = $true
-$template.release_profiles_merge_candidates = $false
-$template.packaged_descriptor_verified = $true
-$template.installed_descriptor_verified = $true
-$template.descriptor_time_llvm_profile_file_verified =
-    $true
-$template.installed_stage_evidence_verified = $true
-$template.physical_input_injected = $false
-$template.manual_attestation_required = $true
-$template.settings_snapshot_created = $true
-$template.settings_snapshot_creation_state = 'cleaned'
-$template.settings_restore_verified = $true
-$template.settings_mutation_in_flight = $false
-$template.device_lock_final_states = @(
-    [pscustomobject][ordered]@{
-        path = '/var/tmp/bb10browser44-pgo-training.lock'
-        state = 'ABSENT'
-    },
-    [pscustomobject][ordered]@{
-        path = '/var/tmp/bb10browser44-interaction-ab.lock'
-        state = 'ABSENT'
-    }
-)
-$template.final_exact_dname_stop_verified = $true
-$template.profile_collection_verified = $true
-$template.remote_profile_cleanup_verified = $true
-$template.remote_profile_creation_state = 'cleaned'
-$template.restore_stage_creation_state = 'cleaned'
-$template.restore_journal_creation_state = 'cleaned'
-$template.preserved_profile_directory = ''
-$template.preserved_settings_backup = ''
-$template.preserved_restore_stage = ''
-$template.preserved_restore_journal = ''
-$template.preserved_lock = ''
-$template.profile_count = $profileRecords.Count
-$template.profile_bytes = $profileBytes
-$template.completed_profile_count =
-    $profileRecords.Count
-$template.completed_profile_bytes = $profileBytes
-$template.provisional_profile_count = 0
-$template.provisional_profile_bytes = 0
-$template.failure_run_evidence = $null
-$template.runs = @($runResult)
-$template.primary_error = ''
-$template.recovery_errors = @()
-$template.pdebug_diagnostic_paths = @()
-$template.profile_dump_reconciled = $true
-$template.result_directory = $work
-$template | Add-Member -NotePropertyName `
-    recovered_after_ps51_list_serialization_failure `
-    -NotePropertyValue $true
-$template | Add-Member -NotePropertyName `
-    profile_collection_collector_sha256 `
-    -NotePropertyValue `
+$recoveryResult = [pscustomobject][ordered]@{
+    schema_version = 1
+    schema =
+        'bb10browser44-wpe2444-debug-pgo-recovery-result-v1'
+    status = 'pass'
+    result_kind = 'debug-recovery-only'
+    created_utc = [DateTime]::UtcNow.ToString('o')
+    token = $Token
+    pgo_session = $pgoSession
+    build_flavor = 'Debug'
+    dname = $dName
+    collector_sha256 =
         $ExpectedCollectionCollectorSha256.ToLowerInvariant()
-$template | Add-Member -NotePropertyName `
-    recovery_collector_sha256 `
-    -NotePropertyValue `
+    collection_collector_sha256 =
+        $ExpectedCollectionCollectorSha256.ToLowerInvariant()
+    serialization_fixed_collector_sha256 =
         $ExpectedRecoveryCollectorSha256.ToLowerInvariant()
-$template | Add-Member -NotePropertyName `
-    debug_recovery_validation_only `
-    -NotePropertyValue $true
-$template | Add-Member -NotePropertyName `
-    debug_recovery_evidence_relative_path `
-    -NotePropertyValue 'DEBUG_RECOVERY_EVIDENCE.json'
-$template | Add-Member -NotePropertyName `
-    debug_recovery_evidence_sha256 `
-    -NotePropertyValue $recoveryEvidenceSha
-$template | Add-Member -NotePropertyName `
-    normal_term_evidence_reconstructed_from_finalizer_control_flow `
-    -NotePropertyValue $true
+    recovery_script_sha256 = $recoveryScriptSha256
+    recovered_after_ps51_list_serialization_failure =
+        $true
+    formal_collector_result_created = $false
+    formal_collector_pass = $false
+    recovery_only = $true
+    debug_profiles_excluded = $true
+    mergeable = $false
+    release_merge_candidate = $false
+    e3_eligible = $false
+    physical_input_injected = $false
+    operator_checkpoint_recovered = $true
+    normal_term_evidence_persisted = $false
+    normal_term_verified = $false
+    profile_unchanged_across_term_evidence_persisted =
+        $false
+    profile_stable_across_term_verified = $false
+    gdb_exact_marker_revalidation = $true
+    gdb_exit_code_persisted = $false
+    deterministic_llvm_validation = $true
+    settings_restore_verified = $true
+    remote_profile_cleanup_verified = $true
+    owned_settings_state_cleanup_verified = $true
+    active_collector_locks_absent_at_preflight = $true
+    profile_count = $profileRecords.Count
+    profile_bytes = $profileBytes
+    runs = @($runResult)
+    debug_recovery_evidence_relative_path =
+        'DEBUG_RECOVERY_EVIDENCE.json'
+    debug_recovery_evidence_sha256 = $recoveryEvidenceSha
+    llvm_evidence_relative_path =
+        'DEBUG_RECOVERY_LLVM_VALIDATION.txt'
+    llvm_evidence_sha256 =
+        (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $llvmEvidencePath).Hash.ToLowerInvariant()
+    result_directory = $work
+}
 
 [IO.File]::WriteAllText(
     $resultPath,
-    (($template | ConvertTo-Json -Depth 18) + "`n"),
+    (($recoveryResult | ConvertTo-Json -Depth 18) + "`n"),
     $utf8NoBom)
 
 Write-Output "DEBUG_RECOVERY_RESULT=$resultPath"
 Write-Output "DEBUG_RECOVERY_EVIDENCE_SHA256=$recoveryEvidenceSha"
 Write-Output "DEBUG_RECOVERY_PROFILE_COUNT=$($profileRecords.Count)"
 Write-Output "DEBUG_RECOVERY_PROFILE_BYTES=$profileBytes"
+Write-Output 'DEBUG_RECOVERY_FORMAL_COLLECTOR_PASS=FALSE'
+Write-Output 'DEBUG_RECOVERY_E3_ELIGIBLE=FALSE'
 Write-Output 'DEBUG_RECOVERY_STATUS=PASS'
