@@ -4818,11 +4818,11 @@ try {
             $runResult | Add-Member -NotePropertyName `
                 profile_shutdown_drain_policy `
                 -NotePropertyValue `
-                    'view-close-750ms-process-close-8000ms-v1'
+                    'view-close-750ms-process-close-30000ms-v2'
             $runResult | Add-Member -NotePropertyName `
                 view_close_drain_ms -NotePropertyValue 750
             $runResult | Add-Member -NotePropertyName `
-                process_close_drain_ms -NotePropertyValue 8000
+                process_close_drain_ms -NotePropertyValue 30000
             $runResult | Add-Member -NotePropertyName `
                 unattended_load_evidence `
                 -NotePropertyValue `
@@ -5670,11 +5670,11 @@ if ($unattendedLoadOnly) {
     $result | Add-Member -NotePropertyName `
         profile_shutdown_drain_policy `
         -NotePropertyValue `
-            'view-close-750ms-process-close-8000ms-v1'
+            'view-close-750ms-process-close-30000ms-v2'
     $result | Add-Member -NotePropertyName `
         view_close_drain_ms -NotePropertyValue 750
     $result | Add-Member -NotePropertyName `
-        process_close_drain_ms -NotePropertyValue 8000
+        process_close_drain_ms -NotePropertyValue 30000
 }
 
 [IO.File]::WriteAllText(

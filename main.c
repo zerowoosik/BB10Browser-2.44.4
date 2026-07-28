@@ -20802,7 +20802,7 @@ static void shutdown_native_shell(void)
  * device validation, and E3 has no LLVM_PROFILE_FILE setting.
  */
 #define PGO_VIEW_CLOSE_DRAIN_MS 750LL
-#define PGO_PROCESS_CLOSE_DRAIN_MS 8000LL
+#define PGO_PROCESS_CLOSE_DRAIN_MS 30000LL
 #define PGO_SHUTDOWN_PUMP_SLICE_US 20000
 #define PGO_SHUTDOWN_DRAIN_FALLBACK_SLICES 64U
 
