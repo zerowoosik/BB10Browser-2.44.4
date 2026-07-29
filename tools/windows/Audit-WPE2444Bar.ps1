@@ -2806,7 +2806,7 @@ if ($requireIntegratedFamily) {
         $pgoManifestGates += @(
             'allocator_policy=system',
             'mimalloc_compile_time=off',
-            'explicit_profile_dump=ui-web-network-cooperative-finalize-v1',
+                'explicit_profile_dump=ui-web-finalize-network-usr2-main-context-v2',
             'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'
         )
         $pgoManifestGates += $expectedE3UnattendedRows

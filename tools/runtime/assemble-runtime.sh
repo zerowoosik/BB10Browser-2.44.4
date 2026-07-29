@@ -1818,7 +1818,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 'pgo=use-optimized' \
                 'allocator_policy=system' \
                 'mimalloc_compile_time=off' \
-                'explicit_profile_dump=ui-web-network-cooperative-finalize-v1' \
+                'explicit_profile_dump=ui-web-finalize-network-usr2-main-context-v2' \
                 'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'; do
                 grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
                     || { echo "Required E3 manifest gate is missing: $integrated_manifest_gate" >&2; exit 108; }
