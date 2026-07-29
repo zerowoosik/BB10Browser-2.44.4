@@ -34,6 +34,10 @@ param(
     [switch]$RequireQnxLaunchFailureV1 = $true,
     [switch]$RequireQnxSoftfpJitAbiV1 = $true,
     [switch]$RequireE1Integrated = $true,
+    # Explicitly authorizes a new app-only package over the immutable E1
+    # engine. It also selects the exact E3 hot-baseline runtime JIT settings
+    # needed for a same-app/same-settings E1 versus E3 comparison.
+    [switch]$RequireE1AppOnlyHotBaseline,
     [switch]$RequireE2PgoGenerate,
     [switch]$RequireE3PgoUse,
     [string]$PgoSession = '',
@@ -62,6 +66,10 @@ $expectedParentE2ToolsHashSha256 =
     'd5f1f66aaba2e75af78cde8e0bde9c9cc79fa8ea6048b11884c1dec1198cd1a0'
 $expectedParentE2AllocatorEvidenceSha256 =
     'ecba68f6c800fd3e9c7297d31edc200aba82678a9cab85e6dc0e4b3d9f1cca4c'
+$expectedE1AppOnlyArtifactVolume =
+    'bb10browser-2444-artifacts-e1-integrated-r3'
+$expectedE1AppOnlyDepsVolume =
+    'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE2ArtifactVolume =
     'bb10browser-2444-artifacts-e2-pgo-generate-r4'
 $expectedE2DepsVolume =
@@ -74,6 +82,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
+$expectedHotBaselineSettingsSha256 =
+    '8ec8c97235335ce4c97e33d70081a971368c0b257f385d2d338e3350e7c06255'
+$expectedHotBaselineSettingsBytes = [long]4137
 $expectedE3UnifiedInputCSha256 =
     '8bd28c4627ca50c25d9e5c2eedaa86dc40311d853d111121a9513d3ae81f5707'
 $expectedE3UnifiedInputCxxSha256 =
@@ -234,8 +245,19 @@ if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
             $BuildId -le 0)) {
     throw 'E2/E3 builds require an explicitly supplied non-zero -BuildId for stage provenance.'
 }
-if ($RequireE1Integrated -and $BuildId -ne 141) {
-    throw 'The immutable E1 application provenance requires -BuildId 141.'
+if ($RequireE1AppOnlyHotBaseline -and -not $RequireE1Integrated) {
+    throw '-RequireE1AppOnlyHotBaseline requires -RequireE1Integrated.'
+}
+if ($RequireE1Integrated) {
+    if ($RequireE1AppOnlyHotBaseline) {
+        if (-not $PSBoundParameters.ContainsKey('BuildId') -or
+                $BuildId -lt 147) {
+            throw 'E1 app-only hot-baseline packages require an explicitly supplied -BuildId 147 or newer.'
+        }
+    }
+    elseif ($BuildId -ne 141) {
+        throw 'Historical E1 requires -BuildId 141; BuildId 147 or newer additionally requires -RequireE1AppOnlyHotBaseline.'
+    }
 }
 if ($RequireE2PgoGenerate -and $BuildId -ne 142) {
     throw 'The recovered E2 training package requires -BuildId 142.'
@@ -248,7 +270,12 @@ $packageAppVersion = if ($RequireE2PgoGenerate) {
 } elseif ($RequireE3PgoUse) {
     "b$BuildId-e3-pgo-use-r4"
 } elseif ($RequireE1Integrated) {
-    'b141-e1-runtime-r1'
+    if ($RequireE1AppOnlyHotBaseline) {
+        "b$BuildId-e1-app-only-hot-baseline-r1"
+    }
+    else {
+        'b141-e1-runtime-r1'
+    }
 } else {
     "b$BuildId-legacy-r1"
 }
@@ -316,8 +343,7 @@ if ([string]::IsNullOrWhiteSpace($DepsVolume)) {
 $image = 'bb10browser-clang17-qnx:2444-r1'
 $expectedContainerImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$parentE1ArtifactVolume =
-    'bb10browser-2444-artifacts-e1-integrated-r3'
+$parentE1ArtifactVolume = $expectedE1AppOnlyArtifactVolume
 $expectedParentE1GitHead =
     'e1496090f830ced6f7e86426ffeec6737eac3ba8'
 $expectedParentE1WebKitSha256 =
@@ -514,7 +540,18 @@ $e3ArtifactVolumeLabels = $null
 $e3ArtifactVolumeOwner = 'none'
 $e3ArtifactToolArchiveSha256 = 'none'
 $e3ArtifactLabelContract = 'none'
-if ($RequireE2PgoGenerate) {
+if ($RequireE1AppOnlyHotBaseline) {
+    if ($ArtifactVolume -cne $expectedE1AppOnlyArtifactVolume -or
+            $DepsVolume -cne $expectedE1AppOnlyDepsVolume) {
+        throw (
+            'E1 app-only hot-baseline requires the exact immutable E1 ' +
+            "artifact/dependency volumes: artifact=" +
+            "$expectedE1AppOnlyArtifactVolume deps=" +
+            $expectedE1AppOnlyDepsVolume
+        )
+    }
+}
+elseif ($RequireE2PgoGenerate) {
     if ($ArtifactVolume -cne $expectedE2ArtifactVolume -or
             $DepsVolume -cne $expectedE2DepsVolume) {
         throw (
@@ -728,8 +765,20 @@ $requireQnxArmJitGateV1Value = if ($RequireQnxArmJitGateV1) { '1' } else { '0' }
 $requireQnxLaunchFailureV1Value = if ($RequireQnxLaunchFailureV1) { '1' } else { '0' }
 $requireQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '0' }
 $requireE1IntegratedValue = if ($RequireE1Integrated) { '1' } else { '0' }
+$requireE1AppOnlyHotBaselineValue =
+    if ($RequireE1AppOnlyHotBaseline) { '1' } else { '0' }
 $requireE2PgoGenerateValue = if ($RequireE2PgoGenerate) { '1' } else { '0' }
 $requireE3PgoUseValue = if ($RequireE3PgoUse) { '1' } else { '0' }
+$e1AppOnlyRuntimeJitOverlay = 'none'
+$e1AppOnlyRuntimeJitPolicy = 'none'
+$e1AppOnlyRuntimeJscJit = 'none'
+$e1AppOnlyRuntimeJscConcurrentJit = 'none'
+$e1AppOnlyRuntimeJscRegexpJit = 'none'
+$e1AppOnlyRuntimeJscBaselineThreshold = 'none'
+$e1AppOnlyRuntimeJscJitScale = 'none'
+$e1AppOnlyRuntimeJscRam = 'none'
+$hotBaselineSettingsSha256 = 'none'
+$hotBaselineSettingsBytes = 'none'
 $e3RuntimeJitOverlay = 'none'
 $e3RuntimeJitPolicy = 'none'
 $e3RuntimeJscJit = 'none'
@@ -851,7 +900,7 @@ try {
     $stagedSettings = Join-Path $staging 'data\settings.conf'
     Copy-Item -LiteralPath $archivedSettings `
         -Destination $stagedSettings
-    if ($RequireE3PgoUse) {
+    if ($RequireE3PgoUse -or $RequireE1AppOnlyHotBaseline) {
         Set-ExactSettingsValue -Path $stagedSettings `
             -Key 'jsc-jit' -Value 'baseline'
         Set-ExactSettingsValue -Path $stagedSettings `
@@ -864,6 +913,37 @@ try {
             -Key 'jsc-jit-scale' -Value '100' -AllowInsert
         Set-ExactSettingsValue -Path $stagedSettings `
             -Key 'jsc-ram' -Value '768'
+        $hotBaselineSettingsSha256 = (
+            Get-FileHash -Algorithm SHA256 -LiteralPath $stagedSettings
+        ).Hash.ToLowerInvariant()
+        $hotBaselineSettingsBytes = (
+            Get-Item -LiteralPath $stagedSettings
+        ).Length
+        if ($hotBaselineSettingsSha256 -cne
+                $expectedHotBaselineSettingsSha256 -or
+                $hotBaselineSettingsBytes -ne
+                    $expectedHotBaselineSettingsBytes) {
+            throw (
+                'Staged hot-baseline settings identity mismatch: ' +
+                "expected_sha256=$expectedHotBaselineSettingsSha256 " +
+                "actual_sha256=$hotBaselineSettingsSha256 " +
+                "expected_bytes=$expectedHotBaselineSettingsBytes " +
+                "actual_bytes=$hotBaselineSettingsBytes"
+            )
+        }
+    }
+    if ($RequireE1AppOnlyHotBaseline) {
+        $e1AppOnlyRuntimeJitOverlay =
+            'e1-app-only-hot-baseline-v1'
+        $e1AppOnlyRuntimeJitPolicy = $expectedE3JitPolicy
+        $e1AppOnlyRuntimeJscJit = 'baseline'
+        $e1AppOnlyRuntimeJscConcurrentJit = 'off'
+        $e1AppOnlyRuntimeJscRegexpJit = 'off'
+        $e1AppOnlyRuntimeJscBaselineThreshold = '1000'
+        $e1AppOnlyRuntimeJscJitScale = '100'
+        $e1AppOnlyRuntimeJscRam = '768'
+    }
+    if ($RequireE3PgoUse) {
         $e3RuntimeJitOverlay = 'e3-final-hot-baseline-v1'
         $e3RuntimeJitPolicy = $expectedE3JitPolicy
         $e3RuntimeJscJit = 'baseline'
@@ -4720,6 +4800,7 @@ Assert-AppSourcePinned
     "require_qnx_launch_failure_v1=$requireQnxLaunchFailureV1Value"
     "require_qnx_softfp_jit_abi_v1=$requireQnxSoftfpJitAbiV1Value"
     "require_e1_integrated=$requireE1IntegratedValue"
+    "require_e1_app_only_hot_baseline=$requireE1AppOnlyHotBaselineValue"
     "require_e2_pgo_generate=$requireE2PgoGenerateValue"
     "require_e3_pgo_use=$requireE3PgoUseValue"
     "pgo_stage=$pgoStage"
@@ -4837,6 +4918,16 @@ Assert-AppSourcePinned
     "jit_dfg=$pgoJitDfg"
     "jit_concurrent=$pgoJitConcurrent"
     "jit_regexp=$pgoJitRegexp"
+    "hot_baseline_settings_sha256=$hotBaselineSettingsSha256"
+    "hot_baseline_settings_bytes=$hotBaselineSettingsBytes"
+    "e1_app_only_runtime_jit_overlay=$e1AppOnlyRuntimeJitOverlay"
+    "e1_app_only_runtime_jit_policy=$e1AppOnlyRuntimeJitPolicy"
+    "e1_app_only_runtime_jsc_jit=$e1AppOnlyRuntimeJscJit"
+    "e1_app_only_runtime_jsc_concurrent_jit=$e1AppOnlyRuntimeJscConcurrentJit"
+    "e1_app_only_runtime_jsc_regexp_jit=$e1AppOnlyRuntimeJscRegexpJit"
+    "e1_app_only_runtime_jsc_baseline_threshold=$e1AppOnlyRuntimeJscBaselineThreshold"
+    "e1_app_only_runtime_jsc_jit_scale=$e1AppOnlyRuntimeJscJitScale"
+    "e1_app_only_runtime_jsc_ram=$e1AppOnlyRuntimeJscRam"
     "e3_runtime_jit_overlay=$e3RuntimeJitOverlay"
     "e3_runtime_jit_policy=$e3RuntimeJitPolicy"
     "e3_runtime_jsc_jit=$e3RuntimeJscJit"
@@ -5170,6 +5261,7 @@ try {
         -RequireQnxLaunchFailureV1:$RequireQnxLaunchFailureV1 `
         -RequireQnxSoftfpJitAbiV1:$RequireQnxSoftfpJitAbiV1 `
         -RequireE1Integrated:$RequireE1Integrated `
+        -RequireE1AppOnlyHotBaseline:$RequireE1AppOnlyHotBaseline `
         -RequireE2PgoGenerate:$RequireE2PgoGenerate `
         -RequireE3PgoUse:$RequireE3PgoUse `
         -PgoSession $PgoSession `
@@ -5243,6 +5335,8 @@ $provenance = [pscustomobject]@{
     require_qnx_launch_failure_v1 = [bool]$RequireQnxLaunchFailureV1
     require_qnx_softfp_jit_abi_v1 = [bool]$RequireQnxSoftfpJitAbiV1
     require_e1_integrated = [bool]$RequireE1Integrated
+    require_e1_app_only_hot_baseline =
+        [bool]$RequireE1AppOnlyHotBaseline
     require_e2_pgo_generate = [bool]$RequireE2PgoGenerate
     require_e3_pgo_use = [bool]$RequireE3PgoUse
     pgo_stage = $pgoStage
@@ -5398,6 +5492,20 @@ $provenance = [pscustomobject]@{
     jit_dfg = $pgoJitDfg
     jit_concurrent = $pgoJitConcurrent
     jit_regexp = $pgoJitRegexp
+    hot_baseline_settings_sha256 = $hotBaselineSettingsSha256
+    hot_baseline_settings_bytes = $hotBaselineSettingsBytes
+    e1_app_only_runtime_jit_overlay = $e1AppOnlyRuntimeJitOverlay
+    e1_app_only_runtime_jit_policy = $e1AppOnlyRuntimeJitPolicy
+    e1_app_only_runtime_jsc_jit = $e1AppOnlyRuntimeJscJit
+    e1_app_only_runtime_jsc_concurrent_jit =
+        $e1AppOnlyRuntimeJscConcurrentJit
+    e1_app_only_runtime_jsc_regexp_jit =
+        $e1AppOnlyRuntimeJscRegexpJit
+    e1_app_only_runtime_jsc_baseline_threshold =
+        $e1AppOnlyRuntimeJscBaselineThreshold
+    e1_app_only_runtime_jsc_jit_scale =
+        $e1AppOnlyRuntimeJscJitScale
+    e1_app_only_runtime_jsc_ram = $e1AppOnlyRuntimeJscRam
     e3_runtime_jit_overlay = $e3RuntimeJitOverlay
     e3_runtime_jit_policy = $e3RuntimeJitPolicy
     e3_runtime_jsc_jit = $e3RuntimeJscJit

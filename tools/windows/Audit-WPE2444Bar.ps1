@@ -23,6 +23,7 @@ param(
     [switch]$RequireQnxLaunchFailureV1,
     [switch]$RequireQnxSoftfpJitAbiV1,
     [switch]$RequireE1Integrated,
+    [switch]$RequireE1AppOnlyHotBaseline,
     [switch]$RequireE2PgoGenerate,
     [switch]$RequireE3PgoUse,
     [string]$PgoSession = '',
@@ -77,6 +78,10 @@ $expectedE2RepairToolArchiveSha256 =
     'f4a4a778f5a0512f9f548c523e3b1a33962171f88ada994fcb1d943b83156e10'
 $expectedE2RepairShellSha256 =
     '2e53095ad511c78959bbea6c5ea865b8ce608966c96c7970aa384959dd74cf94'
+$expectedE1AppOnlyArtifactVolume =
+    'bb10browser-2444-artifacts-e1-integrated-r3'
+$expectedE1AppOnlyDepsVolume =
+    'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE2ArtifactVolume =
     'bb10browser-2444-artifacts-e2-pgo-generate-r4'
 $expectedE2DepsVolume =
@@ -87,6 +92,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
+$expectedHotBaselineSettingsSha256 =
+    '8ec8c97235335ce4c97e33d70081a971368c0b257f385d2d338e3350e7c06255'
+$expectedHotBaselineSettingsBytes = [long]4137
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
     'collection_policy' = 'general-web-unattended-load-only-v1'
@@ -198,8 +206,18 @@ if (-not $requireIntegratedFamily -and
         $ExpectedBuildId -lt 0) {
     throw 'Legacy BAR audit requires an explicit non-negative -ExpectedBuildId.'
 }
-if ($RequireE1Integrated -and $ExpectedBuildId -ne 141) {
-    throw 'The immutable E1 application provenance requires ExpectedBuildId=141.'
+if ($RequireE1AppOnlyHotBaseline -and -not $RequireE1Integrated) {
+    throw '-RequireE1AppOnlyHotBaseline requires -RequireE1Integrated.'
+}
+if ($RequireE1Integrated) {
+    if ($RequireE1AppOnlyHotBaseline) {
+        if ($ExpectedBuildId -lt 147) {
+            throw 'E1 app-only hot-baseline BARs require ExpectedBuildId=147 or newer.'
+        }
+    }
+    elseif ($ExpectedBuildId -ne 141) {
+        throw 'Historical E1 requires ExpectedBuildId=141; ExpectedBuildId 147 or newer additionally requires -RequireE1AppOnlyHotBaseline.'
+    }
 }
 if ($RequireE2PgoGenerate -and $ExpectedBuildId -ne 142) {
     throw 'The recovered E2 training BAR requires ExpectedBuildId=142.'
@@ -212,13 +230,17 @@ $expectedAppVersion = if ($RequireE2PgoGenerate) {
 } elseif ($RequireE3PgoUse) {
     "b$ExpectedBuildId-e3-pgo-use-r4"
 } elseif ($RequireE1Integrated) {
-    'b141-e1-runtime-r1'
+    if ($RequireE1AppOnlyHotBaseline) {
+        "b$ExpectedBuildId-e1-app-only-hot-baseline-r1"
+    }
+    else {
+        'b141-e1-runtime-r1'
+    }
 } else {
     "b$ExpectedBuildId-legacy-r1"
 }
 $expectedRuntimeAppVersion = 'b141-e1-runtime-r1'
-$expectedParentE1ArtifactVolume =
-    'bb10browser-2444-artifacts-e1-integrated-r3'
+$expectedParentE1ArtifactVolume = $expectedE1AppOnlyArtifactVolume
 $expectedParentE1GitHead =
     'e1496090f830ced6f7e86426ffeec6737eac3ba8'
 $expectedParentE1WebKitSha256 =
@@ -5071,7 +5093,22 @@ $requiredPgoPackageInputs = @(
     "pgo_allocator_evidence_sha256=$pgoAllocatorEvidenceSha256",
     "pgo_allocator_evidence_role=$pgoAllocatorEvidenceRole"
 )
-if ($RequireE2PgoGenerate) {
+if ($RequireE1AppOnlyHotBaseline) {
+    $requiredPgoPackageInputs += @(
+        'require_e1_app_only_hot_baseline=1',
+        'e1_app_only_runtime_jit_overlay=e1-app-only-hot-baseline-v1',
+        "e1_app_only_runtime_jit_policy=$expectedE3JitPolicy",
+        'e1_app_only_runtime_jsc_jit=baseline',
+        'e1_app_only_runtime_jsc_concurrent_jit=off',
+        'e1_app_only_runtime_jsc_regexp_jit=off',
+        'e1_app_only_runtime_jsc_baseline_threshold=1000',
+        'e1_app_only_runtime_jsc_jit_scale=100',
+        'e1_app_only_runtime_jsc_ram=768',
+        "artifact_volume=$expectedE1AppOnlyArtifactVolume",
+        "deps_volume=$expectedE1AppOnlyDepsVolume"
+    )
+}
+elseif ($RequireE2PgoGenerate) {
     $requiredPgoPackageInputs += @(
         "artifact_volume=$expectedE2ArtifactVolume",
         "deps_volume=$expectedE2DepsVolume"
@@ -5090,6 +5127,83 @@ if (-not $RequireE3PgoUse) {
     )
 }
 $packageInputRows = @(Get-Content $packageInputs)
+$disabledE1AppOnlyPackageInputs = @(
+    'require_e1_app_only_hot_baseline=0',
+    'e1_app_only_runtime_jit_overlay=none',
+    'e1_app_only_runtime_jit_policy=none',
+    'e1_app_only_runtime_jsc_jit=none',
+    'e1_app_only_runtime_jsc_concurrent_jit=none',
+    'e1_app_only_runtime_jsc_regexp_jit=none',
+    'e1_app_only_runtime_jsc_baseline_threshold=none',
+    'e1_app_only_runtime_jsc_jit_scale=none',
+    'e1_app_only_runtime_jsc_ram=none'
+)
+$e1AppOnlyPackageInputKeys = @(
+    $disabledE1AppOnlyPackageInputs | ForEach-Object {
+        $_.Split('=', 2)[0]
+    }
+)
+$presentE1AppOnlyPackageInputRows = @(
+    $packageInputRows | Where-Object {
+        $e1AppOnlyPackageInputKeys -ccontains $_.Split('=', 2)[0]
+    }
+)
+if (-not $RequireE1AppOnlyHotBaseline -and
+        ($ExpectedBuildId -ge 147 -or
+            $presentE1AppOnlyPackageInputRows.Count -gt 0)) {
+    $requiredPgoPackageInputs += $disabledE1AppOnlyPackageInputs
+}
+$hotBaselineEnabled =
+    $RequireE1AppOnlyHotBaseline -or $RequireE3PgoUse
+$expectedHotBaselinePackageInputs = if ($hotBaselineEnabled) {
+    @(
+        "hot_baseline_settings_sha256=$expectedHotBaselineSettingsSha256",
+        "hot_baseline_settings_bytes=$expectedHotBaselineSettingsBytes"
+    )
+}
+else {
+    @(
+        'hot_baseline_settings_sha256=none',
+        'hot_baseline_settings_bytes=none'
+    )
+}
+$hotBaselinePackageInputKeys = @(
+    $expectedHotBaselinePackageInputs | ForEach-Object {
+        $_.Split('=', 2)[0]
+    }
+)
+$presentHotBaselinePackageInputRows = @(
+    $packageInputRows | Where-Object {
+        $hotBaselinePackageInputKeys -ccontains $_.Split('=', 2)[0]
+    }
+)
+if ($ExpectedBuildId -ge 147 -or
+        $RequireE1AppOnlyHotBaseline -or
+        $presentHotBaselinePackageInputRows.Count -gt 0) {
+    $requiredPgoPackageInputs += $expectedHotBaselinePackageInputs
+}
+if ($hotBaselineEnabled -and
+        ($ExpectedBuildId -ge 147 -or
+            $RequireE1AppOnlyHotBaseline -or
+            $presentHotBaselinePackageInputRows.Count -gt 0)) {
+    $actualHotBaselineSettingsSha256 =
+        $settingsHash.ToLowerInvariant()
+    $actualHotBaselineSettingsBytes = (
+        Get-Item -LiteralPath (Join-Path $staging 'data\settings.conf')
+    ).Length
+    if ($actualHotBaselineSettingsSha256 -cne
+            $expectedHotBaselineSettingsSha256 -or
+            $actualHotBaselineSettingsBytes -ne
+                $expectedHotBaselineSettingsBytes) {
+        throw (
+            'Packaged hot-baseline settings identity mismatch: ' +
+            "expected_sha256=$expectedHotBaselineSettingsSha256 " +
+            "actual_sha256=$actualHotBaselineSettingsSha256 " +
+            "expected_bytes=$expectedHotBaselineSettingsBytes " +
+            "actual_bytes=$actualHotBaselineSettingsBytes"
+        )
+    }
+}
 if ($RequireE3PgoUse) {
     $e3ArtifactVolumeOwnerRows = @($packageInputRows | Where-Object {
         $_ -cmatch '^e3_artifact_volume_owner='
@@ -5573,7 +5687,7 @@ if ($settingsText -notmatch '(?m)^telegram-legacy-idb-cleanup=auto\s*$') {
 if ($settingsText -notmatch '(?m)^telegram-cold-idb-retry=off\s*$') {
     throw 'Packaged settings must keep Telegram cold IndexedDB retry disabled for the clean baseline'
 }
-if ($RequireE3PgoUse) {
+if ($RequireE3PgoUse -or $RequireE1AppOnlyHotBaseline) {
     $expectedJscSettings = [ordered]@{
         'jsc-jit' = 'baseline'
         'jsc-concurrent-jit' = 'off'
