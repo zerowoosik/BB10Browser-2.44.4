@@ -1911,7 +1911,7 @@ function Stop-DNameProcesses {
         throw "Refusing a duplicate TERM for run=$($RunContext.Id) first_target=$($RunContext.TermTargetPid) current_target=$entryPid"
     }
 
-    $progressEvidence = [pscustomobject][ordered]@{
+    $terminationProgressEvidence = [pscustomobject][ordered]@{
         evidence_state = 'pre-term-observed'
         process_set_was_running = $true
         requested_signal = 'TERM'
@@ -1950,34 +1950,34 @@ function Stop-DNameProcesses {
         verified = $false
     }
     Publish-DNameTerminationEvidence `
-        -Evidence $progressEvidence `
+        -Evidence $terminationProgressEvidence `
         -RunContext $RunContext
     if ($null -ne $ProgressEvidence) {
         $ProgressEvidence.Value =
-            $progressEvidence
+            $terminationProgressEvidence
     }
 
     if ($null -ne $RunContext) {
         $RunContext.TermAttempted = $true
         $RunContext.TermTargetPid = $entryPid
     }
-    $progressEvidence.evidence_state =
+    $terminationProgressEvidence.evidence_state =
         'term-command-in-flight'
-    $progressEvidence.term_attempted_once = $true
+    $terminationProgressEvidence.term_attempted_once = $true
     try {
         $termOutput = @(Invoke-Device `
             "if kill -TERM $entryPid 2>/dev/null; then echo TERM_SENT:$entryPid; elif [ ! -d '/proc/$entryPid' ]; then echo TERM_RACED:$entryPid; else echo TERM_FAILED:$entryPid; exit 78; fi")
     }
     catch {
-        $progressEvidence.evidence_state =
+        $terminationProgressEvidence.evidence_state =
             'term-command-failed'
-        $progressEvidence.term_delivery =
+        $terminationProgressEvidence.term_delivery =
             'command-failed'
-        $progressEvidence.term_error =
+        $terminationProgressEvidence.term_error =
             "$($_.Exception.Message)"
         throw
     }
-    $progressEvidence.term_command_output =
+    $terminationProgressEvidence.term_command_output =
         @($termOutput)
     $termDelivery = if ($termOutput -contains "TERM_SENT:$entryPid") {
         'sent'
@@ -1988,19 +1988,19 @@ function Stop-DNameProcesses {
     else {
         ''
     }
-    $progressEvidence.evidence_state =
+    $terminationProgressEvidence.evidence_state =
         'post-term-delivery-observed'
-    $progressEvidence.term_delivery =
+    $terminationProgressEvidence.term_delivery =
         $termDelivery
-    $progressEvidence.normal_term_sent =
+    $terminationProgressEvidence.normal_term_sent =
         [bool]($termDelivery -ceq 'sent')
     if ([string]::IsNullOrEmpty($termDelivery)) {
-        $progressEvidence.term_error =
+        $terminationProgressEvidence.term_error =
             'TERM command output did not confirm delivery'
         throw "TERM was not confirmed for exact entry PID=$entryPid"
     }
     if ($RequireTermSent -and $termDelivery -cne 'sent') {
-        $progressEvidence.term_error =
+        $terminationProgressEvidence.term_error =
             'Training run requires confirmed TERM delivery'
         throw "Training run requires confirmed TERM delivery, not a race: entry_pid=$entryPid"
     }
@@ -2018,21 +2018,21 @@ function Stop-DNameProcesses {
                     role = Get-ProcessRole -Process $_
                 }
             } | Sort-Object role, pid)
-        $progressEvidence.evidence_state =
+        $terminationProgressEvidence.evidence_state =
             'waiting-for-graceful-exit'
-        $progressEvidence.post_term_process_probe_completed =
+        $terminationProgressEvidence.post_term_process_probe_completed =
             $true
-        $progressEvidence.wait_samples =
+        $terminationProgressEvidence.wait_samples =
             $waitSamples
-        $progressEvidence.elapsed_ms =
+        $terminationProgressEvidence.elapsed_ms =
             [long]$watch.ElapsedMilliseconds
-        $progressEvidence.remaining_pids_after =
+        $terminationProgressEvidence.remaining_pids_after =
             @($remainingRecords | ForEach-Object {
                     [int]$_.pid
                 } | Sort-Object)
-        $progressEvidence.remaining_processes_after =
+        $terminationProgressEvidence.remaining_processes_after =
             $remainingRecords
-        $progressEvidence.child_exit_verified =
+        $terminationProgressEvidence.child_exit_verified =
             [bool](@($remainingRecords | Where-Object {
                         [int]$_.pid -ne $entryPid
                     }).Count -eq 0)
@@ -2043,16 +2043,16 @@ function Stop-DNameProcesses {
                     [int]$_.Pid -notin $expectedPids
                 })
             if ($unexpected.Count -gt 0) {
-                $progressEvidence.evidence_state =
+                $terminationProgressEvidence.evidence_state =
                     'respawn-or-new-pid-observed'
-                $progressEvidence.respawn_or_new_pid_observed =
+                $terminationProgressEvidence.respawn_or_new_pid_observed =
                     $true
-                $progressEvidence.respawn_or_new_processes =
+                $terminationProgressEvidence.respawn_or_new_processes =
                     @($remainingRecords | Where-Object {
                             [int]$_.pid -notin
                                 $expectedPids
                         })
-                $progressEvidence.term_error =
+                $terminationProgressEvidence.term_error =
                     'New or respawned DName PID appeared after TERM'
                 throw "New or respawned DName PID appeared after TERM; no further signal is permitted: $($unexpected.Line -join ' | ')"
             }
@@ -2061,11 +2061,11 @@ function Stop-DNameProcesses {
         $watch.Elapsed.TotalSeconds -lt $StopTimeoutSeconds)
     $watch.Stop()
     if ($remaining.Count -gt 0) {
-        $progressEvidence.evidence_state =
+        $terminationProgressEvidence.evidence_state =
             'graceful-exit-timeout'
-        $progressEvidence.elapsed_ms =
+        $terminationProgressEvidence.elapsed_ms =
             [long]$watch.ElapsedMilliseconds
-        $progressEvidence.term_error =
+        $terminationProgressEvidence.term_error =
             "Graceful exact-DName stop timed out after $StopTimeoutSeconds seconds"
         throw "Graceful exact-DName stop timed out after $StopTimeoutSeconds seconds; abrupt cleanup is forbidden: $($remaining.Line -join ' | ')"
     }
