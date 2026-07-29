@@ -899,7 +899,7 @@ function Wait-HealthyDwell {
 
     $history = [Collections.Generic.List[object]]::new()
     $deadline = [DateTimeOffset]::UtcNow.AddSeconds($Seconds)
-    $fourWebSettleDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    $webSettleDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
     $consecutiveUnknown = 0
     $finalSnapshot = $null
     while ($true) {
@@ -910,12 +910,36 @@ function Wait-HealthyDwell {
             $snapshot.NavigationReady -and
             $snapshot.UiPid -eq $ExpectedPid -and
             $snapshot.WebPids.Count -eq 4 -and
-            [DateTimeOffset]::UtcNow -lt $fourWebSettleDeadline)
+            [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
+        $retiringStoppedWebPids = @(
+            $snapshot.TargetStoppedPids | Where-Object {
+                $_ -in $snapshot.WebPids
+            })
+        # QNX can expose the old WebProcess as STOPPED for one inventory
+        # sample while a cross-origin replacement is already active.
+        $transientRetiringWebSettle = (
+            $snapshot.UiPid -eq $ExpectedPid -and
+            $snapshot.WebPids.Count -in @(2, 3, 4) -and
+            $snapshot.NetworkPids.Count -eq 1 -and
+            $snapshot.TargetStoppedPids.Count -eq 1 -and
+            $retiringStoppedWebPids.Count -eq 1 -and
+            $snapshot.TargetActivePids.Count -eq
+                (1 + $snapshot.WebPids.Count) -and
+            $snapshot.SiblingDebugPids.Count -eq 0 -and
+            $snapshot.CompetingActivePids.Count -eq 0 -and
+            $snapshot.CompetingStoppedPids.Count -eq 0 -and
+            $null -ne $snapshot.Brightness -and
+            $snapshot.Brightness -gt 0 -and
+            [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
+        $transientWebSettle = (
+            $transientFourWebSettle -or
+            $transientRetiringWebSettle)
         $history.Add([pscustomobject]@{
             observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
             state = $snapshot.State
             navigation_ready = $snapshot.NavigationReady
             transient_four_web_settle = $transientFourWebSettle
+            transient_retiring_web_settle = $transientRetiringWebSettle
             ui_pid = $snapshot.UiPid
             web_pids = [int64[]]$snapshot.WebPids
             network_pids = [int64[]]$snapshot.NetworkPids
@@ -939,7 +963,7 @@ function Wait-HealthyDwell {
         }
         elseif ($snapshot.State -cne 'HEALTHY' -or
                 $snapshot.UiPid -ne $ExpectedPid) {
-            if ($transientFourWebSettle) {
+            if ($transientWebSettle) {
                 Assert-TerminalAck -Ack $ack `
                     -ExpectedTerminal $ExpectedTerminal `
                     -ExpectedPid $ExpectedPid `
