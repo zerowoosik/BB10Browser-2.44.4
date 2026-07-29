@@ -383,12 +383,12 @@ function Get-DeviceSnapshot {
     if (-not $threadObservationValid) {
         $script:DeviceUnknownCount++
     }
-    # With page cache enabled, WebKit can retain the previous full WebProcess
-    # and one four-thread spare beside the active process. All three must be
-    # live children of this exact DName; a larger steady pool remains a
-    # failure.
+    # With page cache enabled, repeated cross-origin navigation can retain up
+    # to three cached/spare WebProcesses beside the active process. Keeping
+    # that bounded pool trades available RAM for faster back/forward web-app
+    # response; a larger steady pool remains a failure.
     $healthy = $uiPids.Count -eq 1 -and
-        $webPids.Count -in @(1, 2, 3) -and
+        $webPids.Count -in @(1, 2, 3, 4) -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
         $targetActive.Count -eq (2 + $webPids.Count) -and
         $targetStopped.Count -eq 0 -and
@@ -396,18 +396,18 @@ function Get-DeviceSnapshot {
         $null -ne $brightness -and
         $brightness -gt 0
     $startupReady = $uiPids.Count -eq 1 -and
-        $webPids.Count -in @(0, 1, 2, 3) -and
+        $webPids.Count -in @(0, 1, 2, 3, 4) -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
         $targetActive.Count -eq (2 + $webPids.Count) -and
         $targetStopped.Count -eq 0 -and
         $competingActive.Count -eq 0 -and
         $null -ne $brightness -and
         $brightness -gt 0
-    # Cross-origin process swaps can briefly expose cached, spare, retiring
-    # and incoming WebProcesses together. Permit that fourth process only
-    # while navigation is in flight; dwell and final gates remain stricter.
+    # Cross-origin process swaps can briefly expose the bounded steady pool
+    # plus one incoming WebProcess. Dwell permits that fifth process only for
+    # a short settle window; the final gate remains capped at four.
     $navigationReady = $uiPids.Count -eq 1 -and
-        $webPids.Count -in @(0, 1, 2, 3, 4) -and
+        $webPids.Count -in @(0, 1, 2, 3, 4, 5) -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
         $targetActive.Count -eq (2 + $webPids.Count) -and
         $targetStopped.Count -eq 0 -and
@@ -906,10 +906,10 @@ function Wait-HealthyDwell {
         $snapshot = Get-DeviceSnapshot
         $ack = $null
         try { $ack = Get-LiveAck } catch { $ack = $null }
-        $transientFourWebSettle = (
+        $transientFiveWebSettle = (
             $snapshot.NavigationReady -and
             $snapshot.UiPid -eq $ExpectedPid -and
-            $snapshot.WebPids.Count -eq 4 -and
+            $snapshot.WebPids.Count -eq 5 -and
             [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
         $retiringStoppedWebPids = @(
             $snapshot.TargetStoppedPids | Where-Object {
@@ -919,7 +919,7 @@ function Wait-HealthyDwell {
         # sample while a cross-origin replacement is already active.
         $transientRetiringWebSettle = (
             $snapshot.UiPid -eq $ExpectedPid -and
-            $snapshot.WebPids.Count -in @(2, 3, 4) -and
+            $snapshot.WebPids.Count -in @(2, 3, 4, 5) -and
             $snapshot.NetworkPids.Count -eq 1 -and
             $snapshot.TargetStoppedPids.Count -eq 1 -and
             $retiringStoppedWebPids.Count -eq 1 -and
@@ -932,13 +932,13 @@ function Wait-HealthyDwell {
             $snapshot.Brightness -gt 0 -and
             [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
         $transientWebSettle = (
-            $transientFourWebSettle -or
+            $transientFiveWebSettle -or
             $transientRetiringWebSettle)
         $history.Add([pscustomobject]@{
             observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
             state = $snapshot.State
             navigation_ready = $snapshot.NavigationReady
-            transient_four_web_settle = $transientFourWebSettle
+            transient_five_web_settle = $transientFiveWebSettle
             transient_retiring_web_settle = $transientRetiringWebSettle
             ui_pid = $snapshot.UiPid
             web_pids = [int64[]]$snapshot.WebPids
