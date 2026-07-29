@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
+#include <limits.h>
 #include <math.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -98,6 +99,13 @@
 #define SANDBOX_LOG_DIR "data/logs"
 #define SANDBOX_DEBUG_LOG_FILE SANDBOX_LOG_DIR "/debug.log"
 #define STARTUP_TIMING_LOG_FILE "/dev/shmem/bb10browser44-timing.log"
+#define LIVE_BENCHMARK_CONTROL_PREFIX "/dev/shmem/bb10browser44-live-control"
+#define LIVE_BENCHMARK_ACK_PREFIX "/dev/shmem/bb10browser44-live-ack"
+#define LIVE_BENCHMARK_PATH_LEN 128
+#define LIVE_BENCHMARK_CONTROL_MAX_BYTES 1024
+#define LIVE_BENCHMARK_POLL_MS 250
+#define LIVE_BENCHMARK_TIMEOUT_MS 300000
+#define LIVE_BENCHMARK_REPLACEMENT_TIMEOUT_MS 15000
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
@@ -880,6 +888,35 @@ static FILE *g_slack_captcha_probe_log;
 static bool g_slack_captcha_probe_session_started;
 static long long g_process_started_ms;
 static long long g_timing_navigation_started_ms;
+/* Debug-only, opt-in navigation control for unattended performance runs.
+ * Commands and acknowledgements stay in RAM and contain only a sanitized
+ * origin. Release builds force this setting off with the diagnostic profile. */
+#if BB10_BUILD_DIAGNOSTICS
+static bool g_live_benchmark_enabled;
+static bool g_live_benchmark_initialized;
+static long long g_live_benchmark_last_poll_ms;
+static unsigned int g_live_benchmark_last_sequence;
+static unsigned int g_live_benchmark_active_sequence;
+static unsigned int g_live_benchmark_active_generation;
+static bool g_live_benchmark_start_observed;
+static bool g_live_benchmark_replacement_allowed;
+static long long g_live_benchmark_replacement_deadline_ms;
+static const char *g_live_benchmark_pending_terminal_state;
+static const char *g_live_benchmark_pending_terminal_reason;
+static unsigned int g_live_benchmark_pending_terminal_generation;
+static long long g_live_benchmark_pending_terminal_ms;
+static long long g_live_benchmark_accepted_ms;
+static ino_t g_live_benchmark_control_inode;
+static off_t g_live_benchmark_control_size = -1;
+static time_t g_live_benchmark_control_mtime;
+static char g_live_benchmark_control_file[LIVE_BENCHMARK_PATH_LEN];
+static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
+static char g_live_benchmark_ack_tmp_file[LIVE_BENCHMARK_PATH_LEN];
+static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
+static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
+static const char *g_live_benchmark_profile =
+    "clean-e3-baseline1000-full-v2";
+#endif
 /* A visible KEEP_AWAKE Screen window prevents the device display from
  * entering its normal five-minute idle timeout. Closing/backgrounding the
  * app restores system policy because the property belongs to this window. */
@@ -1856,6 +1893,7 @@ static bool build_diagnostic_profile_lookup(const char *key,
         "interaction-metrics",
         "jsc-compile-report",
         "keyboard-metrics",
+        "live-benchmark-control",
         "memory-pressure-trace",
         "mimalloc-collect",
         "network-trace",
@@ -7986,6 +8024,160 @@ static void configure_startup_timing(void)
     }
 }
 
+#if BB10_BUILD_DIAGNOSTICS
+static bool browser_live_benchmark_setting_equals(const char *key,
+        const char *expected)
+{
+    char shared_path[192];
+    char sandbox_path[128];
+    char value[64];
+    int shared_length;
+    int sandbox_length;
+
+    if (!key || !expected)
+        return false;
+    shared_length = snprintf(shared_path, sizeof(shared_path),
+            LOG_DIR "/%s.txt", key);
+    sandbox_length = snprintf(sandbox_path, sizeof(sandbox_path),
+            "data/%s.txt", key);
+    if (shared_length <= 0 || (size_t)shared_length >= sizeof(shared_path) ||
+            sandbox_length <= 0 ||
+            (size_t)sandbox_length >= sizeof(sandbox_path) ||
+            !read_config_text(shared_path, sandbox_path, value,
+                sizeof(value), NULL))
+        return false;
+    return strcasecmp(value, expected) == 0;
+}
+
+static bool browser_live_benchmark_profile_is_clean(void)
+{
+    static const struct {
+        const char *key;
+        const char *value;
+    } required[] = {
+        { "active-frame-ms", "16" },
+        { "app-diagnostics", "off" },
+        { "cache-model", "document-viewer" },
+        { "content-filter", "on" },
+        { "diagnostic-trace", "off" },
+        { "dns-prefetch", "naver" },
+        { "dom-probe", "off" },
+        { "dom-cache-preserve-hits", "off" },
+        { "idle-animation-frame-ms", "100" },
+        { "idle-frame-ms", "33" },
+        { "interaction-metrics", "off" },
+        { "interaction-page-animation-frame-ms", "100" },
+        { "jsc-compile-report", "off" },
+        { "jsc-concurrent-gc", "auto" },
+        { "jsc-concurrent-jit", "off" },
+        { "jsc-gc-markers", "auto" },
+        { "jsc-jit", "baseline" },
+        { "jsc-jit-scale", "100" },
+        { "jsc-regexp-jit", "off" },
+        { "jsc-baseline-threshold", "1000" },
+        { "jsc-ram", "768" },
+        { "keyboard-metrics", "off" },
+        { "keep-awake", "on" },
+        { "large-image-async-visible", "off" },
+        { "loading-frame-ms", "16" },
+        { "loading-style-frame-coalesce", "off" },
+        { "loading-visible-tiles-only", "off" },
+        { "memory-resource-cache-mb", "128" },
+        { "memory-pressure-monitor", "off" },
+        { "memory-pressure-trace", "off" },
+        { "messageport-handler-coalescing", "off" },
+        { "mimalloc-collect", "off" },
+        { "network-trace", "off" },
+        { "nicosia-painting-threads", "2" },
+        { "page-animation-frame-ms", "33" },
+        { "page-cache", "on" },
+        { "painting-outstanding-cap", "2" },
+        { "performance-probe", "off" },
+        { "preconnect", "off" },
+        { "prefault-libs", "on" },
+        { "qnx-interactive-fifo", "on" },
+        { "qnx-interactive-priority", "11" },
+        { "qnx-interactive-qos", "on" },
+        { "qnx-render-timer-fallback", "off" },
+        { "ram-http-cache", "on" },
+        { "ram-http-cache-limit-mb", "192" },
+        { "ram-http-cache-model", "web-browser" },
+        { "ram-http-cache-persist", "off" },
+        { "sampling-profiler", "off" },
+        { "selector-query-cache-entries", "512" },
+        { "settling-page-animation-frame-ms", "66" },
+        { "slack-captcha-probe", "off" },
+        { "slack-ua", "supported-safari" },
+        { "startup-timing", "on" },
+        { "style-dedup-cache-entries", "1024" },
+        { "telegram-cold-idb-retry", "off" },
+        { "telegram-worker-mode", "main" },
+        { "test-auto-start-url", "off" },
+        { "texture-budget-mb", "160" },
+        { "ua", "safari" },
+        { "webassembly", "off" },
+        { "webcore-phase-telemetry", "off" },
+        { "webfont-block", "on" },
+        { "webkit-ipc-trace", "off" },
+        { "webprocess-allocator", "system" },
+        { "worker-microtask-budget", "0" },
+        { "youtube-mobile-mode", "on" }
+    };
+    size_t index;
+
+    if (g_app_diagnostics_enabled || !g_startup_timing_enabled)
+        return false;
+    for (index = 0; index < sizeof(required) / sizeof(required[0]); ++index) {
+        if (!browser_live_benchmark_setting_equals(required[index].key,
+                    required[index].value))
+            return false;
+    }
+    return true;
+}
+#endif
+
+static void configure_live_benchmark_control(void)
+{
+#if BB10_BUILD_DIAGNOSTICS
+    char buffer[24];
+
+    if (read_config_text(LOG_DIR "/live-benchmark-control.txt",
+                "data/live-benchmark-control.txt", buffer, sizeof(buffer),
+                NULL)) {
+        g_live_benchmark_enabled = browser_text_is_true(buffer);
+    }
+    g_live_benchmark_enabled = g_live_benchmark_enabled &&
+        browser_live_benchmark_profile_is_clean();
+    if (g_live_benchmark_enabled) {
+        long process_id = (long)getpid();
+        int control_length = snprintf(g_live_benchmark_control_file,
+                sizeof(g_live_benchmark_control_file), "%s-%ld",
+                LIVE_BENCHMARK_CONTROL_PREFIX, process_id);
+        int ack_length = snprintf(g_live_benchmark_ack_file,
+                sizeof(g_live_benchmark_ack_file), "%s-%ld",
+                LIVE_BENCHMARK_ACK_PREFIX, process_id);
+        int temp_length = snprintf(g_live_benchmark_ack_tmp_file,
+                sizeof(g_live_benchmark_ack_tmp_file), "%s-%ld.tmp",
+                LIVE_BENCHMARK_ACK_PREFIX, process_id);
+        if (control_length <= 0 ||
+                (size_t)control_length >= sizeof(g_live_benchmark_control_file) ||
+                ack_length <= 0 ||
+                (size_t)ack_length >= sizeof(g_live_benchmark_ack_file) ||
+                temp_length <= 0 ||
+                (size_t)temp_length >= sizeof(g_live_benchmark_ack_tmp_file)) {
+            g_live_benchmark_enabled = false;
+        } else if ((unlink(g_live_benchmark_ack_tmp_file) != 0 &&
+                    errno != ENOENT) ||
+                (unlink(g_live_benchmark_ack_file) != 0 &&
+                    errno != ENOENT)) {
+            /* PID values can be reused after a crash/relaunch. A stale ready
+             * from that older process must never authorize a new command. */
+            g_live_benchmark_enabled = false;
+        }
+    }
+#endif
+}
+
 static void open_startup_timing_log(void)
 {
     if (!g_startup_timing_enabled) {
@@ -8396,6 +8588,525 @@ static void browser_load_url(app_state_t *state, const char *input)
         g_webkit_web_view_load_uri_fn(g_webkit_view, normalized);
     }
 }
+
+#if BB10_BUILD_DIAGNOSTICS
+typedef struct {
+    unsigned int sequence;
+    long process_id;
+    char url[BROWSER_URL_LEN];
+} browser_live_benchmark_command_t;
+
+static bool browser_live_benchmark_https_url_is_safe(const char *url)
+{
+    const char *host_start;
+    const char *authority_end;
+    const char *host_end;
+    const char *port_start;
+    const char *cursor;
+    size_t length;
+
+    if (!url || strncmp(url, "https://", 8) != 0)
+        return false;
+    length = strlen(url);
+    if (length <= 8 || length >= BROWSER_URL_LEN)
+        return false;
+    for (cursor = url; *cursor; ++cursor) {
+        unsigned char character = (unsigned char)*cursor;
+        if (character <= 0x20 || character >= 0x7f || character == '\\' ||
+                character == '"' || character == '\'' || character == '<' ||
+                character == '>')
+            return false;
+    }
+    host_start = url + 8;
+    authority_end = strpbrk(host_start, "/?#");
+    if (!authority_end)
+        authority_end = host_start + strlen(host_start);
+    if (authority_end == host_start ||
+            memchr(host_start, '@', (size_t)(authority_end - host_start)))
+        return false;
+    host_end = memchr(host_start, ':', (size_t)(authority_end - host_start));
+    if (!host_end)
+        host_end = authority_end;
+    if (host_end == host_start)
+        return false;
+    for (cursor = host_start; cursor < host_end; ++cursor) {
+        unsigned char character = (unsigned char)*cursor;
+        if (!isalnum(character) && character != '.' && character != '-')
+            return false;
+    }
+    if (host_end < authority_end) {
+        unsigned long port = 0;
+        port_start = host_end + 1;
+        if (port_start == authority_end)
+            return false;
+        for (cursor = port_start; cursor < authority_end; ++cursor) {
+            unsigned char character = (unsigned char)*cursor;
+            if (!isdigit(character))
+                return false;
+            port = port * 10UL + (unsigned long)(character - '0');
+            if (port > 65535UL)
+                return false;
+        }
+        if (port == 0)
+            return false;
+    }
+    return true;
+}
+
+static bool browser_live_benchmark_write_all(int fd, const char *buffer,
+        size_t length)
+{
+    size_t written = 0;
+
+    while (written < length) {
+        ssize_t result = write(fd, buffer + written, length - written);
+        if (result < 0 && errno == EINTR)
+            continue;
+        if (result <= 0)
+            return false;
+        written += (size_t)result;
+    }
+    return true;
+}
+
+static bool browser_live_benchmark_ack(const char *state, const char *reason,
+        unsigned int generation, long long navigation_ms)
+{
+    char record[640];
+    int record_length;
+    int fd;
+
+    if (!g_live_benchmark_enabled || !state || !reason)
+        return false;
+    record_length = snprintf(record, sizeof(record),
+            "BB10LIVE1\nseq=%u\nstate=%s\nreason=%s\ngeneration=%u\n"
+            "nav_ms=%lld\nrequested_origin=%s\nobserved_origin=%s\n"
+            "start_observed=%d\nprofile=%s\npid=%ld\ncomplete=1\n",
+            g_live_benchmark_active_sequence, state, reason, generation,
+            navigation_ms,
+            g_live_benchmark_requested_origin[0] ?
+                g_live_benchmark_requested_origin : "none",
+            g_live_benchmark_observed_origin[0] ?
+                g_live_benchmark_observed_origin : "none",
+            g_live_benchmark_start_observed ? 1 : 0,
+            g_live_benchmark_profile,
+            (long)getpid());
+    if (record_length <= 0 || (size_t)record_length >= sizeof(record))
+        return false;
+
+    /* A fixed RAM-only temp name plus O_EXCL prevents following a stale
+     * symlink. rename() replaces the directory entry atomically for the
+     * Windows reader; it never writes through an existing ACK symlink. */
+    (void)unlink(g_live_benchmark_ack_tmp_file);
+    fd = open(g_live_benchmark_ack_tmp_file,
+            O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
+        return false;
+    if (!browser_live_benchmark_write_all(fd, record,
+                (size_t)record_length)) {
+        close(fd);
+        (void)unlink(g_live_benchmark_ack_tmp_file);
+        return false;
+    }
+    close(fd);
+    if (rename(g_live_benchmark_ack_tmp_file,
+                g_live_benchmark_ack_file) != 0) {
+        (void)unlink(g_live_benchmark_ack_tmp_file);
+        return false;
+    }
+    return true;
+}
+
+static void browser_live_benchmark_clear_active(void)
+{
+    g_live_benchmark_active_sequence = 0;
+    g_live_benchmark_active_generation = 0;
+    g_live_benchmark_start_observed = false;
+    g_live_benchmark_replacement_allowed = false;
+    g_live_benchmark_replacement_deadline_ms = 0;
+    g_live_benchmark_pending_terminal_state = NULL;
+    g_live_benchmark_pending_terminal_reason = NULL;
+    g_live_benchmark_pending_terminal_generation = 0;
+    g_live_benchmark_pending_terminal_ms = 0;
+    g_live_benchmark_accepted_ms = 0;
+    g_live_benchmark_control_inode = 0;
+    g_live_benchmark_control_size = -1;
+    g_live_benchmark_control_mtime = 0;
+    g_live_benchmark_requested_origin[0] = '\0';
+    g_live_benchmark_observed_origin[0] = '\0';
+}
+
+static void browser_live_benchmark_terminal(const char *state,
+        const char *reason, unsigned int generation, long long navigation_ms)
+{
+    if (browser_live_benchmark_ack(state, reason, generation, navigation_ms)) {
+        browser_live_benchmark_clear_active();
+        return;
+    }
+    g_live_benchmark_pending_terminal_state = state;
+    g_live_benchmark_pending_terminal_reason = reason;
+    g_live_benchmark_pending_terminal_generation = generation;
+    g_live_benchmark_pending_terminal_ms = navigation_ms;
+}
+
+static int browser_live_benchmark_read_command(
+        browser_live_benchmark_command_t *command, struct stat *metadata_out)
+{
+    struct stat before;
+    struct stat after;
+    struct stat final;
+    char buffer[LIVE_BENCHMARK_CONTROL_MAX_BYTES + 1];
+    char *line;
+    char *save = NULL;
+    bool header_seen = false;
+    bool sequence_seen = false;
+    bool process_seen = false;
+    bool action_seen = false;
+    bool url_seen = false;
+    bool complete_seen = false;
+    size_t total = 0;
+    int fd;
+
+    if (!command || lstat(g_live_benchmark_control_file, &before) != 0)
+        return 0;
+    if (!S_ISREG(before.st_mode) || before.st_nlink != 1 ||
+            before.st_uid != 0 ||
+            (before.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+            before.st_size <= 0 ||
+            before.st_size > LIVE_BENCHMARK_CONTROL_MAX_BYTES)
+        return -1;
+    if (g_live_benchmark_initialized &&
+            before.st_ino == g_live_benchmark_control_inode &&
+            before.st_size == g_live_benchmark_control_size &&
+            before.st_mtime == g_live_benchmark_control_mtime)
+        return 2;
+    fd = open(g_live_benchmark_control_file, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &after) != 0 || !S_ISREG(after.st_mode) ||
+            after.st_nlink != 1 || after.st_uid != 0 ||
+            (after.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+            after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
+            after.st_size != before.st_size) {
+        close(fd);
+        return -1;
+    }
+    while (total < (size_t)after.st_size) {
+        ssize_t result = read(fd, buffer + total,
+                (size_t)after.st_size - total);
+        if (result < 0 && errno == EINTR)
+            continue;
+        if (result <= 0) {
+            close(fd);
+            return -1;
+        }
+        total += (size_t)result;
+    }
+    if (fstat(fd, &final) != 0 || !S_ISREG(final.st_mode) ||
+            final.st_nlink != 1 || final.st_uid != 0 ||
+            (final.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+            final.st_dev != after.st_dev || final.st_ino != after.st_ino ||
+            final.st_size != after.st_size ||
+            final.st_mtime != after.st_mtime) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    if (memchr(buffer, '\0', total) != NULL)
+        return -1;
+    buffer[total] = '\0';
+    memset(command, 0, sizeof(*command));
+
+    for (line = strtok_r(buffer, "\n", &save); line;
+            line = strtok_r(NULL, "\n", &save)) {
+        trim_ascii_text(line);
+        if (!line[0])
+            continue;
+        if (!header_seen) {
+            if (strcmp(line, "BB10LIVE1") != 0)
+                return -1;
+            header_seen = true;
+        } else if (complete_seen) {
+            return -1;
+        } else if (strncmp(line, "seq=", 4) == 0) {
+            char *end = NULL;
+            const char *digit;
+            unsigned long parsed;
+            if (sequence_seen)
+                return -1;
+            if (!line[4])
+                return -1;
+            for (digit = line + 4; *digit; ++digit) {
+                if (!isdigit((unsigned char)*digit))
+                    return -1;
+            }
+            errno = 0;
+            parsed = strtoul(line + 4, &end, 10);
+            if (errno != 0 || end == line + 4 || *end != '\0' ||
+                    parsed == 0 || parsed > UINT_MAX)
+                return -1;
+            command->sequence = (unsigned int)parsed;
+            sequence_seen = true;
+        } else if (strncmp(line, "pid=", 4) == 0) {
+            char *end = NULL;
+            const char *digit;
+            unsigned long parsed;
+            if (process_seen || !line[4])
+                return -1;
+            for (digit = line + 4; *digit; ++digit) {
+                if (!isdigit((unsigned char)*digit))
+                    return -1;
+            }
+            errno = 0;
+            parsed = strtoul(line + 4, &end, 10);
+            if (errno != 0 || end == line + 4 || *end != '\0' ||
+                    parsed == 0 || parsed > LONG_MAX)
+                return -1;
+            command->process_id = (long)parsed;
+            process_seen = true;
+        } else if (strcmp(line, "action=navigate") == 0) {
+            if (action_seen)
+                return -1;
+            action_seen = true;
+        } else if (strncmp(line, "url=", 4) == 0) {
+            size_t url_length = strlen(line + 4);
+            if (url_seen || url_length == 0 ||
+                    url_length >= sizeof(command->url))
+                return -1;
+            memcpy(command->url, line + 4, url_length + 1);
+            url_seen = true;
+        } else if (strcmp(line, "complete=1") == 0) {
+            if (complete_seen)
+                return -1;
+            complete_seen = true;
+        } else {
+            return -1;
+        }
+    }
+    if (!header_seen || !sequence_seen || !process_seen || !action_seen ||
+            !url_seen || !complete_seen ||
+            command->process_id != (long)getpid() ||
+            !browser_live_benchmark_https_url_is_safe(command->url))
+        return -1;
+    if (metadata_out)
+        *metadata_out = after;
+    return 1;
+}
+
+static void browser_live_benchmark_navigation_state(const char *state,
+        const char *reason, unsigned int generation, const char *uri,
+        bool terminal)
+{
+    char observed_origin[BROWSER_URL_LEN];
+    long long navigation_ms;
+
+    if (!g_live_benchmark_enabled ||
+            g_live_benchmark_active_sequence == 0 ||
+            g_live_benchmark_pending_terminal_state)
+        return;
+    browser_uri_for_log(uri, observed_origin, sizeof(observed_origin));
+    if (strcmp(state, "started") == 0) {
+        if (!g_live_benchmark_start_observed) {
+            if (generation != g_live_benchmark_active_generation)
+                return;
+            if (strcmp(observed_origin,
+                        g_live_benchmark_requested_origin) != 0) {
+                snprintf(g_live_benchmark_observed_origin,
+                        sizeof(g_live_benchmark_observed_origin), "%s",
+                        observed_origin);
+                browser_live_benchmark_terminal("failed", "origin-mismatch",
+                        generation, now_ms() - g_live_benchmark_accepted_ms);
+                return;
+            }
+            g_live_benchmark_start_observed = true;
+        } else if (g_live_benchmark_replacement_allowed &&
+                generation == g_live_benchmark_active_generation + 1U) {
+            g_live_benchmark_active_generation = generation;
+            g_live_benchmark_replacement_allowed = false;
+            g_live_benchmark_replacement_deadline_ms = 0;
+        } else if (generation != g_live_benchmark_active_generation) {
+            return;
+        }
+    } else if (!g_live_benchmark_start_observed ||
+            (g_live_benchmark_replacement_allowed && !terminal) ||
+            generation != g_live_benchmark_active_generation) {
+        return;
+    }
+    if (terminal && g_live_benchmark_replacement_allowed) {
+        g_live_benchmark_replacement_allowed = false;
+        g_live_benchmark_replacement_deadline_ms = 0;
+    }
+    snprintf(g_live_benchmark_observed_origin,
+            sizeof(g_live_benchmark_observed_origin), "%s", observed_origin);
+    navigation_ms = g_live_benchmark_accepted_ms > 0 ?
+        now_ms() - g_live_benchmark_accepted_ms : -1;
+    if (terminal)
+        browser_live_benchmark_terminal(state, reason, generation,
+                navigation_ms);
+    else
+        (void)browser_live_benchmark_ack(state, reason, generation,
+                navigation_ms);
+}
+
+static void browser_live_benchmark_navigation_cancelled(
+        unsigned int generation, const char *uri)
+{
+    char observed_origin[BROWSER_URL_LEN];
+
+    if (!g_live_benchmark_enabled ||
+            g_live_benchmark_active_sequence == 0 ||
+            g_live_benchmark_pending_terminal_state ||
+            !g_live_benchmark_start_observed ||
+            generation != g_live_benchmark_active_generation)
+        return;
+    browser_uri_for_log(uri, observed_origin, sizeof(observed_origin));
+    snprintf(g_live_benchmark_observed_origin,
+            sizeof(g_live_benchmark_observed_origin), "%s", observed_origin);
+    g_live_benchmark_replacement_allowed = true;
+    g_live_benchmark_replacement_deadline_ms =
+        now_ms() + LIVE_BENCHMARK_REPLACEMENT_TIMEOUT_MS;
+    (void)browser_live_benchmark_ack("redirecting", "load-cancelled",
+            generation, now_ms() - g_live_benchmark_accepted_ms);
+}
+
+static void browser_poll_live_benchmark_control(app_state_t *state)
+{
+    browser_live_benchmark_command_t command;
+    struct stat metadata;
+    long long now;
+    int read_result;
+
+    if (!g_live_benchmark_enabled || !state || !state->browser_ready)
+        return;
+    now = now_ms();
+    if (g_live_benchmark_last_poll_ms > 0 &&
+            now - g_live_benchmark_last_poll_ms < LIVE_BENCHMARK_POLL_MS)
+        return;
+    g_live_benchmark_last_poll_ms = now;
+    if (g_live_benchmark_pending_terminal_state) {
+        if (browser_live_benchmark_ack(
+                    g_live_benchmark_pending_terminal_state,
+                    g_live_benchmark_pending_terminal_reason,
+                    g_live_benchmark_pending_terminal_generation,
+                    g_live_benchmark_pending_terminal_ms)) {
+            browser_live_benchmark_clear_active();
+        }
+        return;
+    }
+    if (g_live_benchmark_active_sequence != 0 &&
+            g_live_benchmark_replacement_allowed &&
+            g_live_benchmark_replacement_deadline_ms > 0 &&
+            now >= g_live_benchmark_replacement_deadline_ms) {
+        browser_live_benchmark_terminal("failed",
+                "replacement-start-timeout",
+                g_live_benchmark_active_generation,
+                now - g_live_benchmark_accepted_ms);
+        if (g_live_benchmark_pending_terminal_state)
+            return;
+    }
+    if (g_live_benchmark_active_sequence != 0 &&
+            g_live_benchmark_accepted_ms > 0 &&
+            now - g_live_benchmark_accepted_ms >=
+                LIVE_BENCHMARK_TIMEOUT_MS) {
+        browser_live_benchmark_terminal("failed", "controller-timeout",
+                g_live_benchmark_active_generation,
+                now - g_live_benchmark_accepted_ms);
+        if (g_live_benchmark_pending_terminal_state)
+            return;
+    }
+
+    read_result = browser_live_benchmark_read_command(&command, &metadata);
+    if (read_result == 0) {
+        if (!g_live_benchmark_initialized) {
+            g_live_benchmark_initialized = browser_live_benchmark_ack(
+                    "ready", "no-command",
+                    g_browser_navigation_generation, 0);
+        }
+        return;
+    }
+    if (read_result < 0) {
+        if (!g_live_benchmark_initialized) {
+            g_live_benchmark_initialized = browser_live_benchmark_ack(
+                    "ready", "invalid-command-baselined",
+                    g_browser_navigation_generation, 0);
+        }
+        return;
+    }
+    if (read_result == 2)
+        return;
+    g_live_benchmark_control_inode = metadata.st_ino;
+    g_live_benchmark_control_size = metadata.st_size;
+    g_live_benchmark_control_mtime = metadata.st_mtime;
+
+    if (!g_live_benchmark_initialized) {
+        /* Never replay a command left by an older process. The harness waits
+         * for ready and then advances this monotonic sequence. */
+        g_live_benchmark_last_sequence = command.sequence;
+        g_live_benchmark_active_sequence = command.sequence;
+        browser_uri_for_log(command.url, g_live_benchmark_requested_origin,
+                sizeof(g_live_benchmark_requested_origin));
+        g_live_benchmark_initialized = browser_live_benchmark_ack(
+                "ready", "stale-command-baselined",
+                g_browser_navigation_generation, 0);
+        g_live_benchmark_active_sequence = 0;
+        g_live_benchmark_requested_origin[0] = '\0';
+        if (!g_live_benchmark_initialized) {
+            g_live_benchmark_control_inode = 0;
+            g_live_benchmark_control_size = -1;
+            g_live_benchmark_control_mtime = 0;
+        }
+        return;
+    }
+    if (command.sequence <= g_live_benchmark_last_sequence)
+        return;
+    if (g_live_benchmark_active_sequence != 0)
+        return;
+
+    g_live_benchmark_last_sequence = command.sequence;
+    g_live_benchmark_active_sequence = command.sequence;
+    if (g_browser_navigation_generation == UINT_MAX) {
+        browser_uri_for_log(command.url, g_live_benchmark_requested_origin,
+                sizeof(g_live_benchmark_requested_origin));
+        browser_live_benchmark_terminal("failed", "generation-overflow", 0, 0);
+        return;
+    }
+    g_live_benchmark_active_generation =
+        g_browser_navigation_generation + 1U;
+    g_live_benchmark_start_observed = false;
+    g_live_benchmark_replacement_allowed = false;
+    g_live_benchmark_replacement_deadline_ms = 0;
+    g_live_benchmark_accepted_ms = now;
+    browser_uri_for_log(command.url, g_live_benchmark_requested_origin,
+            sizeof(g_live_benchmark_requested_origin));
+    g_live_benchmark_observed_origin[0] = '\0';
+    (void)browser_live_benchmark_ack("accepted", "validated",
+            g_live_benchmark_active_generation, 0);
+    browser_load_url(state, command.url);
+}
+#else
+static void browser_live_benchmark_navigation_state(const char *state,
+        const char *reason, unsigned int generation, const char *uri,
+        bool terminal)
+{
+    (void)state;
+    (void)reason;
+    (void)generation;
+    (void)uri;
+    (void)terminal;
+}
+
+static void browser_live_benchmark_navigation_cancelled(
+        unsigned int generation, const char *uri)
+{
+    (void)generation;
+    (void)uri;
+}
+
+static void browser_poll_live_benchmark_control(app_state_t *state)
+{
+    (void)state;
+}
+#endif
 
 static void browser_reload(app_state_t *state)
 {
@@ -12231,6 +12942,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     g_browser_navigation_generation,
                     log_uri,
                     device_free_memory_mb());
+            browser_live_benchmark_navigation_state("started", "load-start",
+                    g_browser_navigation_generation,
+                    g_state.browser_committed_url, false);
             g_idle_prepaint_ready = false;
             g_loading_surface_ready = false;
             browser_publish_scroll_metadata();
@@ -12277,6 +12991,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     now_ms() - g_timing_navigation_started_ms : -1,
                     log_uri,
                     device_free_memory_mb());
+            browser_live_benchmark_navigation_state("committed", "load-commit",
+                    g_browser_navigation_generation,
+                    g_state.browser_committed_url, false);
             if (g_state.browser_load_progress_pct < 50) {
                 g_state.browser_load_progress_pct = 50;
                 g_native_overlay_dirty = true;
@@ -12305,6 +13022,10 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             }
             if (!g_state.browser_load_committed) {
                 app_log("GATE5_LOAD_FINISHED_IGNORED reason=terminal-before-commit");
+                browser_live_benchmark_navigation_state("failed",
+                        "terminal-before-commit",
+                        g_browser_navigation_generation,
+                        g_state.browser_committed_url, true);
                 return;
             }
             g_state.browser_load_in_progress = false;
@@ -12337,6 +13058,9 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                     now_ms() - g_timing_navigation_started_ms : -1,
                     log_uri,
                     device_free_memory_mb());
+            browser_live_benchmark_navigation_state("finished", "load-finished",
+                    g_browser_navigation_generation,
+                    g_state.browser_committed_url, true);
             app_log("GATE9_POST_LOAD_GRACE ms=%d soft_suspend_mb=%d hard_guard_mb=%d",
                     BROWSER_GOV_POST_LOAD_GRACE_MS, browser_governor_suspend_mb(),
                     g_state.browser_mem_guard_mb);
@@ -12406,6 +13130,10 @@ static int webkit_load_failed_cb(void *web_view,
         /* A superseded navigation emits load-failed before the replacement
          * starts. It must not retire the replacement's opaque cover. */
         app_log("GATE5_LOAD_CANCELLED_IGNORED uri=%s", log_uri);
+        if (g_state.browser_ready && web_view == g_webkit_view) {
+            browser_live_benchmark_navigation_cancelled(
+                    g_browser_navigation_generation, failing_uri);
+        }
         return 0;
     }
     startup_timing_log("event=NAV_FAILED generation=%u nav_ms=%lld load_event=%d error_code=%d uri=%s",
@@ -12415,6 +13143,8 @@ static int webkit_load_failed_cb(void *web_view,
             load_event, error ? error->code : 0,
             log_uri);
     if (g_state.browser_ready && web_view == g_webkit_view) {
+        browser_live_benchmark_navigation_state("failed", "load-failed",
+                g_browser_navigation_generation, failing_uri, true);
         /* A real failure has no valid replacement surface. Keep the native
          * white cover and its status text above the child rather than
          * revealing the backend's black clear color. */
@@ -12478,6 +13208,9 @@ static void browser_check_load_timeout(app_state_t *state)
     }
 
     state->browser_load_timed_out = true;
+    browser_live_benchmark_navigation_state("failed", "load-timeout",
+            g_browser_navigation_generation,
+            state->browser_committed_url, true);
     set_browser_status(state, "Still loading after %ds: %s",
             BROWSER_LOAD_TIMEOUT_MS / 1000,
             state->browser_committed_url[0] ? state->browser_committed_url : "(unknown)");
@@ -12580,6 +13313,9 @@ static void webkit_web_process_terminated_cb(void *web_view, int reason, void *u
     }
 
     if (g_state.browser_ready && web_view == g_webkit_view) {
+        browser_live_benchmark_navigation_state("failed",
+                "web-process-terminated", g_browser_navigation_generation,
+                g_state.browser_committed_url, true);
         browser_recover_after_web_process_death(reason_name);
     }
 }
@@ -21419,6 +22155,7 @@ int main(int argc, char *argv[])
     g_process_started_ms = now_ms();
     configure_app_diagnostics();
     configure_startup_timing();
+    configure_live_benchmark_control();
     open_app_logs();
     open_startup_timing_log();
     /* b132: must precede the first WPE/GLib call so a launch-time g_error
@@ -21652,6 +22389,7 @@ int main(int argc, char *argv[])
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());
         if (!interaction_priority) {
+            browser_poll_live_benchmark_control(&g_state);
             browser_probe_address_chrome_if_due();
             browser_finish_telegram_cold_recovery(&g_state);
             browser_refresh_title(&g_state);

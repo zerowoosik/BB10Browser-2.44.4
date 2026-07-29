@@ -204,8 +204,8 @@ if ($RequireE1Integrated -and $ExpectedBuildId -ne 141) {
 if ($RequireE2PgoGenerate -and $ExpectedBuildId -ne 142) {
     throw 'The recovered E2 training BAR requires ExpectedBuildId=142.'
 }
-if ($RequireE3PgoUse -and $ExpectedBuildId -ne 143) {
-    throw 'The final E3 Debug/Release BAR requires ExpectedBuildId=143.'
+if ($RequireE3PgoUse -and $ExpectedBuildId -lt 143) {
+    throw 'The E3 base BAR starts at ExpectedBuildId=143; app-only revisions must use 143 or newer with the pinned E3 engine.'
 }
 $expectedAppVersion = if ($RequireE2PgoGenerate) {
     "b$ExpectedBuildId-e2-pgo-generate-r4"
@@ -5631,11 +5631,14 @@ foreach ($e1DefaultSetting in @(
     'keyboard-metrics=off',
     'keyboard-visible-tile-budget=2',
     'keyboard-page-animation-frame-ms=16',
+    'live-benchmark-control=off',
+    'sampling-profiler=off',
     'webcore-phase-telemetry=off',
     'webcore-phase-report-ms=5000'
 )) {
-    if ($settingsText -notmatch
-            "(?m)^$([regex]::Escape($e1DefaultSetting))\s*$") {
+    $e1DefaultPattern =
+        "(?m)^$([regex]::Escape($e1DefaultSetting))\r?$"
+    if ([regex]::Matches($settingsText, $e1DefaultPattern).Count -ne 1) {
         throw "Packaged E1 baseline setting is missing: $e1DefaultSetting"
     }
 }

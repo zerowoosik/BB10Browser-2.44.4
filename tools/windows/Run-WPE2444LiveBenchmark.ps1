@@ -1,0 +1,1354 @@
+param(
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
+    [ValidateRange(1, 10)]
+    [int]$NaverRuns = 3,
+    [ValidateRange(1, 10)]
+    [int]$DaumRuns = 3,
+    [ValidateRange(1, 10)]
+    [int]$YouTubeRuns = 2,
+    [ValidateRange(1, 10)]
+    [int]$TelegramRuns = 2,
+    [ValidateRange(0, 3)]
+    [int]$SlackRuns = 1,
+    [ValidateRange(250, 5000)]
+    [int]$PollMilliseconds = 1000,
+    [ValidateRange(305, 360)]
+    [int]$NavigationTimeoutSeconds = 330,
+    [string]$OutputRoot = '',
+    [string]$DeviceHost = '169.254.0.1',
+    [string]$DeviceUser = 'root',
+    [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+)
+
+$ErrorActionPreference = 'Stop'
+$script:DeviceUnknownCount = 0
+$script:ProtocolMissCount = 0
+$script:LastAckText = ''
+$script:ControlSequence = 0
+$script:CurrentWorkload = $null
+$script:CurrentSequence = [uint64]0
+$script:CurrentGeneration = [uint64]0
+$script:CurrentStage = 'startup'
+$script:CurrentRunDir = ''
+
+$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$plink = Join-Path $PuttyDir 'PLINK.EXE'
+$pscp = Join-Path $PuttyDir 'PSCP.EXE'
+$target = "$DeviceUser@$DeviceHost"
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    $OutputRoot = Join-Path $root "device-results\b144-live-benchmark-$stamp"
+}
+$resultRoot = [IO.Path]::GetFullPath($OutputRoot)
+$remoteControlPrefix = '/dev/shmem/bb10browser44-live-control'
+$remoteAckPrefix = '/dev/shmem/bb10browser44-live-ack'
+$remoteControl = ''
+$remoteAck = ''
+$remoteTiming = '/dev/shmem/bb10browser44-timing.log'
+$sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
+$benchmarkProfile = 'clean-e3-baseline1000-full-v2'
+$escapedDName = [Regex]::Escape($DName)
+$deviceAppPrefix = "/apps/$DName/native/"
+
+foreach ($required in @($plink, $pscp, $KeyPath)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Missing required path: $required"
+    }
+}
+if ($DName -notmatch '^com\.example\.BB10Browser44Debug\.') {
+    throw 'The live benchmark controller is available only in Debug builds.'
+}
+New-Item -ItemType Directory -Force -Path $resultRoot | Out-Null
+
+function Write-Utf8Text {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowEmptyString()][string]$Text
+    )
+
+    [IO.File]::WriteAllText($Path, $Text,
+        [Text.UTF8Encoding]::new($false))
+}
+
+function Write-JsonArray {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowEmptyCollection()][object[]]$Items
+    )
+
+    $array = [object[]]$Items
+    $json = if ($array.Count -eq 0) {
+        '[]'
+    }
+    else {
+        ConvertTo-Json -InputObject $array -Depth 12
+    }
+    Write-Utf8Text -Path $Path -Text $json
+}
+
+function ConvertFrom-ConsolidatedSettings {
+    param([Parameter(Mandatory = $true)][string[]]$Lines)
+
+    $counts = [Collections.Generic.Dictionary[string,int]]::new(
+        [StringComparer]::Ordinal)
+    $values = [Collections.Generic.Dictionary[string,string]]::new(
+        [StringComparer]::Ordinal)
+    foreach ($rawLine in $Lines) {
+        $line = $rawLine -replace '^[ \t\r]+', ''
+        if ([string]::IsNullOrEmpty($line) -or
+                $line[0] -eq '#' -or $line[0] -eq ';') {
+            continue
+        }
+        $separator = $line.IndexOf('=')
+        if ($separator -lt 0) { continue }
+        $key = $line.Substring(0, $separator) -replace '[ \t\r]+$', ''
+        $value = $line.Substring($separator + 1) -replace '^[ \t\r]+', ''
+        $value = $value -replace '[ \t\r]+$', ''
+        if ([string]::IsNullOrEmpty($key) -or
+                [string]::IsNullOrEmpty($value)) {
+            continue
+        }
+        if ($counts.ContainsKey($key)) {
+            $counts[$key]++
+        }
+        else {
+            $counts.Add($key, 1)
+        }
+        # Match the app's last-value-wins parser while retaining the count so
+        # the harness can reject every ambiguous duplicate.
+        $values[$key] = $value
+    }
+    [pscustomobject]@{
+        Counts = $counts
+        Values = $values
+    }
+}
+
+function Assert-SafeDeviceCommand {
+    param([Parameter(Mandatory = $true)][string]$Command)
+
+    $blocked = @(
+        ('\b' + 'rm' + 'dir' + '\b'),
+        ('\b' + 'sl' + 'ay' + '\b'),
+        ('\b' + 'pk' + 'ill' + '\b'),
+        ('\bkill\s+-' + '9\b'),
+        ('\bSIG' + 'KILL\b')
+    )
+    foreach ($pattern in $blocked) {
+        if ($Command -match $pattern) {
+            throw "Unsafe device command rejected by static policy: $pattern"
+        }
+    }
+}
+
+function Invoke-Device {
+    param(
+        [Parameter(Mandatory = $true)][string]$Command,
+        [switch]$AllowFailure
+    )
+
+    Assert-SafeDeviceCommand -Command $Command
+    $previousPreference = $ErrorActionPreference
+    $output = @()
+    $exitCode = -1
+    $invocationError = ''
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $plink -batch -ssh $target -i $KeyPath $Command 2>&1)
+        $exitCode = $LASTEXITCODE
+    }
+    catch {
+        $invocationError = $_.Exception.Message
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($exitCode -ne 0 -and -not $AllowFailure) {
+        throw "Device command failed rc=$exitCode output=$($output -join ' ')"
+    }
+    if (-not [string]::IsNullOrEmpty($invocationError) -and -not $AllowFailure) {
+        throw "Device command invocation failed: $invocationError"
+    }
+    [pscustomobject]@{
+        ExitCode = $exitCode
+        Lines = @($output | ForEach-Object { "$_" })
+        Text = ($output -join "`n")
+        InvocationError = $invocationError
+    }
+}
+
+function Copy-ToDevice {
+    param(
+        [Parameter(Mandatory = $true)][string]$LocalPath,
+        [Parameter(Mandatory = $true)][string]$RemotePath
+    )
+
+    $previousPreference = $ErrorActionPreference
+    $output = @()
+    $exitCode = -1
+    $invocationError = ''
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $pscp -batch -scp -i $KeyPath $LocalPath `
+            "${target}:$RemotePath" 2>&1)
+        $exitCode = $LASTEXITCODE
+    }
+    catch {
+        $invocationError = $_.Exception.Message
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($exitCode -ne 0 -or -not [string]::IsNullOrEmpty($invocationError)) {
+        throw "Device copy failed rc=$exitCode error=$invocationError output=$($output -join ' ')"
+    }
+    [pscustomobject]@{
+        ExitCode = $exitCode
+        Lines = [string[]]@($output | ForEach-Object { "$_" })
+        Text = ($output -join "`n")
+    }
+}
+
+function Get-DeviceSnapshot {
+    $processBegin = '__BB10_LIVE_PROCESS_BEGIN__'
+    $processEnd = '__BB10_LIVE_PROCESS_END__'
+    $backlightBegin = '__BB10_LIVE_BACKLIGHT_BEGIN__'
+    $backlightEnd = '__BB10_LIVE_BACKLIGHT_END__'
+    $snapshotEnd = '__BB10_LIVE_SNAPSHOT_END__'
+    $command = "echo $processBegin; pidin ar 2>/dev/null; " +
+        'echo PROCESS_RC:$?; ' + "echo $processEnd; " +
+        "echo $backlightBegin; " +
+        'cat /pps/services/backlight/display0/state 2>/dev/null; ' +
+        'echo BACKLIGHT_RC:$?; ' + "echo $backlightEnd; echo $snapshotEnd"
+    $raw = Invoke-Device -Command $command -AllowFailure
+    if ($raw.ExitCode -ne 0 -or
+            -not [string]::IsNullOrEmpty($raw.InvocationError)) {
+        $script:DeviceUnknownCount++
+        return [pscustomobject]@{
+            State = 'UNKNOWN'
+            UiPid = $null
+            UiPids = @()
+            WebPids = @()
+            NetworkPids = @()
+            SiblingDebugPids = @()
+            TargetActivePids = @()
+            TargetStoppedPids = @()
+            CompetingBrowserPids = @()
+            CompetingActivePids = @()
+            CompetingStoppedPids = @()
+            Brightness = $null
+            Raw = $raw.Text
+        }
+    }
+
+    $uiPids = [Collections.Generic.List[int64]]::new()
+    $webPids = [Collections.Generic.List[int64]]::new()
+    $networkPids = [Collections.Generic.List[int64]]::new()
+    $siblingDebugPids = [Collections.Generic.List[int64]]::new()
+    $competingBrowserPids = [Collections.Generic.List[int64]]::new()
+    $lines = [string[]]@($raw.Lines)
+    $processBeginIndex = [Array]::IndexOf($lines, $processBegin)
+    $processEndIndex = [Array]::IndexOf($lines, $processEnd)
+    $backlightBeginIndex = [Array]::IndexOf($lines, $backlightBegin)
+    $backlightEndIndex = [Array]::IndexOf($lines, $backlightEnd)
+    $snapshotEndCount = @($lines | Where-Object { $_ -ceq $snapshotEnd }).Count
+    $processRc = @($lines | Where-Object { $_ -match '^PROCESS_RC:(\d+)$' })
+    $backlightRc = @($lines | Where-Object { $_ -match '^BACKLIGHT_RC:(\d+)$' })
+    $structureOk = $processBeginIndex -ge 0 -and
+        $processEndIndex -gt $processBeginIndex -and
+        $backlightBeginIndex -gt $processEndIndex -and
+        $backlightEndIndex -gt $backlightBeginIndex -and
+        $snapshotEndCount -eq 1 -and $processRc.Count -eq 1 -and
+        $backlightRc.Count -eq 1 -and
+        $processRc[0] -ceq 'PROCESS_RC:0' -and
+        $backlightRc[0] -ceq 'BACKLIGHT_RC:0'
+    if (-not $structureOk) {
+        $script:DeviceUnknownCount++
+        return [pscustomobject]@{
+            State = 'UNKNOWN'; UiPid = $null; UiPids = @(); WebPids = @()
+            NetworkPids = @(); SiblingDebugPids = @()
+            TargetActivePids = @(); TargetStoppedPids = @()
+            CompetingBrowserPids = @(); CompetingActivePids = @()
+            CompetingStoppedPids = @(); Brightness = $null
+            Raw = $raw.Text
+        }
+    }
+    for ($lineIndex = $processBeginIndex + 1;
+            $lineIndex -lt $processEndIndex; $lineIndex++) {
+        $line = $lines[$lineIndex]
+        if ($line -notmatch '^\s*(\d+)\s+(\S+)') { continue }
+        $processId = [int64]$Matches[1]
+        $image = $Matches[2]
+        if ($image -ceq $DName) {
+            $uiPids.Add($processId)
+        }
+        elseif ($image -ceq "$deviceAppPrefix`libexec/wpe-webkit-2.0/WPEWebProcess.bin") {
+            $webPids.Add($processId)
+        }
+        elseif ($image -ceq "$deviceAppPrefix`libexec/wpe-webkit-2.0/WPENetworkProcess.bin") {
+            $networkPids.Add($processId)
+        }
+        elseif ($image -match '^com\.example\.BB10Browser44Debug\.' -and
+                $image -cne $DName) {
+            $siblingDebugPids.Add($processId)
+            $competingBrowserPids.Add($processId)
+        }
+        elseif ($image -match
+                '^com\.example\.BB10Browser44(?:Debug)?\.' -and
+                $image -cne $DName) {
+            $competingBrowserPids.Add($processId)
+        }
+        elseif ($image -match
+                '^/apps/(com\.example\.BB10Browser44(?:Debug)?\.[^/]+)/native/' -and
+                $Matches[1] -cne $DName) {
+            $competingBrowserPids.Add($processId)
+        }
+    }
+    $brightness = $null
+    for ($lineIndex = $backlightBeginIndex + 1;
+            $lineIndex -lt $backlightEndIndex; $lineIndex++) {
+        $line = $lines[$lineIndex]
+        if ($line -match '^CurrentBrightness:n:([0-9]+(?:\.[0-9]+)?)$') {
+            $brightness = [double]::Parse($Matches[1],
+                [Globalization.CultureInfo]::InvariantCulture)
+            break
+        }
+    }
+    $targetUnique = [int64[]]@((
+            $uiPids.ToArray() + $webPids.ToArray() +
+            $networkPids.ToArray()) | Sort-Object -Unique)
+    $competingUnique = [int64[]]@($competingBrowserPids.ToArray() |
+        Sort-Object -Unique)
+    $threadProbeUnique = [int64[]]@((
+            $targetUnique + $competingUnique) | Sort-Object -Unique)
+    $targetActive = [Collections.Generic.List[int64]]::new()
+    $targetStopped = [Collections.Generic.List[int64]]::new()
+    $competingActive = [Collections.Generic.List[int64]]::new()
+    $competingStopped = [Collections.Generic.List[int64]]::new()
+    $threadObservationValid = $true
+    if ($threadProbeUnique.Count -gt 0) {
+        $threadCommands = @($threadProbeUnique | ForEach-Object {
+            "pidin -p $_ threads 2>/dev/null"
+        })
+        $threadRaw = Invoke-Device -Command ($threadCommands -join '; ') `
+            -AllowFailure
+        if ($threadRaw.ExitCode -ne 0) {
+            $threadObservationValid = $false
+        }
+        else {
+            foreach ($observedPid in $threadProbeUnique) {
+                $mainThreadLines = [string[]]@($threadRaw.Lines |
+                    Where-Object {
+                        $_ -match "^\s*$observedPid\s+1\s+"
+                    })
+                if ($mainThreadLines.Count -ne 1) {
+                    $threadObservationValid = $false
+                    continue
+                }
+                $threadParts = [string[]]@(
+                    $mainThreadLines[0].Trim() -split '\s+')
+                if ($threadParts.Count -lt 5) {
+                    $threadObservationValid = $false
+                }
+                elseif ($threadParts[4] -ceq 'STOPPED') {
+                    if ($targetUnique -contains $observedPid) {
+                        $targetStopped.Add($observedPid)
+                    }
+                    if ($competingUnique -contains $observedPid) {
+                        $competingStopped.Add($observedPid)
+                    }
+                }
+                else {
+                    if ($targetUnique -contains $observedPid) {
+                        $targetActive.Add($observedPid)
+                    }
+                    if ($competingUnique -contains $observedPid) {
+                        $competingActive.Add($observedPid)
+                    }
+                }
+            }
+        }
+    }
+    if (-not $threadObservationValid) {
+        $script:DeviceUnknownCount++
+    }
+    $healthy = $uiPids.Count -eq 1 -and $webPids.Count -eq 1 -and
+        $networkPids.Count -eq 1 -and $threadObservationValid -and
+        $targetActive.Count -eq 3 -and $targetStopped.Count -eq 0 -and
+        $competingActive.Count -eq 0 -and
+        $null -ne $brightness -and
+        $brightness -gt 0
+    [pscustomobject]@{
+        State = $(if (-not $threadObservationValid) {
+            'UNKNOWN'
+        } elseif ($healthy) { 'HEALTHY' } else { 'DEGRADED' })
+        UiPid = $(if ($uiPids.Count -eq 1) { $uiPids[0] } else { $null })
+        UiPids = [int64[]]$uiPids.ToArray()
+        WebPids = [int64[]]$webPids.ToArray()
+        NetworkPids = [int64[]]$networkPids.ToArray()
+        SiblingDebugPids = [int64[]]$siblingDebugPids.ToArray()
+        TargetActivePids = [int64[]]$targetActive.ToArray()
+        TargetStoppedPids = [int64[]]$targetStopped.ToArray()
+        CompetingBrowserPids = $competingUnique
+        CompetingActivePids = [int64[]]$competingActive.ToArray()
+        CompetingStoppedPids = [int64[]]$competingStopped.ToArray()
+        Brightness = $brightness
+        Raw = $raw.Text
+    }
+}
+
+function ConvertFrom-KeyValueRecord {
+    param([Parameter(Mandatory = $true)][string]$Text)
+
+    $lines = @($Text -split "`r?`n" | Where-Object { $_ -ne '' })
+    $requiredKeys = @('seq', 'state', 'reason', 'generation', 'nav_ms',
+        'requested_origin', 'observed_origin', 'start_observed', 'profile',
+        'pid', 'complete')
+    if ($lines.Count -ne ($requiredKeys.Count + 1) -or
+            $lines[0] -cne 'BB10LIVE1' -or
+            $lines[$lines.Count - 1] -cne 'complete=1') {
+        return $null
+    }
+    $values = [ordered]@{}
+    foreach ($line in $lines[1..($lines.Count - 1)]) {
+        $separator = $line.IndexOf('=')
+        if ($separator -le 0) { return $null }
+        $key = $line.Substring(0, $separator)
+        $value = $line.Substring($separator + 1)
+        if ($requiredKeys -cnotcontains $key -or $values.Contains($key)) {
+            return $null
+        }
+        $values[$key] = $value
+    }
+    foreach ($required in $requiredKeys) {
+        if (-not $values.Contains($required)) { return $null }
+    }
+    if ($values['complete'] -cne '1' -or
+            $values['state'] -cnotin @('ready', 'accepted', 'started',
+                'redirecting', 'committed', 'finished', 'failed') -or
+            $values['reason'] -notmatch '^[A-Za-z0-9._-]{1,96}$' -or
+            $values['seq'] -notmatch '^\d{1,10}$' -or
+            $values['generation'] -notmatch '^\d{1,10}$' -or
+            $values['nav_ms'] -notmatch '^-?\d{1,18}$' -or
+            $values['pid'] -notmatch '^\d{1,18}$' -or
+            $values['start_observed'] -notmatch '^[01]$' -or
+            $values['profile'] -notmatch '^[A-Za-z0-9._-]{1,96}$' -or
+            $values['requested_origin'].Length -ge 384 -or
+            $values['observed_origin'].Length -ge 384 -or
+            $values['requested_origin'] -match '\s' -or
+            $values['observed_origin'] -match '\s') {
+        return $null
+    }
+    try {
+        $sequence = [uint64]$values['seq']
+        $generation = [uint64]$values['generation']
+        $navigationMs = [int64]$values['nav_ms']
+        $processId = [int64]$values['pid']
+    }
+    catch {
+        return $null
+    }
+    if ($sequence -gt [uint32]::MaxValue -or
+            $generation -gt [uint32]::MaxValue -or $processId -le 0) {
+        return $null
+    }
+    [pscustomobject]@{
+        Sequence = $sequence
+        State = $values['state']
+        Reason = $values['reason']
+        Generation = $generation
+        NavigationMs = $navigationMs
+        RequestedOrigin = $values['requested_origin']
+        ObservedOrigin = $values['observed_origin']
+        StartObserved = $values['start_observed'] -ceq '1'
+        Profile = $values['profile']
+        Pid = $processId
+        Raw = $Text
+    }
+}
+
+function Get-LiveAck {
+    if ([string]::IsNullOrEmpty($remoteAck)) {
+        throw 'PID-scoped live ACK path is not initialized.'
+    }
+    $raw = Invoke-Device -Command "cat $remoteAck 2>/dev/null" -AllowFailure
+    if ($raw.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($raw.Text)) {
+        $script:ProtocolMissCount++
+        return $null
+    }
+    $script:LastAckText = $raw.Text
+    ConvertFrom-KeyValueRecord -Text $raw.Text
+}
+
+function Wait-LiveControllerReady {
+    param([Parameter(Mandatory = $true)][int64]$ExpectedPid)
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(90)
+    while ([DateTimeOffset]::UtcNow -lt $deadline) {
+        $ack = Get-LiveAck
+        if ($null -ne $ack -and $ack.Pid -eq $ExpectedPid -and
+                $ack.State -ceq 'ready' -and
+                $ack.Profile -ceq $benchmarkProfile -and
+                -not $ack.StartObserved) {
+            $script:ControlSequence = [uint64]$ack.Sequence
+            return $ack
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    throw "Live controller did not publish ready for UI pid=$ExpectedPid"
+}
+
+function Publish-LiveCommand {
+    param(
+        [Parameter(Mandatory = $true)][uint64]$Sequence,
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][int64]$UiPid
+    )
+
+    if ($Url -notmatch '^https://[^\s]+$' -or $Url.Length -ge 384) {
+        throw "Unsafe benchmark URL: $Url"
+    }
+    if ([string]::IsNullOrEmpty($remoteControl) -or $UiPid -le 0 -or
+            $remoteControl -cne "$remoteControlPrefix-$UiPid") {
+        throw 'PID-scoped live control path is not initialized.'
+    }
+    $localControl = Join-Path $resultRoot "control-$Sequence.txt"
+    $record = "BB10LIVE1`nseq=$Sequence`npid=$UiPid`naction=navigate`n" +
+        "url=$Url`ncomplete=1`n"
+    Write-Utf8Text -Path $localControl -Text $record
+    $remoteNext = "$remoteControl.next-$Sequence-$stamp"
+    $copy = Copy-ToDevice -LocalPath $localControl -RemotePath $remoteNext
+    $publish = Invoke-Device `
+        -Command ("test -f $remoteNext && chmod 600 $remoteNext && " +
+            "mv $remoteNext $remoteControl && ls -ln $remoteControl") `
+        -AllowFailure
+    if ($publish.ExitCode -ne 0) {
+        throw "Could not publish live command seq=$Sequence"
+    }
+    [pscustomobject]@{
+        LocalRecord = $localControl
+        RemoteControl = $remoteControl
+        CopyOutput = $copy.Text
+        PublishOutput = $publish.Text
+    }
+}
+
+function Wait-LiveNavigation {
+    param(
+        [Parameter(Mandatory = $true)][uint64]$Sequence,
+        [Parameter(Mandatory = $true)][int64]$ExpectedPid,
+        [Parameter(Mandatory = $true)][string]$ExpectedOrigin,
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+        [Parameter(Mandatory = $true)][string]$StatePath
+    )
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+    $states = [Collections.Generic.List[object]]::new()
+    $lastStateKey = ''
+    $lastHealthCheck = [DateTimeOffset]::MinValue
+    $consecutiveUnknown = 0
+    while ([DateTimeOffset]::UtcNow -lt $deadline) {
+        try {
+            $ack = Get-LiveAck
+        }
+        catch {
+            $ack = $null
+        }
+        if ($null -ne $ack -and $ack.Pid -eq $ExpectedPid -and
+                $ack.Sequence -eq $Sequence) {
+            if ($ack.Profile -cne $benchmarkProfile -or
+                    $ack.RequestedOrigin -cne $ExpectedOrigin) {
+                Write-JsonArray -Path $StatePath -Items $states.ToArray()
+                throw "ACK contract mismatch for seq=$Sequence"
+            }
+            $stateKey = "$($ack.State)|$($ack.Generation)|$($ack.ObservedOrigin)"
+            if ($stateKey -cne $lastStateKey) {
+                $states.Add([pscustomobject]@{
+                    observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
+                    state = $ack.State
+                    reason = $ack.Reason
+                    generation = $ack.Generation
+                    nav_ms = $ack.NavigationMs
+                    requested_origin = $ack.RequestedOrigin
+                    observed_origin = $ack.ObservedOrigin
+                    start_observed = $ack.StartObserved
+                    profile = $ack.Profile
+                })
+                $lastStateKey = $stateKey
+                Write-JsonArray -Path $StatePath -Items $states.ToArray()
+            }
+            if ($ack.State -in @('finished', 'failed')) {
+                if ($ack.Generation -le 0 -or -not $ack.StartObserved -or
+                        $ack.ObservedOrigin -cne $ExpectedOrigin) {
+                    throw "Unbound terminal ACK for seq=$Sequence state=$($ack.State) generation=$($ack.Generation)"
+                }
+                return [pscustomobject]@{
+                    Terminal = $ack
+                    States = [object[]]$states.ToArray()
+                    TimedOut = $false
+                }
+            }
+        }
+        if (([DateTimeOffset]::UtcNow - $lastHealthCheck).TotalSeconds -ge 10) {
+            $snapshot = Get-DeviceSnapshot
+            $lastHealthCheck = [DateTimeOffset]::UtcNow
+            if ($snapshot.State -ceq 'UNKNOWN') {
+                $consecutiveUnknown++
+                if ($consecutiveUnknown -ge 3) {
+                    Write-JsonArray -Path $StatePath -Items $states.ToArray()
+                    throw "Device health remained UNKNOWN during seq=$Sequence"
+                }
+            }
+            elseif ($snapshot.State -eq 'DEGRADED' -or
+                    $snapshot.UiPid -ne $ExpectedPid) {
+                Write-JsonArray -Path $StatePath -Items $states.ToArray()
+                throw "Browser health changed during seq=$Sequence state=$($snapshot.State)"
+            }
+            else {
+                $consecutiveUnknown = 0
+            }
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+    Write-JsonArray -Path $StatePath -Items $states.ToArray()
+    throw "Live navigation timed out after $TimeoutSeconds seconds for seq=$Sequence"
+}
+
+function Test-JsonNumericValue {
+    param([AllowNull()][object]$Value)
+
+    return $Value -is [byte] -or $Value -is [sbyte] -or
+        $Value -is [int16] -or $Value -is [uint16] -or
+        $Value -is [int32] -or $Value -is [uint32] -or
+        $Value -is [int64] -or $Value -is [uint64] -or
+        $Value -is [single] -or $Value -is [double] -or
+        $Value -is [decimal]
+}
+
+function Get-TimingEvidence {
+    param(
+        [Parameter(Mandatory = $true)][uint64]$Generation,
+        [Parameter(Mandatory = $true)][string]$ExpectedOrigin
+    )
+
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    $lastText = ''
+    $eventPrefix = '^t_ms=\d+ process_ms=\d+ '
+    $pagePattern = $eventPrefix + 'event=PAGE_TIMING generation=' +
+        $Generation + ' current_generation=' + $Generation +
+        ' data=(\{.+\})$'
+    $pageFailurePattern = $eventPrefix +
+        'event=PAGE_TIMING_FAILED generation=' + $Generation + '(?: .*)?$'
+    do {
+        $timing = Invoke-Device -Command "cat $remoteTiming 2>/dev/null" -AllowFailure
+        if ($timing.ExitCode -eq 0) {
+            $lastText = $timing.Text
+            $hasPage = @($timing.Lines | Where-Object {
+                $_ -match $pagePattern
+            }).Count -gt 0
+            $hasPageFailure = @($timing.Lines | Where-Object {
+                $_ -match $pageFailurePattern
+            }).Count -gt 0
+            if ($hasPage -or $hasPageFailure) { break }
+        }
+        else {
+            $script:ProtocolMissCount++
+        }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    } while ([DateTimeOffset]::UtcNow -lt $deadline)
+
+    $commitRows = [Collections.Generic.List[object]]::new()
+    $loadRows = [Collections.Generic.List[object]]::new()
+    $pageRows = [Collections.Generic.List[object]]::new()
+    $pageFailures = [Collections.Generic.List[string]]::new()
+    $commitPattern = $eventPrefix + 'event=NAV_COMMIT generation=' +
+        $Generation + ' nav_ms=(\d+) uri=(\S+) free_mb=-?\d+$'
+    $loadPattern = $eventPrefix + 'event=NAV_LOAD_FINISHED generation=' +
+        $Generation + ' nav_ms=(\d+) uri=(\S+) free_mb=-?\d+$'
+    foreach ($line in ($lastText -split "`r?`n")) {
+        if ($line -match $commitPattern) {
+            $commitRows.Add([pscustomobject]@{
+                Milliseconds = [int64]$Matches[1]
+                Origin = $Matches[2]
+            })
+        }
+        elseif ($line -match $loadPattern) {
+            $loadRows.Add([pscustomobject]@{
+                Milliseconds = [int64]$Matches[1]
+                Origin = $Matches[2]
+            })
+        }
+        elseif ($line -match $pagePattern) {
+            try {
+                $pageRows.Add(($Matches[1] | ConvertFrom-Json))
+            }
+            catch {
+                $pageFailures.Add('page-json-invalid')
+            }
+        }
+        elseif ($line -match $pageFailurePattern) {
+            $pageFailures.Add($line)
+        }
+    }
+
+    $failureReasons = @()
+    if ($commitRows.Count -ne 1) {
+        $failureReasons += "commit-count-$($commitRows.Count)"
+    }
+    elseif ($commitRows[0].Origin -cne $ExpectedOrigin) {
+        $failureReasons += 'commit-origin-mismatch'
+    }
+    if ($loadRows.Count -ne 1) {
+        $failureReasons += "load-finished-count-$($loadRows.Count)"
+    }
+    elseif ($loadRows[0].Origin -cne $ExpectedOrigin) {
+        $failureReasons += 'load-finished-origin-mismatch'
+    }
+    if ($pageFailures.Count -gt 0) {
+        $failureReasons += 'page-timing-failed'
+    }
+    if ($pageRows.Count -ne 1) {
+        $failureReasons += "page-timing-count-$($pageRows.Count)"
+    }
+
+    $page = if ($pageRows.Count -eq 1) { $pageRows[0] } else { $null }
+    if ($null -ne $page) {
+        $numericFieldsValid = $true
+        $fieldRanges = [ordered]@{
+            'firstPaintMs' = @(0.0, 600000.0)
+            'firstContentfulPaintMs' = @(0.0, 600000.0)
+            'domContentMs' = @(0.0, 600000.0)
+            'loadEventMs' = @(0.0, 600000.0)
+            'resourceCount' = @(0.0, 100000.0)
+            'transferKB' = @(0.0, 10485760.0)
+        }
+        foreach ($field in $fieldRanges.Keys) {
+            $property = $page.PSObject.Properties[$field]
+            if ($null -eq $property -or
+                    -not (Test-JsonNumericValue -Value $property.Value)) {
+                $failureReasons += "page-field-invalid-$field"
+                $numericFieldsValid = $false
+                continue
+            }
+            $numericValue = [double]$property.Value
+            $range = $fieldRanges[$field]
+            if ([double]::IsNaN($numericValue) -or
+                    [double]::IsInfinity($numericValue) -or
+                    $numericValue -lt [double]$range[0] -or
+                    $numericValue -gt [double]$range[1]) {
+                $failureReasons += "page-field-out-of-range-$field"
+                $numericFieldsValid = $false
+            }
+        }
+        if ($numericFieldsValid -and
+                [double]$page.loadEventMs -lt [double]$page.domContentMs) {
+            $failureReasons += 'page-event-order-invalid'
+        }
+    }
+
+    [pscustomobject]@{
+        CommitMs = $(if ($commitRows.Count -eq 1) {
+            $commitRows[0].Milliseconds
+        } else { $null })
+        LoadFinishedMs = $(if ($loadRows.Count -eq 1) {
+            $loadRows[0].Milliseconds
+        } else { $null })
+        Page = $page
+        EvidenceComplete = $failureReasons.Count -eq 0
+        FailureReason = ($failureReasons -join ',')
+        Raw = $lastText
+    }
+}
+
+function Add-WorkloadRow {
+    param(
+        [Parameter(Mandatory = $true)]
+        [Collections.Generic.List[object]]$Target,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$ExpectedOrigin,
+        [Parameter(Mandatory = $true)][int]$Run,
+        [Parameter(Mandatory = $true)][int]$DwellSeconds
+    )
+
+    $Target.Add([pscustomobject]@{
+        Name = $Name
+        Url = $Url
+        ExpectedOrigin = $ExpectedOrigin
+        Run = $Run
+        DwellSeconds = $DwellSeconds
+    })
+}
+
+function Assert-TerminalAck {
+    param(
+        [Parameter(Mandatory = $true)][object]$Ack,
+        [Parameter(Mandatory = $true)][object]$ExpectedTerminal,
+        [Parameter(Mandatory = $true)][int64]$ExpectedPid,
+        [Parameter(Mandatory = $true)][string]$ExpectedOrigin
+    )
+
+    if ($Ack.Pid -ne $ExpectedPid -or
+            $Ack.Sequence -ne $ExpectedTerminal.Sequence -or
+            $Ack.State -cne $ExpectedTerminal.State -or
+            $Ack.Reason -cne $ExpectedTerminal.Reason -or
+            $Ack.Generation -ne $ExpectedTerminal.Generation -or
+            $Ack.RequestedOrigin -cne $ExpectedOrigin -or
+            $Ack.ObservedOrigin -cne $ExpectedOrigin -or
+            -not $Ack.StartObserved -or
+            $Ack.Profile -cne $benchmarkProfile) {
+        throw "Terminal ACK changed after seq=$($ExpectedTerminal.Sequence)"
+    }
+}
+
+function Wait-HealthyDwell {
+    param(
+        [Parameter(Mandatory = $true)][int]$Seconds,
+        [Parameter(Mandatory = $true)][int64]$ExpectedPid,
+        [Parameter(Mandatory = $true)][string]$ExpectedOrigin,
+        [Parameter(Mandatory = $true)][object]$ExpectedTerminal,
+        [Parameter(Mandatory = $true)][string]$HistoryPath
+    )
+
+    $history = [Collections.Generic.List[object]]::new()
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($Seconds)
+    $consecutiveUnknown = 0
+    $finalSnapshot = $null
+    while ($true) {
+        $snapshot = Get-DeviceSnapshot
+        $ack = $null
+        try { $ack = Get-LiveAck } catch { $ack = $null }
+        $history.Add([pscustomobject]@{
+            observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
+            state = $snapshot.State
+            ui_pid = $snapshot.UiPid
+            web_pids = [int64[]]$snapshot.WebPids
+            network_pids = [int64[]]$snapshot.NetworkPids
+            sibling_debug_pids = [int64[]]$snapshot.SiblingDebugPids
+            target_active_pids = [int64[]]$snapshot.TargetActivePids
+            target_stopped_pids = [int64[]]$snapshot.TargetStoppedPids
+            competing_active_pids = [int64[]]$snapshot.CompetingActivePids
+            competing_stopped_pids = [int64[]]$snapshot.CompetingStoppedPids
+            brightness = $snapshot.Brightness
+            ack_state = $(if ($null -ne $ack) { $ack.State } else { 'UNKNOWN' })
+            ack_generation = $(if ($null -ne $ack) { $ack.Generation } else { $null })
+        })
+        Write-JsonArray -Path $HistoryPath -Items $history.ToArray()
+
+        if ($snapshot.State -ceq 'UNKNOWN' -or $null -eq $ack) {
+            $finalSnapshot = $null
+            $consecutiveUnknown++
+            if ($consecutiveUnknown -ge 3) {
+                throw "Device/ACK remained UNKNOWN during dwell for seq=$($ExpectedTerminal.Sequence)"
+            }
+        }
+        elseif ($snapshot.State -cne 'HEALTHY' -or
+                $snapshot.UiPid -ne $ExpectedPid) {
+            throw "Browser health gate failed during dwell for seq=$($ExpectedTerminal.Sequence)"
+        }
+        else {
+            Assert-TerminalAck -Ack $ack -ExpectedTerminal $ExpectedTerminal `
+                -ExpectedPid $ExpectedPid -ExpectedOrigin $ExpectedOrigin
+            $consecutiveUnknown = 0
+            $finalSnapshot = $snapshot
+        }
+
+        $remaining = ($deadline - [DateTimeOffset]::UtcNow).TotalSeconds
+        if ($remaining -le 0) { break }
+        $sleepSeconds = [Math]::Min(10.0, $remaining)
+        Start-Sleep -Milliseconds ([int][Math]::Ceiling($sleepSeconds * 1000.0))
+    }
+    if ($null -eq $finalSnapshot) {
+        throw "No final healthy snapshot for seq=$($ExpectedTerminal.Sequence)"
+    }
+    $finalSnapshot
+}
+
+$workloads = [Collections.Generic.List[object]]::new()
+$roundMeasure = @($NaverRuns, $DaumRuns, $YouTubeRuns, $TelegramRuns) |
+    Measure-Object -Maximum
+$roundCount = [int]$roundMeasure.Maximum
+for ($round = 1; $round -le $roundCount; $round++) {
+    # Round-robin ordering reduces network/time drift compared with running
+    # every repetition of one site as a single block.
+    if ($round -le $NaverRuns) {
+        Add-WorkloadRow $workloads 'naver' 'https://m.naver.com/' `
+            'https://m.naver.com' $round 20
+    }
+    if ($round -le $DaumRuns) {
+        Add-WorkloadRow $workloads 'daum' 'https://m.daum.net/' `
+            'https://m.daum.net' $round 20
+    }
+    if ($round -le $YouTubeRuns) {
+        Add-WorkloadRow $workloads 'youtube' 'https://m.youtube.com/' `
+            'https://m.youtube.com' $round 45
+    }
+    if ($round -le $TelegramRuns) {
+        Add-WorkloadRow $workloads 'telegram' 'https://web.telegram.org/k/' `
+            'https://web.telegram.org' $round 60
+    }
+}
+# Slack stays last because its authenticated SPA can replace WebProcess during
+# long hydration and should remain visible when the unattended run completes.
+for ($slackRun = 1; $slackRun -le $SlackRuns; $slackRun++) {
+    Add-WorkloadRow $workloads 'slack' 'https://app.slack.com/client/' `
+        'https://app.slack.com' $slackRun 240
+}
+
+$results = [Collections.Generic.List[object]]::new()
+$initial = $null
+$ready = $null
+$lastHealth = $null
+$summary = $null
+$runErrorRecord = $null
+$runErrorMessage = ''
+$completed = $false
+$slackFinalVerified = $false
+$requiredSettings = [ordered]@{
+    'live-benchmark-control' = 'on'
+    'active-frame-ms' = '16'
+    'startup-timing' = 'on'
+    'app-diagnostics' = 'off'
+    'keep-awake' = 'on'
+    'cache-model' = 'document-viewer'
+    'content-filter' = 'on'
+    'diagnostic-trace' = 'off'
+    'dns-prefetch' = 'naver'
+    'dom-probe' = 'off'
+    'dom-cache-preserve-hits' = 'off'
+    'idle-animation-frame-ms' = '100'
+    'idle-frame-ms' = '33'
+    'interaction-metrics' = 'off'
+    'interaction-page-animation-frame-ms' = '100'
+    'jsc-compile-report' = 'off'
+    'jsc-concurrent-gc' = 'auto'
+    'jsc-concurrent-jit' = 'off'
+    'jsc-gc-markers' = 'auto'
+    'jsc-jit' = 'baseline'
+    'jsc-jit-scale' = '100'
+    'jsc-regexp-jit' = 'off'
+    'jsc-baseline-threshold' = '1000'
+    'jsc-ram' = '768'
+    'keyboard-metrics' = 'off'
+    'large-image-async-visible' = 'off'
+    'loading-frame-ms' = '16'
+    'loading-style-frame-coalesce' = 'off'
+    'loading-visible-tiles-only' = 'off'
+    'memory-resource-cache-mb' = '128'
+    'memory-pressure-monitor' = 'off'
+    'memory-pressure-trace' = 'off'
+    'messageport-handler-coalescing' = 'off'
+    'mimalloc-collect' = 'off'
+    'network-trace' = 'off'
+    'nicosia-painting-threads' = '2'
+    'page-animation-frame-ms' = '33'
+    'page-cache' = 'on'
+    'painting-outstanding-cap' = '2'
+    'performance-probe' = 'off'
+    'preconnect' = 'off'
+    'prefault-libs' = 'on'
+    'qnx-interactive-fifo' = 'on'
+    'qnx-interactive-priority' = '11'
+    'qnx-interactive-qos' = 'on'
+    'qnx-render-timer-fallback' = 'off'
+    'ram-http-cache' = 'on'
+    'ram-http-cache-limit-mb' = '192'
+    'ram-http-cache-model' = 'web-browser'
+    'ram-http-cache-persist' = 'off'
+    'sampling-profiler' = 'off'
+    'selector-query-cache-entries' = '512'
+    'settling-page-animation-frame-ms' = '66'
+    'slack-captcha-probe' = 'off'
+    'slack-ua' = 'supported-safari'
+    'style-dedup-cache-entries' = '1024'
+    'telegram-cold-idb-retry' = 'off'
+    'telegram-worker-mode' = 'main'
+    'test-auto-start-url' = 'off'
+    'texture-budget-mb' = '160'
+    'ua' = 'safari'
+    'webassembly' = 'off'
+    'webcore-phase-telemetry' = 'off'
+    'webfont-block' = 'on'
+    'webkit-ipc-trace' = 'off'
+    'webprocess-allocator' = 'system'
+    'worker-microtask-budget' = '0'
+    'youtube-mobile-mode' = 'on'
+}
+
+try {
+    $script:CurrentStage = 'initial-health'
+    $initial = Get-DeviceSnapshot
+    Write-Utf8Text -Path (Join-Path $resultRoot 'initial-device.txt') `
+        -Text $initial.Raw
+    if ($initial.State -cne 'HEALTHY') {
+        throw "Debug browser is not healthy before live benchmark: $($initial.State)"
+    }
+    $remoteControl = "$remoteControlPrefix-$($initial.UiPid)"
+    $remoteAck = "$remoteAckPrefix-$($initial.UiPid)"
+
+    $script:CurrentStage = 'settings-contract'
+    $settings = Invoke-Device -Command "cat $sharedSettings 2>/dev/null"
+    Write-Utf8Text -Path (Join-Path $resultRoot 'effective-settings.txt') `
+        -Text $settings.Text
+    $parsedSettings = ConvertFrom-ConsolidatedSettings -Lines $settings.Lines
+    foreach ($parsedSetting in $parsedSettings.Counts.GetEnumerator()) {
+        if ($parsedSetting.Value -ne 1) {
+            throw "Shared settings duplicate key: $($parsedSetting.Key) count=$($parsedSetting.Value)"
+        }
+    }
+    $settingsProof = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $requiredSettings.GetEnumerator()) {
+        if (-not $parsedSettings.Counts.ContainsKey($entry.Key) -or
+                $parsedSettings.Counts[$entry.Key] -ne 1 -or
+                $parsedSettings.Values[$entry.Key] -cne $entry.Value) {
+            $actual = if ($parsedSettings.Values.ContainsKey($entry.Key)) {
+                $parsedSettings.Values[$entry.Key]
+            } else { '(missing)' }
+            throw "Shared settings contract mismatch: $($entry.Key)=$($entry.Value) actual=$actual"
+        }
+        $settingsProof.Add([pscustomobject]@{
+            key = $entry.Key
+            value = $entry.Value
+            exact_count = $parsedSettings.Counts[$entry.Key]
+        })
+    }
+    Write-JsonArray -Path (Join-Path $resultRoot 'settings-contract.json') `
+        -Items $settingsProof.ToArray()
+
+    $script:CurrentStage = 'controller-ready'
+    $ready = Wait-LiveControllerReady -ExpectedPid $initial.UiPid
+    Write-Utf8Text -Path (Join-Path $resultRoot 'controller-ready.txt') `
+        -Text $ready.Raw
+
+    foreach ($workload in $workloads) {
+        $script:CurrentWorkload = $workload
+        $script:CurrentGeneration = [uint64]0
+        $script:CurrentStage = 'sequence-allocation'
+        if ($script:ControlSequence -ge [uint32]::MaxValue) {
+            throw 'Live controller sequence exhausted.'
+        }
+        $script:ControlSequence++
+        $sequence = [uint64]$script:ControlSequence
+        $script:CurrentSequence = $sequence
+        $runDir = Join-Path $resultRoot ("{0}-r{1:D2}-seq{2}" -f
+            $workload.Name, $workload.Run, $sequence)
+        $script:CurrentRunDir = $runDir
+        New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+
+        $script:CurrentStage = 'command-publication'
+        $publication = Publish-LiveCommand -Sequence $sequence `
+            -Url $workload.Url -UiPid $initial.UiPid
+        Write-Utf8Text -Path (Join-Path $runDir 'publication.txt') `
+            -Text ("remote_control=$($publication.RemoteControl)`n" +
+                "copy_output=$($publication.CopyOutput)`n" +
+                "publish_output=$($publication.PublishOutput)`n")
+
+        $statesPath = Join-Path $runDir 'states.json'
+        $script:CurrentStage = 'navigation-wait'
+        $navigation = Wait-LiveNavigation -Sequence $sequence `
+            -ExpectedPid $initial.UiPid `
+            -ExpectedOrigin $workload.ExpectedOrigin `
+            -TimeoutSeconds $NavigationTimeoutSeconds `
+            -StatePath $statesPath
+        $terminal = $navigation.Terminal
+        Write-JsonArray -Path $statesPath -Items $navigation.States
+        $generation = [uint64]$terminal.Generation
+        $script:CurrentGeneration = $generation
+
+        $script:CurrentStage = 'timing-evidence'
+        if ($terminal.State -ceq 'finished') {
+            $timing = Get-TimingEvidence -Generation $generation `
+                -ExpectedOrigin $workload.ExpectedOrigin
+        }
+        else {
+            $timing = [pscustomobject]@{
+                CommitMs = $null
+                LoadFinishedMs = $null
+                Page = $null
+                EvidenceComplete = $false
+                FailureReason = "terminal-$($terminal.State)-$($terminal.Reason)"
+                Raw = ''
+            }
+        }
+        Write-Utf8Text -Path (Join-Path $runDir 'timing.log') `
+            -Text $timing.Raw
+
+        $verifiedDwell = if ($terminal.State -ceq 'finished') {
+            [int]$workload.DwellSeconds
+        } else { 0 }
+        $script:CurrentStage = 'dwell-health'
+        $lastHealth = Wait-HealthyDwell -Seconds $verifiedDwell `
+            -ExpectedPid $initial.UiPid `
+            -ExpectedOrigin $workload.ExpectedOrigin `
+            -ExpectedTerminal $terminal `
+            -HistoryPath (Join-Path $runDir 'dwell-health.json')
+        Write-Utf8Text -Path (Join-Path $runDir 'device-final.txt') `
+            -Text $lastHealth.Raw
+
+        $navigationSuccess = $terminal.State -ceq 'finished' -and
+            $timing.EvidenceComplete -and
+            $lastHealth.State -ceq 'HEALTHY'
+        $row = [pscustomobject]@{
+            site = $workload.Name
+            run = $workload.Run
+            sequence = $sequence
+            url = $workload.Url
+            expected_origin = $workload.ExpectedOrigin
+            requested_origin = $terminal.RequestedOrigin
+            observed_origin = $terminal.ObservedOrigin
+            attempt_complete = $true
+            completion_stage = 'result-publication'
+            navigation_success = $navigationSuccess
+            webapp_ready = 'not_measured'
+            input_latency = 'not_measured'
+            video_playback = 'not_measured'
+            frame_rate = 'not_measured'
+            terminal_state = $terminal.State
+            terminal_reason = $terminal.Reason
+            generation = $generation
+            start_observed = $terminal.StartObserved
+            controller_profile = $terminal.Profile
+            controller_nav_ms = $terminal.NavigationMs
+            timing_evidence_complete = $timing.EvidenceComplete
+            timing_failure_reason = $timing.FailureReason
+            commit_ms = $timing.CommitMs
+            native_load_finished_ms = $timing.LoadFinishedMs
+            first_paint_ms = $(if ($null -ne $timing.Page) {
+                $timing.Page.firstPaintMs
+            } else { $null })
+            first_contentful_paint_ms = $(if ($null -ne $timing.Page) {
+                $timing.Page.firstContentfulPaintMs
+            } else { $null })
+            dom_content_ms = $(if ($null -ne $timing.Page) {
+                $timing.Page.domContentMs
+            } else { $null })
+            load_event_ms = $(if ($null -ne $timing.Page) {
+                $timing.Page.loadEventMs
+            } else { $null })
+            resource_count = $(if ($null -ne $timing.Page) {
+                $timing.Page.resourceCount
+            } else { $null })
+            transfer_kb = $(if ($null -ne $timing.Page) {
+                $timing.Page.transferKB
+            } else { $null })
+            verified_dwell_seconds = $verifiedDwell
+            ui_pid = $lastHealth.UiPid
+            web_pid = $(if ($lastHealth.WebPids.Count -eq 1) {
+                $lastHealth.WebPids[0]
+            } else { $null })
+            network_pid = $(if ($lastHealth.NetworkPids.Count -eq 1) {
+                $lastHealth.NetworkPids[0]
+            } else { $null })
+            brightness = $lastHealth.Brightness
+            process_state = $lastHealth.State
+            cache_contract = 'single-ui-process-storage-preserved-web-network-observed'
+            diagnostics_contract = 'startup-timing-only-app-diagnostics-off'
+            observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
+        }
+        $script:CurrentStage = 'result-publication'
+        $results.Add($row)
+        Write-Utf8Text -Path (Join-Path $runDir 'result.json') `
+            -Text ($row | ConvertTo-Json -Depth 12)
+
+        if ($workload.Name -ceq 'slack' -and
+                $workload.Run -eq $SlackRuns -and $navigationSuccess) {
+            $slackFinalVerified = $true
+        }
+    }
+
+    $script:CurrentStage = 'final-health'
+    $finalSnapshot = Get-DeviceSnapshot
+    Write-Utf8Text -Path (Join-Path $resultRoot 'final-device.txt') `
+        -Text $finalSnapshot.Raw
+    if ($finalSnapshot.State -cne 'HEALTHY' -or
+            $finalSnapshot.UiPid -ne $initial.UiPid) {
+        throw 'Final Debug browser health gate failed.'
+    }
+    $lastHealth = $finalSnapshot
+    $script:CurrentWorkload = $null
+    $script:CurrentSequence = [uint64]0
+    $script:CurrentGeneration = [uint64]0
+    $script:CurrentStage = 'completed'
+    $script:CurrentRunDir = ''
+    $completed = $true
+}
+catch {
+    $runErrorRecord = $_
+    $runErrorMessage = $_.Exception.Message
+    $attemptAck = $null
+    if (-not [string]::IsNullOrWhiteSpace($script:LastAckText)) {
+        $parsedAck = ConvertFrom-KeyValueRecord -Text $script:LastAckText
+        if ($null -ne $parsedAck -and
+                $parsedAck.Sequence -eq $script:CurrentSequence) {
+            $attemptAck = $parsedAck
+        }
+    }
+    $alreadyRecorded = if ($script:CurrentSequence -gt 0) {
+        ([object[]]$results.ToArray() | Where-Object {
+            $_.sequence -eq $script:CurrentSequence
+        } | Measure-Object).Count -gt 0
+    }
+    else { $false }
+    if ($null -ne $script:CurrentWorkload -and
+            $script:CurrentSequence -gt 0 -and -not $alreadyRecorded) {
+        $incompleteRow = [pscustomobject]@{
+            site = $script:CurrentWorkload.Name
+            run = $script:CurrentWorkload.Run
+            sequence = $script:CurrentSequence
+            url = $script:CurrentWorkload.Url
+            expected_origin = $script:CurrentWorkload.ExpectedOrigin
+            requested_origin = $(if ($null -ne $attemptAck) {
+                $attemptAck.RequestedOrigin
+            } else { $null })
+            observed_origin = $(if ($null -ne $attemptAck) {
+                $attemptAck.ObservedOrigin
+            } else { $null })
+            attempt_complete = $false
+            completion_stage = $script:CurrentStage
+            navigation_success = $false
+            webapp_ready = 'not_measured'
+            input_latency = 'not_measured'
+            video_playback = 'not_measured'
+            frame_rate = 'not_measured'
+            terminal_state = $(if ($null -ne $attemptAck) {
+                $attemptAck.State
+            } else { 'incomplete' })
+            terminal_reason = 'harness-exception'
+            generation = $(if ($script:CurrentGeneration -gt 0) {
+                $script:CurrentGeneration
+            } elseif ($null -ne $attemptAck) {
+                $attemptAck.Generation
+            } else { [uint64]0 })
+            start_observed = $(if ($null -ne $attemptAck) {
+                $attemptAck.StartObserved
+            } else { $false })
+            controller_profile = $(if ($null -ne $attemptAck) {
+                $attemptAck.Profile
+            } else { $null })
+            controller_nav_ms = $(if ($null -ne $attemptAck) {
+                $attemptAck.NavigationMs
+            } else { $null })
+            timing_evidence_complete = $false
+            timing_failure_reason = "harness-stage-$($script:CurrentStage)"
+            commit_ms = $null
+            native_load_finished_ms = $null
+            first_paint_ms = $null
+            first_contentful_paint_ms = $null
+            dom_content_ms = $null
+            load_event_ms = $null
+            resource_count = $null
+            transfer_kb = $null
+            verified_dwell_seconds = 0
+            ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
+            web_pid = $null
+            network_pid = $null
+            brightness = $null
+            process_state = 'not-observed-at-failure'
+            cache_contract = 'single-ui-process-storage-preserved-web-network-observed'
+            diagnostics_contract = 'startup-timing-only-app-diagnostics-off'
+            observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
+        }
+        $results.Add($incompleteRow)
+        if (-not [string]::IsNullOrEmpty($script:CurrentRunDir) -and
+                (Test-Path -LiteralPath $script:CurrentRunDir -PathType Container)) {
+            Write-Utf8Text -Path (Join-Path $script:CurrentRunDir `
+                    'result-incomplete.json') `
+                -Text ($incompleteRow | ConvertTo-Json -Depth 12)
+        }
+    }
+    $failure = [pscustomobject]@{
+        schema = 'wpe2444-live-benchmark-failure-v1'
+        failed_utc = [DateTimeOffset]::UtcNow.ToString('o')
+        error = $runErrorMessage
+        current_site = $(if ($null -ne $script:CurrentWorkload) {
+            $script:CurrentWorkload.Name
+        } else { $null })
+        current_run = $(if ($null -ne $script:CurrentWorkload) {
+            $script:CurrentWorkload.Run
+        } else { $null })
+        current_sequence = $script:CurrentSequence
+        current_generation = $script:CurrentGeneration
+        current_stage = $script:CurrentStage
+        completed_results = $results.Count
+        last_ack = $script:LastAckText
+        device_unknown_count = $script:DeviceUnknownCount
+        protocol_miss_count = $script:ProtocolMissCount
+    }
+    Write-Utf8Text -Path (Join-Path $resultRoot 'FAILURE.json') `
+        -Text ($failure | ConvertTo-Json -Depth 12)
+    try {
+        $failureSnapshot = Get-DeviceSnapshot
+        Write-Utf8Text -Path (Join-Path $resultRoot 'failure-device.txt') `
+            -Text $failureSnapshot.Raw
+    }
+    catch {
+        # Preserve the original failure; a disconnected phone is already
+        # represented by the UNKNOWN count and the PLINK output above.
+    }
+}
+finally {
+    $resultArray = [object[]]$results.ToArray()
+    $csvPath = Join-Path $resultRoot 'results.csv'
+    if ($resultArray.Count -gt 0) {
+        $resultArray | Export-Csv -LiteralPath $csvPath `
+            -NoTypeInformation -Encoding UTF8
+    }
+    else {
+        $resultColumns = @(
+            'site', 'run', 'sequence', 'url', 'expected_origin',
+            'requested_origin', 'observed_origin', 'attempt_complete',
+            'completion_stage', 'navigation_success', 'webapp_ready',
+            'input_latency', 'video_playback', 'frame_rate',
+            'terminal_state', 'terminal_reason', 'generation',
+            'start_observed', 'controller_profile', 'controller_nav_ms',
+            'timing_evidence_complete', 'timing_failure_reason',
+            'commit_ms', 'native_load_finished_ms', 'first_paint_ms',
+            'first_contentful_paint_ms', 'dom_content_ms', 'load_event_ms',
+            'resource_count', 'transfer_kb', 'verified_dwell_seconds',
+            'ui_pid', 'web_pid', 'network_pid', 'brightness',
+            'process_state', 'cache_contract', 'diagnostics_contract',
+            'observed_utc'
+        )
+        $csvHeader = (@($resultColumns | ForEach-Object {
+            '"' + $_ + '"'
+        }) -join ',') + "`r`n"
+        Write-Utf8Text -Path $csvPath -Text $csvHeader
+    }
+    Write-JsonArray -Path (Join-Path $resultRoot 'results.json') `
+        -Items $resultArray
+    $successCount = ($resultArray | Where-Object {
+        $_.navigation_success
+    } | Measure-Object).Count
+    $summary = [pscustomobject]@{
+        schema = 'wpe2444-live-benchmark-v2'
+        created_utc = [DateTimeOffset]::UtcNow.ToString('o')
+        status = $(if ($completed) { 'completed' } else { 'failed' })
+        error = $runErrorMessage
+        dname = $DName
+        ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
+        controller_ready = $(if ($null -ne $ready) { $ready.State } else { $null })
+        controller_profile = $(if ($null -ne $ready) { $ready.Profile } else { $null })
+        result_count = $resultArray.Count
+        navigation_success_count = $successCount
+        navigation_failure_count = $resultArray.Count - $successCount
+        device_unknown_count = $script:DeviceUnknownCount
+        protocol_miss_count = $script:ProtocolMissCount
+        cache_contract = 'single-ui-process-storage-preserved-web-network-observed'
+        webapp_readiness = 'not-measured'
+        input_latency = 'not-measured'
+        video_playback = 'not-measured'
+        frame_rate = 'not-measured'
+        release_measurement = 'not-performed-debug-controller-only'
+        slack_left_foreground = $completed -and $slackFinalVerified
+        output_root = $resultRoot
+    }
+    Write-Utf8Text -Path (Join-Path $resultRoot 'summary.json') `
+        -Text ($summary | ConvertTo-Json -Depth 12)
+}
+
+if (-not $completed) {
+    throw $runErrorRecord
+}
+$summary

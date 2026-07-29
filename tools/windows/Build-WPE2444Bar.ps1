@@ -240,8 +240,8 @@ if ($RequireE1Integrated -and $BuildId -ne 141) {
 if ($RequireE2PgoGenerate -and $BuildId -ne 142) {
     throw 'The recovered E2 training package requires -BuildId 142.'
 }
-if ($RequireE3PgoUse -and $BuildId -ne 143) {
-    throw 'The final E3 Debug/Release package requires -BuildId 143.'
+if ($RequireE3PgoUse -and $BuildId -lt 143) {
+    throw 'The E3 base package starts at BuildId 143; app-only revisions must use BuildId 143 or newer while retaining the pinned E3 engine.'
 }
 $packageAppVersion = if ($RequireE2PgoGenerate) {
     "b$BuildId-e2-pgo-generate-r4"
