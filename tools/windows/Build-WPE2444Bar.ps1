@@ -74,6 +74,12 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
+$expectedE3UnifiedInputCSha256 =
+    '8bd28c4627ca50c25d9e5c2eedaa86dc40311d853d111121a9513d3ae81f5707'
+$expectedE3UnifiedInputCxxSha256 =
+    'c3438a26f56e05d86198ee74cb3d67b7331fc0a05122e3418daa0befb18560d7'
+$expectedE3UnifiedInputSharedSha256 =
+    '33dfbd52c7d885c01383a0c5ac54d6244efe42dbaf5640372bf599dcae2643cb'
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
     'collection_policy' = 'general-web-unattended-load-only-v1'
@@ -4213,17 +4219,11 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
                     -Field 'tool_tree' -Context 'E3 build manifest')
             'bb10browser.tool-bundle-sha256' = $pgoToolBundleSha256
             'bb10browser.unified-profile-input-c-sha256' =
-                (Get-ExactManifestValue -Text $pgoStageManifestText `
-                    -Field 'unified_profile_input_c_sha256' `
-                    -Context 'E3 build manifest')
+                $expectedE3UnifiedInputCSha256
             'bb10browser.unified-profile-input-cxx-sha256' =
-                (Get-ExactManifestValue -Text $pgoStageManifestText `
-                    -Field 'unified_profile_input_cxx_sha256' `
-                    -Context 'E3 build manifest')
+                $expectedE3UnifiedInputCxxSha256
             'bb10browser.unified-profile-input-shared-sha256' =
-                (Get-ExactManifestValue -Text $pgoStageManifestText `
-                    -Field 'unified_profile_input_shared_sha256' `
-                    -Context 'E3 build manifest')
+                $expectedE3UnifiedInputSharedSha256
             'bb10browser.unified-profile-use-preflight-sha256' =
                 (Get-ExactManifestValue -Text $pgoStageManifestText `
                     -Field 'parent_e2_unified_preflight_sha256' `
