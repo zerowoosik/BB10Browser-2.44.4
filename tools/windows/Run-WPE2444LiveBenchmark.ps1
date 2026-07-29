@@ -228,6 +228,7 @@ function Get-DeviceSnapshot {
         $script:DeviceUnknownCount++
         return [pscustomobject]@{
             State = 'UNKNOWN'
+            StartupReady = $false
             UiPid = $null
             UiPids = @()
             WebPids = @()
@@ -267,7 +268,8 @@ function Get-DeviceSnapshot {
     if (-not $structureOk) {
         $script:DeviceUnknownCount++
         return [pscustomobject]@{
-            State = 'UNKNOWN'; UiPid = $null; UiPids = @(); WebPids = @()
+            State = 'UNKNOWN'; StartupReady = $false
+            UiPid = $null; UiPids = @(); WebPids = @()
             NetworkPids = @(); SiblingDebugPids = @()
             TargetActivePids = @(); TargetStoppedPids = @()
             CompetingBrowserPids = @(); CompetingActivePids = @()
@@ -380,10 +382,19 @@ function Get-DeviceSnapshot {
         $competingActive.Count -eq 0 -and
         $null -ne $brightness -and
         $brightness -gt 0
+    $startupReady = $uiPids.Count -eq 1 -and
+        $webPids.Count -in @(0, 1) -and
+        $networkPids.Count -eq 1 -and $threadObservationValid -and
+        $targetActive.Count -eq (2 + $webPids.Count) -and
+        $targetStopped.Count -eq 0 -and
+        $competingActive.Count -eq 0 -and
+        $null -ne $brightness -and
+        $brightness -gt 0
     [pscustomobject]@{
         State = $(if (-not $threadObservationValid) {
             'UNKNOWN'
         } elseif ($healthy) { 'HEALTHY' } else { 'DEGRADED' })
+        StartupReady = $startupReady
         UiPid = $(if ($uiPids.Count -eq 1) { $uiPids[0] } else { $null })
         UiPids = [int64[]]$uiPids.ToArray()
         WebPids = [int64[]]$webPids.ToArray()
@@ -478,8 +489,13 @@ function Get-LiveAck {
         $script:ProtocolMissCount++
         return $null
     }
+    $parsed = ConvertFrom-KeyValueRecord -Text $raw.Text
+    if ($null -eq $parsed) {
+        $script:ProtocolMissCount++
+        return $null
+    }
     $script:LastAckText = $raw.Text
-    ConvertFrom-KeyValueRecord -Text $raw.Text
+    $parsed
 }
 
 function Wait-LiveControllerReady {
@@ -522,7 +538,9 @@ function Publish-LiveCommand {
     $copy = Copy-ToDevice -LocalPath $localControl -RemotePath $remoteNext
     $publish = Invoke-Device `
         -Command ("test -f $remoteNext && chmod 600 $remoteNext && " +
-            "mv $remoteNext $remoteControl && ls -ln $remoteControl") `
+            "rm -f $remoteControl && cp $remoteNext $remoteControl && " +
+            "chmod 600 $remoteControl && rm -f $remoteNext && " +
+            "test -f $remoteControl && ls -ln $remoteControl") `
         -AllowFailure
     if ($publish.ExitCode -ne 0) {
         throw "Could not publish live command seq=$Sequence"
@@ -601,7 +619,8 @@ function Wait-LiveNavigation {
                     throw "Device health remained UNKNOWN during seq=$Sequence"
                 }
             }
-            elseif ($snapshot.State -eq 'DEGRADED' -or
+            elseif (($snapshot.State -eq 'DEGRADED' -and
+                    -not $snapshot.StartupReady) -or
                     $snapshot.UiPid -ne $ExpectedPid) {
                 Write-JsonArray -Path $StatePath -Items $states.ToArray()
                 throw "Browser health changed during seq=$Sequence state=$($snapshot.State)"
@@ -982,8 +1001,8 @@ try {
     $initial = Get-DeviceSnapshot
     Write-Utf8Text -Path (Join-Path $resultRoot 'initial-device.txt') `
         -Text $initial.Raw
-    if ($initial.State -cne 'HEALTHY') {
-        throw "Debug browser is not healthy before live benchmark: $($initial.State)"
+    if (-not $initial.StartupReady) {
+        throw "Debug browser is not startup-ready before live benchmark: $($initial.State)"
     }
     $remoteControl = "$remoteControlPrefix-$($initial.UiPid)"
     $remoteAck = "$remoteAckPrefix-$($initial.UiPid)"

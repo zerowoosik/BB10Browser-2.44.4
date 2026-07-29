@@ -894,6 +894,7 @@ static long long g_timing_navigation_started_ms;
 #if BB10_BUILD_DIAGNOSTICS
 static bool g_live_benchmark_enabled;
 static bool g_live_benchmark_initialized;
+static bool g_live_benchmark_ack_error_reported;
 static long long g_live_benchmark_last_poll_ms;
 static unsigned int g_live_benchmark_last_sequence;
 static unsigned int g_live_benchmark_active_sequence;
@@ -911,7 +912,6 @@ static off_t g_live_benchmark_control_size = -1;
 static time_t g_live_benchmark_control_mtime;
 static char g_live_benchmark_control_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
-static char g_live_benchmark_ack_tmp_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
 static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
 static const char *g_live_benchmark_profile =
@@ -8156,20 +8156,13 @@ static void configure_live_benchmark_control(void)
         int ack_length = snprintf(g_live_benchmark_ack_file,
                 sizeof(g_live_benchmark_ack_file), "%s-%ld",
                 LIVE_BENCHMARK_ACK_PREFIX, process_id);
-        int temp_length = snprintf(g_live_benchmark_ack_tmp_file,
-                sizeof(g_live_benchmark_ack_tmp_file), "%s-%ld.tmp",
-                LIVE_BENCHMARK_ACK_PREFIX, process_id);
         if (control_length <= 0 ||
                 (size_t)control_length >= sizeof(g_live_benchmark_control_file) ||
                 ack_length <= 0 ||
-                (size_t)ack_length >= sizeof(g_live_benchmark_ack_file) ||
-                temp_length <= 0 ||
-                (size_t)temp_length >= sizeof(g_live_benchmark_ack_tmp_file)) {
+                (size_t)ack_length >= sizeof(g_live_benchmark_ack_file)) {
             g_live_benchmark_enabled = false;
-        } else if ((unlink(g_live_benchmark_ack_tmp_file) != 0 &&
-                    errno != ENOENT) ||
-                (unlink(g_live_benchmark_ack_file) != 0 &&
-                    errno != ENOENT)) {
+        } else if (unlink(g_live_benchmark_ack_file) != 0 &&
+                    errno != ENOENT) {
             /* PID values can be reused after a crash/relaunch. A stale ready
              * from that older process must never authorize a new command. */
             g_live_benchmark_enabled = false;
@@ -8669,9 +8662,45 @@ static bool browser_live_benchmark_write_all(int fd, const char *buffer,
     return true;
 }
 
+static bool browser_live_benchmark_metadata_is_safe(
+        const struct stat *metadata, uid_t expected_uid)
+{
+    bool supported_type;
+
+    if (!metadata)
+        return false;
+    supported_type = S_ISREG(metadata->st_mode);
+#ifdef S_ISNAM
+    supported_type = supported_type || S_ISNAM(metadata->st_mode);
+#endif
+    if (!supported_type || metadata->st_uid != expected_uid ||
+            (metadata->st_mode & (S_IWGRP | S_IWOTH)) != 0)
+        return false;
+    /* QNX /dev/shmem link counts reflect namespace/open references and are
+     * commonly greater than one even for a single PID-scoped name. Identity,
+     * owner, permissions, size and stable before/after metadata provide the
+     * publication checks; an ordinary-filesystem single-link rule does not. */
+    return true;
+}
+
+static bool browser_live_benchmark_ack_failed(const char *stage,
+        int failure_errno)
+{
+    if (!g_live_benchmark_ack_error_reported) {
+        startup_timing_log(
+                "event=LIVE_CONTROLLER_ACK_FAILED stage=%s errno=%d",
+                stage ? stage : "unknown", failure_errno);
+        g_live_benchmark_ack_error_reported = true;
+    }
+    errno = failure_errno;
+    return false;
+}
+
 static bool browser_live_benchmark_ack(const char *state, const char *reason,
         unsigned int generation, long long navigation_ms)
 {
+    struct stat existing;
+    struct stat opened;
     char record[640];
     int record_length;
     int fd;
@@ -8691,28 +8720,54 @@ static bool browser_live_benchmark_ack(const char *state, const char *reason,
             g_live_benchmark_start_observed ? 1 : 0,
             g_live_benchmark_profile,
             (long)getpid());
-    if (record_length <= 0 || (size_t)record_length >= sizeof(record))
-        return false;
+    if (record_length <= 0 || (size_t)record_length >= sizeof(record)) {
+        return browser_live_benchmark_ack_failed("format", EOVERFLOW);
+    }
 
-    /* A fixed RAM-only temp name plus O_EXCL prevents following a stale
-     * symlink. rename() replaces the directory entry atomically for the
-     * Windows reader; it never writes through an existing ACK symlink. */
-    (void)unlink(g_live_benchmark_ack_tmp_file);
-    fd = open(g_live_benchmark_ack_tmp_file,
-            O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (fd < 0)
-        return false;
+    /* BB10 exposes /dev/shmem through QNX name-special objects: rename()
+     * is not a supported atomic publication primitive there. Validate any
+     * existing PID-scoped object, then publish directly. The reader accepts
+     * only a complete record and retries across the brief truncate/write
+     * window. */
+    if (lstat(g_live_benchmark_ack_file, &existing) == 0) {
+        if (!browser_live_benchmark_metadata_is_safe(
+                    &existing, geteuid())) {
+            return browser_live_benchmark_ack_failed("existing-metadata",
+                    EPERM);
+        }
+    } else if (errno != ENOENT) {
+        return browser_live_benchmark_ack_failed("existing-lstat", errno);
+    }
+    fd = open(g_live_benchmark_ack_file,
+            O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        return browser_live_benchmark_ack_failed("open", errno);
+    }
+    if (fstat(fd, &opened) != 0) {
+        int saved_errno = errno;
+        close(fd);
+        return browser_live_benchmark_ack_failed("opened-metadata",
+                saved_errno);
+    }
+    if (!browser_live_benchmark_metadata_is_safe(
+                &opened, geteuid())) {
+        close(fd);
+        return browser_live_benchmark_ack_failed("opened-metadata",
+                EPERM);
+    }
     if (!browser_live_benchmark_write_all(fd, record,
                 (size_t)record_length)) {
+        int saved_errno = errno ? errno : EIO;
         close(fd);
-        (void)unlink(g_live_benchmark_ack_tmp_file);
-        return false;
+        return browser_live_benchmark_ack_failed("write", saved_errno);
     }
-    close(fd);
-    if (rename(g_live_benchmark_ack_tmp_file,
-                g_live_benchmark_ack_file) != 0) {
-        (void)unlink(g_live_benchmark_ack_tmp_file);
-        return false;
+    if (close(fd) != 0) {
+        return browser_live_benchmark_ack_failed("close", errno);
+    }
+    if (!g_live_benchmark_initialized && strcmp(state, "ready") == 0) {
+        startup_timing_log(
+                "event=LIVE_CONTROLLER_READY_ACK profile=%s pid=%ld",
+                g_live_benchmark_profile, (long)getpid());
     }
     return true;
 }
@@ -8769,9 +8824,7 @@ static int browser_live_benchmark_read_command(
 
     if (!command || lstat(g_live_benchmark_control_file, &before) != 0)
         return 0;
-    if (!S_ISREG(before.st_mode) || before.st_nlink != 1 ||
-            before.st_uid != 0 ||
-            (before.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+    if (!browser_live_benchmark_metadata_is_safe(&before, 0) ||
             before.st_size <= 0 ||
             before.st_size > LIVE_BENCHMARK_CONTROL_MAX_BYTES)
         return -1;
@@ -8783,9 +8836,8 @@ static int browser_live_benchmark_read_command(
     fd = open(g_live_benchmark_control_file, O_RDONLY | O_NONBLOCK);
     if (fd < 0)
         return -1;
-    if (fstat(fd, &after) != 0 || !S_ISREG(after.st_mode) ||
-            after.st_nlink != 1 || after.st_uid != 0 ||
-            (after.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+    if (fstat(fd, &after) != 0 ||
+            !browser_live_benchmark_metadata_is_safe(&after, 0) ||
             after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
             after.st_size != before.st_size) {
         close(fd);
@@ -8802,9 +8854,8 @@ static int browser_live_benchmark_read_command(
         }
         total += (size_t)result;
     }
-    if (fstat(fd, &final) != 0 || !S_ISREG(final.st_mode) ||
-            final.st_nlink != 1 || final.st_uid != 0 ||
-            (final.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+    if (fstat(fd, &final) != 0 ||
+            !browser_live_benchmark_metadata_is_safe(&final, 0) ||
             final.st_dev != after.st_dev || final.st_ino != after.st_ino ||
             final.st_size != after.st_size ||
             final.st_mtime != after.st_mtime) {
