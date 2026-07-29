@@ -256,7 +256,7 @@ $installedWebProcess =
 $installedNetworkProcess =
     "$installedNative/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
 $installedInjectedBundle =
-    "$installedNative/lib/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
+    "$installedNative/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
 $installedSettings = "$installedNative/data/settings.conf"
 $profilePolicy = 'general-web-v1'
 $collectionPolicy = if ($unattendedLoadOnly) {
