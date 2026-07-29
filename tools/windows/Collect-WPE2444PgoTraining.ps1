@@ -5534,11 +5534,9 @@ $finalStopVerified = $false
 $remoteProfileCleanupVerified = $false
 $primaryError = $null
 $recoveryErrors = New-Object 'System.Collections.Generic.List[string]'
-$runResults = if ($continueRelease) {
-    @($continuationImport.runs)
-}
-else {
-    @()
+$runResults = @()
+if ($continueRelease) {
+    $runResults = @($continuationImport.runs)
 }
 $deviceRunResults = @()
 $storageSamples = @()
