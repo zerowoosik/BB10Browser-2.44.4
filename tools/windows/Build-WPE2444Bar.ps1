@@ -2442,7 +2442,6 @@ if ($RequireE2PgoGenerate) {
         'canonical_parent_r3_evidence=byte-exact-preserved',
         'canonical_parent_r3_location=parent-r3',
         'canonical_parent_r3_component_hashes=lineage-only',
-        'canonical_parent_r3_complete_is_provenance-only',
         'active_repair_is_old_e2_canonical=0',
         'authoritative_repair_output=artifact-install',
         'status=pass'
@@ -2462,7 +2461,6 @@ if ($RequireE2PgoGenerate) {
         'canonical_parent_r3_evidence=byte-exact-preserved',
         'canonical_parent_r3_location=parent-r3',
         'canonical_parent_r3_component_hashes=lineage-only',
-        'canonical_parent_r3_complete_is_provenance-only',
         'active_repair_is_old_e2_canonical=0',
         'authoritative_repair_output=artifact-install',
         'status=pass'
@@ -2474,6 +2472,16 @@ if ($RequireE2PgoGenerate) {
                 $e2RepairCompleteParts[1]) {
             throw "E2 r4 repair complete mismatch: $($e2RepairCompleteParts[0])"
         }
+    }
+    if ([regex]::Matches(
+            $pgoStageArtifactGateText,
+            '(?m)^canonical_parent_r3_complete_is_provenance-only\r?$'
+        ).Count -ne 1 -or
+            [regex]::Matches(
+                $e2RepairCompleteText,
+                '(?m)^canonical_parent_r3_complete_is_provenance-only\r?$'
+            ).Count -ne 1) {
+        throw 'E2 r4 repair provenance-only parent marker is missing or duplicated'
     }
 
     $pgoStageManifestSha256 = (
