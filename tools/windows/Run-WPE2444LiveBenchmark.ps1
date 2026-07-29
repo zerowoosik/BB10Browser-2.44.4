@@ -89,7 +89,12 @@ function Write-JsonArray {
 }
 
 function ConvertFrom-ConsolidatedSettings {
-    param([Parameter(Mandatory = $true)][string[]]$Lines)
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]]$Lines
+    )
 
     $counts = [Collections.Generic.Dictionary[string,int]]::new(
         [StringComparer]::Ordinal)
@@ -229,6 +234,7 @@ function Get-DeviceSnapshot {
         return [pscustomobject]@{
             State = 'UNKNOWN'
             StartupReady = $false
+            NavigationReady = $false
             UiPid = $null
             UiPids = @()
             WebPids = @()
@@ -269,6 +275,7 @@ function Get-DeviceSnapshot {
         $script:DeviceUnknownCount++
         return [pscustomobject]@{
             State = 'UNKNOWN'; StartupReady = $false
+            NavigationReady = $false
             UiPid = $null; UiPids = @(); WebPids = @()
             NetworkPids = @(); SiblingDebugPids = @()
             TargetActivePids = @(); TargetStoppedPids = @()
@@ -376,14 +383,31 @@ function Get-DeviceSnapshot {
     if (-not $threadObservationValid) {
         $script:DeviceUnknownCount++
     }
-    $healthy = $uiPids.Count -eq 1 -and $webPids.Count -eq 1 -and
+    # With page cache enabled, WebKit can retain the previous full WebProcess
+    # and one four-thread spare beside the active process. All three must be
+    # live children of this exact DName; a larger steady pool remains a
+    # failure.
+    $healthy = $uiPids.Count -eq 1 -and
+        $webPids.Count -in @(1, 2, 3) -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
-        $targetActive.Count -eq 3 -and $targetStopped.Count -eq 0 -and
+        $targetActive.Count -eq (2 + $webPids.Count) -and
+        $targetStopped.Count -eq 0 -and
         $competingActive.Count -eq 0 -and
         $null -ne $brightness -and
         $brightness -gt 0
     $startupReady = $uiPids.Count -eq 1 -and
-        $webPids.Count -in @(0, 1) -and
+        $webPids.Count -in @(0, 1, 2, 3) -and
+        $networkPids.Count -eq 1 -and $threadObservationValid -and
+        $targetActive.Count -eq (2 + $webPids.Count) -and
+        $targetStopped.Count -eq 0 -and
+        $competingActive.Count -eq 0 -and
+        $null -ne $brightness -and
+        $brightness -gt 0
+    # Cross-origin process swaps can briefly expose cached, spare, retiring
+    # and incoming WebProcesses together. Permit that fourth process only
+    # while navigation is in flight; dwell and final gates remain stricter.
+    $navigationReady = $uiPids.Count -eq 1 -and
+        $webPids.Count -in @(0, 1, 2, 3, 4) -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
         $targetActive.Count -eq (2 + $webPids.Count) -and
         $targetStopped.Count -eq 0 -and
@@ -395,6 +419,7 @@ function Get-DeviceSnapshot {
             'UNKNOWN'
         } elseif ($healthy) { 'HEALTHY' } else { 'DEGRADED' })
         StartupReady = $startupReady
+        NavigationReady = $navigationReady
         UiPid = $(if ($uiPids.Count -eq 1) { $uiPids[0] } else { $null })
         UiPids = [int64[]]$uiPids.ToArray()
         WebPids = [int64[]]$webPids.ToArray()
@@ -534,12 +559,21 @@ function Publish-LiveCommand {
     $record = "BB10LIVE1`nseq=$Sequence`npid=$UiPid`naction=navigate`n" +
         "url=$Url`ncomplete=1`n"
     Write-Utf8Text -Path $localControl -Text $record
-    $remoteNext = "$remoteControl.next-$Sequence-$stamp"
-    $copy = Copy-ToDevice -LocalPath $localControl -RemotePath $remoteNext
+    # A QNX /dev/shmem object created by cp does not preserve the path/open
+    # identity contract used by the in-app reader. Remove the exact prior
+    # PID-scoped object, then let PSCP create the final object directly. A
+    # partial upload cannot pass the complete=1 parser and is replaced by the
+    # next attempt.
+    $clear = Invoke-Device `
+        -Command ("rm -f $remoteControl && test ! -e $remoteControl && " +
+            "echo CONTROL_CLEARED") `
+        -AllowFailure
+    if ($clear.ExitCode -ne 0) {
+        throw "Could not clear prior live command seq=$Sequence"
+    }
+    $copy = Copy-ToDevice -LocalPath $localControl -RemotePath $remoteControl
     $publish = Invoke-Device `
-        -Command ("test -f $remoteNext && chmod 600 $remoteNext && " +
-            "rm -f $remoteControl && cp $remoteNext $remoteControl && " +
-            "chmod 600 $remoteControl && rm -f $remoteNext && " +
+        -Command ("test -f $remoteControl && chmod 600 $remoteControl && " +
             "test -f $remoteControl && ls -ln $remoteControl") `
         -AllowFailure
     if ($publish.ExitCode -ne 0) {
@@ -548,6 +582,7 @@ function Publish-LiveCommand {
     [pscustomobject]@{
         LocalRecord = $localControl
         RemoteControl = $remoteControl
+        ClearOutput = $clear.Text
         CopyOutput = $copy.Text
         PublishOutput = $publish.Text
     }
@@ -620,7 +655,7 @@ function Wait-LiveNavigation {
                 }
             }
             elseif (($snapshot.State -eq 'DEGRADED' -and
-                    -not $snapshot.StartupReady) -or
+                    -not $snapshot.NavigationReady) -or
                     $snapshot.UiPid -ne $ExpectedPid) {
                 Write-JsonArray -Path $StatePath -Items $states.ToArray()
                 throw "Browser health changed during seq=$Sequence state=$($snapshot.State)"
@@ -752,6 +787,15 @@ function Get-TimingEvidence {
                 continue
             }
             $numericValue = [double]$property.Value
+            # WPE 2.44.4 does not expose Paint Timing entries for every SPA.
+            # The injected observer intentionally uses exactly -1 for an
+            # unavailable paint entry. Native load, DOM, load-event and
+            # resource evidence remain mandatory and are validated below.
+            if ($field -in @('firstPaintMs',
+                    'firstContentfulPaintMs') -and
+                    $numericValue -eq -1.0) {
+                continue
+            }
             $range = $fieldRanges[$field]
             if ([double]::IsNaN($numericValue) -or
                     [double]::IsInfinity($numericValue) -or
@@ -1062,6 +1106,7 @@ try {
             -Url $workload.Url -UiPid $initial.UiPid
         Write-Utf8Text -Path (Join-Path $runDir 'publication.txt') `
             -Text ("remote_control=$($publication.RemoteControl)`n" +
+                "clear_output=$($publication.ClearOutput)`n" +
                 "copy_output=$($publication.CopyOutput)`n" +
                 "publish_output=$($publication.PublishOutput)`n")
 
@@ -1138,9 +1183,15 @@ try {
             first_paint_ms = $(if ($null -ne $timing.Page) {
                 $timing.Page.firstPaintMs
             } else { $null })
+            first_paint_available = $timing.EvidenceComplete -and
+                $null -ne $timing.Page -and
+                [double]$timing.Page.firstPaintMs -ge 0.0
             first_contentful_paint_ms = $(if ($null -ne $timing.Page) {
                 $timing.Page.firstContentfulPaintMs
             } else { $null })
+            first_contentful_paint_available = $timing.EvidenceComplete -and
+                $null -ne $timing.Page -and
+                [double]$timing.Page.firstContentfulPaintMs -ge 0.0
             dom_content_ms = $(if ($null -ne $timing.Page) {
                 $timing.Page.domContentMs
             } else { $null })
@@ -1158,6 +1209,8 @@ try {
             web_pid = $(if ($lastHealth.WebPids.Count -eq 1) {
                 $lastHealth.WebPids[0]
             } else { $null })
+            web_pids = ($lastHealth.WebPids -join ',')
+            web_process_count = $lastHealth.WebPids.Count
             network_pid = $(if ($lastHealth.NetworkPids.Count -eq 1) {
                 $lastHealth.NetworkPids[0]
             } else { $null })
@@ -1255,7 +1308,9 @@ catch {
             commit_ms = $null
             native_load_finished_ms = $null
             first_paint_ms = $null
+            first_paint_available = $false
             first_contentful_paint_ms = $null
+            first_contentful_paint_available = $false
             dom_content_ms = $null
             load_event_ms = $null
             resource_count = $null
@@ -1263,6 +1318,8 @@ catch {
             verified_dwell_seconds = 0
             ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
             web_pid = $null
+            web_pids = $null
+            web_process_count = 0
             network_pid = $null
             brightness = $null
             process_state = 'not-observed-at-failure'
@@ -1325,9 +1382,11 @@ finally {
             'start_observed', 'controller_profile', 'controller_nav_ms',
             'timing_evidence_complete', 'timing_failure_reason',
             'commit_ms', 'native_load_finished_ms', 'first_paint_ms',
-            'first_contentful_paint_ms', 'dom_content_ms', 'load_event_ms',
+            'first_paint_available', 'first_contentful_paint_ms',
+            'first_contentful_paint_available', 'dom_content_ms', 'load_event_ms',
             'resource_count', 'transfer_kb', 'verified_dwell_seconds',
-            'ui_pid', 'web_pid', 'network_pid', 'brightness',
+            'ui_pid', 'web_pid', 'web_pids', 'web_process_count',
+            'network_pid', 'brightness',
             'process_state', 'cache_contract', 'diagnostics_contract',
             'observed_utc'
         )
