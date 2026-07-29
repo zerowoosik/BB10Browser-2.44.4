@@ -4171,27 +4171,32 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
                 )
             }
         }
-        foreach ($e3CompleteManifestField in @(
-            'unified_profile_use_preflight_sha256',
-            'unified_profile_use_profdata_sha256',
-            'e3_tool_git_head',
-            'e3_tool_tree',
-            'unprofiled_warning_count',
-            'missing_warning_count',
-            'unprofiled_warning_log_sha256',
-            'missing_warning_log_sha256'
-        )) {
+        $e3CompleteManifestFields = [ordered]@{
+            'unified_profile_use_preflight_sha256' =
+                'parent_e2_unified_preflight_sha256'
+            'unified_profile_use_profdata_sha256' =
+                'parent_e2_unified_profdata_sha256'
+            'e3_tool_git_head' = 'e3_tool_git_head'
+            'e3_tool_tree' = 'e3_tool_tree'
+            'unprofiled_warning_count' = 'unprofiled_warning_count'
+            'missing_warning_count' = 'missing_warning_count'
+            'unprofiled_warning_log_sha256' =
+                'unprofiled_warning_log_sha256'
+            'missing_warning_log_sha256' = 'missing_warning_log_sha256'
+        }
+        foreach ($e3CompleteManifestField in
+                $e3CompleteManifestFields.GetEnumerator()) {
             if ((Get-ExactManifestValue `
                         -Text $pgoStageCompleteText `
-                        -Field $e3CompleteManifestField `
+                        -Field $e3CompleteManifestField.Key `
                         -Context 'E3 completion evidence') -cne
                     (Get-ExactManifestValue `
                         -Text $pgoStageManifestText `
-                        -Field $e3CompleteManifestField `
+                        -Field $e3CompleteManifestField.Value `
                         -Context 'E3 build manifest')) {
                 throw (
                     'E3 COMPLETE/build-manifest chain mismatch: ' +
-                    $e3CompleteManifestField
+                    $e3CompleteManifestField.Key
                 )
             }
         }
@@ -4221,11 +4226,11 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
                     -Context 'E3 build manifest')
             'bb10browser.unified-profile-use-preflight-sha256' =
                 (Get-ExactManifestValue -Text $pgoStageManifestText `
-                    -Field 'unified_profile_use_preflight_sha256' `
+                    -Field 'parent_e2_unified_preflight_sha256' `
                     -Context 'E3 build manifest')
             'bb10browser.unified-profile-use-profdata-sha256' =
                 (Get-ExactManifestValue -Text $pgoStageManifestText `
-                    -Field 'unified_profile_use_profdata_sha256' `
+                    -Field 'parent_e2_unified_profdata_sha256' `
                     -Context 'E3 build manifest')
             'bb10browser.local-fixture-sha256' =
                 (Get-ExactManifestValue `

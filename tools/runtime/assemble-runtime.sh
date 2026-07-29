@@ -2427,11 +2427,20 @@ if [[ "$integrated_family" == 1 ]]; then
                 missing_warning_count \
                 unprofiled_warning_log_sha256 \
                 missing_warning_log_sha256; do
+                e3_build_manifest_field=$e3_complete_manifest_field
+                case "$e3_complete_manifest_field" in
+                    unified_profile_use_preflight_sha256)
+                        e3_build_manifest_field=parent_e2_unified_preflight_sha256
+                        ;;
+                    unified_profile_use_profdata_sha256)
+                        e3_build_manifest_field=parent_e2_unified_profdata_sha256
+                        ;;
+                esac
                 [[ "$(read_exact_manifest_value \
                         "$e3_complete" "$e3_complete_manifest_field")" == \
                     "$(read_exact_manifest_value \
                         "$integrated_manifest" \
-                        "$e3_complete_manifest_field")" ]] \
+                        "$e3_build_manifest_field")" ]] \
                     || { echo "E3 COMPLETE/build-manifest chain mismatch: $e3_complete_manifest_field" >&2; exit 108; }
             done
         fi
