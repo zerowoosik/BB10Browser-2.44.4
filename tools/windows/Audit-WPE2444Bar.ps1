@@ -2816,8 +2816,7 @@ if ($requireIntegratedFamily) {
             $e2ParentR3PostbuildName,
             $e2ParentR3LibraryHashName,
             $e2ParentR3ToolsHashName,
-            'parent-r3/PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt',
-            'parent-r3/PGO_PARENT_E1_LINEAGE_OVERLAY.txt'
+            'parent-r3/PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt'
         )
         $requiredIntegratedEvidenceNames += @(
             $e1ComponentEvidenceNames | ForEach-Object {
