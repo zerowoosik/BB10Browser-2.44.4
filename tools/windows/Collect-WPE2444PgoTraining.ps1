@@ -1408,57 +1408,199 @@ function Capture-ProcessMaps {
     if (-not $AllowDisplayOff) {
         [void](Assert-DisplayAwake)
     }
-    $processes = @(Wait-CoreProcessSet)
-    $canonicalProcessSet = @($processes | Sort-Object role, pid |
-        ForEach-Object {
-            "$($_.role)|$($_.pid)|$($_.image)"
-        }) -join "`n"
-    if ([string]::IsNullOrEmpty(
-            "$($RunContext.FixedCoreProcessCanonical)")) {
-        $RunContext.FixedCoreProcessCanonical = $canonicalProcessSet
-        $RunContext.FixedCoreProcesses = @($processes)
-    }
-    elseif ("$($RunContext.FixedCoreProcessCanonical)" -cne
-            $canonicalProcessSet) {
-        throw "Core PID identity changed or respawned run=$($RunContext.Id) checkpoint=$Checkpoint expected=$($RunContext.FixedCoreProcessCanonical) actual=$canonicalProcessSet"
+    $initialCapture = [string]::IsNullOrEmpty(
+        "$($RunContext.FixedCoreProcessCanonical)")
+    $retryInitialLaunch = [bool](
+        $initialCapture -and $Checkpoint -ceq 'launch-ready')
+    $captureWatch = [Diagnostics.Stopwatch]::StartNew()
+    $captureAttempt = 0
+    $lastRetryReason = ''
+    $acceptedProcesses = @()
+    $acceptedMapCaptures = @()
+
+    do {
+        $captureAttempt++
+        if ($captureAttempt -eq 1) {
+            $processes = @(Wait-CoreProcessSet)
+        }
+        else {
+            try {
+                $processes = @(Get-CoreProcessSetSnapshot)
+            }
+            catch {
+                $snapshotError = "$($_.Exception.Message)"
+                if (-not $retryInitialLaunch -or
+                        -not $snapshotError.StartsWith(
+                            'Immediate core process snapshot is not exact UI1/Network1/Web1:',
+                            [StringComparison]::Ordinal)) {
+                    throw
+                }
+                $lastRetryReason = $snapshotError
+                if ($captureWatch.Elapsed.TotalSeconds -ge
+                        $LaunchTimeoutSeconds) {
+                    $captureWatch.Stop()
+                    throw "Stable launch-ready process/map set did not appear within $LaunchTimeoutSeconds seconds run=$($RunContext.Id) attempts=$captureAttempt last_reason=$lastRetryReason"
+                }
+                Start-Sleep -Milliseconds 500
+                continue
+            }
+        }
+
+        $canonicalProcessSet = @(
+            $processes | Sort-Object role, pid |
+                ForEach-Object {
+                    "$($_.role)|$($_.pid)|$($_.image)"
+                }
+        ) -join "`n"
+        if (-not $initialCapture -and
+                "$($RunContext.FixedCoreProcessCanonical)" -cne
+                    $canonicalProcessSet) {
+            throw "Core PID identity changed or respawned run=$($RunContext.Id) checkpoint=$Checkpoint expected=$($RunContext.FixedCoreProcessCanonical) actual=$canonicalProcessSet"
+        }
+
+        $attemptMapCaptures =
+            New-Object 'System.Collections.Generic.List[object]'
+        $retryReason = ''
+        foreach ($process in $processes) {
+            $processId = [int]$process.pid
+            $completeMarker = "__BB10_MAP_COMPLETE_$processId"
+            $missingBeforeMarker =
+                "__BB10_MAP_PID_MISSING_BEFORE_$processId"
+            $missingAfterMarker =
+                "__BB10_MAP_PID_MISSING_AFTER_$processId"
+            $lines = @(Invoke-Device `
+                "if [ ! -d '/proc/$processId' ]; then echo '$missingBeforeMarker'; exit 0; fi; pidin -p $processId map 2>/dev/null; map_rc=`$?; if [ ! -d '/proc/$processId' ]; then echo '$missingAfterMarker'; exit 0; fi; if [ `"`$map_rc`" -ne 0 ]; then exit `"`$map_rc`"; fi; echo '$completeMarker'")
+            if ($lines -contains $missingBeforeMarker -or
+                    $lines -contains $missingAfterMarker) {
+                $retryReason =
+                    "pid disappeared during map capture pid=$processId"
+                break
+            }
+            if ($lines.Count -lt 2 -or
+                    $lines[-1].Trim() -cne $completeMarker) {
+                throw "Process map did not complete checkpoint=$Checkpoint pid=$processId"
+            }
+            $mapLines = @($lines[0..($lines.Count - 2)])
+            # QNX pidin clips the left edge of long map names to its fixed
+            # 20-character name column, so libWPEWebKit-2.0.so.1 is reported
+            # as WPEWebKit-2.0.so.1. Require the exact map-row shape and
+            # accept either the unclipped or observed QNX spelling.
+            $mappedEngine = ($mapLines -join "`n") -match
+                '(?m)^\s+(?:lib)?WPEWebKit-2[.]0[.]so[.]1\s+@[0-9a-fA-F]+\s+'
+            $attemptMapCaptures.Add(
+                [pscustomobject][ordered]@{
+                    pid = $processId
+                    image = "$($process.image)"
+                    role = "$($process.role)"
+                    engine_mapped = [bool]$mappedEngine
+                    map_lines = [string[]]$mapLines
+                })
+        }
+
+        if ([string]::IsNullOrEmpty($retryReason)) {
+            try {
+                $postMapProcesses = @(Get-CoreProcessSetSnapshot)
+            }
+            catch {
+                $snapshotError = "$($_.Exception.Message)"
+                if (-not $retryInitialLaunch -or
+                        -not $snapshotError.StartsWith(
+                            'Immediate core process snapshot is not exact UI1/Network1/Web1:',
+                            [StringComparison]::Ordinal)) {
+                    throw
+                }
+                $retryReason =
+                    "process set changed after map capture: $snapshotError"
+            }
+        }
+        if ([string]::IsNullOrEmpty($retryReason)) {
+            $postMapCanonical = @(
+                $postMapProcesses | Sort-Object role, pid |
+                    ForEach-Object {
+                        "$($_.role)|$($_.pid)|$($_.image)"
+                    }
+            ) -join "`n"
+            if ($postMapCanonical -cne $canonicalProcessSet) {
+                $retryReason =
+                    "process set changed during map capture before=$canonicalProcessSet after=$postMapCanonical"
+            }
+        }
+        if ([string]::IsNullOrEmpty($retryReason) -and
+                $attemptMapCaptures.Count -ne 3) {
+            throw "Core process map capture count mismatch checkpoint=$Checkpoint expected=3 actual=$($attemptMapCaptures.Count)"
+        }
+        if ([string]::IsNullOrEmpty($retryReason) -and
+                $retryInitialLaunch) {
+            $unmappedAttempt = @($attemptMapCaptures |
+                Where-Object { -not $_.engine_mapped })
+            if ($unmappedAttempt.Count -gt 0) {
+                $retryReason =
+                    "instrumented engine map not ready pids=$($unmappedAttempt.pid -join ',')"
+            }
+        }
+
+        if ([string]::IsNullOrEmpty($retryReason)) {
+            $acceptedProcesses = @($processes)
+            $acceptedMapCaptures =
+                $attemptMapCaptures.ToArray()
+            break
+        }
+        if (-not $retryInitialLaunch) {
+            throw "Core PID identity changed during map capture run=$($RunContext.Id) checkpoint=$Checkpoint reason=$retryReason"
+        }
+        $lastRetryReason = $retryReason
+        if ($captureWatch.Elapsed.TotalSeconds -ge
+                $LaunchTimeoutSeconds) {
+            $checkpointDirectory = Join-Path `
+                $RunContext.LocalDirectory "maps\$Checkpoint"
+            New-Item -ItemType Directory -Force `
+                $checkpointDirectory | Out-Null
+            foreach ($mapCapture in $attemptMapCaptures) {
+                $mapPath = Join-Path $checkpointDirectory `
+                    "pid-$([int]$mapCapture.pid)-map.txt"
+                [IO.File]::WriteAllLines(
+                    $mapPath,
+                    [string[]]$mapCapture.map_lines,
+                    $utf8NoBom)
+            }
+            $captureWatch.Stop()
+            throw "Stable launch-ready process/map set did not appear within $LaunchTimeoutSeconds seconds run=$($RunContext.Id) attempts=$captureAttempt last_reason=$lastRetryReason preserved_maps=$($attemptMapCaptures.Count)"
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+    $captureWatch.Stop()
+
+    if ($initialCapture) {
+        $RunContext.FixedCoreProcessCanonical =
+            $canonicalProcessSet
+        $RunContext.FixedCoreProcesses =
+            @($acceptedProcesses)
     }
     $checkpointDirectory =
         Join-Path $RunContext.LocalDirectory "maps\$Checkpoint"
     New-Item -ItemType Directory -Force $checkpointDirectory | Out-Null
 
-    foreach ($process in $processes) {
-        $processId = [int]$process.pid
+    foreach ($mapCapture in $acceptedMapCaptures) {
+        $processId = [int]$mapCapture.pid
         [void]$RunContext.ObservedPids.Add($processId)
-        $marker = "__BB10_MAP_COMPLETE_$processId"
-        $lines = @(Invoke-Device `
-            "set -e; pidin -p $processId map 2>/dev/null; echo '$marker'")
-        if ($lines.Count -lt 2 -or $lines[-1].Trim() -cne $marker) {
-            throw "Process map did not complete checkpoint=$Checkpoint pid=$processId"
-        }
-        $mapLines = @($lines[0..($lines.Count - 2)])
         $mapPath = Join-Path $checkpointDirectory `
             "pid-$processId-map.txt"
         [IO.File]::WriteAllLines(
             $mapPath,
-            [string[]]$mapLines,
+            [string[]]$mapCapture.map_lines,
             $utf8NoBom)
         $mapHash = (Get-FileHash -Algorithm SHA256 `
             -LiteralPath $mapPath).Hash.ToLowerInvariant()
-        # QNX pidin clips the left edge of long map names to its fixed
-        # 20-character name column, so libWPEWebKit-2.0.so.1 is reported as
-        # WPEWebKit-2.0.so.1. Require the exact map-row shape and accept either
-        # the unclipped or observed QNX spelling.
-        $mappedEngine = ($mapLines -join "`n") -match
-            '(?m)^\s+(?:lib)?WPEWebKit-2[.]0[.]so[.]1\s+@[0-9a-fA-F]+\s+'
-        if ($mappedEngine) {
+        if ([bool]$mapCapture.engine_mapped) {
             [void]$RunContext.MappedPids.Add($processId)
         }
         $RunContext.MapRecords.Add([pscustomobject][ordered]@{
                 checkpoint = $Checkpoint
                 pid = $processId
-                image = "$($process.image)"
-                role = "$($process.role)"
-                engine_mapped = [bool]$mappedEngine
+                image = "$($mapCapture.image)"
+                role = "$($mapCapture.role)"
+                engine_mapped =
+                    [bool]$mapCapture.engine_mapped
                 map_relative_path =
                     "runs/$($RunContext.Id)/maps/$Checkpoint/pid-$processId-map.txt"
                 map_sha256 = $mapHash
