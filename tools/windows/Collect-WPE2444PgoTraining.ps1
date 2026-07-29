@@ -104,6 +104,8 @@ param(
     [string]$DockerPath =
         'C:\Program Files\Docker\Docker\resources\bin\docker.exe',
 
+    [switch]$ContinueReleaseFromPinnedV3,
+
     [ValidatePattern('^(?:|[0-9]{8}-[0-9]{6}-[0-9a-f]{8})$')]
     [string]$ResumeDebugToken = '',
 
@@ -184,6 +186,24 @@ $expectedE2ParentR3ArchiveTreeSha256 =
     '32bd183d2e4e249be042084e94bca27f5b3fe2f7d1b3ed5c9cd471d8c9b90dff'
 $expectedE2RepairExplicitDump =
     'ui-web-finalize-network-usr2-main-context-v2'
+$continuationSourceRootRel =
+    'device-results\b142-r4-final3-unattended-load-only-release-v3\b142-e2-r4-general-web-v1-release-20260729-114228-bd870616'
+$continuationSourceFailureSha256 =
+    'feeddd7c34aec8464a6f9daf6f110465dea73b6c523dfde1bb2bc67fc44aa526'
+$continuationSourceCollectorSha256 =
+    '19261b04a8f9e56883933fd707ba727380285b1b0de68d8e6758d2aa7d60c680'
+$continuationAdoptedRunIds = @(
+    'r01-release-load-local-core',
+    'r02-release-load-naver',
+    'r03-release-load-wikipedia',
+    'r04-release-load-youtube',
+    'r05-release-load-telegram'
+)
+$continuationNewRunIds = @(
+    'r07-release-load-daum'
+)
+$continuationFailedRunId = 'r06-release-load-slack'
+$continueRelease = [bool]$ContinueReleaseFromPinnedV3
 $unattendedLoadOnly =
     $CollectionMode -ceq 'unattended-load-only'
 if ($ExpectedBuildId -ne 142) {
@@ -200,6 +220,14 @@ if (-not $resumeDebug -and $ResumeDebugCheckpointAttested) {
 }
 if ($resumeDebug -and $unattendedLoadOnly) {
     throw 'Unattended load-only collection cannot resume a manually attested Debug checkpoint'
+}
+if ($continueRelease -and
+        ($resumeDebug -or
+            $BuildFlavor -cne 'Release' -or
+            -not $unattendedLoadOnly -or
+            $JitPolicy -cne 'hot-baseline' -or
+            $HotBaselineThreshold -ne 1000)) {
+    throw 'Pinned v3 continuation requires fresh Release unattended-load-only hot-baseline threshold 1000'
 }
 if ($unattendedLoadOnly -and $JitPolicy -cne 'hot-baseline') {
     throw 'Unattended load-only collection requires Hot-baseline JIT training'
@@ -236,6 +264,8 @@ $pgoProfilePattern = '%p-%m.profraw'
 $expectedProfileFile = "$remoteProfileDir/$pgoProfilePattern"
 $profileDumpMethod =
     'fixed-network-sigusr2-preterm-ui-term-v2'
+$continuationProfileDumpMethod =
+    'immutable-prefix-r01-r05-cooperative-v2-suffix-r07-cooperative-v2-network-usr2-ui-term-v1'
 $llvmImageRef = 'bb10browser-clang17-qnx:2444-r1'
 $llvmImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
@@ -310,6 +340,9 @@ $packagedDescriptorLocal = Join-Path $work 'packaged-bar-descriptor.xml'
 $installedDescriptorLocal = Join-Path $work 'installed-bar-descriptor.xml'
 $installedStageEvidenceLocal =
     Join-Path $work 'installed-build-provenance'
+$continuationOriginLocal = Join-Path $work 'continuation-origin'
+$continuationFailureCopy = Join-Path `
+    $continuationOriginLocal 'COLLECTOR_FAILURE.source.json'
 $finalManifestPath = Join-Path $work 'COLLECTOR_RESULT.json'
 $failureManifestPath = Join-Path $work 'COLLECTOR_FAILURE.json'
 
@@ -378,6 +411,688 @@ function Get-RequiredProperty {
         throw "Provenance is missing mandatory property: $Name"
     }
     return $property.Value
+}
+
+function Get-CompactJson {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Value
+    )
+
+    return ($Value | ConvertTo-Json -Depth 32 -Compress)
+}
+
+function Resolve-CollectorRelativeFile {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CollectorRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RelativePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Label
+    )
+
+    $normalizedRelativePath =
+        $RelativePath.Replace('\', '/')
+    if ([string]::IsNullOrWhiteSpace($RelativePath) -or
+            [IO.Path]::IsPathRooted($RelativePath) -or
+            $normalizedRelativePath.Contains(':') -or
+            $normalizedRelativePath -match
+                '(^|/)[.]{1,2}(/|$)') {
+        throw "$Label is not a safe collector-relative path: $RelativePath"
+    }
+    $collectorRootFull = [IO.Path]::GetFullPath($CollectorRoot)
+    $candidate = [IO.Path]::GetFullPath((Join-Path `
+        $collectorRootFull $normalizedRelativePath.Replace('/', '\')))
+    $prefix = $collectorRootFull.TrimEnd('\') + '\'
+    if (-not $candidate.StartsWith(
+            $prefix,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw "$Label escapes the collector root: $RelativePath"
+    }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        throw "$Label is missing: $candidate"
+    }
+    $item = Get-Item -Force -LiteralPath $candidate
+    if (($item.Attributes -band
+            [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "$Label cannot be a reparse point: $candidate"
+    }
+    return $candidate
+}
+
+function Get-CollectorTreeEvidence {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CollectorRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TreeRoot
+    )
+
+    $collectorRootFull = [IO.Path]::GetFullPath($CollectorRoot)
+    $treeRootFull = [IO.Path]::GetFullPath($TreeRoot)
+    $collectorPrefix = $collectorRootFull.TrimEnd('\') + '\'
+    if ($treeRootFull -cne $collectorRootFull -and
+            -not $treeRootFull.StartsWith(
+                $collectorPrefix,
+                [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Tree root escapes collector root: $TreeRoot"
+    }
+    if (-not (Test-Path -LiteralPath $treeRootFull `
+            -PathType Container)) {
+        throw "Collector tree root is missing: $treeRootFull"
+    }
+
+    $rootItem = Get-Item -Force -LiteralPath $treeRootFull
+    if (($rootItem.Attributes -band
+            [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Collector tree root cannot be a reparse point: $treeRootFull"
+    }
+    $allItems = @(Get-ChildItem -Force -Recurse `
+        -LiteralPath $treeRootFull)
+    $unsafeItems = @($allItems | Where-Object {
+            ($_.Attributes -band
+                [IO.FileAttributes]::ReparsePoint) -ne 0
+        })
+    if ($unsafeItems.Count -gt 0) {
+        throw "Collector tree contains a reparse point: $($unsafeItems.FullName -join ',')"
+    }
+
+    $entries =
+        New-Object 'System.Collections.Generic.List[object]'
+    foreach ($file in @($allItems | Where-Object {
+                -not $_.PSIsContainer
+            })) {
+        $relative = $file.FullName.Substring(
+            $collectorRootFull.Length).TrimStart(
+            [char[]]@('\', '/')).Replace('\', '/')
+        if ([string]::IsNullOrEmpty($relative) -or
+                $relative.Contains(':') -or
+                $relative -match '(^|/)[.]{1,2}(/|$)') {
+            throw "Collector tree produced an unsafe relative path: $relative"
+        }
+        $sha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+        $line = "$relative|$([long]$file.Length)|$sha256"
+        $entries.Add([pscustomobject][ordered]@{
+                relative_path = $relative
+                bytes = [long]$file.Length
+                sha256 = $sha256
+                canonical_line = $line
+            })
+    }
+    $lines = [string[]]@($entries | ForEach-Object {
+            "$($_.canonical_line)"
+        })
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    $canonical = $lines -join "`n"
+    $bytes = [long]0
+    foreach ($entry in $entries) {
+        $bytes += [long]$entry.bytes
+    }
+    return [pscustomobject][ordered]@{
+        file_count = $entries.Count
+        file_bytes = $bytes
+        tree_sha256 = Get-TextSha256 -Value $canonical
+        canonical = $canonical
+        entries = $entries.ToArray()
+    }
+}
+
+function Import-PinnedReleaseContinuation {
+    $sourceRoot = [IO.Path]::GetFullPath((Join-Path `
+        $root $continuationSourceRootRel))
+    $projectPrefix = $root.TrimEnd('\') + '\'
+    if (-not $sourceRoot.StartsWith(
+            $projectPrefix,
+            [StringComparison]::OrdinalIgnoreCase) -or
+            -not (Test-Path -LiteralPath $sourceRoot `
+                -PathType Container)) {
+        throw "Pinned continuation source root is missing or unsafe: $sourceRoot"
+    }
+    if (Test-Path -LiteralPath (Join-Path `
+            $sourceRoot 'COLLECTOR_RESULT.json')) {
+        throw "Pinned continuation source unexpectedly has a terminal success result: $sourceRoot"
+    }
+
+    $sourceTreeBefore = Get-CollectorTreeEvidence `
+        -CollectorRoot $sourceRoot -TreeRoot $sourceRoot
+    $sourceFailurePath = Resolve-CollectorRelativeFile `
+        -CollectorRoot $sourceRoot `
+        -RelativePath 'COLLECTOR_FAILURE.json' `
+        -Label 'Pinned continuation failure manifest'
+    $sourceFailureSha256 = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $sourceFailurePath).Hash.ToLowerInvariant()
+    if ($sourceFailureSha256 -cne
+            $continuationSourceFailureSha256) {
+        throw "Pinned continuation failure SHA mismatch actual=$sourceFailureSha256 expected=$continuationSourceFailureSha256"
+    }
+    $sourceFailure = Get-Content -Raw `
+        -LiteralPath $sourceFailurePath | ConvertFrom-Json
+
+    $sourceContracts = @(
+        [pscustomobject]@{
+            Name = 'schema_version'
+            Value = '7'
+        },
+        [pscustomobject]@{
+            Name = 'schema'
+            Value =
+                'bb10browser44-wpe2444-e2-pgo-training-collector-v7'
+        },
+        [pscustomobject]@{
+            Name = 'status'
+            Value = 'fail'
+        },
+        [pscustomobject]@{
+            Name = 'collection_status'
+            Value = 'failed-evidence-preserved'
+        },
+        [pscustomobject]@{
+            Name = 'collector_sha256'
+            Value = $continuationSourceCollectorSha256
+        },
+        [pscustomobject]@{
+            Name = 'pgo_session'
+            Value = $PgoSession
+        },
+        [pscustomobject]@{
+            Name = 'build_id'
+            Value = "$ExpectedBuildId"
+        },
+        [pscustomobject]@{
+            Name = 'flavor'
+            Value = 'Release'
+        },
+        [pscustomobject]@{
+            Name = 'build_flavor'
+            Value = 'Release'
+        },
+        [pscustomobject]@{
+            Name = 'dname'
+            Value = $DName
+        },
+        [pscustomobject]@{
+            Name = 'collection_mode'
+            Value = 'unattended-load-only'
+        },
+        [pscustomobject]@{
+            Name = 'collection_policy'
+            Value = $collectionPolicy
+        },
+        [pscustomobject]@{
+            Name = 'promotion_scope'
+            Value = $promotionScope
+        },
+        [pscustomobject]@{
+            Name = 'bar_sha256'
+            Value = $expected.bar
+        },
+        [pscustomobject]@{
+            Name = 'engine_sha256'
+            Value = $expected.engine
+        },
+        [pscustomobject]@{
+            Name = 'settings_sha256'
+            Value = $expected.settings
+        },
+        [pscustomobject]@{
+            Name = 'winner_settings_sha256'
+            Value = $expected.winner_settings
+        },
+        [pscustomobject]@{
+            Name = 'profile_runtime_sha256'
+            Value = $expected.profile_runtime
+        },
+        [pscustomobject]@{
+            Name = 'provenance_sha256'
+            Value = $expected.provenance
+        },
+        [pscustomobject]@{
+            Name = 'parent_e1_git_head'
+            Value = $parentE1GitHead
+        },
+        [pscustomobject]@{
+            Name = 'parent_e1_webkit_sha256'
+            Value = $parentE1WebKitSha256
+        }
+    )
+    foreach ($contract in $sourceContracts) {
+        $actual = "$(
+            Get-RequiredProperty -Object $sourceFailure `
+                -Name $contract.Name
+        )"
+        if ($actual -cne "$($contract.Value)") {
+            throw "Pinned continuation source mismatch field=$($contract.Name) actual=$actual expected=$($contract.Value)"
+        }
+    }
+    $failureEvidence = Get-RequiredProperty `
+        -Object $sourceFailure -Name 'failure_run_evidence'
+    if ($null -eq $failureEvidence -or
+            "$(Get-RequiredProperty -Object $failureEvidence `
+                -Name 'run_id')" -cne
+                $continuationFailedRunId) {
+        throw "Pinned continuation source failure run is not $continuationFailedRunId"
+    }
+
+    $sourceRuns = @(
+        Get-RequiredProperty -Object $sourceFailure -Name 'runs'
+    )
+    $sourceRunIds = @($sourceRuns | ForEach-Object {
+            "$(Get-RequiredProperty -Object $_ -Name 'run_id')"
+        })
+    if (($sourceRunIds -join "`n") -cne
+            ($continuationAdoptedRunIds -join "`n")) {
+        throw "Pinned continuation source completed run set mismatch actual=$($sourceRunIds -join ',') expected=$($continuationAdoptedRunIds -join ',')"
+    }
+
+    $importedRuns =
+        New-Object 'System.Collections.Generic.List[object]'
+    $adoptedRunEvidence =
+        New-Object 'System.Collections.Generic.List[object]'
+    $aggregateEntries =
+        New-Object 'System.Collections.Generic.List[object]'
+    $adoptedProfileCount = 0
+    $adoptedProfileBytes = [long]0
+
+    foreach ($runId in $continuationAdoptedRunIds) {
+        $failureRunMatches = @($sourceRuns | Where-Object {
+                "$(Get-RequiredProperty -Object $_ `
+                    -Name 'run_id')" -ceq $runId
+            })
+        if ($failureRunMatches.Count -ne 1) {
+            throw "Pinned continuation source run is missing or duplicated: $runId"
+        }
+        $failureRun = $failureRunMatches[0]
+        if ([bool](Get-RequiredProperty -Object $failureRun `
+                -Name 'release_merge_candidate') -or
+                [int](Get-RequiredProperty -Object $failureRun `
+                    -Name 'weight') -ne 0 -or
+                -not [bool](Get-RequiredProperty `
+                    -Object $failureRun `
+                    -Name 'intended_release_merge_candidate') -or
+                [int](Get-RequiredProperty -Object $failureRun `
+                    -Name 'intended_weight') -ne 1) {
+            throw "Pinned continuation source run demotion is invalid: $runId"
+        }
+
+        $fetchRelative =
+            "runs/$runId/RUN_FETCH_MANIFEST.json"
+        if ("$(Get-RequiredProperty -Object $failureRun `
+                -Name 'fetch_manifest_relative_path')" -cne
+                $fetchRelative) {
+            throw "Pinned continuation fetch path mismatch run=$runId"
+        }
+        $fetchPath = Resolve-CollectorRelativeFile `
+            -CollectorRoot $sourceRoot `
+            -RelativePath $fetchRelative `
+            -Label "Pinned run fetch manifest $runId"
+        $fetchSha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $fetchPath).Hash.ToLowerInvariant()
+        if ($fetchSha256 -cne "$(
+                Get-RequiredProperty -Object $failureRun `
+                    -Name 'fetch_manifest_sha256'
+            )") {
+            throw "Pinned run fetch manifest SHA mismatch run=$runId"
+        }
+        $fetchRun = Get-Content -Raw `
+            -LiteralPath $fetchPath | ConvertFrom-Json
+        if ("$(Get-RequiredProperty -Object $fetchRun `
+                -Name 'run_id')" -cne $runId -or
+                "$(Get-RequiredProperty -Object $fetchRun `
+                    -Name 'collector_sha256')" -cne
+                    $continuationSourceCollectorSha256 -or
+                -not [bool](Get-RequiredProperty -Object $fetchRun `
+                    -Name 'collector_result_required') -or
+                -not [bool](Get-RequiredProperty -Object $fetchRun `
+                    -Name 'release_merge_candidate') -or
+                [int](Get-RequiredProperty -Object $fetchRun `
+                    -Name 'weight') -ne 1 -or
+                -not [bool](Get-RequiredProperty -Object $fetchRun `
+                    -Name 'candidate_merge_eligible')) {
+            throw "Pinned original run manifest is not a weight-one Release candidate: $runId"
+        }
+
+        $reconstructed = [ordered]@{}
+        foreach ($property in $failureRun.PSObject.Properties) {
+            if ($property.Name -in @(
+                    'fetch_manifest_sha256',
+                    'intended_release_merge_candidate',
+                    'intended_weight'
+                )) {
+                continue
+            }
+            $value = $property.Value
+            if ($property.Name -ceq
+                    'release_merge_candidate') {
+                $value = [bool](Get-RequiredProperty `
+                    -Object $failureRun `
+                    -Name 'intended_release_merge_candidate')
+            }
+            elseif ($property.Name -ceq 'weight') {
+                $value = [int](Get-RequiredProperty `
+                    -Object $failureRun `
+                    -Name 'intended_weight')
+            }
+            $reconstructed[$property.Name] = $value
+        }
+        if ((Get-CompactJson -Value (
+                    [pscustomobject]$reconstructed
+                )) -cne (Get-CompactJson -Value $fetchRun)) {
+            throw "Pinned source failure run does not reconstruct to its immutable fetch manifest: $runId"
+        }
+
+        foreach ($lineage in @(
+            [pscustomobject]@{
+                Name = 'pgo_session'
+                Value = $PgoSession
+            },
+            [pscustomobject]@{
+                Name = 'parent_e1_git_head'
+                Value = $parentE1GitHead
+            },
+            [pscustomobject]@{
+                Name = 'parent_e1_webkit_sha256'
+                Value = $parentE1WebKitSha256
+            },
+            [pscustomobject]@{
+                Name = 'bar_sha256'
+                Value = $expected.bar
+            },
+            [pscustomobject]@{
+                Name = 'engine_sha256'
+                Value = $expected.engine
+            },
+            [pscustomobject]@{
+                Name = 'settings_sha256'
+                Value = $expected.settings
+            },
+            [pscustomobject]@{
+                Name = 'profile_runtime_sha256'
+                Value = $expected.profile_runtime
+            },
+            [pscustomobject]@{
+                Name = 'flavor'
+                Value = 'Release'
+            },
+            [pscustomobject]@{
+                Name = 'execution_mode'
+                Value = 'unattended-load-only'
+            },
+            [pscustomobject]@{
+                Name = 'collection_policy'
+                Value = $collectionPolicy
+            },
+            [pscustomobject]@{
+                Name = 'promotion_scope'
+                Value = $promotionScope
+            }
+        )) {
+            $actualLineage = "$(
+                Get-RequiredProperty -Object $fetchRun `
+                    -Name $lineage.Name
+            )"
+            if ($actualLineage -cne "$($lineage.Value)") {
+                throw "Pinned run lineage mismatch run=$runId field=$($lineage.Name)"
+            }
+        }
+
+        $settingsRelative =
+            "runs/$runId/run.settings.conf"
+        if ("$(Get-RequiredProperty -Object $fetchRun `
+                -Name 'run_settings_relative_path')" -cne
+                $settingsRelative) {
+            throw "Pinned run settings path mismatch run=$runId"
+        }
+        $settingsPath = Resolve-CollectorRelativeFile `
+            -CollectorRoot $sourceRoot `
+            -RelativePath $settingsRelative `
+            -Label "Pinned run settings $runId"
+        $settingsHash = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $settingsPath).Hash.ToLowerInvariant()
+        if ($settingsHash -cne "$(
+                Get-RequiredProperty -Object $fetchRun `
+                    -Name 'run_settings_sha256'
+            )") {
+            throw "Pinned run settings SHA mismatch run=$runId"
+        }
+
+        $profiles = @(
+            Get-RequiredProperty -Object $fetchRun -Name 'profiles'
+        )
+        $profileCount = [int](Get-RequiredProperty `
+            -Object $fetchRun -Name 'profile_count')
+        $profileBytes = [long](Get-RequiredProperty `
+            -Object $fetchRun -Name 'profile_bytes')
+        $profileBytesSum = [long]0
+        if ($profiles.Count -ne $profileCount -or
+                $profileCount -lt 5 -or
+                $profileCount -gt 6) {
+            throw "Pinned run profile count is invalid run=$runId count=$profileCount"
+        }
+        foreach ($profile in $profiles) {
+            $profileName = "$(
+                Get-RequiredProperty -Object $profile -Name 'name'
+            )"
+            if ($profileName -cnotmatch
+                    '^[A-Za-z0-9._-]+[.]profraw$') {
+                throw "Pinned run profile name is unsafe run=$runId name=$profileName"
+            }
+            $profileRelative =
+                "runs/$runId/profiles/$profileName"
+            if ("$(Get-RequiredProperty -Object $profile `
+                    -Name 'relative_path')" -cne
+                    $profileRelative) {
+                throw "Pinned run profile path mismatch run=$runId name=$profileName"
+            }
+            $profilePath = Resolve-CollectorRelativeFile `
+                -CollectorRoot $sourceRoot `
+                -RelativePath $profileRelative `
+                -Label "Pinned run profile $runId/$profileName"
+            $profileItem = Get-Item -LiteralPath $profilePath
+            $recordedBytes = [long](Get-RequiredProperty `
+                -Object $profile -Name 'bytes')
+            $recordedSha256 = "$(
+                Get-RequiredProperty -Object $profile -Name 'sha256'
+            )"
+            $actualProfileSha256 =
+                (Get-FileHash -Algorithm SHA256 `
+                    -LiteralPath $profilePath).Hash.ToLowerInvariant()
+            if ([long]$profileItem.Length -ne $recordedBytes -or
+                    $actualProfileSha256 -cne
+                        $recordedSha256) {
+                throw "Pinned run profile identity mismatch run=$runId name=$profileName"
+            }
+            $profileBytesSum += $recordedBytes
+        }
+        if ($profileBytesSum -ne $profileBytes) {
+            throw "Pinned run profile byte sum mismatch run=$runId actual=$profileBytesSum expected=$profileBytes"
+        }
+
+        foreach ($mapRecord in @(
+                Get-RequiredProperty -Object $fetchRun `
+                    -Name 'map_records'
+            )) {
+            $mapRelative = "$(
+                Get-RequiredProperty -Object $mapRecord `
+                    -Name 'map_relative_path'
+            )"
+            if (-not $mapRelative.StartsWith(
+                    "runs/$runId/maps/",
+                    [StringComparison]::Ordinal)) {
+                throw "Pinned run map path escapes its run: $mapRelative"
+            }
+            $mapPath = Resolve-CollectorRelativeFile `
+                -CollectorRoot $sourceRoot `
+                -RelativePath $mapRelative `
+                -Label "Pinned run map $runId"
+            $mapSha256 = (Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $mapPath).Hash.ToLowerInvariant()
+            if ($mapSha256 -cne "$(
+                    Get-RequiredProperty -Object $mapRecord `
+                        -Name 'map_sha256'
+                )") {
+                throw "Pinned run map SHA mismatch run=$runId path=$mapRelative"
+            }
+        }
+
+        $llvmEvidence = Get-RequiredProperty `
+            -Object $fetchRun `
+            -Name 'llvm17_individual_validation'
+        if (-not [bool](Get-RequiredProperty `
+                -Object $llvmEvidence -Name 'verified')) {
+            throw "Pinned run LLVM17 evidence is not verified: $runId"
+        }
+        $llvmRelative =
+            "runs/$runId/LLVM17_PROFILE_VALIDATION.txt"
+        if ("$(Get-RequiredProperty -Object $llvmEvidence `
+                -Name 'evidence_relative_path')" -cne
+                $llvmRelative) {
+            throw "Pinned run LLVM17 evidence path mismatch: $runId"
+        }
+        $llvmPath = Resolve-CollectorRelativeFile `
+            -CollectorRoot $sourceRoot `
+            -RelativePath $llvmRelative `
+            -Label "Pinned run LLVM17 evidence $runId"
+        $llvmSha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $llvmPath).Hash.ToLowerInvariant()
+        if ($llvmSha256 -cne "$(
+                Get-RequiredProperty -Object $llvmEvidence `
+                    -Name 'evidence_sha256'
+            )") {
+            throw "Pinned run LLVM17 evidence SHA mismatch: $runId"
+        }
+
+        $sourceRunDirectory = Join-Path `
+            (Join-Path $sourceRoot 'runs') $runId
+        $sourceRunTree = Get-CollectorTreeEvidence `
+            -CollectorRoot $sourceRoot `
+            -TreeRoot $sourceRunDirectory
+        $destinationRunDirectory = Join-Path $runsLocal $runId
+        if (Test-Path -LiteralPath $destinationRunDirectory) {
+            throw "Continuation destination run already exists: $destinationRunDirectory"
+        }
+        Copy-Item -Recurse -LiteralPath $sourceRunDirectory `
+            -Destination $destinationRunDirectory
+        $destinationRunTree = Get-CollectorTreeEvidence `
+            -CollectorRoot $work `
+            -TreeRoot $destinationRunDirectory
+        if ($sourceRunTree.file_count -ne
+                $destinationRunTree.file_count -or
+                $sourceRunTree.file_bytes -ne
+                    $destinationRunTree.file_bytes -or
+                $sourceRunTree.tree_sha256 -cne
+                    $destinationRunTree.tree_sha256 -or
+                $sourceRunTree.canonical -cne
+                    $destinationRunTree.canonical) {
+            throw "Continuation run byte-copy count mismatch: $runId"
+        }
+        foreach ($entry in $destinationRunTree.entries) {
+            $aggregateEntries.Add($entry)
+        }
+
+        $fetchRun | Add-Member -NotePropertyName `
+            fetch_manifest_sha256 `
+            -NotePropertyValue $fetchSha256
+        $importedRuns.Add($fetchRun)
+        $adoptedProfileCount += $profileCount
+        $adoptedProfileBytes += $profileBytes
+        $adoptedRunEvidence.Add(
+            [pscustomobject][ordered]@{
+                run_id = $runId
+                fetch_manifest_sha256 = $fetchSha256
+                profile_count = $profileCount
+                profile_bytes = $profileBytes
+                referenced_file_count =
+                    $destinationRunTree.file_count
+                referenced_tree_sha256 =
+                    $destinationRunTree.tree_sha256
+            })
+    }
+
+    if ([int](Get-RequiredProperty -Object $sourceFailure `
+            -Name 'completed_profile_count') -ne
+            $adoptedProfileCount -or
+            [long](Get-RequiredProperty -Object $sourceFailure `
+                -Name 'completed_profile_bytes') -ne
+                $adoptedProfileBytes) {
+        throw "Pinned continuation source completed profile totals do not match the adopted runs"
+    }
+    if (Test-Path -LiteralPath (Join-Path `
+            $runsLocal $continuationFailedRunId)) {
+        throw "Partial source r06 was imported into the continuation result"
+    }
+
+    New-Item -ItemType Directory -Path `
+        $continuationOriginLocal | Out-Null
+    Copy-Item -LiteralPath $sourceFailurePath `
+        -Destination $continuationFailureCopy
+    $copiedFailureSha256 = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $continuationFailureCopy).Hash.ToLowerInvariant()
+    if ($copiedFailureSha256 -cne
+            $continuationSourceFailureSha256) {
+        throw "Continuation source failure copy is not byte exact"
+    }
+    $sourceTreeAfter = Get-CollectorTreeEvidence `
+        -CollectorRoot $sourceRoot -TreeRoot $sourceRoot
+    if ($sourceTreeBefore.file_count -ne
+            $sourceTreeAfter.file_count -or
+            $sourceTreeBefore.file_bytes -ne
+                $sourceTreeAfter.file_bytes -or
+            $sourceTreeBefore.tree_sha256 -cne
+                $sourceTreeAfter.tree_sha256 -or
+            $sourceTreeBefore.canonical -cne
+                $sourceTreeAfter.canonical) {
+        throw "Pinned continuation source root changed during immutable import"
+    }
+
+    $aggregateLines = [string[]]@($aggregateEntries |
+        ForEach-Object {
+            "$($_.relative_path)|$($_.bytes)|$($_.sha256)"
+        })
+    [Array]::Sort(
+        $aggregateLines,
+        [StringComparer]::Ordinal)
+    $aggregateCanonical = $aggregateLines -join "`n"
+    return [pscustomobject][ordered]@{
+        runs = $importedRuns.ToArray()
+        profile_count = $adoptedProfileCount
+        profile_bytes = $adoptedProfileBytes
+        release_continuation = [pscustomobject][ordered]@{
+            schema_version = 1
+            schema =
+                'bb10browser44-wpe2444-e2-pgo-release-continuation-v1'
+            mode = 'immutable-prefix-copy-new-suffix'
+            source_failure_relative_path =
+                'continuation-origin/COLLECTOR_FAILURE.source.json'
+            source_failure_sha256 =
+                $continuationSourceFailureSha256
+            source_collector_sha256 =
+                $continuationSourceCollectorSha256
+            continuation_collector_sha256 =
+                $collectorSha256
+            source_failed_run_id =
+                $continuationFailedRunId
+            adopted_run_ids =
+                @($continuationAdoptedRunIds)
+            newly_collected_run_ids =
+                @($continuationNewRunIds)
+            adopted_profile_count =
+                $adoptedProfileCount
+            adopted_profile_bytes =
+                $adoptedProfileBytes
+            adopted_file_count =
+                $aggregateEntries.Count
+            adopted_tree_sha256 =
+                Get-TextSha256 -Value $aggregateCanonical
+            source_root_mutated = $false
+            byte_copy_sha256_verified = $true
+            adopted_runs = $adoptedRunEvidence.ToArray()
+        }
+    }
 }
 
 function Get-UniqueRegexCapture {
@@ -1049,6 +1764,20 @@ function Assert-DNameStopped {
     }
 }
 
+function Publish-DNameTerminationEvidence {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Evidence,
+
+        [AllowNull()]
+        [System.Collections.IDictionary]$RunContext = $null
+    )
+
+    if ($null -ne $RunContext) {
+        $RunContext['TerminationEvidence'] = $Evidence
+    }
+}
+
 function Stop-DNameProcesses {
     param(
         [switch]$RequireRunning,
@@ -1058,7 +1787,10 @@ function Stop-DNameProcesses {
         [object[]]$ExpectedCoreProcesses = @(),
 
         [AllowNull()]
-        [System.Collections.IDictionary]$RunContext = $null
+        [System.Collections.IDictionary]$RunContext = $null,
+
+        [AllowNull()]
+        [ref]$ProgressEvidence
     )
 
     $processes = @(Get-DNameProcesses)
@@ -1066,7 +1798,7 @@ function Stop-DNameProcesses {
         if ($RequireRunning) {
             throw 'Expected the exact DName process set to be running before TERM'
         }
-        return [pscustomobject][ordered]@{
+        $notRunningEvidence = [pscustomobject][ordered]@{
             process_set_was_running = $false
             requested_signal = ''
             term_target_pid = 0
@@ -1089,6 +1821,14 @@ function Stop-DNameProcesses {
             abrupt_cleanup_used = $false
             elapsed_ms = [long]0
         }
+        Publish-DNameTerminationEvidence `
+            -Evidence $notRunningEvidence `
+            -RunContext $RunContext
+        if ($null -ne $ProgressEvidence) {
+            $ProgressEvidence.Value =
+                $notRunningEvidence
+        }
+        return $notRunningEvidence
     }
 
     $entryProcesses = @($processes | Where-Object { $_.Image -eq $DName })
@@ -1166,15 +1906,79 @@ function Stop-DNameProcesses {
             throw "UI TERM Network PID differs from the verified dump target run=$($RunContext.Id) expected=$($RunContext.NetworkDumpTargetPid) actual=$($networkRecord.pid -join ',')"
         }
     }
+    if ($null -ne $RunContext -and
+            [bool]$RunContext.TermAttempted) {
+        throw "Refusing a duplicate TERM for run=$($RunContext.Id) first_target=$($RunContext.TermTargetPid) current_target=$entryPid"
+    }
+
+    $progressEvidence = [pscustomobject][ordered]@{
+        evidence_state = 'pre-term-observed'
+        process_set_was_running = $true
+        requested_signal = 'TERM'
+        term_attempted_once = $false
+        term_target_pid = $entryPid
+        term_delivery = 'not-attempted'
+        term_command_output = @()
+        term_error = ''
+        post_term_process_probe_completed = $false
+        normal_term_sent = $false
+        child_process_count_before =
+            $childProcessRecords.Count
+        web_process_count_before = $webProcessCount
+        network_process_count_before =
+            $networkProcessCount
+        exact_dname_pids_before = $beforePids
+        child_pids_before = $childPids
+        exact_dname_processes_before =
+            $processRecords
+        child_processes_before =
+            $childProcessRecords
+        fixed_core_processes_expected =
+            @($ExpectedCoreProcesses)
+        fixed_core_identity_verified =
+            [bool](@($ExpectedCoreProcesses).Count -eq 3)
+        exact_dname_exit_verified = $false
+        child_exit_verified = $false
+        remaining_pids_after = $beforePids
+        remaining_processes_after =
+            $processRecords
+        respawn_or_new_pid_observed = $false
+        respawn_or_new_processes = @()
+        abrupt_cleanup_used = $false
+        wait_samples = 0
+        elapsed_ms = [long]0
+        verified = $false
+    }
+    Publish-DNameTerminationEvidence `
+        -Evidence $progressEvidence `
+        -RunContext $RunContext
+    if ($null -ne $ProgressEvidence) {
+        $ProgressEvidence.Value =
+            $progressEvidence
+    }
+
     if ($null -ne $RunContext) {
-        if ([bool]$RunContext.TermAttempted) {
-            throw "Refusing a duplicate TERM for run=$($RunContext.Id) first_target=$($RunContext.TermTargetPid) current_target=$entryPid"
-        }
         $RunContext.TermAttempted = $true
         $RunContext.TermTargetPid = $entryPid
     }
-    $termOutput = @(Invoke-Device `
-        "if kill -TERM $entryPid 2>/dev/null; then echo TERM_SENT:$entryPid; elif [ ! -d '/proc/$entryPid' ]; then echo TERM_RACED:$entryPid; else echo TERM_FAILED:$entryPid; exit 78; fi")
+    $progressEvidence.evidence_state =
+        'term-command-in-flight'
+    $progressEvidence.term_attempted_once = $true
+    try {
+        $termOutput = @(Invoke-Device `
+            "if kill -TERM $entryPid 2>/dev/null; then echo TERM_SENT:$entryPid; elif [ ! -d '/proc/$entryPid' ]; then echo TERM_RACED:$entryPid; else echo TERM_FAILED:$entryPid; exit 78; fi")
+    }
+    catch {
+        $progressEvidence.evidence_state =
+            'term-command-failed'
+        $progressEvidence.term_delivery =
+            'command-failed'
+        $progressEvidence.term_error =
+            "$($_.Exception.Message)"
+        throw
+    }
+    $progressEvidence.term_command_output =
+        @($termOutput)
     $termDelivery = if ($termOutput -contains "TERM_SENT:$entryPid") {
         'sent'
     }
@@ -1184,10 +1988,20 @@ function Stop-DNameProcesses {
     else {
         ''
     }
+    $progressEvidence.evidence_state =
+        'post-term-delivery-observed'
+    $progressEvidence.term_delivery =
+        $termDelivery
+    $progressEvidence.normal_term_sent =
+        [bool]($termDelivery -ceq 'sent')
     if ([string]::IsNullOrEmpty($termDelivery)) {
+        $progressEvidence.term_error =
+            'TERM command output did not confirm delivery'
         throw "TERM was not confirmed for exact entry PID=$entryPid"
     }
     if ($RequireTermSent -and $termDelivery -cne 'sent') {
+        $progressEvidence.term_error =
+            'Training run requires confirmed TERM delivery'
         throw "Training run requires confirmed TERM delivery, not a race: entry_pid=$entryPid"
     }
 
@@ -1197,6 +2011,31 @@ function Stop-DNameProcesses {
         Start-Sleep -Milliseconds 250
         $waitSamples++
         $remaining = @(Get-DNameProcesses)
+        $remainingRecords = @($remaining | ForEach-Object {
+                [pscustomobject][ordered]@{
+                    pid = [int]$_.Pid
+                    image = "$($_.Image)"
+                    role = Get-ProcessRole -Process $_
+                }
+            } | Sort-Object role, pid)
+        $progressEvidence.evidence_state =
+            'waiting-for-graceful-exit'
+        $progressEvidence.post_term_process_probe_completed =
+            $true
+        $progressEvidence.wait_samples =
+            $waitSamples
+        $progressEvidence.elapsed_ms =
+            [long]$watch.ElapsedMilliseconds
+        $progressEvidence.remaining_pids_after =
+            @($remainingRecords | ForEach-Object {
+                    [int]$_.pid
+                } | Sort-Object)
+        $progressEvidence.remaining_processes_after =
+            $remainingRecords
+        $progressEvidence.child_exit_verified =
+            [bool](@($remainingRecords | Where-Object {
+                        [int]$_.pid -ne $entryPid
+                    }).Count -eq 0)
         if (@($ExpectedCoreProcesses).Count -gt 0) {
             $expectedPids = @($ExpectedCoreProcesses |
                 ForEach-Object { [int]$_.pid })
@@ -1204,6 +2043,17 @@ function Stop-DNameProcesses {
                     [int]$_.Pid -notin $expectedPids
                 })
             if ($unexpected.Count -gt 0) {
+                $progressEvidence.evidence_state =
+                    'respawn-or-new-pid-observed'
+                $progressEvidence.respawn_or_new_pid_observed =
+                    $true
+                $progressEvidence.respawn_or_new_processes =
+                    @($remainingRecords | Where-Object {
+                            [int]$_.pid -notin
+                                $expectedPids
+                        })
+                $progressEvidence.term_error =
+                    'New or respawned DName PID appeared after TERM'
                 throw "New or respawned DName PID appeared after TERM; no further signal is permitted: $($unexpected.Line -join ' | ')"
             }
         }
@@ -1211,9 +2061,15 @@ function Stop-DNameProcesses {
         $watch.Elapsed.TotalSeconds -lt $StopTimeoutSeconds)
     $watch.Stop()
     if ($remaining.Count -gt 0) {
+        $progressEvidence.evidence_state =
+            'graceful-exit-timeout'
+        $progressEvidence.elapsed_ms =
+            [long]$watch.ElapsedMilliseconds
+        $progressEvidence.term_error =
+            "Graceful exact-DName stop timed out after $StopTimeoutSeconds seconds"
         throw "Graceful exact-DName stop timed out after $StopTimeoutSeconds seconds; abrupt cleanup is forbidden: $($remaining.Line -join ' | ')"
     }
-    return [pscustomobject][ordered]@{
+    $terminationEvidence = [pscustomobject][ordered]@{
         process_set_was_running = $true
         requested_signal = 'TERM'
         term_target_pid = $entryPid
@@ -1238,6 +2094,14 @@ function Stop-DNameProcesses {
         wait_samples = $waitSamples
         elapsed_ms = [long]$watch.ElapsedMilliseconds
     }
+    Publish-DNameTerminationEvidence `
+        -Evidence $terminationEvidence `
+        -RunContext $RunContext
+    if ($null -ne $ProgressEvidence) {
+        $ProgressEvidence.Value =
+            $terminationEvidence
+    }
+    return $terminationEvidence
 }
 
 function Acquire-DeviceLock {
@@ -3237,6 +4101,11 @@ function Remove-RemoteFileVerified {
 }
 
 function Remove-ProfileDirectoryVerified {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object[]]$ExpectedRunResults
+    )
+
     $expectedPrefix =
         '/accounts/1000/shared/misc/BB10Browser44/pgo/'
     if (-not $remoteProfileDir.StartsWith(
@@ -3260,7 +4129,7 @@ function Remove-ProfileDirectoryVerified {
         throw "Profile owner mismatch expected=$token actual=$owner"
     }
 
-    $expectedRunIds = @($runResults | ForEach-Object {
+    $expectedRunIds = @($ExpectedRunResults | ForEach-Object {
             "$($_.run_id)"
         } | Sort-Object -CaseSensitive)
     if ($expectedRunIds.Count -le 0 -or
@@ -3284,7 +4153,7 @@ function Remove-ProfileDirectoryVerified {
         throw "Profile cleanup refused unexpected top-level entries expected=$($expectedTopLevelNames -join ',') actual=$($actualTopLevelNames -join ',')"
     }
 
-    foreach ($runResult in $runResults) {
+    foreach ($runResult in $ExpectedRunResults) {
         $runId = "$($runResult.run_id)"
         $runDirectory = "$remoteProfileDir/$runId"
         if ("$($runResult.remote_directory)" -cne $runDirectory) {
@@ -3330,7 +4199,7 @@ function Remove-ProfileDirectoryVerified {
         }
     }
 
-    foreach ($runResult in $runResults) {
+    foreach ($runResult in $ExpectedRunResults) {
         $runId = "$($runResult.run_id)"
         $runDirectory = "$remoteProfileDir/$runId"
         foreach ($recordedProfile in @($runResult.profiles)) {
@@ -4566,6 +5435,33 @@ if ($BuildFlavor -eq 'Release') {
     if ($totalWeight -ne 7) {
         throw "Release workload policy must have seven equal weight units actual=$totalWeight"
     }
+    if ($continueRelease) {
+        $expectedContinuationRunIds = @(
+            $continuationAdoptedRunIds +
+                $continuationNewRunIds
+        )
+        $activeContinuationWorkloads = @($workloads |
+            Where-Object {
+                "$($_.Id)" -cin
+                    $expectedContinuationRunIds
+            })
+        $activeContinuationRunIds = @(
+            $activeContinuationWorkloads |
+                ForEach-Object { "$($_.Id)" }
+        )
+        $activeContinuationWeight = [int]((
+            $activeContinuationWorkloads |
+                Measure-Object -Property MergeWeight -Sum
+        ).Sum)
+        if (($activeContinuationRunIds -join "`n") -cne
+                ($expectedContinuationRunIds -join "`n") -or
+                $activeContinuationWorkloads.Count -ne 6 -or
+                $activeContinuationWeight -ne 6 -or
+                "$($workloads[5].Id)" -cne
+                    $continuationFailedRunId) {
+            throw "Pinned continuation workload scope mismatch active=$($activeContinuationRunIds -join ',') weight=$activeContinuationWeight failed_slot=$($workloads[5].Id)"
+        }
+    }
 }
 else {
     $expectedDebugRunId = if ($unattendedLoadOnly) {
@@ -4596,6 +5492,13 @@ else {
             [int]$workloads[0].MergeWeight -ne 0) {
         throw 'Debug policy must contain only the zero-weight local-core flush smoke'
     }
+}
+
+$continuationImport = if ($continueRelease) {
+    Import-PinnedReleaseContinuation
+}
+else {
+    $null
 }
 
 $script:settingsWasPresent = $false
@@ -4631,10 +5534,28 @@ $finalStopVerified = $false
 $remoteProfileCleanupVerified = $false
 $primaryError = $null
 $recoveryErrors = New-Object 'System.Collections.Generic.List[string]'
-$runResults = @()
+$runResults = if ($continueRelease) {
+    @($continuationImport.runs)
+}
+else {
+    @()
+}
+$deviceRunResults = @()
 $storageSamples = @()
-$totalProfileBytes = [long]0
-$totalProfileCount = 0
+$totalProfileBytes = if ($continueRelease) {
+    [long]$continuationImport.profile_bytes
+}
+else {
+    [long]0
+}
+$totalProfileCount = if ($continueRelease) {
+    [int]$continuationImport.profile_count
+}
+else {
+    0
+}
+$normalizedProfileCount = 0
+$engineLargeProfileCount = 0
 $preflightBrightness = 0.0
 $parentAllocatorBuildGraphSha256 = 'none'
 $installedRepairHashes = [ordered]@{
@@ -4649,6 +5570,12 @@ $currentRunContext = $null
 $currentRunFlushEvidence = $null
 $currentRunTerminationEvidence = $null
 $provisionalProfileInventory = @()
+$firstRunIndex = if ($continueRelease) {
+    6
+}
+else {
+    0
+}
 
 try {
     [void](Invoke-Device 'echo DEVICE_SSH_OK; date; uname -a')
@@ -5261,15 +6188,31 @@ try {
         $script:snapshotCreationState = 'created'
     }
 
-    for ($runIndex = 0; $runIndex -lt $workloads.Count; $runIndex++) {
+    for ($runIndex = $firstRunIndex;
+            $runIndex -lt $workloads.Count;
+            $runIndex++) {
         $workload = $workloads[$runIndex]
         $runId = "$($workload.Id)"
+        if ($continueRelease -and
+                $runId -cnotin $continuationNewRunIds) {
+            throw "Continuation attempted an unapproved suffix run index=$runIndex run=$runId"
+        }
         $currentRunId = $runId
         $currentRunFlushEvidence = $null
         $currentRunTerminationEvidence = $null
         $provisionalProfileInventory = @()
         $runDirectory = Join-Path $runsLocal $runId
-        New-Item -ItemType Directory -Force $runDirectory | Out-Null
+        if ($resumeDebug) {
+            New-Item -ItemType Directory -Force `
+                $runDirectory | Out-Null
+        }
+        else {
+            if (Test-Path -LiteralPath $runDirectory) {
+                throw "Fresh collection run directory already exists: $runDirectory"
+            }
+            New-Item -ItemType Directory `
+                -Path $runDirectory | Out-Null
+        }
         $workloadUri = [Uri]"$($workload.Url)"
         $runContext = [ordered]@{
             Id = $runId
@@ -5296,6 +6239,7 @@ try {
             NetworkDumpEvidence = $null
             TermAttempted = $false
             TermTargetPid = 0
+            TerminationEvidence = $null
             OperatorConfirmations = 0
             OperatorAttestations =
                 New-Object 'System.Collections.Generic.List[object]'
@@ -5481,7 +6425,9 @@ try {
         $currentRunTerminationEvidence = Stop-DNameProcesses `
             -RequireRunning -RequireTermSent `
             -ExpectedCoreProcesses $runContext.FixedCoreProcesses `
-            -RunContext $runContext
+            -RunContext $runContext `
+            -ProgressEvidence `
+                ([ref]$currentRunTerminationEvidence)
         $terminationEvidence = $currentRunTerminationEvidence
         Assert-DNameStopped
         [void](Invoke-Device 'sync')
@@ -5719,6 +6665,7 @@ try {
         $runResult | Add-Member -NotePropertyName `
             fetch_manifest_sha256 -NotePropertyValue $runManifestHash
         $runResults += $runResult
+        $deviceRunResults += $runResult
         $currentRunId = ''
         $currentRunContext = $null
         $currentRunFlushEvidence = $null
@@ -5732,7 +6679,14 @@ try {
     if ($finalRootInventory.Count -ne 0) {
         throw 'Top-level profile directory contains unassigned profiles after all runs'
     }
-    if ($runResults.Count -ne $workloads.Count -or
+    $expectedRunResultCount = if ($continueRelease) {
+        $continuationAdoptedRunIds.Count +
+            $continuationNewRunIds.Count
+    }
+    else {
+        $workloads.Count
+    }
+    if ($runResults.Count -ne $expectedRunResultCount -or
             $totalProfileCount -le 0 -or
             $totalProfileBytes -le 0) {
         throw 'Profile collection did not produce a complete non-empty run set'
@@ -5754,6 +6708,87 @@ try {
             })
         if ($mergeCandidateRuns.Count -ne 0) {
             throw 'Debug smoke profiles cannot be promoted to merge input'
+        }
+    }
+    if ($continueRelease) {
+        $expectedResultRunIds = @(
+            $continuationAdoptedRunIds +
+                $continuationNewRunIds
+        )
+        $actualResultRunIds = @($runResults |
+            ForEach-Object { "$($_.run_id)" })
+        if (($actualResultRunIds -join "`n") -cne
+                ($expectedResultRunIds -join "`n")) {
+            throw "Continuation result run order mismatch actual=$($actualResultRunIds -join ',') expected=$($expectedResultRunIds -join ',')"
+        }
+        $collectorSha256AfterCollection = (
+            Get-FileHash -Algorithm SHA256 `
+                -LiteralPath $collectorPath
+        ).Hash.ToLowerInvariant()
+        if ($collectorSha256AfterCollection -cne
+                $collectorSha256) {
+            throw "Continuation collector changed during collection initial=$collectorSha256 final=$collectorSha256AfterCollection"
+        }
+        $deviceRunIds = @($deviceRunResults |
+            ForEach-Object { "$($_.run_id)" })
+        if (($deviceRunIds -join "`n") -cne
+                ($continuationNewRunIds -join "`n")) {
+            throw "Continuation device-collected suffix run set mismatch actual=$($deviceRunIds -join ',') expected=$($continuationNewRunIds -join ',')"
+        }
+        foreach ($runResult in $runResults) {
+            $runId = "$($runResult.run_id)"
+            $expectedCollectorSha256 = if (
+                $runId -cin $continuationAdoptedRunIds
+            ) {
+                $continuationSourceCollectorSha256
+            }
+            elseif ($runId -cin $continuationNewRunIds) {
+                $collectorSha256
+            }
+            else {
+                throw "Continuation result has an unexpected run: $runId"
+            }
+            if ("$($runResult.collector_sha256)" -cne
+                    $expectedCollectorSha256) {
+                throw "Continuation run collector SHA mismatch run=$runId actual=$($runResult.collector_sha256) expected=$expectedCollectorSha256"
+            }
+            $flushEvidence = Get-RequiredProperty `
+                -Object $runResult `
+                -Name 'cooperative_profile_flush_evidence'
+            $profileContract = Get-RequiredProperty `
+                -Object $flushEvidence `
+                -Name 'profile_contract'
+            if ($null -eq $profileContract -or
+                    -not [bool]$profileContract.verified) {
+                throw "Continuation run profile contract is absent or unverified: $runId"
+            }
+            $normalizedRunCount = @(
+                Get-RequiredProperty `
+                    -Object $profileContract `
+                    -Name 'normalized_profile_names'
+            ).Count
+            if ($normalizedRunCount -ne 5) {
+                throw "Continuation normalized run count must be exact run=$runId actual=$normalizedRunCount expected=5"
+            }
+            $roleEvidence =
+                @($profileContract.role_evidence)
+            $runLargeCount = [int]((
+                $roleEvidence | ForEach-Object {
+                    @($_.large_profile_names).Count
+                } | Measure-Object -Sum
+            ).Sum)
+            if ($roleEvidence.Count -ne 3 -or
+                    $runLargeCount -ne 3) {
+                throw "Continuation run does not have exact UI/Network/Web engine-large coverage run=$runId roles=$($roleEvidence.Count) large=$runLargeCount"
+            }
+            $normalizedProfileCount +=
+                $normalizedRunCount
+            $engineLargeProfileCount +=
+                $runLargeCount
+        }
+        if ($normalizedProfileCount -ne 30 -or
+                $engineLargeProfileCount -ne 18) {
+            throw "Continuation aggregate profile contract mismatch normalized=$normalizedProfileCount expected=30 engine_large=$engineLargeProfileCount expected_large=18"
         }
     }
     $profileCollectionVerified = $true
@@ -5857,11 +6892,14 @@ finally {
                     }
                 }
                 else {
-                    [void](Stop-DNameProcesses `
+                    $currentRunTerminationEvidence =
+                        Stop-DNameProcesses `
                         -RequireTermSent `
                         -ExpectedCoreProcesses `
                             $currentRunContext.FixedCoreProcesses `
-                        -RunContext $currentRunContext)
+                        -RunContext $currentRunContext `
+                        -ProgressEvidence `
+                            ([ref]$currentRunTerminationEvidence)
                 }
             }
             else {
@@ -6023,7 +7061,8 @@ finally {
         $profileDirectoryCreated
     if ($safeForProfileCleanup) {
         try {
-            Remove-ProfileDirectoryVerified
+            Remove-ProfileDirectoryVerified `
+                -ExpectedRunResults $deviceRunResults
             $remoteProfileCleanupVerified = $true
             $script:profileDirectoryCreationState =
                 'cleaned'
@@ -6246,8 +7285,17 @@ $failureRunEvidence = if (-not $success -and
         else {
             $currentRunContext.NetworkDumpEvidence
         }
-        termination_evidence =
+        termination_evidence = if (
+            $null -ne $currentRunTerminationEvidence
+        ) {
             $currentRunTerminationEvidence
+        }
+        elseif ($null -ne $currentRunContext) {
+            $currentRunContext.TerminationEvidence
+        }
+        else {
+            $null
+        }
         term_attempted_once = if ($null -eq $currentRunContext) {
             $false
         }
@@ -6293,6 +7341,81 @@ if ($unattendedLoadOnly -and
     $failureRunEvidence | Add-Member -NotePropertyName `
         unattended_load_evidence -NotePropertyValue `
         $failureUnattendedLoadEvidence
+}
+$cooperativeProfileContract = if ($continueRelease) {
+    [pscustomobject][ordered]@{
+        contract_scope =
+            'immutable-prefix-r01-r05-new-suffix-r07'
+        prefix_run_ids = @($continuationAdoptedRunIds)
+        suffix_run_ids = @($continuationNewRunIds)
+        total_successful_runs = 6
+        minimum_total_profiles = 5
+        maximum_total_profiles = 6
+        profile_count_ranges = $expectedProfileCountRanges
+        exact_normalized_profiles_per_run = 5
+        exact_total_normalized_profiles = 30
+        actual_total_normalized_profiles =
+            $normalizedProfileCount
+        exact_total_engine_large_profiles = 18
+        actual_total_engine_large_profiles =
+            $engineLargeProfileCount
+        minimum_large_profile_bytes_per_role =
+            $minimumLargeProfileBytes
+        maximum_optional_tiny_profile_bytes =
+            $maximumTinyProfileBytes
+        fixed_network_signal_name =
+            $networkProfileSignalName
+        fixed_network_signal_number =
+            $networkProfileSignalNumber
+        pre_signal_profile_root_empty_required = $true
+        pre_term_network_large_stable_samples = 3
+        only_fixed_network_receives_usr2 = $true
+        only_fixed_ui_receives_term = $true
+        network_signal_precedes_ui_term = $true
+        debugger_injected_dump_allowed = $false
+        missing_optional_web_tiny_profiles_synthesized =
+            $false
+        profile_copy_or_duplication_allowed = $false
+        forced_device_termination_allowed = $false
+        app_drain_requires_pid_shape = $true
+        app_drain_requires_web_child_exit = $true
+        app_drain_allows_predumped_network_alive = $true
+        collector_requires_final_exact_dname_exit = $true
+        app_drain_stable_samples = 3
+        app_drain_sample_interval_nominal_ms = 1000
+        app_drain_max_ms = 120000
+        llvm17_individual_validation_required = $true
+    }
+}
+else {
+    [pscustomobject][ordered]@{
+        minimum_total_profiles = 5
+        maximum_total_profiles = 6
+        profile_count_ranges = $expectedProfileCountRanges
+        exact_normalized_profiles_per_run = 5
+        minimum_large_profile_bytes_per_role =
+            $minimumLargeProfileBytes
+        maximum_optional_tiny_profile_bytes =
+            $maximumTinyProfileBytes
+        fixed_network_signal_name = $networkProfileSignalName
+        fixed_network_signal_number =
+            $networkProfileSignalNumber
+        pre_signal_profile_root_empty_required = $true
+        pre_term_network_large_stable_samples = 3
+        only_fixed_network_receives_usr2 = $true
+        only_fixed_ui_receives_term = $true
+        network_signal_precedes_ui_term = $true
+        debugger_injected_dump_allowed = $false
+        forced_device_termination_allowed = $false
+        app_drain_requires_pid_shape = $true
+        app_drain_requires_web_child_exit = $true
+        app_drain_allows_predumped_network_alive = $true
+        collector_requires_final_exact_dname_exit = $true
+        app_drain_stable_samples = 3
+        app_drain_sample_interval_nominal_ms = 1000
+        app_drain_max_ms = 120000
+        llvm17_individual_validation_required = $true
+    }
 }
 
 $result = [pscustomobject][ordered]@{
@@ -6350,37 +7473,16 @@ $result = [pscustomobject][ordered]@{
         compile_reporting = $false
         sampling_profiler = $false
     }
-    profile_dump_method = $profileDumpMethod
+    profile_dump_method = if ($continueRelease) {
+        $continuationProfileDumpMethod
+    }
+    else {
+        $profileDumpMethod
+    }
     stop_timeout_seconds = $StopTimeoutSeconds
     inventory_timeout_seconds = $InventoryTimeoutSeconds
-    cooperative_profile_contract = [pscustomobject][ordered]@{
-        minimum_total_profiles = 5
-        maximum_total_profiles = 6
-        profile_count_ranges = $expectedProfileCountRanges
-        exact_normalized_profiles_per_run = 5
-        minimum_large_profile_bytes_per_role =
-            $minimumLargeProfileBytes
-        maximum_optional_tiny_profile_bytes =
-            $maximumTinyProfileBytes
-        fixed_network_signal_name = $networkProfileSignalName
-        fixed_network_signal_number =
-            $networkProfileSignalNumber
-        pre_signal_profile_root_empty_required = $true
-        pre_term_network_large_stable_samples = 3
-        only_fixed_network_receives_usr2 = $true
-        only_fixed_ui_receives_term = $true
-        network_signal_precedes_ui_term = $true
-        debugger_injected_dump_allowed = $false
-        forced_device_termination_allowed = $false
-        app_drain_requires_pid_shape = $true
-        app_drain_requires_web_child_exit = $true
-        app_drain_allows_predumped_network_alive = $true
-        collector_requires_final_exact_dname_exit = $true
-        app_drain_stable_samples = 3
-        app_drain_sample_interval_nominal_ms = 1000
-        app_drain_max_ms = 120000
-        llvm17_individual_validation_required = $true
-    }
+    cooperative_profile_contract =
+        $cooperativeProfileContract
     llvm17_image_ref = $llvmImageRef
     llvm17_image_id = $llvmImageId
     profile_runtime_sha256 = $expected.profile_runtime
@@ -6627,6 +7729,13 @@ $result = [pscustomobject][ordered]@{
     primary_error = $primaryErrorMessage
     recovery_errors = $recoveryErrors.ToArray()
     result_directory = $work
+}
+
+if ($continueRelease) {
+    $result | Add-Member -NotePropertyName `
+        release_continuation `
+        -NotePropertyValue `
+            $continuationImport.release_continuation
 }
 
 if ($unattendedLoadOnly) {
