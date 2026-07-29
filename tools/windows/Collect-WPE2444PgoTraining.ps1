@@ -2566,7 +2566,10 @@ function Assert-CooperativeProfileSet {
             [int]$expectedProfileCountRanges[$role].maximum
         if ($profiles.Count -lt $minimumCount -or
                 $profiles.Count -gt $maximumCount) {
-            throw "Cooperative profile role count mismatch run=$($RunContext.Id) role=$role pid=$rolePid actual=$($profiles.Count) expected=$minimumCount..$maximumCount profiles=$($profiles.name -join ',')"
+            $profileNames = @($profiles | ForEach-Object {
+                    "$($_.name)"
+                })
+            throw "Cooperative profile role count mismatch run=$($RunContext.Id) role=$role pid=$rolePid actual=$($profiles.Count) expected=$minimumCount..$maximumCount profiles=$($profileNames -join ',')"
         }
         $large = @($profiles | Where-Object {
                 [long]$_.bytes -gt $minimumLargeProfileBytes
@@ -2601,9 +2604,15 @@ function Assert-CooperativeProfileSet {
                 minimum_profile_count = $minimumCount
                 maximum_profile_count = $maximumCount
                 actual_profile_count = $profiles.Count
-                profile_names = @($profiles.name)
-                large_profile_names = @($large.name)
-                tiny_profile_names = @($tiny.name)
+                profile_names = @($profiles | ForEach-Object {
+                        "$($_.name)"
+                    })
+                large_profile_names = @($large | ForEach-Object {
+                        "$($_.name)"
+                    })
+                tiny_profile_names = @($tiny | ForEach-Object {
+                        "$($_.name)"
+                    })
                 minimum_large_profile_bytes =
                     $minimumLargeProfileBytes
                 maximum_tiny_profile_bytes =
