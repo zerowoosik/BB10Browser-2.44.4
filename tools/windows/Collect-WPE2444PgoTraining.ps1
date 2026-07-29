@@ -252,9 +252,9 @@ $installedNative = "/apps/$DName/native"
 $installedEntry = "$installedNative/BB10Browser44"
 $installedEngine = "$installedNative/lib/libWPEWebKit-2.0.so.1"
 $installedWebProcess =
-    "$installedNative/lib/libexec/wpe-webkit-2.0/WPEWebProcess"
+    "$installedNative/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
 $installedNetworkProcess =
-    "$installedNative/lib/libexec/wpe-webkit-2.0/WPENetworkProcess"
+    "$installedNative/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
 $installedInjectedBundle =
     "$installedNative/lib/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so"
 $installedSettings = "$installedNative/data/settings.conf"
