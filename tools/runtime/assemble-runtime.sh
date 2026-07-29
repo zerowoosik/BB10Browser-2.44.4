@@ -41,6 +41,7 @@ expected_pgo_parent_e1_git_head=e1496090f830ced6f7e86426ffeec6737eac3ba8
 expected_pgo_parent_e1_webkit_sha256=db58cc7765160e5c68a8c70eafb024f0a478887aeef9186e9cefd3138d401846
 expected_pgo_parent_e1_build_manifest_sha256=995c61903d6ff4bf09ea2548dd6f3f9a580c6ecdb274f4225cc467f939294e06
 expected_pgo_parent_e1_artifact_gate_sha256=95865035e010fe3c925130985d1f8ade87fa96dfcb40581f7068762d91a1e83b
+expected_e1_keyboard_manifest_sha256=42f16526fc2077bae4a9faaa53f7dbd5001ff5b98aac03c0413dc4e44bfa7c62
 expected_pgo_historical_v11_engine_sha256=cb791bfc3551f38a3388dc4798b646d82b81d727d65b6ac7b4d19315ba350572
 expected_pgo_historical_v12_v20_engine_sha256=61a59e6cdd8bcf9278af648c5ee52126b2cbf83adb06815c00a8a117468dd81e
 expected_pgo_historical_worker_engine_sha256=465fdde69ae4357ecfd8e61f2ea18787a883fad915428dd4836acde667d16347
@@ -2597,12 +2598,21 @@ if [[ "$integrated_family" == 1 ]]; then
         "$integrated_component_evidence_root/QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt"
     grep -Fxq 'runtime_default=all-performance-policies-off' \
         "$integrated_component_evidence_root/QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt"
-    grep -Fxq 'runtime_default=off' \
-        "$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
-    grep -Fxq 'observation_gate=metrics-or-priority' \
-        "$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
-    grep -Fxq 'functional_policy_gate=priority-only' \
-        "$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+    keyboard_manifest="$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+    grep -Fxq 'runtime_default=off' "$keyboard_manifest"
+    if [[ "$integrated_stage" == e1-off ]]; then
+        # The immutable E1 artifact predates these two E2 provenance labels.
+        # Pin its exact historical manifest instead of inventing later claims.
+        assert_file_sha256 \
+            "$keyboard_manifest" \
+            "$expected_e1_keyboard_manifest_sha256" \
+            "Historical E1 keyboard manifest"
+    else
+        grep -Fxq 'observation_gate=metrics-or-priority' \
+            "$keyboard_manifest"
+        grep -Fxq 'functional_policy_gate=priority-only' \
+            "$keyboard_manifest"
+    fi
     grep -Fxq 'payload=url-dom-text-script-source-none' \
         "$integrated_component_evidence_root/WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt"
     if [[ "$integrated_stage" == e1-off ]]; then

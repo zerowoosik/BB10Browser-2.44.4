@@ -70,6 +70,8 @@ $expectedE1AppOnlyArtifactVolume =
     'bb10browser-2444-artifacts-e1-integrated-r3'
 $expectedE1AppOnlyDepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
+$expectedE1KeyboardManifestSha256 =
+    '42f16526fc2077bae4a9faaa53f7dbd5001ff5b98aac03c0413dc4e44bfa7c62'
 $expectedE2ArtifactVolume =
     'bb10browser-2444-artifacts-e2-pgo-generate-r4'
 $expectedE2DepsVolume =
@@ -2442,8 +2444,6 @@ if ($RequireE1Integrated) {
                 'wtf_state_header_forwarding=match-source',
                 'nicosia_scene_private_header_forwarding=match-source',
                 'forwarding_header_timestamp_dependency=not-trusted',
-                'observation_gate=metrics-or-priority',
-                'functional_policy_gate=priority-only',
                 'state_contract=separate-fixed-384-byte-k1-kc1-ka1',
                 'state_slots=input-offset-0-commit-offset-128-ack-offset-256-128-bytes-each',
                 'event_attribution=newest-only-wall-age-to-monotonic-default-32ms-match'
@@ -2485,6 +2485,18 @@ if ($RequireE1Integrated) {
                 throw "Required E1 component gate is missing: $($e1ComponentGateSet.Name): $e1ComponentGate"
             }
         }
+    }
+    $e1KeyboardManifestPath = Join-Path $staging `
+        'lib\build-provenance\KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt'
+    $e1KeyboardManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 -LiteralPath $e1KeyboardManifestPath
+    ).Hash.ToLowerInvariant()
+    if ($e1KeyboardManifestSha256 -cne
+            $expectedE1KeyboardManifestSha256) {
+        throw (
+            'Historical E1 keyboard manifest SHA256 mismatch: ' +
+            "actual=$e1KeyboardManifestSha256 " +
+            "expected=$expectedE1KeyboardManifestSha256")
     }
 
     $e1ManifestSha256 = (
