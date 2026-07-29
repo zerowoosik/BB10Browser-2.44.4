@@ -238,6 +238,8 @@ function Get-DeviceSnapshot {
             UiPid = $null
             UiPids = @()
             WebPids = @()
+            ActiveWebProcessCount = 0
+            CachedStoppedWebPids = @()
             NetworkPids = @()
             SiblingDebugPids = @()
             TargetActivePids = @()
@@ -277,6 +279,7 @@ function Get-DeviceSnapshot {
             State = 'UNKNOWN'; StartupReady = $false
             NavigationReady = $false
             UiPid = $null; UiPids = @(); WebPids = @()
+            ActiveWebProcessCount = 0; CachedStoppedWebPids = @()
             NetworkPids = @(); SiblingDebugPids = @()
             TargetActivePids = @(); TargetStoppedPids = @()
             CompetingBrowserPids = @(); CompetingActivePids = @()
@@ -383,23 +386,38 @@ function Get-DeviceSnapshot {
     if (-not $threadObservationValid) {
         $script:DeviceUnknownCount++
     }
-    # With page cache enabled, repeated cross-origin navigation can retain up
-    # to three cached/spare WebProcesses beside the active process. Keeping
-    # that bounded pool trades available RAM for faster back/forward web-app
-    # response; a larger steady pool remains a failure.
+    $cachedStoppedWebPids = [int64[]]@(
+        $targetStopped.ToArray() | Where-Object {
+            $_ -in $webPids.ToArray()
+        })
+    $nonWebStoppedTargetPids = [int64[]]@(
+        $targetStopped.ToArray() | Where-Object {
+            $_ -notin $webPids.ToArray()
+        })
+    $activeWebProcessCount =
+        $webPids.Count - $cachedStoppedWebPids.Count
+    $targetCompositionValid =
+        $nonWebStoppedTargetPids.Count -eq 0 -and
+        $targetStopped.Count -eq $cachedStoppedWebPids.Count -and
+        $targetActive.Count -eq (2 + $activeWebProcessCount)
+    # With the WebProcess cache enabled, cross-origin navigation can retain up
+    # to three cached WebProcesses beside the active process. WPE/GLib
+    # intentionally SIGSTOPs cached processes after 30 seconds and SIGCONTs
+    # them when reused, so a stopped WebProcess is healthy cache state when
+    # UI, Network and at least one WebProcess remain active.
     $healthy = $uiPids.Count -eq 1 -and
         $webPids.Count -in @(1, 2, 3, 4) -and
+        $activeWebProcessCount -ge 1 -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
-        $targetActive.Count -eq (2 + $webPids.Count) -and
-        $targetStopped.Count -eq 0 -and
+        $targetCompositionValid -and
         $competingActive.Count -eq 0 -and
         $null -ne $brightness -and
         $brightness -gt 0
     $startupReady = $uiPids.Count -eq 1 -and
         $webPids.Count -in @(0, 1, 2, 3, 4) -and
+        $activeWebProcessCount -ge 0 -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
-        $targetActive.Count -eq (2 + $webPids.Count) -and
-        $targetStopped.Count -eq 0 -and
+        $targetCompositionValid -and
         $competingActive.Count -eq 0 -and
         $null -ne $brightness -and
         $brightness -gt 0
@@ -408,9 +426,9 @@ function Get-DeviceSnapshot {
     # a short settle window; the final gate remains capped at four.
     $navigationReady = $uiPids.Count -eq 1 -and
         $webPids.Count -in @(0, 1, 2, 3, 4, 5) -and
+        $activeWebProcessCount -ge 0 -and
         $networkPids.Count -eq 1 -and $threadObservationValid -and
-        $targetActive.Count -eq (2 + $webPids.Count) -and
-        $targetStopped.Count -eq 0 -and
+        $targetCompositionValid -and
         $competingActive.Count -eq 0 -and
         $null -ne $brightness -and
         $brightness -gt 0
@@ -423,6 +441,8 @@ function Get-DeviceSnapshot {
         UiPid = $(if ($uiPids.Count -eq 1) { $uiPids[0] } else { $null })
         UiPids = [int64[]]$uiPids.ToArray()
         WebPids = [int64[]]$webPids.ToArray()
+        ActiveWebProcessCount = $activeWebProcessCount
+        CachedStoppedWebPids = $cachedStoppedWebPids
         NetworkPids = [int64[]]$networkPids.ToArray()
         SiblingDebugPids = [int64[]]$siblingDebugPids.ToArray()
         TargetActivePids = [int64[]]$targetActive.ToArray()
@@ -433,36 +453,6 @@ function Get-DeviceSnapshot {
         Brightness = $brightness
         Raw = $raw.Text
     }
-}
-
-function Test-TransientRetiringWebSnapshot {
-    param(
-        [Parameter(Mandatory = $true)][object]$Snapshot,
-        [Parameter(Mandatory = $true)][int64]$ExpectedPid,
-        [ValidateRange(2, 5)][int]$MaximumWebProcesses = 5
-    )
-
-    if ($Snapshot.State -cne 'DEGRADED') {
-        return $false
-    }
-    $retiringStoppedWebPids = @(
-        $Snapshot.TargetStoppedPids | Where-Object {
-            $_ -in $Snapshot.WebPids
-        })
-    return (
-        $Snapshot.UiPid -eq $ExpectedPid -and
-        $Snapshot.WebPids.Count -ge 2 -and
-        $Snapshot.WebPids.Count -le $MaximumWebProcesses -and
-        $Snapshot.NetworkPids.Count -eq 1 -and
-        $Snapshot.TargetStoppedPids.Count -eq 1 -and
-        $retiringStoppedWebPids.Count -eq 1 -and
-        $Snapshot.TargetActivePids.Count -eq
-            (1 + $Snapshot.WebPids.Count) -and
-        $Snapshot.SiblingDebugPids.Count -eq 0 -and
-        $Snapshot.CompetingActivePids.Count -eq 0 -and
-        $Snapshot.CompetingStoppedPids.Count -eq 0 -and
-        $null -ne $Snapshot.Brightness -and
-        $Snapshot.Brightness -gt 0)
 }
 
 function ConvertFrom-KeyValueRecord {
@@ -698,15 +688,10 @@ function Wait-LiveNavigation {
         if (([DateTimeOffset]::UtcNow - $lastHealthCheck).TotalSeconds -ge 10) {
             $snapshot = Get-DeviceSnapshot
             $lastHealthCheck = [DateTimeOffset]::UtcNow
-            $transientActiveFive = (
+            $transientTotalFive = (
                 $snapshot.NavigationReady -and
                 $snapshot.UiPid -eq $ExpectedPid -and
                 $snapshot.WebPids.Count -eq 5)
-            $transientRetiringWeb = Test-TransientRetiringWebSnapshot `
-                -Snapshot $snapshot -ExpectedPid $ExpectedPid `
-                -MaximumWebProcesses 5
-            $transientWebSettle = (
-                $transientActiveFive -or $transientRetiringWeb)
             if ($snapshot.State -ceq 'UNKNOWN') {
                 $consecutiveUnknown++
                 if ($consecutiveUnknown -ge 3) {
@@ -718,7 +703,7 @@ function Wait-LiveNavigation {
                 Write-JsonArray -Path $StatePath -Items $states.ToArray()
                 throw "Browser health changed during seq=$Sequence state=$($snapshot.State)"
             }
-            elseif ($transientWebSettle) {
+            elseif ($transientTotalFive) {
                 if ($webSettleDeadline -eq [DateTimeOffset]::MinValue) {
                     $webSettleDeadline =
                         [DateTimeOffset]::UtcNow.AddSeconds(30)
@@ -962,28 +947,22 @@ function Wait-HealthyDwell {
         $snapshot = Get-DeviceSnapshot
         $ack = $null
         try { $ack = Get-LiveAck } catch { $ack = $null }
-        $transientFiveWebSettle = (
+        $transientTotalFiveWebSettle = (
             $snapshot.NavigationReady -and
             $snapshot.UiPid -eq $ExpectedPid -and
             $snapshot.WebPids.Count -eq 5 -and
             [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
-        # QNX can expose the old WebProcess as STOPPED for one inventory
-        # sample while a cross-origin replacement is already active.
-        $transientRetiringWebSettle = (
-            (Test-TransientRetiringWebSnapshot -Snapshot $snapshot `
-                -ExpectedPid $ExpectedPid -MaximumWebProcesses 5) -and
-            [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
-        $transientWebSettle = (
-            $transientFiveWebSettle -or
-            $transientRetiringWebSettle)
         $history.Add([pscustomobject]@{
             observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
             state = $snapshot.State
             navigation_ready = $snapshot.NavigationReady
-            transient_five_web_settle = $transientFiveWebSettle
-            transient_retiring_web_settle = $transientRetiringWebSettle
+            transient_total_five_web_settle =
+                $transientTotalFiveWebSettle
             ui_pid = $snapshot.UiPid
             web_pids = [int64[]]$snapshot.WebPids
+            active_web_process_count = $snapshot.ActiveWebProcessCount
+            cached_stopped_web_pids =
+                [int64[]]$snapshot.CachedStoppedWebPids
             network_pids = [int64[]]$snapshot.NetworkPids
             sibling_debug_pids = [int64[]]$snapshot.SiblingDebugPids
             target_active_pids = [int64[]]$snapshot.TargetActivePids
@@ -1005,7 +984,7 @@ function Wait-HealthyDwell {
         }
         elseif ($snapshot.State -cne 'HEALTHY' -or
                 $snapshot.UiPid -ne $ExpectedPid) {
-            if ($transientWebSettle) {
+            if ($transientTotalFiveWebSettle) {
                 Assert-TerminalAck -Ack $ack `
                     -ExpectedTerminal $ExpectedTerminal `
                     -ExpectedPid $ExpectedPid `
@@ -1317,6 +1296,12 @@ try {
             } else { $null })
             web_pids = ($lastHealth.WebPids -join ',')
             web_process_count = $lastHealth.WebPids.Count
+            active_web_process_count =
+                $lastHealth.ActiveWebProcessCount
+            cached_stopped_web_pids =
+                ($lastHealth.CachedStoppedWebPids -join ',')
+            cached_stopped_web_process_count =
+                $lastHealth.CachedStoppedWebPids.Count
             network_pid = $(if ($lastHealth.NetworkPids.Count -eq 1) {
                 $lastHealth.NetworkPids[0]
             } else { $null })
@@ -1426,6 +1411,9 @@ catch {
             web_pid = $null
             web_pids = $null
             web_process_count = 0
+            active_web_process_count = 0
+            cached_stopped_web_pids = $null
+            cached_stopped_web_process_count = 0
             network_pid = $null
             brightness = $null
             process_state = 'not-observed-at-failure'
@@ -1492,6 +1480,8 @@ finally {
             'first_contentful_paint_available', 'dom_content_ms', 'load_event_ms',
             'resource_count', 'transfer_kb', 'verified_dwell_seconds',
             'ui_pid', 'web_pid', 'web_pids', 'web_process_count',
+            'active_web_process_count', 'cached_stopped_web_pids',
+            'cached_stopped_web_process_count',
             'network_pid', 'brightness',
             'process_state', 'cache_contract', 'diagnostics_contract',
             'observed_utc'
