@@ -435,6 +435,36 @@ function Get-DeviceSnapshot {
     }
 }
 
+function Test-TransientRetiringWebSnapshot {
+    param(
+        [Parameter(Mandatory = $true)][object]$Snapshot,
+        [Parameter(Mandatory = $true)][int64]$ExpectedPid,
+        [ValidateRange(2, 5)][int]$MaximumWebProcesses = 5
+    )
+
+    if ($Snapshot.State -cne 'DEGRADED') {
+        return $false
+    }
+    $retiringStoppedWebPids = @(
+        $Snapshot.TargetStoppedPids | Where-Object {
+            $_ -in $Snapshot.WebPids
+        })
+    return (
+        $Snapshot.UiPid -eq $ExpectedPid -and
+        $Snapshot.WebPids.Count -ge 2 -and
+        $Snapshot.WebPids.Count -le $MaximumWebProcesses -and
+        $Snapshot.NetworkPids.Count -eq 1 -and
+        $Snapshot.TargetStoppedPids.Count -eq 1 -and
+        $retiringStoppedWebPids.Count -eq 1 -and
+        $Snapshot.TargetActivePids.Count -eq
+            (1 + $Snapshot.WebPids.Count) -and
+        $Snapshot.SiblingDebugPids.Count -eq 0 -and
+        $Snapshot.CompetingActivePids.Count -eq 0 -and
+        $Snapshot.CompetingStoppedPids.Count -eq 0 -and
+        $null -ne $Snapshot.Brightness -and
+        $Snapshot.Brightness -gt 0)
+}
+
 function ConvertFrom-KeyValueRecord {
     param([Parameter(Mandatory = $true)][string]$Text)
 
@@ -621,6 +651,7 @@ function Wait-LiveNavigation {
     $states = [Collections.Generic.List[object]]::new()
     $lastStateKey = ''
     $lastHealthCheck = [DateTimeOffset]::MinValue
+    $webSettleDeadline = [DateTimeOffset]::MinValue
     $consecutiveUnknown = 0
     while ([DateTimeOffset]::UtcNow -lt $deadline) {
         try {
@@ -667,6 +698,15 @@ function Wait-LiveNavigation {
         if (([DateTimeOffset]::UtcNow - $lastHealthCheck).TotalSeconds -ge 10) {
             $snapshot = Get-DeviceSnapshot
             $lastHealthCheck = [DateTimeOffset]::UtcNow
+            $transientActiveFive = (
+                $snapshot.NavigationReady -and
+                $snapshot.UiPid -eq $ExpectedPid -and
+                $snapshot.WebPids.Count -eq 5)
+            $transientRetiringWeb = Test-TransientRetiringWebSnapshot `
+                -Snapshot $snapshot -ExpectedPid $ExpectedPid `
+                -MaximumWebProcesses 5
+            $transientWebSettle = (
+                $transientActiveFive -or $transientRetiringWeb)
             if ($snapshot.State -ceq 'UNKNOWN') {
                 $consecutiveUnknown++
                 if ($consecutiveUnknown -ge 3) {
@@ -674,14 +714,30 @@ function Wait-LiveNavigation {
                     throw "Device health remained UNKNOWN during seq=$Sequence"
                 }
             }
-            elseif (($snapshot.State -eq 'DEGRADED' -and
-                    -not $snapshot.NavigationReady) -or
-                    $snapshot.UiPid -ne $ExpectedPid) {
+            elseif ($snapshot.UiPid -ne $ExpectedPid) {
+                Write-JsonArray -Path $StatePath -Items $states.ToArray()
+                throw "Browser health changed during seq=$Sequence state=$($snapshot.State)"
+            }
+            elseif ($transientWebSettle) {
+                if ($webSettleDeadline -eq [DateTimeOffset]::MinValue) {
+                    $webSettleDeadline =
+                        [DateTimeOffset]::UtcNow.AddSeconds(30)
+                }
+                elseif ([DateTimeOffset]::UtcNow -ge $webSettleDeadline) {
+                    Write-JsonArray -Path $StatePath `
+                        -Items $states.ToArray()
+                    throw "WebProcess did not settle during seq=$Sequence"
+                }
+                $consecutiveUnknown = 0
+            }
+            elseif ($snapshot.State -eq 'DEGRADED' -and
+                    -not $snapshot.NavigationReady) {
                 Write-JsonArray -Path $StatePath -Items $states.ToArray()
                 throw "Browser health changed during seq=$Sequence state=$($snapshot.State)"
             }
             else {
                 $consecutiveUnknown = 0
+                $webSettleDeadline = [DateTimeOffset]::MinValue
             }
         }
         Start-Sleep -Milliseconds $PollMilliseconds
@@ -911,25 +967,11 @@ function Wait-HealthyDwell {
             $snapshot.UiPid -eq $ExpectedPid -and
             $snapshot.WebPids.Count -eq 5 -and
             [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
-        $retiringStoppedWebPids = @(
-            $snapshot.TargetStoppedPids | Where-Object {
-                $_ -in $snapshot.WebPids
-            })
         # QNX can expose the old WebProcess as STOPPED for one inventory
         # sample while a cross-origin replacement is already active.
         $transientRetiringWebSettle = (
-            $snapshot.UiPid -eq $ExpectedPid -and
-            $snapshot.WebPids.Count -in @(2, 3, 4, 5) -and
-            $snapshot.NetworkPids.Count -eq 1 -and
-            $snapshot.TargetStoppedPids.Count -eq 1 -and
-            $retiringStoppedWebPids.Count -eq 1 -and
-            $snapshot.TargetActivePids.Count -eq
-                (1 + $snapshot.WebPids.Count) -and
-            $snapshot.SiblingDebugPids.Count -eq 0 -and
-            $snapshot.CompetingActivePids.Count -eq 0 -and
-            $snapshot.CompetingStoppedPids.Count -eq 0 -and
-            $null -ne $snapshot.Brightness -and
-            $snapshot.Brightness -gt 0 -and
+            (Test-TransientRetiringWebSnapshot -Snapshot $snapshot `
+                -ExpectedPid $ExpectedPid -MaximumWebProcesses 5) -and
             [DateTimeOffset]::UtcNow -lt $webSettleDeadline)
         $transientWebSettle = (
             $transientFiveWebSettle -or
