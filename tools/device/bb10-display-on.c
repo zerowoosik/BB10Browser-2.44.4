@@ -28,8 +28,10 @@ int main(void)
         fail("screen_get_context_property_iv(DISPLAY_COUNT)");
         goto out;
     }
-    if (display_count < 1) {
-        fprintf(stderr, "no Screen display is available\n");
+    if (display_count != 1) {
+        fprintf(stderr,
+                "expected exactly one Screen display, found %d\n",
+                display_count);
         goto out;
     }
 
