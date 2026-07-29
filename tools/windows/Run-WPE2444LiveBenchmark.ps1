@@ -572,19 +572,39 @@ function Publish-LiveCommand {
         throw "Could not clear prior live command seq=$Sequence"
     }
     $copy = Copy-ToDevice -LocalPath $localControl -RemotePath $remoteControl
-    $publish = Invoke-Device `
-        -Command ("test -f $remoteControl && chmod 600 $remoteControl && " +
-            "test -f $remoteControl && ls -ln $remoteControl") `
-        -AllowFailure
-    if ($publish.ExitCode -ne 0) {
+    # PSCP can return before the QNX /dev/shmem pathname becomes visible to a
+    # second SSH session. Poll the exact final object briefly, then rely on
+    # Wait-LiveNavigation's sequence/PID/origin ACK contract for acceptance.
+    $publishAttempts = [Collections.Generic.List[object]]::new()
+    $publish = $null
+    $publishDeadline = [DateTimeOffset]::UtcNow.AddSeconds(10)
+    do {
+        $publish = Invoke-Device `
+            -Command ("test -f $remoteControl && " +
+                "chmod 600 $remoteControl && " +
+                "test -f $remoteControl && ls -ln $remoteControl") `
+            -AllowFailure
+        $publishAttempts.Add([pscustomobject]@{
+            attempt = $publishAttempts.Count + 1
+            exit_code = $publish.ExitCode
+            output = $publish.Text
+        })
+        if ($publish.ExitCode -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTimeOffset]::UtcNow -lt $publishDeadline)
+    if ($null -eq $publish -or $publish.ExitCode -ne 0) {
         throw "Could not publish live command seq=$Sequence"
     }
+    $publishEvidence = @($publishAttempts.ToArray() | ForEach-Object {
+            "attempt=$($_.attempt) rc=$($_.exit_code) output=$($_.output)"
+        }) -join "`n"
     [pscustomobject]@{
         LocalRecord = $localControl
         RemoteControl = $remoteControl
         ClearOutput = $clear.Text
         CopyOutput = $copy.Text
-        PublishOutput = $publish.Text
+        PublishAttempts = $publishAttempts.Count
+        PublishOutput = $publishEvidence
     }
 }
 
@@ -1108,6 +1128,7 @@ try {
             -Text ("remote_control=$($publication.RemoteControl)`n" +
                 "clear_output=$($publication.ClearOutput)`n" +
                 "copy_output=$($publication.CopyOutput)`n" +
+                "publish_attempts=$($publication.PublishAttempts)`n" +
                 "publish_output=$($publication.PublishOutput)`n")
 
         $statesPath = Join-Path $runDir 'states.json'
