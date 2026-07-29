@@ -879,6 +879,7 @@ function Assert-TerminalAck {
             $Ack.State -cne $ExpectedTerminal.State -or
             $Ack.Reason -cne $ExpectedTerminal.Reason -or
             $Ack.Generation -ne $ExpectedTerminal.Generation -or
+            $Ack.NavigationMs -ne $ExpectedTerminal.NavigationMs -or
             $Ack.RequestedOrigin -cne $ExpectedOrigin -or
             $Ack.ObservedOrigin -cne $ExpectedOrigin -or
             -not $Ack.StartObserved -or
@@ -898,15 +899,23 @@ function Wait-HealthyDwell {
 
     $history = [Collections.Generic.List[object]]::new()
     $deadline = [DateTimeOffset]::UtcNow.AddSeconds($Seconds)
+    $fourWebSettleDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
     $consecutiveUnknown = 0
     $finalSnapshot = $null
     while ($true) {
         $snapshot = Get-DeviceSnapshot
         $ack = $null
         try { $ack = Get-LiveAck } catch { $ack = $null }
+        $transientFourWebSettle = (
+            $snapshot.NavigationReady -and
+            $snapshot.UiPid -eq $ExpectedPid -and
+            $snapshot.WebPids.Count -eq 4 -and
+            [DateTimeOffset]::UtcNow -lt $fourWebSettleDeadline)
         $history.Add([pscustomobject]@{
             observed_utc = [DateTimeOffset]::UtcNow.ToString('o')
             state = $snapshot.State
+            navigation_ready = $snapshot.NavigationReady
+            transient_four_web_settle = $transientFourWebSettle
             ui_pid = $snapshot.UiPid
             web_pids = [int64[]]$snapshot.WebPids
             network_pids = [int64[]]$snapshot.NetworkPids
@@ -930,7 +939,17 @@ function Wait-HealthyDwell {
         }
         elseif ($snapshot.State -cne 'HEALTHY' -or
                 $snapshot.UiPid -ne $ExpectedPid) {
-            throw "Browser health gate failed during dwell for seq=$($ExpectedTerminal.Sequence)"
+            if ($transientFourWebSettle) {
+                Assert-TerminalAck -Ack $ack `
+                    -ExpectedTerminal $ExpectedTerminal `
+                    -ExpectedPid $ExpectedPid `
+                    -ExpectedOrigin $ExpectedOrigin
+                $consecutiveUnknown = 0
+                $finalSnapshot = $null
+            }
+            else {
+                throw "Browser health gate failed during dwell for seq=$($ExpectedTerminal.Sequence)"
+            }
         }
         else {
             Assert-TerminalAck -Ack $ack -ExpectedTerminal $ExpectedTerminal `
