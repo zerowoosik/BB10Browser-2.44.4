@@ -452,7 +452,7 @@ function Get-EvidenceSha256 {
         -Text $Text -Name $Name -Label $Label)
 }
 
-function Get-TreeManifestFileSha256 {
+function Get-Sha256ListFileSha256 {
     param(
         [Parameter(Mandatory = $true)][string]$Text,
         [Parameter(Mandatory = $true)][string]$RelativePath,
@@ -462,8 +462,7 @@ function Get-TreeManifestFileSha256 {
     return Normalize-Sha256 (Get-UniqueRegexCapture `
         -Text $Text `
         -Pattern (
-            '(?m)^F\t[0-7]{4}\t[0-9]+\t' +
-            '([0-9a-f]{64})\t' +
+            '(?m)^([0-9a-f]{64})  \./' +
             [regex]::Escape($RelativePath) + '\r?$'
         ) `
         -Label "$Label $RelativePath")
@@ -4871,7 +4870,7 @@ try {
             Sha256 = $expectedE2RepairInjectedBundleSha256
         }
     )) {
-        $installedTreeSha256 = Get-TreeManifestFileSha256 `
+        $installedTreeSha256 = Get-Sha256ListFileSha256 `
             -Text $installedRepairInstallHashText `
             -RelativePath $installedTreeContract.Path `
             -Label 'Installed E2 r4 repair install manifest'
