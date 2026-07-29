@@ -54,7 +54,10 @@ e2_r4_repair_checkpoint_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_BUILD_CHECKPOINT.txt
 e2_r4_repair_install_hash_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_INSTALL_SHA256.txt
 e2_r4_parent_r3_directory_name=parent-r3
 e2_r4_parent_r3_index_name=PARENT_R3_EVIDENCE_SHA256.txt
+e3_complete_name=E3_PGO_USE_COMPLETE.txt
+e3_rebuild_state_name=PGO_STAGE_REBUILD_STATE.txt
 expected_e2_r4_engine_sha256=2210d5fd14d480c78f28c48a2b0ce4a8bf0b206a8c7ae97bcbd122f2a65ed161
+expected_e2_r4_staged_engine_sha256=4d55fa5fd57a1d59ad7d0f3c39682e21d988b7c3ebea34920d4be99927c6e6d9
 expected_e2_r4_source_tree_sha256=6c178407d476b0ca307832ff0b09c1fbf6c5a4921069a6c93ff1ddf38a523dcb
 expected_e2_r4_repair_manifest_sha256=a9597b85fa5679e4361868a437559a12bbbf9712689ae4c419172cb401d61503
 expected_e2_r4_repair_artifact_gate_sha256=ff5e3c33873bd2637137a03b7aad513105255454c06acc44696de6da8a2586c6
@@ -64,6 +67,32 @@ expected_e2_r4_repair_install_hash_sha256=d3daadadf301382edcfbfb41a18ad020207111
 expected_e2_r4_parent_r3_index_sha256=36b02f0a300bde8f7a727e275b963eb6728db665749b8dfdda35d8b001544c0f
 expected_e2_r4_parent_r3_archive_entry_count=211
 expected_e2_r4_parent_r3_archive_tree_sha256=32bd183d2e4e249be042084e94bca27f5b3fe2f7d1b3ed5c9cd471d8c9b90dff
+expected_e2_r3_allocator_evidence_sha256=ecba68f6c800fd3e9c7297d31edc200aba82678a9cab85e6dc0e4b3d9f1cca4c
+expected_e2_r4_web_process_sha256=81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c
+expected_e2_r4_network_process_sha256=f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2
+expected_e2_r4_injected_bundle_sha256=9a431330597fbbdc58f08e59b91a2fbdb01bccac2fe790fea7a97f48a701bfb3
+expected_e2_r4_tool_git_head=2853111089fcd564e82d80f493f89f62212fc5f1
+expected_e2_r4_tool_tree=bdbf58d39a3dc910411944d72d4225bfa70c7889
+expected_e2_r4_tool_bundle_sha256=d99ad45886a88a45fc119bf08dd86d382d390ee98163dfe561cff34376c9eeb7
+expected_e2_r4_tool_archive_sha256=f4a4a778f5a0512f9f548c523e3b1a33962171f88ada994fcb1d943b83156e10
+expected_e2_r4_repair_shell_sha256=2e53095ad511c78959bbea6c5ea865b8ce608966c96c7970aa384959dd74cf94
+expected_e3_unattended_contracts=(
+    'collection_mode=unattended-load-only'
+    'collection_policy=general-web-unattended-load-only-v1'
+    'promotion_scope=candidate-unattended-only'
+    'canonical_promotion_allowed=false'
+    'release_candidate_merge_eligible=true'
+    'debug_candidate_merge_eligible=false'
+    'explicit_unattended_promotion_authorized=true'
+    'promotion_authorization=explicit-cli-switch'
+    'interaction_scope=load-residency-only'
+    'operator_interaction_requested=false'
+    'manual_attestation_required=false'
+    'collector_input_injected=false'
+    'physical_user_interaction_observed=not-monitored'
+    'navigation_completion_verified=false'
+    'local_fixture_in_page_synthetic_events=true'
+)
 pgo_parent_e1_lineage_overlay_name=PGO_PARENT_E1_LINEAGE_OVERLAY.txt
 pgo_parent_e1_lineage_overlay_active=0
 
@@ -499,7 +528,9 @@ for manifest in \
     E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt \
     E3_PGO_USE_BUILD_MANIFEST.txt \
     E3_PGO_USE_ARTIFACT_GATE.txt \
+    E3_PGO_USE_COMPLETE.txt \
     E3_PGO_PROFILE_INPUT_MANIFEST.txt \
+    PGO_STAGE_REBUILD_STATE.txt \
     PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt \
     QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt \
     QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt \
@@ -1546,6 +1577,8 @@ integrated_top_evidence=(
     E2_PGO_NETWORK_DUMP_V2_REPAIR_INSTALL_SHA256.txt
     E3_PGO_USE_BUILD_MANIFEST.txt
     E3_PGO_USE_ARTIFACT_GATE.txt
+    E3_PGO_USE_COMPLETE.txt
+    PGO_STAGE_REBUILD_STATE.txt
     e3-pgo-use-library-sha256.txt
     e3-pgo-use-tools-sha256.txt
 )
@@ -1559,6 +1592,7 @@ fi
 if [[ "$integrated_family" == 1 ]]; then
     integrated_complete_name=none
     integrated_checkpoint_name=none
+    integrated_rebuild_state_name=none
     integrated_tools_hash_name=none
     integrated_component_evidence_root="$runtime/lib/build-provenance"
     case "$integrated_stage" in
@@ -1579,6 +1613,8 @@ if [[ "$integrated_family" == 1 ]]; then
         e3-use)
             integrated_manifest_name=E3_PGO_USE_BUILD_MANIFEST.txt
             integrated_artifact_gate_name=E3_PGO_USE_ARTIFACT_GATE.txt
+            integrated_complete_name=$e3_complete_name
+            integrated_rebuild_state_name=$e3_rebuild_state_name
             integrated_library_hash_name=e3-pgo-use-library-sha256.txt
             integrated_tools_hash_name=e3-pgo-use-tools-sha256.txt
             ;;
@@ -1630,6 +1666,10 @@ if [[ "$integrated_family" == 1 ]]; then
     if [[ "$integrated_stage" == e3-use ]]; then
         test -s "$runtime/lib/build-provenance/$integrated_tools_hash_name" \
             || { echo "Required PGO tools SHA256 is missing: $integrated_tools_hash_name" >&2; exit 104; }
+        test -s "$runtime/lib/build-provenance/$integrated_complete_name" \
+            || { echo "Required E3 completion evidence is missing" >&2; exit 108; }
+        test -s "$runtime/lib/build-provenance/$integrated_rebuild_state_name" \
+            || { echo "Required E3 rebuild-state evidence is missing" >&2; exit 108; }
         integrated_tools_hash="$runtime/lib/build-provenance/$integrated_tools_hash_name"
     fi
     if [[ "$integrated_stage" == e2-generate ]]; then
@@ -1657,7 +1697,7 @@ if [[ "$integrated_family" == 1 ]]; then
     fi
     for top_evidence_name in "${integrated_top_evidence[@]}"; do
         case "$top_evidence_name" in
-            "$integrated_manifest_name"|"$integrated_artifact_gate_name"|"$integrated_library_hash_name"|"$integrated_tools_hash_name"|"$integrated_complete_name"|"$integrated_checkpoint_name")
+            "$integrated_manifest_name"|"$integrated_artifact_gate_name"|"$integrated_library_hash_name"|"$integrated_tools_hash_name"|"$integrated_complete_name"|"$integrated_checkpoint_name"|"$integrated_rebuild_state_name")
                 ;;
             *)
                 if [[ -f "$runtime/lib/build-provenance/$top_evidence_name" ]]; then
@@ -1772,7 +1812,7 @@ if [[ "$integrated_family" == 1 ]]; then
             ;;
         e3-use)
             for integrated_manifest_gate in \
-                'profile=bb10browser-2444-e3-pgo-use-r3' \
+                'profile=bb10browser-2444-e3-pgo-use-r4' \
                 'stage=e3-use' \
                 'pgo_mode=use' \
                 'pgo=use-optimized' \
@@ -1789,6 +1829,15 @@ if [[ "$integrated_family" == 1 ]]; then
                 )
                 [[ "$integrated_manifest_field_count" -eq 1 ]] \
                     || { echo "E3 manifest field is not unique: $integrated_manifest_field" >&2; exit 108; }
+            done
+            for integrated_manifest_gate in \
+                "${expected_e3_unattended_contracts[@]}"; do
+                grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
+                    || { echo "Required E3 unattended manifest gate is missing: $integrated_manifest_gate" >&2; exit 108; }
+                integrated_manifest_field=${integrated_manifest_gate%%=*}
+                [[ $(grep -Ec "^${integrated_manifest_field}=" \
+                        "$integrated_manifest" || true) -eq 1 ]] \
+                    || { echo "E3 unattended manifest field is not unique: $integrated_manifest_field" >&2; exit 108; }
             done
             e3_input_status_count=$(
                 grep -Fxc 'status=pass' "$e3_profile_input_manifest" || true
@@ -1837,7 +1886,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 exit 108
             fi
             e3_build_profdata_sha256=${e3_build_profdata_sha256_values[0]}
-            integrated_profile=bb10browser-2444-e3-pgo-use-r3
+            integrated_profile=bb10browser-2444-e3-pgo-use-r4
             integrated_baseline_artifact_gates=(
                 'public_abi=match-e1'
                 'needed_soname=match-e1'
@@ -1861,6 +1910,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 'profile_runtime=absent'
                 "profdata_sha256=$e3_build_profdata_sha256"
                 'source_and_normalized_config=match-e2'
+                "${expected_e3_unattended_contracts[@]}"
             )
             ;;
     esac
@@ -2185,10 +2235,65 @@ if [[ "$integrated_family" == 1 ]]; then
             done
         fi
         if [[ "$integrated_stage" == e3-use ]]; then
-            [[ "$(read_exact_manifest_value \
-                "$e3_profile_input_manifest" schema)" == \
-                    wpe2444-pgo-profile-promotion-v3 ]] \
-                || { echo "E3 profile input schema is not promotion v3" >&2; exit 108; }
+            for e3_promotion_contract in \
+                'schema=wpe2444-pgo-profile-promotion-v5' \
+                'profile=bb10browser-2444-e2-pgo-profile-r4' \
+                'profile_volume=bb10browser-2444-pgo-profiles-e2-pgo-generate-r4' \
+                'active_e2_authority=e2-network-dump-v2-repair-v2' \
+                'active_e2_profile=bb10browser-2444-e2-pgo-generate-r4' \
+                "active_e2_webkit_sha256=$expected_e2_r4_engine_sha256" \
+                "active_e2_web_process_sha256=$expected_e2_r4_web_process_sha256" \
+                "active_e2_network_process_sha256=$expected_e2_r4_network_process_sha256" \
+                "active_e2_injected_bundle_sha256=$expected_e2_r4_injected_bundle_sha256" \
+                "active_e2_source_tree_sha256=$expected_e2_r4_source_tree_sha256" \
+                "active_e2_repair_manifest_sha256=$expected_e2_r4_repair_manifest_sha256" \
+                "active_e2_repair_artifact_gate_sha256=$expected_e2_r4_repair_artifact_gate_sha256" \
+                "active_e2_repair_complete_sha256=$expected_e2_r4_repair_complete_sha256" \
+                "active_e2_repair_checkpoint_sha256=$expected_e2_r4_repair_checkpoint_sha256" \
+                "active_e2_install_hash_manifest_sha256=$expected_e2_r4_repair_install_hash_sha256" \
+                "active_e2_tool_git_head=$expected_e2_r4_tool_git_head" \
+                "active_e2_tool_tree=$expected_e2_r4_tool_tree" \
+                "active_e2_tool_bundle_sha256=$expected_e2_r4_tool_bundle_sha256" \
+                "active_e2_tool_archive_sha256=$expected_e2_r4_tool_archive_sha256" \
+                "active_e2_repair_shell_sha256=$expected_e2_r4_repair_shell_sha256" \
+                "active_e2_parent_r3_evidence_index_sha256=$expected_e2_r4_parent_r3_index_sha256" \
+                "active_e2_parent_r3_archive_entry_count=$expected_e2_r4_parent_r3_archive_entry_count" \
+                "active_e2_parent_r3_archive_tree_sha256=$expected_e2_r4_parent_r3_archive_tree_sha256" \
+                'active_e2_engine_recompiled=1' \
+                'active_e2_engine_relinked=1' \
+                'active_e2_explicit_profile_dump=ui-web-finalize-network-usr2-main-context-v2' \
+                "parent_e2_webkit_sha256=$expected_e2_r4_engine_sha256" \
+                "parent_e2_staged_webkit_sha256=$expected_e2_r4_staged_engine_sha256" \
+                "parent_e2_source_tree_sha256=$expected_e2_r4_source_tree_sha256" \
+                "parent_e2_build_manifest_sha256=$expected_e2_r4_repair_manifest_sha256" \
+                "parent_e2_artifact_gate_sha256=$expected_e2_r4_repair_artifact_gate_sha256" \
+                "parent_e2_complete_manifest_sha256=$expected_e2_r4_repair_complete_sha256" \
+                'lineage_parent_r3_role=lineage-only' \
+                'lineage_parent_r3_profile=bb10browser-2444-e2-pgo-generate-r3' \
+                "lineage_parent_r3_allocator_evidence_sha256=$expected_e2_r3_allocator_evidence_sha256" \
+                "${expected_e3_unattended_contracts[@]}"; do
+                e3_promotion_key=${e3_promotion_contract%%=*}
+                e3_promotion_value=${e3_promotion_contract#*=}
+                [[ "$(read_exact_manifest_value \
+                    "$e3_profile_input_manifest" "$e3_promotion_key")" == \
+                        "$e3_promotion_value" ]] \
+                    || { echo "E3 promotion-v5 contract mismatch: $e3_promotion_key" >&2; exit 108; }
+            done
+            e3_active_staged_hash_manifest_sha256=$(
+                read_exact_manifest_value \
+                    "$e3_profile_input_manifest" \
+                    active_e2_staged_hash_manifest_sha256
+            )
+            e3_parent_staged_hash_manifest_sha256=$(
+                read_exact_manifest_value \
+                    "$e3_profile_input_manifest" \
+                    parent_e2_staged_hash_manifest_sha256
+            )
+            [[ "$e3_active_staged_hash_manifest_sha256" \
+                    =~ ^[0-9a-f]{64}$ \
+                && "$e3_parent_staged_hash_manifest_sha256" \
+                    == "$e3_active_staged_hash_manifest_sha256" ]] \
+                || { echo "E3 promotion-v5 active/parent staged hash manifests differ" >&2; exit 108; }
             jit_training_policy=$(
                 read_exact_manifest_value \
                     "$e3_profile_input_manifest" jit_training_policy
@@ -2197,13 +2302,10 @@ if [[ "$integrated_family" == 1 ]]; then
                 read_exact_manifest_value \
                     "$e3_profile_input_manifest" jit_baseline_threshold
             )
-            case "$jit_baseline_threshold" in
-                1000|2000|4000) ;;
-                *) echo "E3 JIT baseline threshold is invalid" >&2; exit 108 ;;
-            esac
-            [[ "$jit_training_policy" == \
-                "hot-baseline-threshold-$jit_baseline_threshold-concurrent-off-v1" ]] \
-                || { echo "E3 JIT training policy/threshold mismatch" >&2; exit 108; }
+            [[ "$jit_baseline_threshold" == 1000 \
+                && "$jit_training_policy" == \
+                    hot-baseline-threshold-1000-concurrent-off-v1 ]] \
+                || { echo "E3 final JIT policy is not the selected hot-baseline threshold 1000 policy" >&2; exit 108; }
             for jit_input_contract in \
                 'jit_tier=baseline' \
                 'jit_dfg=off' \
@@ -2228,14 +2330,15 @@ if [[ "$integrated_family" == 1 ]]; then
             done
             for training_app_contract in \
                 'training_runtime_app_version=b141-e1-runtime-r1' \
-                'training_package_profile=b142-e2-pgo-generate-r3'; do
+                'training_package_profile=b142-e2-pgo-generate-r4'; do
                 [[ $(grep -Fxc "$training_app_contract" \
                     "$e3_profile_input_manifest" || true) -eq 1 ]] \
                     || { echo "E3 training app lineage is missing or duplicated: $training_app_contract" >&2; exit 108; }
             done
             for allocator_input_key in \
                 allocator_policy mimalloc_compile_time \
-                stack_link_policy stack_metadata; do
+                allocator_evidence_role stack_link_policy \
+                profile_data_dynsym; do
                 [[ $(grep -Ec "^${allocator_input_key}=" \
                     "$e3_profile_input_manifest" || true) -eq 1 ]] \
                     || { echo "E3 profile input allocator key is missing or duplicated: $allocator_input_key" >&2; exit 108; }
@@ -2243,23 +2346,94 @@ if [[ "$integrated_family" == 1 ]]; then
             for allocator_input_contract in \
                 'allocator_policy=system' \
                 'mimalloc_compile_time=off' \
+                'allocator_evidence_role=parent-r3-lineage-only' \
                 'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1' \
-                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'; do
+                'profile_data_dynsym=absent-all-shipped-elf'; do
                 [[ $(grep -Fxc "$allocator_input_contract" \
                     "$e3_profile_input_manifest" || true) -eq 1 ]] \
                     || { echo "E3 profile input allocator contract is missing or inconsistent: $allocator_input_contract" >&2; exit 108; }
             done
             mapfile -t parent_e2_allocator_evidence_sha256_values < <(
-                awk -F= '$1 == "system_allocator_evidence_sha256" {
+                awk -F= '$1 == "lineage_parent_r3_allocator_evidence_sha256" {
                     print tolower($2)
                 }' "$e3_profile_input_manifest"
             )
             if [[ ${#parent_e2_allocator_evidence_sha256_values[@]} -ne 1 \
                 || ! ${parent_e2_allocator_evidence_sha256_values[0]} \
-                    =~ ^[0-9a-f]{64}$ ]]; then
-                echo "E3 profile input parent E2 allocator evidence SHA256 is missing or malformed" >&2
+                    =~ ^[0-9a-f]{64}$ \
+                || ${parent_e2_allocator_evidence_sha256_values[0]} \
+                    != "$expected_e2_r3_allocator_evidence_sha256" ]]; then
+                echo "E3 profile input parent-r3 allocator lineage SHA256 is missing or inconsistent" >&2
                 exit 108
             fi
+
+            e3_complete="$runtime/lib/build-provenance/$integrated_complete_name"
+            e3_rebuild_state="$runtime/lib/build-provenance/$integrated_rebuild_state_name"
+            e3_manifest_sha256=$(
+                sha256sum "$integrated_manifest" | awk '{ print tolower($1) }'
+            )
+            e3_artifact_gate_sha256=$(
+                sha256sum "$integrated_artifact_gate" \
+                    | awk '{ print tolower($1) }'
+            )
+            e3_rebuild_state_sha256=$(
+                sha256sum "$e3_rebuild_state" | awk '{ print tolower($1) }'
+            )
+            e3_complete_sha256=$(
+                sha256sum "$e3_complete" | awk '{ print tolower($1) }'
+            )
+            for e3_complete_contract in \
+                'schema=wpe2444-pgo-engine-complete-v1' \
+                'profile=bb10browser-2444-e3-pgo-use-r4' \
+                'stage=e3-use' \
+                "engine_sha256=$active_artifact_engine_hash" \
+                "build_manifest_sha256=$e3_manifest_sha256" \
+                "artifact_gate_sha256=$e3_artifact_gate_sha256" \
+                "rebuild_state_sha256=$e3_rebuild_state_sha256" \
+                "system_allocator_evidence_sha256=$pgo_allocator_evidence_sha256" \
+                'profile_policy=general-web-v1' \
+                'jit_training_policy=hot-baseline-threshold-1000-concurrent-off-v1' \
+                'jit_tier=baseline' \
+                'jit_baseline_threshold=1000' \
+                'jit_dfg=off' \
+                'jit_concurrent=off' \
+                'jit_regexp=off' \
+                'jsc_ram_mb=768' \
+                'ram_http_cache_limit_mb=192' \
+                'memory_resource_cache_mb=128' \
+                'page_cache=on' \
+                "parent_e2_webkit_sha256=$expected_e2_r4_engine_sha256" \
+                "parent_e2_staged_webkit_sha256=$expected_e2_r4_staged_engine_sha256" \
+                "profdata_sha256=$e3_build_profdata_sha256" \
+                "promotion_manifest_sha256=$e3_profile_input_manifest_sha256" \
+                "e3_tool_bundle_sha256=$integrated_tools_hash_sha256" \
+                'next_app_build_id=B143' \
+                'next_app_purpose=final-debug-release-bars' \
+                'status=pass' \
+                "${expected_e3_unattended_contracts[@]}"; do
+                e3_complete_key=${e3_complete_contract%%=*}
+                e3_complete_value=${e3_complete_contract#*=}
+                [[ "$(read_exact_manifest_value \
+                    "$e3_complete" "$e3_complete_key")" == \
+                        "$e3_complete_value" ]] \
+                    || { echo "E3 COMPLETE contract mismatch: $e3_complete_key" >&2; exit 108; }
+            done
+            for e3_complete_manifest_field in \
+                unified_profile_use_preflight_sha256 \
+                unified_profile_use_profdata_sha256 \
+                e3_tool_git_head \
+                e3_tool_tree \
+                unprofiled_warning_count \
+                missing_warning_count \
+                unprofiled_warning_log_sha256 \
+                missing_warning_log_sha256; do
+                [[ "$(read_exact_manifest_value \
+                        "$e3_complete" "$e3_complete_manifest_field")" == \
+                    "$(read_exact_manifest_value \
+                        "$integrated_manifest" \
+                        "$e3_complete_manifest_field")" ]] \
+                    || { echo "E3 COMPLETE/build-manifest chain mismatch: $e3_complete_manifest_field" >&2; exit 108; }
+            done
         fi
     fi
 
@@ -2324,8 +2498,23 @@ if [[ "$integrated_family" == 1 ]]; then
     if [[ "$integrated_stage" == e3-use ]]; then
         for parent_e2_field in \
             parent_e2_webkit_sha256 \
+            parent_e2_staged_webkit_sha256 \
             parent_e2_build_manifest_sha256 \
             parent_e2_artifact_gate_sha256; do
+            case "$parent_e2_field" in
+                parent_e2_webkit_sha256)
+                    expected_parent_e2_value=$expected_e2_r4_engine_sha256
+                    ;;
+                parent_e2_staged_webkit_sha256)
+                    expected_parent_e2_value=$expected_e2_r4_staged_engine_sha256
+                    ;;
+                parent_e2_build_manifest_sha256)
+                    expected_parent_e2_value=$expected_e2_r4_repair_manifest_sha256
+                    ;;
+                parent_e2_artifact_gate_sha256)
+                    expected_parent_e2_value=$expected_e2_r4_repair_artifact_gate_sha256
+                    ;;
+            esac
             mapfile -t e3_manifest_parent_values < <(
                 awk -F= -v key="$parent_e2_field" \
                     '$1 == key { print tolower($2) }' \
@@ -2348,7 +2537,9 @@ if [[ "$integrated_family" == 1 ]]; then
                 || ${e3_manifest_parent_values[0]} \
                     != "${e3_gate_parent_values[0]}" \
                 || ${e3_manifest_parent_values[0]} \
-                    != "${e3_input_parent_values[0]}" ]]; then
+                    != "${e3_input_parent_values[0]}" \
+                || ${e3_manifest_parent_values[0]} \
+                    != "$expected_parent_e2_value" ]]; then
                 echo "E3 parent E2 lineage is missing, malformed, duplicated, or inconsistent: $parent_e2_field" >&2
                 exit 108
             fi
@@ -2524,6 +2715,8 @@ if [[ "$integrated_family" == 1 ]]; then
             pgo_lineage_overlay_schema=bb10browser44-pgo-parent-e1-r3-lineage-overlay-v2
             pgo_lineage_overlay_policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage+parent-r3-lineage-only
             pgo_current_engine_authority="$integrated_manifest_name+$integrated_artifact_gate_name+$integrated_complete_name+$integrated_library_hash_name"
+        elif [[ "$integrated_stage" == e3-use ]]; then
+            pgo_current_engine_authority="$integrated_manifest_name+$integrated_artifact_gate_name+$integrated_complete_name+$integrated_rebuild_state_name+$integrated_library_hash_name"
         fi
         {
             echo "schema=$pgo_lineage_overlay_schema"
@@ -2549,6 +2742,11 @@ if [[ "$integrated_family" == 1 ]]; then
                 echo "parent_r3_evidence_sha256=$expected_e2_r4_parent_r3_index_sha256"
                 echo "parent_r3_archive_entry_count=$expected_e2_r4_parent_r3_archive_entry_count"
                 echo "parent_r3_archive_tree_sha256=$expected_e2_r4_parent_r3_archive_tree_sha256"
+            elif [[ "$integrated_stage" == e3-use ]]; then
+                echo "e3_complete=$integrated_complete_name"
+                echo "e3_complete_sha256=$e3_complete_sha256"
+                echo "e3_rebuild_state=$integrated_rebuild_state_name"
+                echo "e3_rebuild_state_sha256=$e3_rebuild_state_sha256"
             fi
             echo 'current_engine_marker_scope=v12-v20+worker-messageport+short-digest+flat-shm'
             echo 'status=pass'

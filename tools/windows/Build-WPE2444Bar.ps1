@@ -66,6 +66,53 @@ $expectedE2ArtifactVolume =
     'bb10browser-2444-artifacts-e2-pgo-generate-r4'
 $expectedE2DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
+$expectedE3ArtifactVolume =
+    'bb10browser-2444-artifacts-e3-pgo-use-r4'
+$expectedE3DepsVolume =
+    'bb10browser-2444-deps-e1-integrated-r3'
+$expectedE3ProfileVolume =
+    'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
+$expectedE3JitPolicy =
+    'hot-baseline-threshold-1000-concurrent-off-v1'
+$expectedE3UnattendedContracts = [ordered]@{
+    'collection_mode' = 'unattended-load-only'
+    'collection_policy' = 'general-web-unattended-load-only-v1'
+    'promotion_scope' = 'candidate-unattended-only'
+    'canonical_promotion_allowed' = 'false'
+    'release_candidate_merge_eligible' = 'true'
+    'debug_candidate_merge_eligible' = 'false'
+    'explicit_unattended_promotion_authorized' = 'true'
+    'promotion_authorization' = 'explicit-cli-switch'
+    'interaction_scope' = 'load-residency-only'
+    'operator_interaction_requested' = 'false'
+    'manual_attestation_required' = 'false'
+    'collector_input_injected' = 'false'
+    'physical_user_interaction_observed' = 'not-monitored'
+    'navigation_completion_verified' = 'false'
+    'local_fixture_in_page_synthetic_events' = 'true'
+}
+$expectedE3UnattendedArtifactLabels = [ordered]@{
+    'bb10browser.collection-mode' = 'unattended-load-only'
+    'bb10browser.collection-policy' =
+        'general-web-unattended-load-only-v1'
+    'bb10browser.promotion-scope' = 'candidate-unattended-only'
+    'bb10browser.canonical-promotion-allowed' = 'false'
+    'bb10browser.release-candidate-merge-eligible' = 'true'
+    'bb10browser.explicit-unattended-promotion-authorized' = 'true'
+    'bb10browser.promotion-authorization' = 'explicit-cli-switch'
+    'bb10browser.interaction-scope' = 'load-residency-only'
+    'bb10browser.operator-interaction-requested' = 'false'
+    'bb10browser.manual-attestation-required' = 'false'
+    'bb10browser.collector-input-injected' = 'false'
+    'bb10browser.physical-user-interaction-observed' = 'not-monitored'
+    'bb10browser.navigation-completion-verified' = 'false'
+    'bb10browser.local-fixture-synthetic-events' = 'true'
+}
+$expectedE3UnattendedRows = @(
+    $expectedE3UnattendedContracts.GetEnumerator() | ForEach-Object {
+        "$($_.Key)=$($_.Value)"
+    }
+)
 $expectedE2VolumeOwner =
     'aae9b61aa0c64afb8d1958c620dd3a66'
 $expectedE2RepairToolGitHead =
@@ -187,10 +234,13 @@ if ($RequireE1Integrated -and $BuildId -ne 141) {
 if ($RequireE2PgoGenerate -and $BuildId -ne 142) {
     throw 'The recovered E2 training package requires -BuildId 142.'
 }
+if ($RequireE3PgoUse -and $BuildId -ne 143) {
+    throw 'The final E3 Debug/Release package requires -BuildId 143.'
+}
 $packageAppVersion = if ($RequireE2PgoGenerate) {
     "b$BuildId-e2-pgo-generate-r4"
 } elseif ($RequireE3PgoUse) {
-    "b$BuildId-e3-pgo-use-r3"
+    "b$BuildId-e3-pgo-use-r4"
 } elseif ($RequireE1Integrated) {
     'b141-e1-runtime-r1'
 } else {
@@ -369,6 +419,59 @@ function Get-ExactManifestValue {
     return $fieldMatches[0].Groups[1].Value
 }
 
+function Get-RequiredVolumeLabelValue {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Labels,
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+        [Parameter(Mandatory = $true)]
+        [string]$Context
+    )
+
+    $property = $Labels.PSObject.Properties[$Name]
+    if ($null -eq $property -or
+            [string]::IsNullOrWhiteSpace("$($property.Value)")) {
+        throw "$Context label is missing or empty: $Name"
+    }
+    return "$($property.Value)"
+}
+
+function Set-ExactSettingsValue {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [Parameter(Mandatory = $true)]
+        [string]$Key,
+        [Parameter(Mandatory = $true)]
+        [string]$Value,
+        [switch]$AllowInsert
+    )
+
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.AddRange([string[]][IO.File]::ReadAllLines($Path))
+    $matchingIndexes = @(
+        for ($index = 0; $index -lt $lines.Count; $index++) {
+            if ($lines[$index] -cmatch (
+                    '^' + [regex]::Escape($Key) + '=')) {
+                $index
+            }
+        }
+    )
+    if ($matchingIndexes.Count -gt 1 -or
+            ($matchingIndexes.Count -eq 0 -and -not $AllowInsert)) {
+        throw "Settings key is missing or duplicated: $Key"
+    }
+    $setting = "$Key=$Value"
+    if ($matchingIndexes.Count -eq 1) {
+        $lines[$matchingIndexes[0]] = $setting
+    } else {
+        $lines.Add($setting)
+    }
+    [IO.File]::WriteAllLines(
+        $Path, $lines, [Text.UTF8Encoding]::new($false))
+}
+
 if (Test-Path $barPath) {
     throw "Output BAR already exists; use a fresh experiment name: $barPath"
 }
@@ -401,6 +504,10 @@ if ($artifactVolume -notin $volumeNames) {
 if ($DepsVolume -notin $volumeNames) {
     throw "Dependency volume is missing: $DepsVolume"
 }
+$e3ArtifactVolumeLabels = $null
+$e3ArtifactVolumeOwner = 'none'
+$e3ArtifactToolArchiveSha256 = 'none'
+$e3ArtifactLabelContract = 'none'
 if ($RequireE2PgoGenerate) {
     if ($ArtifactVolume -cne $expectedE2ArtifactVolume -or
             $DepsVolume -cne $expectedE2DepsVolume) {
@@ -462,6 +569,120 @@ if ($RequireE2PgoGenerate) {
             )
         }
     }
+} elseif ($RequireE3PgoUse) {
+    if ($ArtifactVolume -cne $expectedE3ArtifactVolume -or
+            $DepsVolume -cne $expectedE3DepsVolume) {
+        throw (
+            'B143 E3 requires the exact final artifact/dependency volumes: ' +
+            "artifact=$expectedE3ArtifactVolume deps=$expectedE3DepsVolume"
+        )
+    }
+    $e3ArtifactVolumeInspection = @(
+        docker volume inspect $ArtifactVolume | ConvertFrom-Json
+    )
+    if ($LASTEXITCODE -ne 0 -or
+            $e3ArtifactVolumeInspection.Count -ne 1) {
+        throw "Could not inspect exact E3 r4 artifact volume: $ArtifactVolume"
+    }
+    $e3ArtifactVolumeLabels = $e3ArtifactVolumeInspection[0].Labels
+    $expectedE3StaticArtifactLabels = [ordered]@{
+        'bb10browser.scope' = 'wpe2444-integrated-pgo'
+        'bb10browser.run' = 'e3-pgo-use-r4'
+        'bb10browser.stage' = 'e3-use'
+        'bb10browser.profile' =
+            'bb10browser-2444-e3-pgo-use-r4'
+        'bb10browser.role' = 'artifacts'
+        'bb10browser.parent' =
+            'bb10browser-2444-artifacts-e1-integrated-r3'
+        'bb10browser.clone-mode' = 'fresh-empty'
+        'bb10browser.immutable' = '1'
+        'bb10browser.image-id' = $expectedContainerImageId
+        'bb10browser.parent-e1-git-head' =
+            $expectedParentE1GitHead
+        'bb10browser.parent-e1-webkit-sha256' =
+            $expectedParentE1WebKitSha256
+        'bb10browser.parent-e1-build-manifest-sha256' =
+            $expectedParentE1BuildManifestSha256
+        'bb10browser.parent-e1-artifact-gate-sha256' =
+            $expectedParentE1ArtifactGateSha256
+        'bb10browser.allocator-policy' = 'system'
+        'bb10browser.mimalloc-compile-time' = 'off'
+        'bb10browser.profile-policy' = 'general-web-v1'
+        'bb10browser.jit-training-policy' = $expectedE3JitPolicy
+        'bb10browser.jit-tier' = 'baseline'
+        'bb10browser.jit-baseline-threshold' = '1000'
+        'bb10browser.jit-dfg' = 'off'
+        'bb10browser.jit-concurrent' = 'off'
+        'bb10browser.jit-regexp' = 'off'
+        'bb10browser.jsc-ram-mb' = '768'
+        'bb10browser.ram-http-cache-limit-mb' = '192'
+        'bb10browser.memory-resource-cache-mb' = '128'
+        'bb10browser.page-cache' = 'on'
+        'bb10browser.parent-e2-tool-git-head' =
+            $expectedE2RepairToolGitHead
+        'bb10browser.parent-e2-tool-tree' =
+            $expectedE2RepairToolTree
+        'bb10browser.parent-e2-tool-bundle-sha256' =
+            $expectedE2RepairToolBundleSha256
+        'bb10browser.parent-e2-tool-archive-sha256' =
+            $expectedE2RepairToolArchiveSha256
+        'bb10browser.parent-e2-repair-shell-sha256' =
+            $expectedE2RepairShellSha256
+        'bb10browser.parent-e2-staged-webkit-sha256' =
+            $expectedE2RepairStagedEngineSha256
+        'bb10browser.active-e2-authority' =
+            'e2-network-dump-v2-repair-v2'
+        'bb10browser.lineage-parent-r3-role' = 'lineage-only'
+        'bb10browser.lineage-parent-r3-profile' =
+            'bb10browser-2444-e2-pgo-generate-r3'
+        'bb10browser.lineage-parent-r3-webkit-sha256' =
+            $expectedParentE2PgoGenerateEngineSha256
+        'bb10browser.lineage-parent-r3-allocator-sha256' =
+            $expectedParentE2AllocatorEvidenceSha256
+        'bb10browser.parent-e2-webkit-sha256' =
+            $expectedE2RepairEngineSha256
+        'bb10browser.parent-e2-source-tree-sha256' =
+            $expectedE2RepairSourceTreeSha256
+        'bb10browser.parent-e2-build-manifest-sha256' =
+            $expectedE2RepairManifestSha256
+        'bb10browser.parent-e2-artifact-gate-sha256' =
+            $expectedE2RepairGateSha256
+        'bb10browser.profile-volume' = $expectedE3ProfileVolume
+    }
+    foreach ($expectedE3UnattendedArtifactLabel in
+            $expectedE3UnattendedArtifactLabels.GetEnumerator()) {
+        $expectedE3StaticArtifactLabels[
+            $expectedE3UnattendedArtifactLabel.Key
+        ] = $expectedE3UnattendedArtifactLabel.Value
+    }
+    foreach ($expectedE3ArtifactLabel in
+            $expectedE3StaticArtifactLabels.GetEnumerator()) {
+        if ((Get-RequiredVolumeLabelValue `
+                    -Labels $e3ArtifactVolumeLabels `
+                    -Name $expectedE3ArtifactLabel.Key `
+                    -Context 'E3 artifact volume') -cne
+                "$($expectedE3ArtifactLabel.Value)") {
+            throw (
+                'E3 artifact volume label mismatch: ' +
+                $expectedE3ArtifactLabel.Key
+            )
+        }
+    }
+    $e3ArtifactVolumeOwner = Get-RequiredVolumeLabelValue `
+        -Labels $e3ArtifactVolumeLabels `
+        -Name 'bb10browser.invocation' `
+        -Context 'E3 artifact volume'
+    $e3ArtifactToolArchiveSha256 = Get-RequiredVolumeLabelValue `
+        -Labels $e3ArtifactVolumeLabels `
+        -Name 'bb10browser.tool-archive-sha256' `
+        -Context 'E3 artifact volume'
+    if ($e3ArtifactVolumeOwner -cnotmatch '^[0-9a-f]{32}$' -or
+            $e3ArtifactToolArchiveSha256 -cnotmatch
+                '^[0-9a-f]{64}$') {
+        throw 'E3 artifact producer owner/tool-archive labels are malformed'
+    }
+    $e3ArtifactLabelContract =
+        'e3-r4-producer-required-labels-v2'
 }
 if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
         $parentE1ArtifactVolume -notin $volumeNames) {
@@ -503,6 +724,14 @@ $requireQnxSoftfpJitAbiV1Value = if ($RequireQnxSoftfpJitAbiV1) { '1' } else { '
 $requireE1IntegratedValue = if ($RequireE1Integrated) { '1' } else { '0' }
 $requireE2PgoGenerateValue = if ($RequireE2PgoGenerate) { '1' } else { '0' }
 $requireE3PgoUseValue = if ($RequireE3PgoUse) { '1' } else { '0' }
+$e3RuntimeJitOverlay = 'none'
+$e3RuntimeJitPolicy = 'none'
+$e3RuntimeJscJit = 'none'
+$e3RuntimeJscConcurrentJit = 'none'
+$e3RuntimeJscRegexpJit = 'none'
+$e3RuntimeJscBaselineThreshold = 'none'
+$e3RuntimeJscJitScale = 'none'
+$e3RuntimeJscRam = 'none'
 $pgoParentE1ArtifactRoot = 'none'
 $pgoParentE1MountArgs = @()
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
@@ -613,8 +842,31 @@ try {
         (Join-Path $staging 'assets') | Out-Null
     New-Item -ItemType Directory -Force `
         (Join-Path $staging 'licenses') | Out-Null
+    $stagedSettings = Join-Path $staging 'data\settings.conf'
     Copy-Item -LiteralPath $archivedSettings `
-        -Destination (Join-Path $staging 'data\settings.conf')
+        -Destination $stagedSettings
+    if ($RequireE3PgoUse) {
+        Set-ExactSettingsValue -Path $stagedSettings `
+            -Key 'jsc-jit' -Value 'baseline'
+        Set-ExactSettingsValue -Path $stagedSettings `
+            -Key 'jsc-concurrent-jit' -Value 'off'
+        Set-ExactSettingsValue -Path $stagedSettings `
+            -Key 'jsc-regexp-jit' -Value 'off'
+        Set-ExactSettingsValue -Path $stagedSettings `
+            -Key 'jsc-baseline-threshold' -Value '1000' -AllowInsert
+        Set-ExactSettingsValue -Path $stagedSettings `
+            -Key 'jsc-jit-scale' -Value '100' -AllowInsert
+        Set-ExactSettingsValue -Path $stagedSettings `
+            -Key 'jsc-ram' -Value '768'
+        $e3RuntimeJitOverlay = 'e3-final-hot-baseline-v1'
+        $e3RuntimeJitPolicy = $expectedE3JitPolicy
+        $e3RuntimeJscJit = 'baseline'
+        $e3RuntimeJscConcurrentJit = 'off'
+        $e3RuntimeJscRegexpJit = 'off'
+        $e3RuntimeJscBaselineThreshold = '1000'
+        $e3RuntimeJscJitScale = '100'
+        $e3RuntimeJscRam = '768'
+    }
     foreach ($assetName in $packagedAssetNames) {
         Copy-Item -LiteralPath (Join-Path $archivedAssets $assetName) `
             -Destination (Join-Path $staging "assets\$assetName")
@@ -2188,11 +2440,17 @@ $pgoStageArtifactGateName = 'none'
 $pgoStageLibraryHashName = 'none'
 $pgoStageStagedHashName = 'none'
 $pgoStageToolsHashName = 'none'
+$pgoStageCompleteName = 'none'
+$pgoStageRebuildStateName = 'none'
 $pgoStageManifestSha256 = 'none'
 $pgoStageArtifactGateSha256 = 'none'
 $pgoStageLibraryHashSha256 = 'none'
 $pgoStageStagedHashSha256 = 'none'
 $pgoStageToolsHashSha256 = 'none'
+$pgoStageCompleteSha256 = 'none'
+$pgoStageRebuildStateSha256 = 'none'
+$pgoStageCompleteStatus = 'none'
+$pgoStageCompleteHashChain = 'none'
 $pgoToolBundleSha256 = 'none'
 $pgoCompiledToolGitHead = 'none'
 $pgoCompiledToolTree = 'none'
@@ -2224,6 +2482,7 @@ $pgoParentE1ArtifactVolumeRecorded = 'none'
 $pgoParentE1LineageOverlayName = 'none'
 $pgoParentE1LineageOverlaySha256 = 'none'
 $parentE2WebKitSha256 = 'none'
+$parentE2StagedWebKitSha256 = 'none'
 $parentE2BuildManifestSha256 = 'none'
 $parentE2ArtifactGateSha256 = 'none'
 $parentE2AllocatorEvidenceSha256 = 'none'
@@ -2245,6 +2504,21 @@ $pgoJscRamMb = 'none'
 $pgoRamHttpCacheLimitMb = 'none'
 $pgoMemoryResourceCacheMb = 'none'
 $pgoPageCache = 'none'
+$pgoCollectionMode = 'none'
+$pgoCollectionPolicy = 'none'
+$pgoPromotionScope = 'none'
+$pgoCanonicalPromotionAllowed = 'none'
+$pgoReleaseCandidateMergeEligible = 'none'
+$pgoDebugCandidateMergeEligible = 'none'
+$pgoExplicitUnattendedPromotionAuthorized = 'none'
+$pgoPromotionAuthorization = 'none'
+$pgoInteractionScope = 'none'
+$pgoOperatorInteractionRequested = 'none'
+$pgoManualAttestationRequired = 'none'
+$pgoCollectorInputInjected = 'none'
+$pgoPhysicalUserInteractionObserved = 'none'
+$pgoNavigationCompletionVerified = 'none'
+$pgoLocalFixtureInPageSyntheticEvents = 'none'
 $pgoActiveAuthority = 'none'
 $pgoAllocatorEvidenceRole = 'none'
 $e2RepairCompleteName = 'none'
@@ -2299,6 +2573,8 @@ $integratedTopEvidenceNames = @(
     'e2-pgo-generate-tools-sha256.txt',
     'E3_PGO_USE_BUILD_MANIFEST.txt',
     'E3_PGO_USE_ARTIFACT_GATE.txt',
+    'E3_PGO_USE_COMPLETE.txt',
+    'PGO_STAGE_REBUILD_STATE.txt',
     'e3-pgo-use-library-sha256.txt',
     'e3-pgo-use-tools-sha256.txt'
 )
@@ -3042,10 +3318,12 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
         'e3-use' {
             $pgoStageManifestName = 'E3_PGO_USE_BUILD_MANIFEST.txt'
             $pgoStageArtifactGateName = 'E3_PGO_USE_ARTIFACT_GATE.txt'
+            $pgoStageCompleteName = 'E3_PGO_USE_COMPLETE.txt'
+            $pgoStageRebuildStateName = 'PGO_STAGE_REBUILD_STATE.txt'
             $pgoStageLibraryHashName = 'e3-pgo-use-library-sha256.txt'
             $pgoStageStagedHashName = 'e3-pgo-use-staged-sha256.txt'
             $pgoStageToolsHashName = 'e3-pgo-use-tools-sha256.txt'
-            $pgoExpectedProfile = 'bb10browser-2444-e3-pgo-use-r3'
+            $pgoExpectedProfile = 'bb10browser-2444-e3-pgo-use-r4'
             $pgoManifestGates = @(
                 'stage=e3-use',
                 'pgo_mode=use',
@@ -3074,6 +3352,8 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
                 'profile_runtime=absent',
                 'source_and_normalized_config=match-e2'
             )
+            $pgoManifestGates += $expectedE3UnattendedRows
+            $pgoArtifactGates += $expectedE3UnattendedRows
         }
         default {
             throw "Unsupported integrated PGO stage: $pgoStage"
@@ -3113,6 +3393,16 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
         $pgoStageToolsHash = Join-Path $staging `
             "lib\build-provenance\$pgoStageToolsHashName"
         $requiredIntegratedEvidencePaths += $pgoStageToolsHash
+    }
+    if ($RequireE3PgoUse) {
+        $pgoStageComplete = Join-Path $staging `
+            "lib\build-provenance\$pgoStageCompleteName"
+        $pgoStageRebuildState = Join-Path $staging `
+            "lib\build-provenance\$pgoStageRebuildStateName"
+        $requiredIntegratedEvidencePaths += @(
+            $pgoStageComplete,
+            $pgoStageRebuildState
+        )
     }
     if ($RequireE2PgoGenerate) {
         $requiredIntegratedEvidencePaths +=
@@ -3158,6 +3448,12 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
     if ($pgoStageToolsHashName -cne 'none') {
         $selectedIntegratedTopEvidenceNames +=
             $pgoStageToolsHashName
+    }
+    if ($RequireE3PgoUse) {
+        $selectedIntegratedTopEvidenceNames += @(
+            $pgoStageCompleteName,
+            $pgoStageRebuildStateName
+        )
     }
     if ($RequireE2PgoGenerate) {
         $selectedIntegratedTopEvidenceNames +=
@@ -3286,10 +3582,156 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             -Field 'schema' `
             -Context 'E3 PGO profile input manifest'
         if ($e3PromotionSchema -cne
-                'wpe2444-pgo-profile-promotion-v3') {
-            throw "E3 PGO profile input schema is not promotion v3: $e3PromotionSchema"
+                'wpe2444-pgo-profile-promotion-v5') {
+            throw "E3 PGO profile input schema is not promotion v5: $e3PromotionSchema"
         }
         $pgoProfilePromotionSchema = $e3PromotionSchema
+        $e3PromotionContracts = [ordered]@{
+            'profile' = 'bb10browser-2444-e2-pgo-profile-r4'
+            'stage' = 'e2-profile-merge'
+            'profile_volume' =
+                'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
+            'active_e2_authority' = 'e2-network-dump-v2-repair-v2'
+            'active_e2_profile' =
+                'bb10browser-2444-e2-pgo-generate-r4'
+            'active_e2_webkit_sha256' = $expectedE2RepairEngineSha256
+            'active_e2_web_process_sha256' =
+                $expectedE2RepairWebProcessSha256
+            'active_e2_network_process_sha256' =
+                $expectedE2RepairNetworkProcessSha256
+            'active_e2_injected_bundle_sha256' =
+                $expectedE2RepairInjectedBundleSha256
+            'active_e2_source_tree_sha256' =
+                $expectedE2RepairSourceTreeSha256
+            'active_e2_repair_manifest_sha256' =
+                $expectedE2RepairManifestSha256
+            'active_e2_repair_artifact_gate_sha256' =
+                $expectedE2RepairGateSha256
+            'active_e2_repair_complete_sha256' =
+                $expectedE2RepairCompleteSha256
+            'active_e2_repair_checkpoint_sha256' =
+                $expectedE2RepairBuildCheckpointSha256
+            'active_e2_install_hash_manifest_sha256' =
+                $expectedE2RepairInstallHashSha256
+            'active_e2_tool_git_head' = $expectedE2RepairToolGitHead
+            'active_e2_tool_tree' = $expectedE2RepairToolTree
+            'active_e2_tool_bundle_sha256' =
+                $expectedE2RepairToolBundleSha256
+            'active_e2_tool_archive_sha256' =
+                $expectedE2RepairToolArchiveSha256
+            'active_e2_repair_shell_sha256' =
+                $expectedE2RepairShellSha256
+            'active_e2_parent_r3_evidence_index_sha256' =
+                $expectedE2ParentR3EvidenceSha256
+            'active_e2_parent_r3_archive_entry_count' =
+                $expectedE2ParentR3ArchiveEntryCount
+            'active_e2_parent_r3_archive_tree_sha256' =
+                $expectedE2ParentR3ArchiveTreeSha256
+            'active_e2_engine_recompiled' = '1'
+            'active_e2_engine_relinked' = '1'
+            'active_e2_explicit_profile_dump' =
+                'ui-web-finalize-network-usr2-main-context-v2'
+            'parent_e2_webkit_sha256' = $expectedE2RepairEngineSha256
+            'parent_e2_staged_webkit_sha256' =
+                $expectedE2RepairStagedEngineSha256
+            'parent_e2_source_tree_sha256' =
+                $expectedE2RepairSourceTreeSha256
+            'parent_e2_build_manifest_sha256' =
+                $expectedE2RepairManifestSha256
+            'parent_e2_artifact_gate_sha256' =
+                $expectedE2RepairGateSha256
+            'parent_e2_complete_manifest_sha256' =
+                $expectedE2RepairCompleteSha256
+            'lineage_parent_r3_role' = 'lineage-only'
+            'lineage_parent_r3_profile' =
+                'bb10browser-2444-e2-pgo-generate-r3'
+            'lineage_parent_r3_allocator_evidence_sha256' =
+                $expectedParentE2AllocatorEvidenceSha256
+        }
+        foreach ($e3PromotionContract in
+                $e3PromotionContracts.GetEnumerator()) {
+            if ((Get-ExactManifestValue `
+                        -Text $e3PgoProfileInputManifestText `
+                        -Field $e3PromotionContract.Key `
+                        -Context 'E3 PGO promotion-v5 manifest') -cne
+                    "$($e3PromotionContract.Value)") {
+                throw (
+                    'E3 PGO promotion-v5 contract mismatch: ' +
+                    $e3PromotionContract.Key
+                )
+            }
+        }
+        foreach ($e3UnattendedContract in
+                $expectedE3UnattendedContracts.GetEnumerator()) {
+            if ((Get-ExactManifestValue `
+                        -Text $e3PgoProfileInputManifestText `
+                        -Field $e3UnattendedContract.Key `
+                        -Context 'E3 unattended promotion-v5 manifest') -cne
+                    "$($e3UnattendedContract.Value)") {
+                throw (
+                    'E3 unattended promotion-v5 contract mismatch: ' +
+                    $e3UnattendedContract.Key
+                )
+            }
+        }
+        $pgoCollectionMode =
+            $expectedE3UnattendedContracts['collection_mode']
+        $pgoCollectionPolicy =
+            $expectedE3UnattendedContracts['collection_policy']
+        $pgoPromotionScope =
+            $expectedE3UnattendedContracts['promotion_scope']
+        $pgoCanonicalPromotionAllowed =
+            $expectedE3UnattendedContracts['canonical_promotion_allowed']
+        $pgoReleaseCandidateMergeEligible =
+            $expectedE3UnattendedContracts[
+                'release_candidate_merge_eligible'
+            ]
+        $pgoDebugCandidateMergeEligible =
+            $expectedE3UnattendedContracts[
+                'debug_candidate_merge_eligible'
+            ]
+        $pgoExplicitUnattendedPromotionAuthorized =
+            $expectedE3UnattendedContracts[
+                'explicit_unattended_promotion_authorized'
+            ]
+        $pgoPromotionAuthorization =
+            $expectedE3UnattendedContracts['promotion_authorization']
+        $pgoInteractionScope =
+            $expectedE3UnattendedContracts['interaction_scope']
+        $pgoOperatorInteractionRequested =
+            $expectedE3UnattendedContracts[
+                'operator_interaction_requested'
+            ]
+        $pgoManualAttestationRequired =
+            $expectedE3UnattendedContracts['manual_attestation_required']
+        $pgoCollectorInputInjected =
+            $expectedE3UnattendedContracts['collector_input_injected']
+        $pgoPhysicalUserInteractionObserved =
+            $expectedE3UnattendedContracts[
+                'physical_user_interaction_observed'
+            ]
+        $pgoNavigationCompletionVerified =
+            $expectedE3UnattendedContracts[
+                'navigation_completion_verified'
+            ]
+        $pgoLocalFixtureInPageSyntheticEvents =
+            $expectedE3UnattendedContracts[
+                'local_fixture_in_page_synthetic_events'
+            ]
+        $e3ActiveStagedHashManifestSha256 = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'active_e2_staged_hash_manifest_sha256' `
+            -Context 'E3 PGO promotion-v5 manifest'
+        $e3ParentStagedHashManifestSha256 = Get-ExactManifestValue `
+            -Text $e3PgoProfileInputManifestText `
+            -Field 'parent_e2_staged_hash_manifest_sha256' `
+            -Context 'E3 PGO promotion-v5 manifest'
+        if ($e3ActiveStagedHashManifestSha256 -cnotmatch
+                '^[0-9a-f]{64}$' -or
+                $e3ParentStagedHashManifestSha256 -cne
+                    $e3ActiveStagedHashManifestSha256) {
+            throw 'E3 promotion-v5 active/parent staged hash manifests differ'
+        }
         $pgoJitTrainingPolicy = Get-ExactManifestValue `
             -Text $e3PgoProfileInputManifestText `
             -Field 'jit_training_policy' `
@@ -3330,9 +3772,8 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             -Text $e3PgoProfileInputManifestText `
             -Field 'page_cache' `
             -Context 'E3 PGO profile input manifest'
-        if ($pgoJitBaselineThreshold -notin @('1000', '2000', '4000') -or
-                $pgoJitTrainingPolicy -cne
-                    "hot-baseline-threshold-$pgoJitBaselineThreshold-concurrent-off-v1" -or
+        if ($pgoJitBaselineThreshold -cne '1000' -or
+                $pgoJitTrainingPolicy -cne $expectedE3JitPolicy -or
                 $pgoJitTier -cne 'baseline' -or
                 $pgoJitDfg -cne 'off' -or
                 $pgoJitConcurrent -cne 'off' -or
@@ -3499,7 +3940,7 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             }
             foreach ($trainingAppContract in @(
                 'training_runtime_app_version=b141-e1-runtime-r1',
-                'training_package_profile=b142-e2-pgo-generate-r3'
+                'training_package_profile=b142-e2-pgo-generate-r4'
             )) {
                 if ([regex]::Matches(
                         $e3PgoProfileInputManifestText,
@@ -3511,8 +3952,9 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             foreach ($e3AllocatorKey in @(
                 'allocator_policy',
                 'mimalloc_compile_time',
+                'allocator_evidence_role',
                 'stack_link_policy',
-                'stack_metadata'
+                'profile_data_dynsym'
             )) {
                 if ([regex]::Matches(
                         $e3PgoProfileInputManifestText,
@@ -3524,8 +3966,9 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             foreach ($e3AllocatorContract in @(
                 'allocator_policy=system',
                 'mimalloc_compile_time=off',
+                'allocator_evidence_role=parent-r3-lineage-only',
                 'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1',
-                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'
+                'profile_data_dynsym=absent-all-shipped-elf'
             )) {
                 if ([regex]::Matches(
                         $e3PgoProfileInputManifestText,
@@ -3536,9 +3979,11 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             }
             $parentE2AllocatorEvidenceMatches = [regex]::Matches(
                 $e3PgoProfileInputManifestText,
-                '(?m)^system_allocator_evidence_sha256=([0-9a-f]{64})\s*$')
-            if ($parentE2AllocatorEvidenceMatches.Count -ne 1) {
-                throw 'E3 profile input parent E2 allocator evidence SHA256 is missing or malformed'
+                '(?m)^lineage_parent_r3_allocator_evidence_sha256=([0-9a-f]{64})\s*$')
+            if ($parentE2AllocatorEvidenceMatches.Count -ne 1 -or
+                    $parentE2AllocatorEvidenceMatches[0].Groups[1].Value -cne
+                        $expectedParentE2AllocatorEvidenceSha256) {
+                throw 'E3 profile input parent-r3 allocator lineage SHA256 is missing or inconsistent'
             }
             $parentE2AllocatorEvidenceSha256 =
                 $parentE2AllocatorEvidenceMatches[0].Groups[1].Value
@@ -3579,6 +4024,7 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
     if ($RequireE3PgoUse) {
         foreach ($parentE2Field in @(
             'parent_e2_webkit_sha256',
+            'parent_e2_staged_webkit_sha256',
             'parent_e2_build_manifest_sha256',
             'parent_e2_artifact_gate_sha256'
         )) {
@@ -3605,6 +4051,10 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
                 'parent_e2_webkit_sha256' {
                     $parentE2WebKitSha256 = $lineageValues[0]
                 }
+                'parent_e2_staged_webkit_sha256' {
+                    $parentE2StagedWebKitSha256 =
+                        $lineageValues[0]
+                }
                 'parent_e2_build_manifest_sha256' {
                     $parentE2BuildManifestSha256 =
                         $lineageValues[0]
@@ -3614,6 +4064,16 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
                         $lineageValues[0]
                 }
             }
+        }
+        if ($parentE2WebKitSha256 -cne
+                $expectedE2RepairEngineSha256 -or
+                $parentE2StagedWebKitSha256 -cne
+                    $expectedE2RepairStagedEngineSha256 -or
+                $parentE2BuildManifestSha256 -cne
+                    $expectedE2RepairManifestSha256 -or
+                $parentE2ArtifactGateSha256 -cne
+                    $expectedE2RepairGateSha256) {
+            throw 'E3 lineage does not identify the exact E2 r4 source/staged chain'
         }
     }
     $pgoCandidateMatches = [regex]::Matches(
@@ -3636,6 +4096,205 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
     if ($pgoLibraryEngineSha256 -cne $pgoSourceEngineSha256) {
         throw 'Integrated library SHA256 does not match the artifact candidate'
+    }
+    if ($RequireE3PgoUse) {
+        $pgoStageManifestSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageManifest
+        ).Hash.ToLowerInvariant()
+        $pgoStageArtifactGateSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageArtifactGate
+        ).Hash.ToLowerInvariant()
+        $pgoStageRebuildStateSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageRebuildState
+        ).Hash.ToLowerInvariant()
+        $pgoStageCompleteSha256 = (
+            Get-FileHash -Algorithm SHA256 $pgoStageComplete
+        ).Hash.ToLowerInvariant()
+        $pgoStageCompleteText =
+            [IO.File]::ReadAllText($pgoStageComplete)
+        $e3CompleteContracts = [ordered]@{
+            'schema' = 'wpe2444-pgo-engine-complete-v1'
+            'profile' = 'bb10browser-2444-e3-pgo-use-r4'
+            'stage' = 'e3-use'
+            'engine_sha256' = $pgoSourceEngineSha256
+            'build_manifest_sha256' = $pgoStageManifestSha256
+            'artifact_gate_sha256' = $pgoStageArtifactGateSha256
+            'rebuild_state_sha256' = $pgoStageRebuildStateSha256
+            'system_allocator_evidence_sha256' =
+                $pgoAllocatorEvidenceSha256
+            'profile_policy' = 'general-web-v1'
+            'jit_training_policy' = $expectedE3JitPolicy
+            'jit_tier' = 'baseline'
+            'jit_baseline_threshold' = '1000'
+            'jit_dfg' = 'off'
+            'jit_concurrent' = 'off'
+            'jit_regexp' = 'off'
+            'jsc_ram_mb' = '768'
+            'ram_http_cache_limit_mb' = '192'
+            'memory_resource_cache_mb' = '128'
+            'page_cache' = 'on'
+            'parent_e2_webkit_sha256' =
+                $expectedE2RepairEngineSha256
+            'parent_e2_staged_webkit_sha256' =
+                $expectedE2RepairStagedEngineSha256
+            'profdata_sha256' = $profdataSha256
+            'promotion_manifest_sha256' =
+                $e3PgoProfileInputManifestSha256
+            'e3_tool_bundle_sha256' = $pgoStageToolsHashSha256
+            'next_app_build_id' = 'B143'
+            'next_app_purpose' = 'final-debug-release-bars'
+            'status' = 'pass'
+        }
+        foreach ($e3CompleteContract in
+                $e3CompleteContracts.GetEnumerator()) {
+            if ((Get-ExactManifestValue `
+                        -Text $pgoStageCompleteText `
+                        -Field $e3CompleteContract.Key `
+                        -Context 'E3 completion evidence') -cne
+                    "$($e3CompleteContract.Value)") {
+                throw (
+                    'E3 completion evidence mismatch: ' +
+                    $e3CompleteContract.Key
+                )
+            }
+        }
+        foreach ($e3UnattendedCompleteContract in
+                $expectedE3UnattendedContracts.GetEnumerator()) {
+            if ((Get-ExactManifestValue `
+                        -Text $pgoStageCompleteText `
+                        -Field $e3UnattendedCompleteContract.Key `
+                        -Context 'E3 unattended completion evidence') -cne
+                    "$($e3UnattendedCompleteContract.Value)") {
+                throw (
+                    'E3 unattended completion evidence mismatch: ' +
+                    $e3UnattendedCompleteContract.Key
+                )
+            }
+        }
+        foreach ($e3CompleteManifestField in @(
+            'unified_profile_use_preflight_sha256',
+            'unified_profile_use_profdata_sha256',
+            'e3_tool_git_head',
+            'e3_tool_tree',
+            'unprofiled_warning_count',
+            'missing_warning_count',
+            'unprofiled_warning_log_sha256',
+            'missing_warning_log_sha256'
+        )) {
+            if ((Get-ExactManifestValue `
+                        -Text $pgoStageCompleteText `
+                        -Field $e3CompleteManifestField `
+                        -Context 'E3 completion evidence') -cne
+                    (Get-ExactManifestValue `
+                        -Text $pgoStageManifestText `
+                        -Field $e3CompleteManifestField `
+                        -Context 'E3 build manifest')) {
+                throw (
+                    'E3 COMPLETE/build-manifest chain mismatch: ' +
+                    $e3CompleteManifestField
+                )
+            }
+        }
+        $pgoStageCompleteStatus = 'pass'
+        $pgoStageCompleteHashChain =
+            'engine+manifest+gate+rebuild+allocator+profile-input-v1'
+
+        $e3DynamicArtifactLabels = [ordered]@{
+            'bb10browser.tool-git-head' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'tool_git_head' -Context 'E3 build manifest')
+            'bb10browser.tool-tree' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'tool_tree' -Context 'E3 build manifest')
+            'bb10browser.tool-bundle-sha256' = $pgoToolBundleSha256
+            'bb10browser.unified-profile-input-c-sha256' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'unified_profile_input_c_sha256' `
+                    -Context 'E3 build manifest')
+            'bb10browser.unified-profile-input-cxx-sha256' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'unified_profile_input_cxx_sha256' `
+                    -Context 'E3 build manifest')
+            'bb10browser.unified-profile-input-shared-sha256' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'unified_profile_input_shared_sha256' `
+                    -Context 'E3 build manifest')
+            'bb10browser.unified-profile-use-preflight-sha256' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'unified_profile_use_preflight_sha256' `
+                    -Context 'E3 build manifest')
+            'bb10browser.unified-profile-use-profdata-sha256' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'unified_profile_use_profdata_sha256' `
+                    -Context 'E3 build manifest')
+            'bb10browser.local-fixture-sha256' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'local_fixture_sha256' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.parent-e2-normalized-config-sha256' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'parent_e2_normalized_config_sha256' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.profile-policy-tool-git-head' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'profile_policy_tool_git_head' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.profile-policy-tool-tree' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'profile_policy_tool_tree' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.profile-policy-tool-bundle-sha256' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'profile_policy_tool_bundle_sha256' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.e3-tool-git-head' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'e3_tool_git_head' `
+                    -Context 'E3 build manifest')
+            'bb10browser.e3-tool-tree' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'e3_tool_tree' -Context 'E3 build manifest')
+            'bb10browser.e3-tool-bundle-sha256' =
+                (Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field 'e3_tool_bundle_sha256' `
+                    -Context 'E3 build manifest')
+            'bb10browser.lineage-parent-r3-comdat-sha256' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'lineage_parent_r3_comdat_object_census_sha256' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.profdata-sha256' = $profdataSha256
+            'bb10browser.promotion-manifest-sha256' =
+                $e3PgoProfileInputManifestSha256
+            'bb10browser.raw-manifest-sha256' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'raw_manifest_sha256' `
+                    -Context 'E3 promotion manifest')
+            'bb10browser.workload-manifest-sha256' =
+                (Get-ExactManifestValue `
+                    -Text $e3PgoProfileInputManifestText `
+                    -Field 'workload_manifest_sha256' `
+                    -Context 'E3 promotion manifest')
+        }
+        foreach ($e3DynamicArtifactLabel in
+                $e3DynamicArtifactLabels.GetEnumerator()) {
+            if ((Get-RequiredVolumeLabelValue `
+                        -Labels $e3ArtifactVolumeLabels `
+                        -Name $e3DynamicArtifactLabel.Key `
+                        -Context 'E3 artifact volume') -cne
+                    "$($e3DynamicArtifactLabel.Value)") {
+                throw (
+                    'E3 artifact volume dynamic label mismatch: ' +
+                    $e3DynamicArtifactLabel.Key
+                )
+            }
+        }
     }
     if ($RequireE2PgoGenerate) {
         $e2RecoveryContext = 'E2 postbuild finalization manifest'
@@ -3829,7 +4488,10 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
     if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
         $pgoParentE1LineageOverlayText =
             [IO.File]::ReadAllText($pgoParentE1LineageOverlay)
-        foreach ($pgoParentOverlayGate in @(
+        $pgoCurrentEngineAuthority =
+            "$pgoStageManifestName+$pgoStageArtifactGateName+" +
+            "$pgoStageLibraryHashName"
+        $pgoParentOverlayGates = @(
             'schema=bb10browser44-pgo-parent-e1-lineage-overlay-v1',
             "stage=$pgoStage",
             'policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage-only',
@@ -3846,10 +4508,24 @@ if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
             "historical_flat_shm_engine_sha256=$expectedPgoHistoricalFlatShmEngineSha256",
             'historical_lineage_file_count=29',
             "current_engine_sha256=$pgoSourceEngineSha256",
-            "current_engine_authority=$pgoStageManifestName+$pgoStageArtifactGateName+$pgoStageLibraryHashName",
             'current_engine_marker_scope=v12-v20+worker-messageport+short-digest+flat-shm',
             'status=pass'
-        )) {
+        )
+        if ($RequireE3PgoUse) {
+            $pgoCurrentEngineAuthority =
+                "$pgoStageManifestName+$pgoStageArtifactGateName+" +
+                "$pgoStageCompleteName+$pgoStageRebuildStateName+" +
+                "$pgoStageLibraryHashName"
+            $pgoParentOverlayGates += @(
+                "e3_complete=$pgoStageCompleteName",
+                "e3_complete_sha256=$pgoStageCompleteSha256",
+                "e3_rebuild_state=$pgoStageRebuildStateName",
+                "e3_rebuild_state_sha256=$pgoStageRebuildStateSha256"
+            )
+        }
+        $pgoParentOverlayGates +=
+            "current_engine_authority=$pgoCurrentEngineAuthority"
+        foreach ($pgoParentOverlayGate in $pgoParentOverlayGates) {
             if ($pgoParentE1LineageOverlayText -notmatch
                     "(?m)^$([regex]::Escape($pgoParentOverlayGate))\s*$") {
                 throw "PGO parent E1 lineage overlay gate is missing: $pgoParentOverlayGate"
@@ -4005,6 +4681,9 @@ Assert-AppSourcePinned
     "ram_cache_policy=session-only+qnx-reopen-scan+clear-http-dom-on-telegram-stall-r2"
     "artifact_volume=$ArtifactVolume"
     "deps_volume=$DepsVolume"
+    "e3_artifact_label_contract=$e3ArtifactLabelContract"
+    "e3_artifact_volume_owner=$e3ArtifactVolumeOwner"
+    "e3_artifact_tool_archive_sha256=$e3ArtifactToolArchiveSha256"
     "runtime_volume=$RuntimeVolume"
     "container_image=$image"
     "container_image_id=$containerImageId"
@@ -4055,6 +4734,7 @@ Assert-AppSourcePinned
     "pgo_parent_e1_lineage_overlay=$pgoParentE1LineageOverlayName"
     "pgo_parent_e1_lineage_overlay_sha256=$pgoParentE1LineageOverlaySha256"
     "parent_e2_webkit_sha256=$parentE2WebKitSha256"
+    "parent_e2_staged_webkit_sha256=$parentE2StagedWebKitSha256"
     "parent_e2_build_manifest_sha256=$parentE2BuildManifestSha256"
     "parent_e2_artifact_gate_sha256=$parentE2ArtifactGateSha256"
     "parent_e2_allocator_evidence_sha256=$parentE2AllocatorEvidenceSha256"
@@ -4062,6 +4742,12 @@ Assert-AppSourcePinned
     "pgo_stage_manifest_sha256=$pgoStageManifestSha256"
     "pgo_stage_artifact_gate=$pgoStageArtifactGateName"
     "pgo_stage_artifact_gate_sha256=$pgoStageArtifactGateSha256"
+    "pgo_stage_complete=$pgoStageCompleteName"
+    "pgo_stage_complete_sha256=$pgoStageCompleteSha256"
+    "pgo_stage_complete_status=$pgoStageCompleteStatus"
+    "pgo_stage_complete_hash_chain=$pgoStageCompleteHashChain"
+    "pgo_stage_rebuild_state=$pgoStageRebuildStateName"
+    "pgo_stage_rebuild_state_sha256=$pgoStageRebuildStateSha256"
     "pgo_stage_library_hash_manifest=$pgoStageLibraryHashName"
     "pgo_stage_library_hash_manifest_sha256=$pgoStageLibraryHashSha256"
     "pgo_stage_source_engine_sha256=$pgoSourceEngineSha256"
@@ -4125,12 +4811,35 @@ Assert-AppSourcePinned
     "e2_postbuild_finalization_manifest=$e2PostbuildFinalizationManifestName"
     "e2_postbuild_finalization_manifest_sha256=$e2PostbuildFinalizationManifestSha256"
     "pgo_profile_promotion_schema=$pgoProfilePromotionSchema"
+    "collection_mode=$pgoCollectionMode"
+    "collection_policy=$pgoCollectionPolicy"
+    "promotion_scope=$pgoPromotionScope"
+    "canonical_promotion_allowed=$pgoCanonicalPromotionAllowed"
+    "release_candidate_merge_eligible=$pgoReleaseCandidateMergeEligible"
+    "debug_candidate_merge_eligible=$pgoDebugCandidateMergeEligible"
+    "explicit_unattended_promotion_authorized=$pgoExplicitUnattendedPromotionAuthorized"
+    "promotion_authorization=$pgoPromotionAuthorization"
+    "interaction_scope=$pgoInteractionScope"
+    "operator_interaction_requested=$pgoOperatorInteractionRequested"
+    "manual_attestation_required=$pgoManualAttestationRequired"
+    "collector_input_injected=$pgoCollectorInputInjected"
+    "physical_user_interaction_observed=$pgoPhysicalUserInteractionObserved"
+    "navigation_completion_verified=$pgoNavigationCompletionVerified"
+    "local_fixture_in_page_synthetic_events=$pgoLocalFixtureInPageSyntheticEvents"
     "jit_training_policy=$pgoJitTrainingPolicy"
     "jit_tier=$pgoJitTier"
     "jit_baseline_threshold=$pgoJitBaselineThreshold"
     "jit_dfg=$pgoJitDfg"
     "jit_concurrent=$pgoJitConcurrent"
     "jit_regexp=$pgoJitRegexp"
+    "e3_runtime_jit_overlay=$e3RuntimeJitOverlay"
+    "e3_runtime_jit_policy=$e3RuntimeJitPolicy"
+    "e3_runtime_jsc_jit=$e3RuntimeJscJit"
+    "e3_runtime_jsc_concurrent_jit=$e3RuntimeJscConcurrentJit"
+    "e3_runtime_jsc_regexp_jit=$e3RuntimeJscRegexpJit"
+    "e3_runtime_jsc_baseline_threshold=$e3RuntimeJscBaselineThreshold"
+    "e3_runtime_jsc_jit_scale=$e3RuntimeJscJitScale"
+    "e3_runtime_jsc_ram=$e3RuntimeJscRam"
     "jsc_ram_mb=$pgoJscRamMb"
     "ram_http_cache_limit_mb=$pgoRamHttpCacheLimitMb"
     "memory_resource_cache_mb=$pgoMemoryResourceCacheMb"
@@ -4495,6 +5204,9 @@ $provenance = [pscustomobject]@{
     build_id = $effectiveBuildId
     artifact_volume = $ArtifactVolume
     deps_volume = $DepsVolume
+    e3_artifact_label_contract = $e3ArtifactLabelContract
+    e3_artifact_volume_owner = $e3ArtifactVolumeOwner
+    e3_artifact_tool_archive_sha256 = $e3ArtifactToolArchiveSha256
     runtime_volume = $RuntimeVolume
     container_image = $image
     container_image_id = $containerImageId
@@ -4551,6 +5263,7 @@ $provenance = [pscustomobject]@{
     pgo_parent_e1_lineage_overlay_sha256 = `
         $pgoParentE1LineageOverlaySha256
     parent_e2_webkit_sha256 = $parentE2WebKitSha256
+    parent_e2_staged_webkit_sha256 = $parentE2StagedWebKitSha256
     parent_e2_build_manifest_sha256 = `
         $parentE2BuildManifestSha256
     parent_e2_artifact_gate_sha256 = `
@@ -4561,6 +5274,12 @@ $provenance = [pscustomobject]@{
     pgo_stage_manifest_sha256 = $pgoStageManifestSha256
     pgo_stage_artifact_gate = $pgoStageArtifactGateName
     pgo_stage_artifact_gate_sha256 = $pgoStageArtifactGateSha256
+    pgo_stage_complete = $pgoStageCompleteName
+    pgo_stage_complete_sha256 = $pgoStageCompleteSha256
+    pgo_stage_complete_status = $pgoStageCompleteStatus
+    pgo_stage_complete_hash_chain = $pgoStageCompleteHashChain
+    pgo_stage_rebuild_state = $pgoStageRebuildStateName
+    pgo_stage_rebuild_state_sha256 = $pgoStageRebuildStateSha256
     pgo_stage_library_hash_manifest = $pgoStageLibraryHashName
     pgo_stage_library_hash_manifest_sha256 = $pgoStageLibraryHashSha256
     pgo_stage_source_engine_sha256 = $pgoSourceEngineSha256
@@ -4646,12 +5365,43 @@ $provenance = [pscustomobject]@{
     e2_postbuild_finalization_manifest_sha256 = `
         $e2PostbuildFinalizationManifestSha256
     pgo_profile_promotion_schema = $pgoProfilePromotionSchema
+    collection_mode = $pgoCollectionMode
+    collection_policy = $pgoCollectionPolicy
+    promotion_scope = $pgoPromotionScope
+    canonical_promotion_allowed = $pgoCanonicalPromotionAllowed
+    release_candidate_merge_eligible = `
+        $pgoReleaseCandidateMergeEligible
+    debug_candidate_merge_eligible = `
+        $pgoDebugCandidateMergeEligible
+    explicit_unattended_promotion_authorized = `
+        $pgoExplicitUnattendedPromotionAuthorized
+    promotion_authorization = $pgoPromotionAuthorization
+    interaction_scope = $pgoInteractionScope
+    operator_interaction_requested = `
+        $pgoOperatorInteractionRequested
+    manual_attestation_required = $pgoManualAttestationRequired
+    collector_input_injected = $pgoCollectorInputInjected
+    physical_user_interaction_observed = `
+        $pgoPhysicalUserInteractionObserved
+    navigation_completion_verified = `
+        $pgoNavigationCompletionVerified
+    local_fixture_in_page_synthetic_events = `
+        $pgoLocalFixtureInPageSyntheticEvents
     jit_training_policy = $pgoJitTrainingPolicy
     jit_tier = $pgoJitTier
     jit_baseline_threshold = $pgoJitBaselineThreshold
     jit_dfg = $pgoJitDfg
     jit_concurrent = $pgoJitConcurrent
     jit_regexp = $pgoJitRegexp
+    e3_runtime_jit_overlay = $e3RuntimeJitOverlay
+    e3_runtime_jit_policy = $e3RuntimeJitPolicy
+    e3_runtime_jsc_jit = $e3RuntimeJscJit
+    e3_runtime_jsc_concurrent_jit = $e3RuntimeJscConcurrentJit
+    e3_runtime_jsc_regexp_jit = $e3RuntimeJscRegexpJit
+    e3_runtime_jsc_baseline_threshold = `
+        $e3RuntimeJscBaselineThreshold
+    e3_runtime_jsc_jit_scale = $e3RuntimeJscJitScale
+    e3_runtime_jsc_ram = $e3RuntimeJscRam
     jsc_ram_mb = $pgoJscRamMb
     ram_http_cache_limit_mb = $pgoRamHttpCacheLimitMb
     memory_resource_cache_mb = $pgoMemoryResourceCacheMb
