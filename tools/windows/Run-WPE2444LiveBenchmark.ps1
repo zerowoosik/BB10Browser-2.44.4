@@ -784,6 +784,7 @@ function Get-TimingEvidence {
 function Add-WorkloadRow {
     param(
         [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
         [Collections.Generic.List[object]]$Target,
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][string]$Url,
