@@ -47,6 +47,23 @@ expected_pgo_historical_worker_engine_sha256=465fdde69ae4357ecfd8e61f2ea18787a88
 expected_pgo_historical_messageport_engine_sha256=7da7ba9fb56979c76b6b315b66199ededab3be54df06b0f36d86a1c8da61c592
 expected_pgo_historical_short_digest_engine_sha256=7fc7e055c6bce619f04ea2bd12b1df8134f8c9452a1dd560577589cb3e7e614c
 expected_pgo_historical_flat_shm_engine_sha256=47604158ccb717f9d497e349347d9c75a32c8f7c820ded9732979c344442185c
+e2_r4_repair_manifest_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_MANIFEST.txt
+e2_r4_repair_artifact_gate_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_GATE.txt
+e2_r4_repair_complete_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_COMPLETE.txt
+e2_r4_repair_checkpoint_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_BUILD_CHECKPOINT.txt
+e2_r4_repair_install_hash_name=E2_PGO_NETWORK_DUMP_V2_REPAIR_INSTALL_SHA256.txt
+e2_r4_parent_r3_directory_name=parent-r3
+e2_r4_parent_r3_index_name=PARENT_R3_EVIDENCE_SHA256.txt
+expected_e2_r4_engine_sha256=2210d5fd14d480c78f28c48a2b0ce4a8bf0b206a8c7ae97bcbd122f2a65ed161
+expected_e2_r4_source_tree_sha256=6c178407d476b0ca307832ff0b09c1fbf6c5a4921069a6c93ff1ddf38a523dcb
+expected_e2_r4_repair_manifest_sha256=a9597b85fa5679e4361868a437559a12bbbf9712689ae4c419172cb401d61503
+expected_e2_r4_repair_artifact_gate_sha256=ff5e3c33873bd2637137a03b7aad513105255454c06acc44696de6da8a2586c6
+expected_e2_r4_repair_complete_sha256=6cbfd889b86fa8dcb79750a1cf84c9b0bd24a44f68a4147730c251b01cbb534d
+expected_e2_r4_repair_checkpoint_sha256=d82fc9e558f771033feb2811da846fe97731e26fa7c095cefd55cc326ae1e36e
+expected_e2_r4_repair_install_hash_sha256=d3daadadf301382edcfbfb41a18ad020207111a66ddd5a85a87dee9831feeb1e
+expected_e2_r4_parent_r3_index_sha256=36b02f0a300bde8f7a727e275b963eb6728db665749b8dfdda35d8b001544c0f
+expected_e2_r4_parent_r3_archive_entry_count=211
+expected_e2_r4_parent_r3_archive_tree_sha256=32bd183d2e4e249be042084e94bca27f5b3fe2f7d1b3ed5c9cd471d8c9b90dff
 pgo_parent_e1_lineage_overlay_name=PGO_PARENT_E1_LINEAGE_OVERLAY.txt
 pgo_parent_e1_lineage_overlay_active=0
 
@@ -312,6 +329,63 @@ assert_file_sha256() {
         || { echo "$label SHA256 mismatch actual=$actual expected=$expected" >&2; exit 106; }
 }
 
+compute_evidence_tree_contract() {
+    local root=$1
+    shift
+    python3 - "$root" "$@" <<'PY'
+import hashlib
+import os
+import pathlib
+import stat
+import sys
+
+root = pathlib.Path(sys.argv[1]).resolve(strict=True)
+excluded_top_level = set(sys.argv[2:])
+paths = []
+for path in root.rglob("*"):
+    relative_path = path.relative_to(root)
+    if relative_path.parts and relative_path.parts[0] in excluded_top_level:
+        continue
+    paths.append(path)
+paths.sort(key=lambda path: os.fsencode(path.relative_to(root).as_posix()))
+
+outer = hashlib.sha256()
+count = 0
+for path in paths:
+    relative = path.relative_to(root).as_posix()
+    if "\n" in relative or "\t" in relative:
+        raise SystemExit(
+            f"unsupported control character in evidence path: {relative!r}"
+        )
+    info = path.lstat()
+    mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISDIR(info.st_mode):
+        row = f"D\t{mode:04o}\t0\t-\t{relative}\n"
+    elif stat.S_ISREG(info.st_mode):
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        row = (
+            f"F\t{mode:04o}\t{info.st_size}\t{digest.hexdigest()}"
+            f"\t{relative}\n"
+        )
+    elif stat.S_ISLNK(info.st_mode):
+        target = os.readlink(path)
+        if "\n" in target or "\t" in target:
+            raise SystemExit(
+                f"unsupported control character in evidence symlink: {relative}"
+            )
+        digest = hashlib.sha256(target.encode("utf-8")).hexdigest()
+        row = f"L\t{mode:04o}\t{len(target)}\t{digest}\t{relative}\n"
+    else:
+        raise SystemExit(f"unsupported special evidence entry: {path}")
+    outer.update(row.encode("utf-8"))
+    count += 1
+print(f"{count} {outer.hexdigest()}")
+PY
+}
+
 find "$runtime" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 mkdir -p \
     "$runtime/lib" \
@@ -364,6 +438,31 @@ active_artifact_engine_hash=$(sha256sum \
 # Keep the engine truth gates inside the BAR so a packaged/device library can
 # be traced back to the exact isolated profile without trusting a volume name.
 mkdir -p "$runtime/lib/build-provenance"
+e2_r3_flat_canonical_evidence=(
+    E2_PGO_GENERATE_BUILD_MANIFEST.txt
+    E2_PGO_GENERATE_ARTIFACT_GATE.txt
+    E2_PGO_GENERATE_COMPLETE.txt
+    E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt
+    PGO_STAGE_REBUILD_STATE.txt
+    e2-pgo-generate-library-sha256.txt
+    install-sha256.txt
+    e2-pgo-generate-build-graph-audit.txt
+    PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt
+    E2_PGO_COMDAT_OBJECT_CENSUS.txt
+    e2-generate-stack-link-preflight.txt
+    e2-pgo-generate-gnu-stack-evidence.txt
+    QNX_PGO_EXPLICIT_DUMP_V1_SOURCE_MANIFEST.txt
+    e2-pgo-generate-ninja-commands.txt
+    e2-pgo-generate-eligible-compile-commands.txt
+    e2-pgo-generate-tools-sha256.txt
+)
+if [[ "$integrated_stage" == e2-generate ]]; then
+    for e2_r3_flat_evidence_name in \
+        "${e2_r3_flat_canonical_evidence[@]}"; do
+        test ! -e "/artifacts/bootstrap/$e2_r3_flat_evidence_name" \
+            || { echo "E2 r3 canonical evidence remains active at the r4 artifact root: $e2_r3_flat_evidence_name" >&2; exit 106; }
+    done
+fi
 for manifest in \
     P2_MEMORY_BUILD_MANIFEST.txt \
     P3_NETWORK_CACHE_BUILD_MANIFEST.txt \
@@ -449,11 +548,120 @@ for manifest in \
     fi
 done
 
-# E2/E3 stage manifests are the sole current-engine authority. Their artifact
-# volumes intentionally omit the old V10..V20 and immediate successor
-# per-engine hash lineage, so import that lineage only from the exact E1 parent
-# after validating both sides of the four-hash parent chain. This is historical
-# evidence only; the active PGO engine is independently gated below.
+e2_r4_parent_r3_runtime_root=
+if [[ "$integrated_stage" == e2-generate ]]; then
+    e2_r4_artifact_root=/artifacts/bootstrap
+    e2_r4_parent_r3_artifact_root="$e2_r4_artifact_root/$e2_r4_parent_r3_directory_name"
+    e2_r4_parent_r3_runtime_root="$runtime/lib/build-provenance/$e2_r4_parent_r3_directory_name"
+    path_mount_is_readonly "$e2_r4_artifact_root" \
+        || { echo "E2 r4 active artifact mount is not read-only" >&2; exit 106; }
+    for e2_r4_active_evidence_name in \
+        "$e2_r4_repair_manifest_name" \
+        "$e2_r4_repair_artifact_gate_name" \
+        "$e2_r4_repair_complete_name" \
+        "$e2_r4_repair_checkpoint_name" \
+        "$e2_r4_repair_install_hash_name"; do
+        test -f "$e2_r4_artifact_root/$e2_r4_active_evidence_name" \
+            && test ! -L "$e2_r4_artifact_root/$e2_r4_active_evidence_name" \
+            && test -s "$e2_r4_artifact_root/$e2_r4_active_evidence_name" \
+            || { echo "Required active E2 r4 repair evidence is missing: $e2_r4_active_evidence_name" >&2; exit 106; }
+    done
+    assert_file_sha256 \
+        "$e2_r4_artifact_root/$e2_r4_repair_manifest_name" \
+        "$expected_e2_r4_repair_manifest_sha256" \
+        "E2 r4 repair manifest"
+    assert_file_sha256 \
+        "$e2_r4_artifact_root/$e2_r4_repair_artifact_gate_name" \
+        "$expected_e2_r4_repair_artifact_gate_sha256" \
+        "E2 r4 repair artifact gate"
+    assert_file_sha256 \
+        "$e2_r4_artifact_root/$e2_r4_repair_complete_name" \
+        "$expected_e2_r4_repair_complete_sha256" \
+        "E2 r4 repair completion evidence"
+    assert_file_sha256 \
+        "$e2_r4_artifact_root/$e2_r4_repair_checkpoint_name" \
+        "$expected_e2_r4_repair_checkpoint_sha256" \
+        "E2 r4 repair build checkpoint"
+    assert_file_sha256 \
+        "$e2_r4_artifact_root/$e2_r4_repair_install_hash_name" \
+        "$expected_e2_r4_repair_install_hash_sha256" \
+        "E2 r4 repair install hash manifest"
+    test -d "$e2_r4_parent_r3_artifact_root" \
+        && test ! -L "$e2_r4_parent_r3_artifact_root" \
+        || { echo "E2 r4 parent-r3 lineage directory is missing or unsafe" >&2; exit 106; }
+    test -f "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+        && test ! -L "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+        || { echo "E2 r4 parent-r3 evidence index is missing or unsafe" >&2; exit 106; }
+    assert_file_sha256 \
+        "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+        "$expected_e2_r4_parent_r3_index_sha256" \
+        "E2 r4 parent-r3 evidence index"
+    [[ "$(read_exact_manifest_value \
+            "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+            archive_entry_count)" \
+            == "$expected_e2_r4_parent_r3_archive_entry_count" \
+        && "$(read_exact_manifest_value \
+            "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+            archive_tree_sha256)" \
+            == "$expected_e2_r4_parent_r3_archive_tree_sha256" \
+        && "$(read_exact_manifest_value \
+            "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+            profile)" \
+            == bb10browser-2444-e2-pgo-generate-r3 \
+        && "$(read_exact_manifest_value \
+            "$e2_r4_parent_r3_artifact_root/$e2_r4_parent_r3_index_name" \
+            status)" == pass ]] \
+        || { echo "E2 r4 parent-r3 lineage index contract mismatch" >&2; exit 106; }
+    e2_r4_parent_r3_tree_contract=$(
+        compute_evidence_tree_contract \
+            "$e2_r4_parent_r3_artifact_root" \
+            "$e2_r4_parent_r3_index_name"
+    )
+    [[ "$e2_r4_parent_r3_tree_contract" == \
+        "$expected_e2_r4_parent_r3_archive_entry_count $expected_e2_r4_parent_r3_archive_tree_sha256" ]] \
+        || { echo "E2 r4 parent-r3 lineage tree contract mismatch" >&2; exit 106; }
+    while IFS= read -r -d '' e2_r4_parent_r3_entry; do
+        e2_r4_parent_r3_entry_name=${e2_r4_parent_r3_entry#"$e2_r4_parent_r3_artifact_root"/}
+        [[ "$e2_r4_parent_r3_entry_name" \
+            == "$e2_r4_parent_r3_index_name" ]] \
+            && continue
+        test ! -e "$e2_r4_artifact_root/$e2_r4_parent_r3_entry_name" \
+            || { echo "Parent-r3 evidence escaped its lineage-only directory: $e2_r4_parent_r3_entry_name" >&2; exit 106; }
+    done < <(
+        find "$e2_r4_parent_r3_artifact_root" \
+            -mindepth 1 -maxdepth 1 -print0
+    )
+    for e2_r4_active_evidence_name in \
+        "$e2_r4_repair_manifest_name" \
+        "$e2_r4_repair_artifact_gate_name" \
+        "$e2_r4_repair_complete_name" \
+        "$e2_r4_repair_checkpoint_name" \
+        "$e2_r4_repair_install_hash_name"; do
+        cp "$e2_r4_artifact_root/$e2_r4_active_evidence_name" \
+            "$runtime/lib/build-provenance/$e2_r4_active_evidence_name"
+    done
+    cp -a "$e2_r4_parent_r3_artifact_root" \
+        "$e2_r4_parent_r3_runtime_root"
+    diff -qr --no-dereference \
+        "$e2_r4_parent_r3_artifact_root" \
+        "$e2_r4_parent_r3_runtime_root"
+    assert_file_sha256 \
+        "$e2_r4_parent_r3_runtime_root/$e2_r4_parent_r3_index_name" \
+        "$expected_e2_r4_parent_r3_index_sha256" \
+        "Staged E2 r4 parent-r3 evidence index"
+    [[ "$(compute_evidence_tree_contract \
+            "$e2_r4_parent_r3_runtime_root" \
+            "$e2_r4_parent_r3_index_name")" \
+        == "$e2_r4_parent_r3_tree_contract" ]] \
+        || { echo "Staged E2 r4 parent-r3 lineage tree changed during copy" >&2; exit 106; }
+fi
+
+# E2/E3 stage manifests are the sole current-engine authority. E2 r4 keeps its
+# active repair truth at the artifact root and archives the byte-exact r3
+# evidence under parent-r3 as lineage only. PGO artifact volumes omit the old
+# V10..V20 per-engine hash lineage, so import that deeper lineage only from the
+# exact E1 parent after validating both sides of the four-hash parent chain.
+# Historical evidence never becomes authority for the active PGO engine.
 pgo_historical_lineage_files=(
     SCROLL_PRIORITY_V10_BUILD_MANIFEST.txt
     SCROLL_PRIORITY_V11_BUILD_MANIFEST.txt
@@ -526,8 +734,8 @@ if [[ "$integrated_stage" == e2-generate \
 
     case "$integrated_stage" in
         e2-generate)
-            pgo_stage_manifest_name=E2_PGO_GENERATE_BUILD_MANIFEST.txt
-            pgo_stage_artifact_gate_name=E2_PGO_GENERATE_ARTIFACT_GATE.txt
+            pgo_stage_manifest_name=$e2_r4_repair_manifest_name
+            pgo_stage_artifact_gate_name=$e2_r4_repair_artifact_gate_name
             ;;
         e3-use)
             pgo_stage_manifest_name=E3_PGO_USE_BUILD_MANIFEST.txt
@@ -1120,8 +1328,20 @@ elif [[ -f "$flat_shm_cache_manifest" || -f "$flat_shm_cache_source_hash" ]]; th
     exit 93
 fi
 
-jsc_o3_manifest="$runtime/lib/build-provenance/JSC_O3_V1_BUILD_MANIFEST.txt"
-jsc_o3_source_hash="$runtime/lib/build-provenance/jsc-o3-v1-sha256.txt"
+pgo_immediate_lineage_root="$runtime/lib/build-provenance"
+pgo_immediate_lineage_engine_hash="$active_artifact_engine_hash"
+if [[ "$integrated_stage" == e2-generate ]]; then
+    pgo_immediate_lineage_root="$e2_r4_parent_r3_runtime_root"
+    pgo_immediate_lineage_engine_hash=$(
+        read_exact_manifest_value \
+            "$runtime/lib/build-provenance/$e2_r4_repair_manifest_name" \
+            parent_engine_sha256
+    )
+    [[ "$pgo_immediate_lineage_engine_hash" =~ ^[0-9a-f]{64}$ ]] \
+        || { echo "E2 r4 parent engine lineage SHA256 is malformed" >&2; exit 106; }
+fi
+jsc_o3_manifest="$pgo_immediate_lineage_root/JSC_O3_V1_BUILD_MANIFEST.txt"
+jsc_o3_source_hash="$pgo_immediate_lineage_root/jsc-o3-v1-sha256.txt"
 if [[ "$require_jsc_o3_v1" == 1 ]]; then
     test -f "$jsc_o3_manifest" \
         || { echo "Required JSC O3 V1 manifest is missing" >&2; exit 95; }
@@ -1144,8 +1364,9 @@ if [[ "$require_jsc_o3_v1" == 1 ]]; then
     )
     if [[ ${#jsc_o3_engine_hashes[@]} -ne 1 \
         || ! ${jsc_o3_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ${jsc_o3_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-        echo "JSC O3 V1 SHA256 does not identify the active engine" >&2
+        || ${jsc_o3_engine_hashes[0]} \
+            != "$pgo_immediate_lineage_engine_hash" ]]; then
+        echo "JSC O3 V1 SHA256 does not identify its active or parent engine authority" >&2
         exit 96
     fi
 elif [[ -f "$jsc_o3_manifest" || -f "$jsc_o3_source_hash" ]]; then
@@ -1153,8 +1374,8 @@ elif [[ -f "$jsc_o3_manifest" || -f "$jsc_o3_source_hash" ]]; then
     exit 97
 fi
 
-arm_jit_gate_manifest="$runtime/lib/build-provenance/QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt"
-arm_jit_gate_source_hash="$runtime/lib/build-provenance/qnx-arm-jit-gate-v1-sha256.txt"
+arm_jit_gate_manifest="$pgo_immediate_lineage_root/QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt"
+arm_jit_gate_source_hash="$pgo_immediate_lineage_root/qnx-arm-jit-gate-v1-sha256.txt"
 if [[ "$require_qnx_arm_jit_gate_v1" == 1 ]]; then
     test -f "$arm_jit_gate_manifest" \
         || { echo "Required QNX ARM JIT gate V1 manifest is missing" >&2; exit 98; }
@@ -1185,9 +1406,13 @@ if [[ "$require_qnx_arm_jit_gate_v1" == 1 ]]; then
     )
     if [[ ${#arm_jit_gate_engine_hashes[@]} -ne 1 \
         || ! ${arm_jit_gate_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ( "$require_qnx_softfp_jit_abi_v1" != 1 \
+        || ( "$integrated_stage" == e2-generate \
+            && ${arm_jit_gate_engine_hashes[0]} \
+                != "$pgo_immediate_lineage_engine_hash" ) \
+        || ( "$integrated_stage" != e2-generate \
+            && "$require_qnx_softfp_jit_abi_v1" != 1 \
             && ${arm_jit_gate_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
-        echo "QNX ARM JIT gate V1 SHA256 does not identify the active engine" >&2
+        echo "QNX ARM JIT gate V1 SHA256 does not identify its engine authority" >&2
         exit 98
     fi
     # The JIT worklist thread only exists when ENABLE(JIT) code was compiled;
@@ -1201,8 +1426,8 @@ elif [[ -f "$arm_jit_gate_manifest" || -f "$arm_jit_gate_source_hash" ]]; then
     exit 99
 fi
 
-launch_failure_manifest="$runtime/lib/build-provenance/QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt"
-launch_failure_source_hash="$runtime/lib/build-provenance/qnx-launch-failure-v1-sha256.txt"
+launch_failure_manifest="$pgo_immediate_lineage_root/QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt"
+launch_failure_source_hash="$pgo_immediate_lineage_root/qnx-launch-failure-v1-sha256.txt"
 if [[ "$require_qnx_launch_failure_v1" == 1 ]]; then
     test -f "$launch_failure_manifest" \
         || { echo "Required QNX launch-failure V1 manifest is missing" >&2; exit 100; }
@@ -1222,9 +1447,13 @@ if [[ "$require_qnx_launch_failure_v1" == 1 ]]; then
     )
     if [[ ${#launch_failure_engine_hashes[@]} -ne 1 \
         || ! ${launch_failure_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ( "$require_qnx_softfp_jit_abi_v1" != 1 \
+        || ( "$integrated_stage" == e2-generate \
+            && ${launch_failure_engine_hashes[0]} \
+                != "$pgo_immediate_lineage_engine_hash" ) \
+        || ( "$integrated_stage" != e2-generate \
+            && "$require_qnx_softfp_jit_abi_v1" != 1 \
             && ${launch_failure_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
-        echo "QNX launch-failure V1 SHA256 does not identify the active engine" >&2
+        echo "QNX launch-failure V1 SHA256 does not identify its engine authority" >&2
         exit 100
     fi
     grep -aFq 'Spawned child process died immediately after launch' \
@@ -1240,8 +1469,8 @@ elif [[ -f "$launch_failure_manifest" || -f "$launch_failure_source_hash" ]]; th
     exit 101
 fi
 
-softfp_jit_manifest="$runtime/lib/build-provenance/QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt"
-softfp_jit_source_hash="$runtime/lib/build-provenance/qnx-softfp-jit-abi-v1-sha256.txt"
+softfp_jit_manifest="$pgo_immediate_lineage_root/QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt"
+softfp_jit_source_hash="$pgo_immediate_lineage_root/qnx-softfp-jit-abi-v1-sha256.txt"
 if [[ "$require_qnx_softfp_jit_abi_v1" == 1 ]]; then
     test -f "$softfp_jit_manifest" \
         || { echo "Required QNX softfp JIT ABI V1 manifest is missing" >&2; exit 102; }
@@ -1265,9 +1494,13 @@ if [[ "$require_qnx_softfp_jit_abi_v1" == 1 ]]; then
     )
     if [[ ${#softfp_jit_engine_hashes[@]} -ne 1 \
         || ! ${softfp_jit_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-        || ( "$integrated_family" != 1 \
+        || ( "$integrated_stage" == e2-generate \
+            && ${softfp_jit_engine_hashes[0]} \
+                != "$pgo_immediate_lineage_engine_hash" ) \
+        || ( "$integrated_stage" != e2-generate \
+            && "$integrated_family" != 1 \
             && ${softfp_jit_engine_hashes[0]} != "$active_artifact_engine_hash" ) ]]; then
-        echo "QNX softfp JIT ABI V1 SHA256 does not identify the active engine" >&2
+        echo "QNX softfp JIT ABI V1 SHA256 does not identify its engine authority" >&2
         exit 102
     fi
     grep -aFq 'JIT Worklist Helper Thread' \
@@ -1306,6 +1539,11 @@ integrated_top_evidence=(
     E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt
     e2-pgo-generate-library-sha256.txt
     e2-pgo-generate-tools-sha256.txt
+    E2_PGO_NETWORK_DUMP_V2_REPAIR_MANIFEST.txt
+    E2_PGO_NETWORK_DUMP_V2_REPAIR_GATE.txt
+    E2_PGO_NETWORK_DUMP_V2_REPAIR_COMPLETE.txt
+    E2_PGO_NETWORK_DUMP_V2_REPAIR_BUILD_CHECKPOINT.txt
+    E2_PGO_NETWORK_DUMP_V2_REPAIR_INSTALL_SHA256.txt
     E3_PGO_USE_BUILD_MANIFEST.txt
     E3_PGO_USE_ARTIFACT_GATE.txt
     e3-pgo-use-library-sha256.txt
@@ -1313,13 +1551,16 @@ integrated_top_evidence=(
 )
 e2_postbuild_finalization_name=E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt
 e2_postbuild_finalization="$runtime/lib/build-provenance/$e2_postbuild_finalization_name"
-if [[ "$integrated_stage" != e2-generate \
-    && -e "$e2_postbuild_finalization" ]]; then
-    echo "E2 postbuild finalization evidence is present outside E2" >&2
+if [[ -e "$e2_postbuild_finalization" ]]; then
+    echo "Flat E2 r3 postbuild evidence must not be treated as active" >&2
     exit 105
 fi
 
 if [[ "$integrated_family" == 1 ]]; then
+    integrated_complete_name=none
+    integrated_checkpoint_name=none
+    integrated_tools_hash_name=none
+    integrated_component_evidence_root="$runtime/lib/build-provenance"
     case "$integrated_stage" in
         e1-off)
             integrated_manifest_name=E1_INTEGRATED_BUILD_MANIFEST.txt
@@ -1328,10 +1569,12 @@ if [[ "$integrated_family" == 1 ]]; then
             integrated_tools_hash_name=e1-integrated-tools-sha256.txt
             ;;
         e2-generate)
-            integrated_manifest_name=E2_PGO_GENERATE_BUILD_MANIFEST.txt
-            integrated_artifact_gate_name=E2_PGO_GENERATE_ARTIFACT_GATE.txt
-            integrated_library_hash_name=e2-pgo-generate-library-sha256.txt
-            integrated_tools_hash_name=e2-pgo-generate-tools-sha256.txt
+            integrated_manifest_name=$e2_r4_repair_manifest_name
+            integrated_artifact_gate_name=$e2_r4_repair_artifact_gate_name
+            integrated_complete_name=$e2_r4_repair_complete_name
+            integrated_checkpoint_name=$e2_r4_repair_checkpoint_name
+            integrated_library_hash_name=$e2_r4_repair_install_hash_name
+            integrated_component_evidence_root=$e2_r4_parent_r3_runtime_root
             ;;
         e3-use)
             integrated_manifest_name=E3_PGO_USE_BUILD_MANIFEST.txt
@@ -1350,7 +1593,11 @@ if [[ "$integrated_family" == 1 ]]; then
 
     for integrated_required_file in \
         "${integrated_component_manifests[@]}" \
-        "${integrated_component_hashes[@]}" \
+        "${integrated_component_hashes[@]}"; do
+        test -s "$integrated_component_evidence_root/$integrated_required_file" \
+            || { echo "Required integrated component lineage is missing: $integrated_required_file" >&2; exit 104; }
+    done
+    for integrated_required_file in \
         "$integrated_manifest_name" \
         "$integrated_artifact_gate_name" \
         "$integrated_library_hash_name"; do
@@ -1363,6 +1610,15 @@ if [[ "$integrated_family" == 1 ]]; then
                 || { echo "Required E1 allocator evidence is missing: $integrated_required_file" >&2; exit 104; }
         done
         test ! -e "$runtime/lib/build-provenance/$pgo_allocator_evidence"
+    elif [[ "$integrated_stage" == e2-generate ]]; then
+        test -s "$integrated_component_evidence_root/$pgo_allocator_evidence" \
+            || { echo "Required parent-r3 allocator lineage is missing" >&2; exit 104; }
+        test ! -e "$runtime/lib/build-provenance/$pgo_allocator_evidence" \
+            || { echo "Parent-r3 allocator evidence escaped its lineage-only directory" >&2; exit 105; }
+        for unexpected_allocator_evidence in "${e1_allocator_evidence[@]}"; do
+            test ! -e "$runtime/lib/build-provenance/$unexpected_allocator_evidence" \
+                || { echo "E1 mimalloc evidence is present in a PGO stage" >&2; exit 105; }
+        done
     else
         test -s "$runtime/lib/build-provenance/$pgo_allocator_evidence" \
             || { echo "Required PGO system allocator evidence is missing" >&2; exit 104; }
@@ -1371,14 +1627,18 @@ if [[ "$integrated_family" == 1 ]]; then
                 || { echo "E1 mimalloc evidence is present in a PGO stage" >&2; exit 105; }
         done
     fi
-    if [[ "$integrated_stage" != e1-off ]]; then
+    if [[ "$integrated_stage" == e3-use ]]; then
         test -s "$runtime/lib/build-provenance/$integrated_tools_hash_name" \
             || { echo "Required PGO tools SHA256 is missing: $integrated_tools_hash_name" >&2; exit 104; }
         integrated_tools_hash="$runtime/lib/build-provenance/$integrated_tools_hash_name"
     fi
     if [[ "$integrated_stage" == e2-generate ]]; then
-        test -s "$e2_postbuild_finalization" \
-            || { echo "Required E2 postbuild finalization evidence is missing" >&2; exit 106; }
+        test -s "$runtime/lib/build-provenance/$integrated_complete_name" \
+            || { echo "Required active E2 r4 completion evidence is missing" >&2; exit 106; }
+        test -s "$runtime/lib/build-provenance/$integrated_checkpoint_name" \
+            || { echo "Required active E2 r4 checkpoint evidence is missing" >&2; exit 106; }
+        test -s "$integrated_component_evidence_root/$e2_postbuild_finalization_name" \
+            || { echo "Required parent-r3 postbuild lineage is missing" >&2; exit 106; }
     fi
     if [[ "$integrated_stage" == e1-off ]]; then
         test -s "$runtime/lib/build-provenance/e1-integrated-tools-sha256.txt" \
@@ -1397,13 +1657,7 @@ if [[ "$integrated_family" == 1 ]]; then
     fi
     for top_evidence_name in "${integrated_top_evidence[@]}"; do
         case "$top_evidence_name" in
-            "$integrated_manifest_name"|"$integrated_artifact_gate_name"|"$integrated_library_hash_name"|"$integrated_tools_hash_name")
-                ;;
-            "$e2_postbuild_finalization_name")
-                if [[ "$integrated_stage" != e2-generate ]]; then
-                    echo "Non-selected integrated top evidence is present: $top_evidence_name" >&2
-                    exit 105
-                fi
+            "$integrated_manifest_name"|"$integrated_artifact_gate_name"|"$integrated_library_hash_name"|"$integrated_tools_hash_name"|"$integrated_complete_name"|"$integrated_checkpoint_name")
                 ;;
             *)
                 if [[ -f "$runtime/lib/build-provenance/$top_evidence_name" ]]; then
@@ -1460,7 +1714,7 @@ if [[ "$integrated_family" == 1 ]]; then
             ;;
         e2-generate)
             for integrated_manifest_gate in \
-                'profile=bb10browser-2444-e2-pgo-generate-r3' \
+                'profile=bb10browser-2444-e2-pgo-generate-r4' \
                 'stage=e2-generate' \
                 'pgo_mode=generate' \
                 'pgo=generate-instrumented' \
@@ -1468,7 +1722,7 @@ if [[ "$integrated_family" == 1 ]]; then
                 'profile_filename_pattern=%p-%m.profraw' \
                 'allocator_policy=system' \
                 'mimalloc_compile_time=off' \
-                'explicit_profile_dump=ui-web-network-cooperative-finalize-v1' \
+                'explicit_profile_dump=ui-web-finalize-network-usr2-main-context-v2' \
                 'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'; do
                 grep -Fxq "$integrated_manifest_gate" "$integrated_manifest" \
                     || { echo "Required E2 manifest gate is missing: $integrated_manifest_gate" >&2; exit 106; }
@@ -1489,30 +1743,31 @@ if [[ "$integrated_family" == 1 ]]; then
                 echo "E2 profile runtime SHA256 is missing or malformed" >&2
                 exit 106
             fi
-            e2_profile_runtime_sha256=${e2_profile_runtime_sha256_values[0]}
-            integrated_profile=bb10browser-2444-e2-pgo-generate-r3
+            integrated_profile=bb10browser-2444-e2-pgo-generate-r4
             integrated_baseline_artifact_gates=(
                 'public_abi=match-e1'
                 'needed_soname=match-e1'
                 'arm_attributes=match-e1'
                 'selected_elf_header=match-e1'
-                'tls_program_header=match-e1'
-                'tls_sections=match-e1'
-                'tls_relocations=match-e1'
-                'runtime_helpers=match-e1'
+                'tls_contract=match-e1'
                 'binary_validation_scope=all-shipped-elf'
-                'shipped_elf_set=match-e1'
+                'shipped_elf_set=match-e1-and-parent-r3'
+                'install_path_set=match-parent-r3'
+                'inspector_resources=byte-exact-parent-r3'
                 'textrel=absent'
-                'stack_link_policy=qnx-pgo-all-final-links-noexecstack-v1'
-                'stack_metadata=explicit-rw-all-shipped-elf-monotonic-from-e1'
                 'unresolved_profile_symbols=absent'
                 'dynamic_profile_runtime_needed=absent'
+                'canonical_parent_r3_evidence=byte-exact-preserved'
+                'canonical_parent_r3_location=parent-r3'
+                'canonical_parent_r3_component_hashes=lineage-only'
+                'active_repair_is_old_e2_canonical=0'
+                'authoritative_repair_output=artifact-install'
             )
             pgo_artifact_gates=(
-                'pgo=generation-present'
                 'profile_sections=present'
                 'profile_runtime=static-present'
-                "profile_runtime_sha256=$e2_profile_runtime_sha256"
+                'allocator_policy=system'
+                'mimalloc_compile_time=off'
             )
             ;;
         e3-use)
@@ -1628,8 +1883,9 @@ if [[ "$integrated_family" == 1 ]]; then
             echo "E3 runtime retained an E2 profile-generation finalizer" >&2
             exit 108
         fi
-        pgo_allocator_evidence_path="$runtime/lib/build-provenance/$pgo_allocator_evidence"
-        for allocator_key in \
+        if [[ "$integrated_stage" == e3-use ]]; then
+            pgo_allocator_evidence_path="$runtime/lib/build-provenance/$pgo_allocator_evidence"
+            for allocator_key in \
             schema stage allocator_policy webkit_use_system_malloc \
             mimalloc_compile_time mimalloc_source_patch mimalloc_env \
             mimalloc_mounts mimalloc_link_inputs mimalloc_symbols \
@@ -1708,11 +1964,12 @@ if [[ "$integrated_family" == 1 ]]; then
                 exit 106
             fi
         done
-        pgo_artifact_gates+=(
-            'allocator_policy=system'
-            'mimalloc_compile_time=off'
-            "system_allocator_evidence_sha256=$pgo_allocator_evidence_sha256"
-        )
+            pgo_artifact_gates+=(
+                'allocator_policy=system'
+                'mimalloc_compile_time=off'
+                "system_allocator_evidence_sha256=$pgo_allocator_evidence_sha256"
+            )
+        fi
         mapfile -t parent_e1_git_head_values < <(
             awk -F= '$1 == "parent_e1_git_head" { print tolower($2) }' \
                 "$integrated_manifest"
@@ -1761,150 +2018,171 @@ if [[ "$integrated_family" == 1 ]]; then
             "parent_e1_build_manifest_sha256=${parent_e1_build_manifest_sha256_values[0]}"
             "parent_e1_artifact_gate_sha256=${parent_e1_artifact_gate_sha256_values[0]}"
         )
-        integrated_tools_hash_sha256=$(
-            sha256sum "$integrated_tools_hash" \
-                | awk '{ print tolower($1) }'
-        )
-        mapfile -t integrated_manifest_tool_bundle_values < <(
-            awk -F= '$1 == "tool_bundle_sha256" { print tolower($2) }' \
-                "$integrated_manifest"
-        )
-        if [[ ${#integrated_manifest_tool_bundle_values[@]} -ne 1 \
-            || ! ${integrated_manifest_tool_bundle_values[0]} \
-                =~ ^[0-9a-f]{64}$ \
-            || ${integrated_manifest_tool_bundle_values[0]} \
-                != "$integrated_tools_hash_sha256" ]]; then
-            echo "PGO tools hash manifest does not match manifest tool bundle" >&2
-            exit 106
-        fi
-        pgo_artifact_gates+=(
-            "tool_bundle_sha256=$integrated_tools_hash_sha256"
-        )
-        if [[ "$integrated_stage" == e2-generate ]]; then
-            for recovery_contract in \
-                'schema=wpe2444-e2-postbuild-finalization-v1' \
-                'profile=bb10browser-2444-e2-pgo-generate-r3' \
-                'stage=e2-generate' \
-                'checkpoint=post-link-install-5771-of-5771' \
-                'recovery_reason=p4-tune-probe-missing-e2-stage-macro' \
-                'recovery_scope=postbuild-validation-only' \
-                'toolchain_mount=readonly' \
-                'source_mount=readonly' \
-                'deps_mount=readonly' \
-                'build_mount=readonly' \
-                'ccache_mount=readonly' \
-                'e1_artifacts_mount=readonly' \
-                'profile_runtime_mount=readonly' \
-                'profile_runtime_artifacts_mount=readonly' \
-                'compiled_project_root=readonly' \
-                'validator_project_root=readonly' \
-                'artifact_mount=writable-only-output' \
-                'network=none' \
-                'ninja_tool_mode=commands-only' \
-                'cmake_configure_invocations=0' \
-                'cmake_build_invocations=0' \
-                'cmake_install_invocations=0' \
-                'ninja_build_invocations=0' \
-                'ccache_invocations=1' \
-                'ccache_mode=disabled-passthrough' \
-                'ccache_cache_mutations=0' \
-                'engine_recompiled=0' \
-                'engine_relinked=0' \
-                'install_invoked=0' \
-                'status=pass'; do
-                recovery_key=${recovery_contract%%=*}
-                recovery_value=${recovery_contract#*=}
-                [[ "$(read_exact_manifest_value \
-                    "$e2_postbuild_finalization" "$recovery_key")" \
-                    == "$recovery_value" ]] \
-                    || { echo "E2 recovery contract mismatch: $recovery_key" >&2; exit 106; }
-            done
-
-            compiled_tool_git_head=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" compiled_tool_git_head
-            )
-            compiled_tool_tree=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" compiled_tool_tree
-            )
-            compiled_tool_bundle_sha256=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" compiled_tool_bundle_sha256
-            )
-            compiled_tool_archive_sha256=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" compiled_tool_archive_sha256
-            )
-            validator_tool_git_head=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" validator_tool_git_head
-            )
-            validator_tool_tree=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" validator_tool_tree
-            )
-            validator_tool_bundle_sha256=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" validator_tool_bundle_sha256
-            )
-            validator_tool_archive_sha256=$(
-                read_exact_manifest_value \
-                    "$e2_postbuild_finalization" validator_tool_archive_sha256
-            )
-            [[ "$compiled_tool_git_head" =~ ^[0-9a-f]{40}$ \
-                && "$compiled_tool_tree" =~ ^[0-9a-f]{40}$ \
-                && "$compiled_tool_bundle_sha256" =~ ^[0-9a-f]{64}$ \
-                && "$compiled_tool_archive_sha256" =~ ^[0-9a-f]{64}$ \
-                && "$validator_tool_git_head" =~ ^[0-9a-f]{40}$ \
-                && "$validator_tool_tree" =~ ^[0-9a-f]{40}$ \
-                && "$validator_tool_bundle_sha256" =~ ^[0-9a-f]{64}$ \
-                && "$validator_tool_archive_sha256" =~ ^[0-9a-f]{64}$ ]] \
-                || { echo "E2 compiled/validator tool identity is malformed" >&2; exit 106; }
-            [[ "$compiled_tool_git_head" == \
-                    "$(read_exact_manifest_value "$integrated_manifest" tool_git_head)" \
-                && "$compiled_tool_tree" == \
-                    "$(read_exact_manifest_value "$integrated_manifest" tool_tree)" \
-                && "$compiled_tool_bundle_sha256" == \
-                    "$integrated_tools_hash_sha256" \
-                && "$compiled_tool_bundle_sha256" == \
-                    "$(read_exact_manifest_value "$integrated_manifest" tool_bundle_sha256)" \
-                && "$compiled_tool_bundle_sha256" == \
-                    "$(read_exact_manifest_value "$integrated_artifact_gate" tool_bundle_sha256)" \
-                && "$compiled_tool_archive_sha256" == \
-                    "$(read_exact_manifest_value "$integrated_manifest" compiled_tool_archive_sha256)" \
-                && "$compiled_tool_archive_sha256" == \
-                    "$(read_exact_manifest_value "$integrated_artifact_gate" compiled_tool_archive_sha256)" ]] \
-                || { echo "E2 compiled tool identity changed during finalization" >&2; exit 106; }
-            for validator_key in \
-                validator_tool_git_head validator_tool_tree \
-                validator_tool_bundle_sha256 validator_tool_archive_sha256; do
-                recovery_validator_value=$(
-                    read_exact_manifest_value \
-                        "$e2_postbuild_finalization" "$validator_key"
-                )
-                [[ "$recovery_validator_value" == \
-                        "$(read_exact_manifest_value "$integrated_manifest" "$validator_key")" \
-                    && "$recovery_validator_value" == \
-                        "$(read_exact_manifest_value "$integrated_artifact_gate" "$validator_key")" ]] \
-                    || { echo "E2 validator identity differs across recovery evidence: $validator_key" >&2; exit 106; }
-            done
-            recovery_sha256=$(
-                sha256sum "$e2_postbuild_finalization" \
+        if [[ "$integrated_stage" == e3-use ]]; then
+            integrated_tools_hash_sha256=$(
+                sha256sum "$integrated_tools_hash" \
                     | awk '{ print tolower($1) }'
             )
-            [[ "$recovery_sha256" == \
-                    "$(read_exact_manifest_value "$integrated_manifest" postbuild_finalization_manifest_sha256)" \
-                && "$recovery_sha256" == \
-                    "$(read_exact_manifest_value "$integrated_artifact_gate" postbuild_finalization_manifest_sha256)" \
-                && "$(read_exact_manifest_value "$integrated_manifest" engine_recompiled_during_finalization)" == 0 \
-                && "$(read_exact_manifest_value "$integrated_artifact_gate" engine_recompiled_during_finalization)" == 0 \
-                && "$(read_exact_manifest_value "$e2_postbuild_finalization" engine_sha256)" == "$active_artifact_engine_hash" \
-                && "$(read_exact_manifest_value "$e2_postbuild_finalization" web_process_sha256)" == \
-                    "$(sha256sum "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" | awk '{ print tolower($1) }')" \
-                && "$(read_exact_manifest_value "$e2_postbuild_finalization" network_process_sha256)" == \
-                    "$(sha256sum "$artifacts/libexec/wpe-webkit-2.0/WPENetworkProcess" | awk '{ print tolower($1) }')" ]] \
-                || { echo "E2 postbuild finalization hash/engine contract mismatch" >&2; exit 106; }
+            mapfile -t integrated_manifest_tool_bundle_values < <(
+                awk -F= '$1 == "tool_bundle_sha256" { print tolower($2) }' \
+                    "$integrated_manifest"
+            )
+            if [[ ${#integrated_manifest_tool_bundle_values[@]} -ne 1 \
+                || ! ${integrated_manifest_tool_bundle_values[0]} \
+                    =~ ^[0-9a-f]{64}$ \
+                || ${integrated_manifest_tool_bundle_values[0]} \
+                    != "$integrated_tools_hash_sha256" ]]; then
+                echo "PGO tools hash manifest does not match manifest tool bundle" >&2
+                exit 106
+            fi
+            pgo_artifact_gates+=(
+                "tool_bundle_sha256=$integrated_tools_hash_sha256"
+            )
+        fi
+        if [[ "$integrated_stage" == e2-generate ]]; then
+            e2_r4_repair_complete="$runtime/lib/build-provenance/$integrated_complete_name"
+            e2_r4_repair_checkpoint="$runtime/lib/build-provenance/$integrated_checkpoint_name"
+            e2_r4_parent_r3_index="$integrated_component_evidence_root/$e2_r4_parent_r3_index_name"
+            assert_file_sha256 \
+                "$integrated_manifest" \
+                "$expected_e2_r4_repair_manifest_sha256" \
+                "Staged E2 r4 repair manifest"
+            assert_file_sha256 \
+                "$integrated_artifact_gate" \
+                "$expected_e2_r4_repair_artifact_gate_sha256" \
+                "Staged E2 r4 repair artifact gate"
+            assert_file_sha256 \
+                "$e2_r4_repair_complete" \
+                "$expected_e2_r4_repair_complete_sha256" \
+                "Staged E2 r4 completion evidence"
+            assert_file_sha256 \
+                "$e2_r4_repair_checkpoint" \
+                "$expected_e2_r4_repair_checkpoint_sha256" \
+                "Staged E2 r4 repair checkpoint"
+            assert_file_sha256 \
+                "$integrated_library_hash" \
+                "$expected_e2_r4_repair_install_hash_sha256" \
+                "Staged E2 r4 install hash manifest"
+            assert_file_sha256 \
+                "$e2_r4_parent_r3_index" \
+                "$expected_e2_r4_parent_r3_index_sha256" \
+                "Staged E2 r4 parent-r3 evidence index"
+            [[ "$active_artifact_engine_hash" \
+                    == "$expected_e2_r4_engine_sha256" \
+                && "$(read_exact_manifest_value \
+                    "$integrated_manifest" source_tree_sha256)" \
+                    == "$expected_e2_r4_source_tree_sha256" \
+                && "$(read_exact_manifest_value \
+                    "$integrated_artifact_gate" source_tree_sha256)" \
+                    == "$expected_e2_r4_source_tree_sha256" \
+                && "$(read_exact_manifest_value \
+                    "$e2_r4_repair_complete" source_tree_sha256)" \
+                    == "$expected_e2_r4_source_tree_sha256" ]] \
+                || { echo "E2 r4 active engine/source authority mismatch" >&2; exit 106; }
+            for e2_r4_schema_contract in \
+                "$integrated_manifest:schema:wpe2444-e2-network-dump-v2-repair-manifest-v2" \
+                "$integrated_artifact_gate:schema:wpe2444-e2-network-dump-v2-repair-artifact-gate-v2" \
+                "$e2_r4_repair_complete:schema:wpe2444-e2-network-dump-v2-repair-complete-v2" \
+                "$e2_r4_repair_checkpoint:schema:wpe2444-e2-network-dump-v2-repair-build-checkpoint-v2"; do
+                e2_r4_schema_file=${e2_r4_schema_contract%%:schema:*}
+                e2_r4_schema_value=${e2_r4_schema_contract#*:schema:}
+                [[ "$(read_exact_manifest_value \
+                    "$e2_r4_schema_file" schema)" == "$e2_r4_schema_value" ]] \
+                    || { echo "E2 r4 schema mismatch: $e2_r4_schema_file" >&2; exit 106; }
+            done
+            for e2_r4_active_evidence in \
+                "$integrated_manifest" \
+                "$integrated_artifact_gate" \
+                "$e2_r4_repair_complete"; do
+                for e2_r4_contract in \
+                    'profile=bb10browser-2444-e2-pgo-generate-r4' \
+                    'stage=e2-generate' \
+                    'canonical_parent_r3_evidence=byte-exact-preserved' \
+                    'canonical_parent_r3_location=parent-r3' \
+                    'canonical_parent_r3_component_hashes=lineage-only' \
+                    'active_repair_is_old_e2_canonical=0' \
+                    'authoritative_repair_output=artifact-install' \
+                    'status=pass'; do
+                    e2_r4_contract_key=${e2_r4_contract%%=*}
+                    e2_r4_contract_value=${e2_r4_contract#*=}
+                    [[ "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" "$e2_r4_contract_key")" \
+                        == "$e2_r4_contract_value" ]] \
+                        || { echo "E2 r4 active repair contract mismatch: $e2_r4_contract_key" >&2; exit 106; }
+                done
+                [[ "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" build_checkpoint_sha256)" \
+                        == "$expected_e2_r4_repair_checkpoint_sha256" \
+                    && "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" install_hash_manifest_sha256)" \
+                        == "$expected_e2_r4_repair_install_hash_sha256" \
+                    && "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" parent_r3_evidence_sha256)" \
+                        == "$expected_e2_r4_parent_r3_index_sha256" \
+                    && "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" parent_r3_archive_entry_count)" \
+                        == "$expected_e2_r4_parent_r3_archive_entry_count" \
+                    && "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" parent_r3_archive_tree_sha256)" \
+                        == "$expected_e2_r4_parent_r3_archive_tree_sha256" ]] \
+                    || { echo "E2 r4 active repair lineage/hash contract mismatch" >&2; exit 106; }
+            done
+            [[ "$(read_exact_manifest_value \
+                    "$integrated_artifact_gate" repair_manifest_sha256)" \
+                    == "$expected_e2_r4_repair_manifest_sha256" \
+                && "$(read_exact_manifest_value \
+                    "$e2_r4_repair_complete" repair_manifest_sha256)" \
+                    == "$expected_e2_r4_repair_manifest_sha256" \
+                && "$(read_exact_manifest_value \
+                    "$e2_r4_repair_complete" repair_gate_sha256)" \
+                    == "$expected_e2_r4_repair_artifact_gate_sha256" ]] \
+                || { echo "E2 r4 MANIFEST/GATE/COMPLETE chain mismatch" >&2; exit 106; }
+            e2_r4_web_process_sha256=$(
+                sha256sum "$artifacts/libexec/wpe-webkit-2.0/WPEWebProcess" \
+                    | awk '{ print tolower($1) }'
+            )
+            e2_r4_network_process_sha256=$(
+                sha256sum "$artifacts/libexec/wpe-webkit-2.0/WPENetworkProcess" \
+                    | awk '{ print tolower($1) }'
+            )
+            e2_r4_injected_bundle_sha256=$(
+                sha256sum \
+                    "$artifacts/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so" \
+                    | awk '{ print tolower($1) }'
+            )
+            for e2_r4_active_evidence in \
+                "$integrated_manifest" \
+                "$integrated_artifact_gate" \
+                "$e2_r4_repair_complete"; do
+                for e2_r4_output_contract in \
+                    "engine_sha256=$active_artifact_engine_hash" \
+                    "web_process_sha256=$e2_r4_web_process_sha256" \
+                    "network_process_sha256=$e2_r4_network_process_sha256" \
+                    "injected_bundle_sha256=$e2_r4_injected_bundle_sha256"; do
+                    e2_r4_output_key=${e2_r4_output_contract%%=*}
+                    e2_r4_output_value=${e2_r4_output_contract#*=}
+                    [[ "$(read_exact_manifest_value \
+                        "$e2_r4_active_evidence" "$e2_r4_output_key")" \
+                        == "$e2_r4_output_value" ]] \
+                        || { echo "E2 r4 active output mismatch: $e2_r4_output_key" >&2; exit 106; }
+                done
+            done
+            mapfile -t e2_r4_install_engine_hashes < <(
+                awk '$2 == "./lib/libWPEWebKit-2.0.so.1.3.5" {
+                    print tolower($1)
+                }' "$integrated_library_hash"
+            )
+            if [[ ${#e2_r4_install_engine_hashes[@]} -ne 1 \
+                || ${e2_r4_install_engine_hashes[0]} \
+                    != "$active_artifact_engine_hash" ]]; then
+                echo "E2 r4 repair install hash does not identify the active engine" >&2
+                exit 106
+            fi
+            for e2_r3_flat_evidence_name in \
+                "${e2_r3_flat_canonical_evidence[@]}"; do
+                test ! -e "$runtime/lib/build-provenance/$e2_r3_flat_evidence_name" \
+                    || { echo "Flat E2 r3 evidence escaped parent-r3 lineage: $e2_r3_flat_evidence_name" >&2; exit 106; }
+            done
         fi
         if [[ "$integrated_stage" == e3-use ]]; then
             [[ "$(read_exact_manifest_value \
@@ -2001,7 +2279,7 @@ if [[ "$integrated_family" == 1 ]]; then
             || { echo "Integrated artifact gate field is not unique: $integrated_artifact_gate_field" >&2; exit 104; }
     done
 
-    if [[ "$integrated_stage" != e1-off ]]; then
+    if [[ "$integrated_stage" == e3-use ]]; then
         for integrated_count_field in \
             shipped_elf_count \
             validated_elf_count; do
@@ -2097,31 +2375,36 @@ if [[ "$integrated_family" == 1 ]]; then
         echo "Integrated library SHA256 does not identify the active engine" >&2
         exit 104
     fi
+    integrated_component_engine_hash_authority=$active_artifact_engine_hash
+    if [[ "$integrated_stage" == e2-generate ]]; then
+        integrated_component_engine_hash_authority=$pgo_immediate_lineage_engine_hash
+    fi
     for integrated_component_hash_name in "${integrated_component_hashes[@]}"; do
         mapfile -t integrated_component_engine_hashes < <(
             awk '$2 ~ /libWPEWebKit-2\.0\.so\.1\.3\.5$/ { print tolower($1) }' \
-                "$runtime/lib/build-provenance/$integrated_component_hash_name"
+                "$integrated_component_evidence_root/$integrated_component_hash_name"
         )
         if [[ ${#integrated_component_engine_hashes[@]} -ne 1 \
             || ! ${integrated_component_engine_hashes[0]} =~ ^[0-9a-f]{64}$ \
-            || ${integrated_component_engine_hashes[0]} != "$active_artifact_engine_hash" ]]; then
-            echo "Integrated component SHA256 does not identify the active engine: $integrated_component_hash_name" >&2
+            || ${integrated_component_engine_hashes[0]} \
+                != "$integrated_component_engine_hash_authority" ]]; then
+            echo "Integrated component lineage does not identify its engine authority: $integrated_component_hash_name" >&2
             exit 104
         fi
     done
 
     grep -Fxq 'source_prerequisites=qnx-worker-microtask-v1+qnx-messageport-v1' \
-        "$runtime/lib/build-provenance/QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/QNX_WORKER_SCHEDULING_E1_BUILD_MANIFEST.txt"
     grep -Fxq 'runtime_default=all-performance-policies-off' \
-        "$runtime/lib/build-provenance/QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/QNX_DOM_LOADING_FASTPATH_E1_BUILD_MANIFEST.txt"
     grep -Fxq 'runtime_default=off' \
-        "$runtime/lib/build-provenance/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
     grep -Fxq 'observation_gate=metrics-or-priority' \
-        "$runtime/lib/build-provenance/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
     grep -Fxq 'functional_policy_gate=priority-only' \
-        "$runtime/lib/build-provenance/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/KEYBOARD_PRIORITY_E1_BUILD_MANIFEST.txt"
     grep -Fxq 'payload=url-dom-text-script-source-none' \
-        "$runtime/lib/build-provenance/WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/WEBCORE_PHASE_TELEMETRY_V1_BUILD_MANIFEST.txt"
     if [[ "$integrated_stage" == e1-off ]]; then
         grep -Fxq 'interposition=none' \
             "$runtime/lib/build-provenance/WEBPROCESS_MIMALLOC_E1_BUILD_MANIFEST.txt"
@@ -2139,17 +2422,17 @@ if [[ "$integrated_family" == 1 ]]; then
         fi
     fi
     grep -Fxq 'error_and_crash_reporting=retained' \
-        "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
+        "$integrated_component_evidence_root/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
     if [[ "$integrated_stage" == e1-off ]]; then
         grep -Fxq \
             'parent=e1-worker-dom-keyboard-telemetry-mimalloc-integrated' \
-            "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
+            "$integrated_component_evidence_root/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
     else
         grep -Fxq \
             'parent=e1-worker-dom-keyboard-telemetry-integrated-source-lineage' \
-            "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
+            "$integrated_component_evidence_root/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"
         if grep -Fq 'parent=e1-worker-dom-keyboard-telemetry-mimalloc-integrated' \
-                "$runtime/lib/build-provenance/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"; then
+                "$integrated_component_evidence_root/QNX_RELEASE_HOTPATH_PRUNING_E1_BUILD_MANIFEST.txt"; then
             echo "PGO hotpath provenance retained the historical mimalloc parent label" >&2
             exit 106
         fi
@@ -2234,10 +2517,18 @@ if [[ "$integrated_family" == 1 ]]; then
                 "$runtime/lib/libWPEWebKit-2.0.so.1" \
                 || { echo "PGO current engine lacks a historical-lineage feature witness: $pgo_historical_feature_witness" >&2; exit 106; }
         done
+        pgo_lineage_overlay_schema=bb10browser44-pgo-parent-e1-lineage-overlay-v1
+        pgo_lineage_overlay_policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage-only
+        pgo_current_engine_authority="$integrated_manifest_name+$integrated_artifact_gate_name+$integrated_library_hash_name"
+        if [[ "$integrated_stage" == e2-generate ]]; then
+            pgo_lineage_overlay_schema=bb10browser44-pgo-parent-e1-r3-lineage-overlay-v2
+            pgo_lineage_overlay_policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage+parent-r3-lineage-only
+            pgo_current_engine_authority="$integrated_manifest_name+$integrated_artifact_gate_name+$integrated_complete_name+$integrated_library_hash_name"
+        fi
         {
-            echo 'schema=bb10browser44-pgo-parent-e1-lineage-overlay-v1'
+            echo "schema=$pgo_lineage_overlay_schema"
             echo "stage=$integrated_stage"
-            echo 'policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage-only'
+            echo "policy=$pgo_lineage_overlay_policy"
             echo "parent_e1_artifact_volume=$expected_pgo_parent_e1_artifact_volume"
             echo "parent_e1_git_head=$expected_pgo_parent_e1_git_head"
             echo "parent_e1_webkit_sha256=$expected_pgo_parent_e1_webkit_sha256"
@@ -2251,7 +2542,14 @@ if [[ "$integrated_family" == 1 ]]; then
             echo "historical_flat_shm_engine_sha256=$expected_pgo_historical_flat_shm_engine_sha256"
             echo "historical_lineage_file_count=${#pgo_historical_lineage_files[@]}"
             echo "current_engine_sha256=$active_artifact_engine_hash"
-            echo "current_engine_authority=$integrated_manifest_name+$integrated_artifact_gate_name+$integrated_library_hash_name"
+            echo "current_engine_authority=$pgo_current_engine_authority"
+            if [[ "$integrated_stage" == e2-generate ]]; then
+                echo "parent_r3_directory=$e2_r4_parent_r3_directory_name"
+                echo 'parent_r3_role=lineage-only'
+                echo "parent_r3_evidence_sha256=$expected_e2_r4_parent_r3_index_sha256"
+                echo "parent_r3_archive_entry_count=$expected_e2_r4_parent_r3_archive_entry_count"
+                echo "parent_r3_archive_tree_sha256=$expected_e2_r4_parent_r3_archive_tree_sha256"
+            fi
             echo 'current_engine_marker_scope=v12-v20+worker-messageport+short-digest+flat-shm'
             echo 'status=pass'
         } > "$runtime/lib/build-provenance/$pgo_parent_e1_lineage_overlay_name"
@@ -2264,8 +2562,9 @@ else
         "${e1_allocator_evidence[@]}" \
         "$pgo_allocator_evidence" \
         e1-integrated-tools-sha256.txt \
-        E3_PGO_PROFILE_INPUT_MANIFEST.txt; do
-        if [[ -f "$runtime/lib/build-provenance/$unexpected_integrated_evidence" ]]; then
+        E3_PGO_PROFILE_INPUT_MANIFEST.txt \
+        "$e2_r4_parent_r3_directory_name"; do
+        if [[ -e "$runtime/lib/build-provenance/$unexpected_integrated_evidence" ]]; then
             echo "Integrated evidence is present without an explicit stage: $unexpected_integrated_evidence" >&2
             exit 105
         fi

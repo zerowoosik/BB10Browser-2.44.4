@@ -42,14 +42,77 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$expectedE2PgoGenerateManifestSha256 =
+$expectedParentE2PgoGenerateManifestSha256 =
     'bdb25011c393a673b310abca27d96ba54512e4560acca168299e4bd501364479'
-$expectedE2PgoGenerateArtifactGateSha256 =
+$expectedParentE2PgoGenerateArtifactGateSha256 =
     '04578e06f860f7613806d1b15872a61fc5218d90d1d76cbdf40172f4e71cf543'
-$expectedE2PostbuildFinalizationSha256 =
+$expectedParentE2CompleteSha256 =
+    '921874505d0ed8fed391c8292336a18e386c9765a77c737dafa0c19c6a7966cf'
+$expectedParentE2PostbuildFinalizationSha256 =
     'ab911d3c0cfa63c8fae7e3657ef86a20e984743d2d884fe1e62eda0e9017c045'
-$expectedE2PgoGenerateEngineSha256 =
+$expectedParentE2PgoGenerateEngineSha256 =
     'e5bac98a243e7caa27baeda094b8a4091801677a6b74a61b8824c5d413b89d30'
+$expectedParentE2WebProcessSha256 =
+    '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
+$expectedParentE2NetworkProcessSha256 =
+    'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
+$expectedParentE2LibraryHashSha256 =
+    '81829991b3969c84a21f9a68b120e84f2c835939ff61fb55e60372a64463413b'
+$expectedParentE2ToolsHashSha256 =
+    'd5f1f66aaba2e75af78cde8e0bde9c9cc79fa8ea6048b11884c1dec1198cd1a0'
+$expectedParentE2AllocatorEvidenceSha256 =
+    'ecba68f6c800fd3e9c7297d31edc200aba82678a9cab85e6dc0e4b3d9f1cca4c'
+$expectedE2ArtifactVolume =
+    'bb10browser-2444-artifacts-e2-pgo-generate-r4'
+$expectedE2DepsVolume =
+    'bb10browser-2444-deps-e1-integrated-r3'
+$expectedE2VolumeOwner =
+    'aae9b61aa0c64afb8d1958c620dd3a66'
+$expectedE2RepairToolGitHead =
+    '2853111089fcd564e82d80f493f89f62212fc5f1'
+$expectedE2RepairToolTree =
+    'bdbf58d39a3dc910411944d72d4225bfa70c7889'
+$expectedE2RepairToolBundleSha256 =
+    'd99ad45886a88a45fc119bf08dd86d382d390ee98163dfe561cff34376c9eeb7'
+$expectedE2RepairToolArchiveSha256 =
+    'f4a4a778f5a0512f9f548c523e3b1a33962171f88ada994fcb1d943b83156e10'
+$expectedE2RepairShellSha256 =
+    '2e53095ad511c78959bbea6c5ea865b8ce608966c96c7970aa384959dd74cf94'
+$expectedE2RepairSourceTreeSha256 =
+    '6c178407d476b0ca307832ff0b09c1fbf6c5a4921069a6c93ff1ddf38a523dcb'
+$expectedE2RepairEngineSha256 =
+    '2210d5fd14d480c78f28c48a2b0ce4a8bf0b206a8c7ae97bcbd122f2a65ed161'
+$expectedE2RepairStagedEngineSha256 =
+    '4d55fa5fd57a1d59ad7d0f3c39682e21d988b7c3ebea34920d4be99927c6e6d9'
+$expectedE2RepairWebProcessSha256 =
+    '81c702b00a235eb941b6fcefe5952457cbebca24502ffb8dbcce4748c8205a9c'
+$expectedE2RepairNetworkProcessSha256 =
+    'f671f1722d9654041be18e147ff257e4197b84389a25e751dae70f18a6b3fcc2'
+$expectedE2RepairInjectedBundleSha256 =
+    '9a431330597fbbdc58f08e59b91a2fbdb01bccac2fe790fea7a97f48a701bfb3'
+$expectedE2RepairBuildCheckpointSha256 =
+    'd82fc9e558f771033feb2811da846fe97731e26fa7c095cefd55cc326ae1e36e'
+$expectedE2RepairManifestSha256 =
+    'a9597b85fa5679e4361868a437559a12bbbf9712689ae4c419172cb401d61503'
+$expectedE2RepairGateSha256 =
+    'ff5e3c33873bd2637137a03b7aad513105255454c06acc44696de6da8a2586c6'
+$expectedE2RepairCompleteSha256 =
+    '6cbfd889b86fa8dcb79750a1cf84c9b0bd24a44f68a4147730c251b01cbb534d'
+$expectedE2RepairInstallHashSha256 =
+    'd3daadadf301382edcfbfb41a18ad020207111a66ddd5a85a87dee9831feeb1e'
+$expectedE2ParentR3EvidenceSha256 =
+    '36b02f0a300bde8f7a727e275b963eb6728db665749b8dfdda35d8b001544c0f'
+$expectedE2ParentR3ArchiveEntryCount = '211'
+$expectedE2ParentR3ArchiveTreeSha256 =
+    '32bd183d2e4e249be042084e94bca27f5b3fe2f7d1b3ed5c9cd471d8c9b90dff'
+$expectedE2RepairHashesSha256 =
+    'acb88a12c285cc10663c3c4100d42b8926491e2f1365f35198213744be0c58bf'
+$expectedE2RepairSourceDeltaSha256 =
+    'd9cdceb3fde65241889d58bad0f5bc566c88edd3f04fe294875b807a6c6200d4'
+$expectedE2RepairRebuiltOutputsSha256 =
+    '925b80cdc8120ad5ab27b3b9b87b613c30bf27bbd44991467c218ae1207f1ac1'
+$expectedE2RepairAbiGateSha256 =
+    '1450df97acb8b6dd9792e8fefeb837546a06424935be05d6cd62775d183a70f1'
 if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
         -not $PSBoundParameters.ContainsKey('RequireE1Integrated')) {
     # Preserve the historical E1 default while allowing an explicit PGO stage
@@ -125,7 +188,7 @@ if ($RequireE2PgoGenerate -and $BuildId -ne 142) {
     throw 'The recovered E2 training package requires -BuildId 142.'
 }
 $packageAppVersion = if ($RequireE2PgoGenerate) {
-    "b$BuildId-e2-pgo-generate-r3"
+    "b$BuildId-e2-pgo-generate-r4"
 } elseif ($RequireE3PgoUse) {
     "b$BuildId-e3-pgo-use-r3"
 } elseif ($RequireE1Integrated) {
@@ -337,6 +400,68 @@ if ($artifactVolume -notin $volumeNames) {
 }
 if ($DepsVolume -notin $volumeNames) {
     throw "Dependency volume is missing: $DepsVolume"
+}
+if ($RequireE2PgoGenerate) {
+    if ($ArtifactVolume -cne $expectedE2ArtifactVolume -or
+            $DepsVolume -cne $expectedE2DepsVolume) {
+        throw (
+            'B142 E2 r4 requires the exact repaired artifact/dependency ' +
+            "volumes: artifact=$expectedE2ArtifactVolume " +
+            "deps=$expectedE2DepsVolume"
+        )
+    }
+    $e2ArtifactVolumeInspection = @(
+        docker volume inspect $ArtifactVolume | ConvertFrom-Json
+    )
+    if ($LASTEXITCODE -ne 0 -or
+            $e2ArtifactVolumeInspection.Count -ne 1) {
+        throw "Could not inspect exact E2 r4 artifact volume: $ArtifactVolume"
+    }
+    $expectedE2ArtifactLabels = [ordered]@{
+        'bb10browser.allocator-policy' = 'system'
+        'bb10browser.clone-mode' = 'copy-parent'
+        'bb10browser.image-id' = $expectedContainerImageId
+        'bb10browser.immutable' = '1'
+        'bb10browser.invocation' = $expectedE2VolumeOwner
+        'bb10browser.mimalloc-compile-time' = 'off'
+        'bb10browser.parent' =
+            'bb10browser-2444-artifacts-e2-pgo-generate-r3'
+        'bb10browser.parent-r3-invocation' =
+            '1f04df5fc4cf49b8bc1746c790a722bc'
+        'bb10browser.profile' =
+            'bb10browser-2444-e2-pgo-generate-r4'
+        'bb10browser.profile-dump-method' =
+            'fixed-network-sigusr2-preterm-ui-term-v2'
+        'bb10browser.repair-shell-sha256' =
+            $expectedE2RepairShellSha256
+        'bb10browser.role' = 'artifacts'
+        'bb10browser.run' = 'e2-pgo-generate-r4'
+        'bb10browser.scope' = 'wpe2444-integrated-pgo'
+        'bb10browser.stage' = 'e2-generate'
+        'bb10browser.tool-archive-sha256' =
+            $expectedE2RepairToolArchiveSha256
+        'bb10browser.tool-bundle-sha256' =
+            $expectedE2RepairToolBundleSha256
+        'bb10browser.tool-git-head' =
+            $expectedE2RepairToolGitHead
+        'bb10browser.tool-tree' =
+            $expectedE2RepairToolTree
+    }
+    $e2ArtifactLabelsObject = $e2ArtifactVolumeInspection[0].Labels
+    $e2ArtifactLabelProperties = $e2ArtifactLabelsObject.PSObject.Properties
+    foreach ($expectedE2ArtifactLabel in
+            $expectedE2ArtifactLabels.GetEnumerator()) {
+        $actualLabelProperty =
+            $e2ArtifactLabelProperties[$expectedE2ArtifactLabel.Key]
+        if ($null -eq $actualLabelProperty -or
+                "$($actualLabelProperty.Value)" -cne
+                    "$($expectedE2ArtifactLabel.Value)") {
+            throw (
+                'E2 r4 artifact volume label mismatch: ' +
+                "$($expectedE2ArtifactLabel.Key)"
+            )
+        }
+    }
 }
 if (($RequireE2PgoGenerate -or $RequireE3PgoUse) -and
         $parentE1ArtifactVolume -notin $volumeNames) {
@@ -1504,8 +1629,21 @@ if ($RequireQnxFlatShmCacheV1) {
     $qnxFlatShmCacheV1ManifestSha256 = ''
     $qnxFlatShmCacheV1HashSha256 = ''
 }
-$jscO3V1ManifestName = 'JSC_O3_V1_BUILD_MANIFEST.txt'
-$jscO3V1HashName = 'jsc-o3-v1-sha256.txt'
+$pgoImmediateLineagePrefix = if ($RequireE2PgoGenerate) {
+    'parent-r3/'
+} else {
+    ''
+}
+$pgoImmediateLineageExpectedEngineSha256 =
+    if ($RequireE2PgoGenerate) {
+        $expectedParentE2PgoGenerateEngineSha256
+    } else {
+        'none'
+    }
+$jscO3V1ManifestName =
+    "${pgoImmediateLineagePrefix}JSC_O3_V1_BUILD_MANIFEST.txt"
+$jscO3V1HashName =
+    "${pgoImmediateLineagePrefix}jsc-o3-v1-sha256.txt"
 $jscO3V1Manifest = Join-Path $staging `
     "lib\build-provenance\$jscO3V1ManifestName"
 $jscO3V1Hash = Join-Path $staging `
@@ -1550,6 +1688,11 @@ if ($RequireJscO3V1) {
     $jscO3V1EngineSha256 = ([regex]::Match(
         $jscO3V1EngineRows[0],
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($RequireE2PgoGenerate -and
+            $jscO3V1EngineSha256 -cne
+                $pgoImmediateLineageExpectedEngineSha256) {
+        throw 'Nested parent-r3 JSC O3 lineage identifies a non-parent engine'
+    }
     $jscO3V1ManifestSha256 = (
         Get-FileHash -Algorithm SHA256 $jscO3V1Manifest
     ).Hash.ToLowerInvariant()
@@ -1564,8 +1707,10 @@ if ($RequireJscO3V1) {
     $jscO3V1ManifestSha256 = ''
     $jscO3V1HashSha256 = ''
 }
-$qnxSoftfpJitV1ManifestName = 'QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt'
-$qnxSoftfpJitV1HashName = 'qnx-softfp-jit-abi-v1-sha256.txt'
+$qnxSoftfpJitV1ManifestName =
+    "${pgoImmediateLineagePrefix}QNX_SOFTFP_JIT_ABI_V1_BUILD_MANIFEST.txt"
+$qnxSoftfpJitV1HashName =
+    "${pgoImmediateLineagePrefix}qnx-softfp-jit-abi-v1-sha256.txt"
 $qnxSoftfpJitV1Manifest = Join-Path $staging `
     "lib\build-provenance\$qnxSoftfpJitV1ManifestName"
 $qnxSoftfpJitV1Hash = Join-Path $staging `
@@ -1616,6 +1761,11 @@ if ($RequireQnxSoftfpJitAbiV1) {
     $qnxSoftfpJitV1EngineSha256 = ([regex]::Match(
         $qnxSoftfpJitV1EngineRows[0],
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($RequireE2PgoGenerate -and
+            $qnxSoftfpJitV1EngineSha256 -cne
+                $pgoImmediateLineageExpectedEngineSha256) {
+        throw 'Nested parent-r3 softfp JIT lineage identifies a non-parent engine'
+    }
     $qnxSoftfpJitV1ManifestSha256 = (
         Get-FileHash -Algorithm SHA256 $qnxSoftfpJitV1Manifest
     ).Hash.ToLowerInvariant()
@@ -1631,8 +1781,10 @@ if ($RequireQnxSoftfpJitAbiV1) {
     $qnxSoftfpJitV1ManifestSha256 = ''
     $qnxSoftfpJitV1HashSha256 = ''
 }
-$qnxArmJitGateV1ManifestName = 'QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt'
-$qnxArmJitGateV1HashName = 'qnx-arm-jit-gate-v1-sha256.txt'
+$qnxArmJitGateV1ManifestName =
+    "${pgoImmediateLineagePrefix}QNX_ARM_JIT_GATE_V1_BUILD_MANIFEST.txt"
+$qnxArmJitGateV1HashName =
+    "${pgoImmediateLineagePrefix}qnx-arm-jit-gate-v1-sha256.txt"
 $qnxArmJitGateV1Manifest = Join-Path $staging `
     "lib\build-provenance\$qnxArmJitGateV1ManifestName"
 $qnxArmJitGateV1Hash = Join-Path $staging `
@@ -1691,6 +1843,11 @@ if ($RequireQnxArmJitGateV1) {
     $qnxArmJitGateV1EngineSha256 = ([regex]::Match(
         $qnxArmJitGateV1EngineRows[0],
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($RequireE2PgoGenerate -and
+            $qnxArmJitGateV1EngineSha256 -cne
+                $pgoImmediateLineageExpectedEngineSha256) {
+        throw 'Nested parent-r3 ARM JIT lineage identifies a non-parent engine'
+    }
     $qnxArmJitGateV1ManifestSha256 = (
         Get-FileHash -Algorithm SHA256 $qnxArmJitGateV1Manifest
     ).Hash.ToLowerInvariant()
@@ -1706,8 +1863,10 @@ if ($RequireQnxArmJitGateV1) {
     $qnxArmJitGateV1ManifestSha256 = ''
     $qnxArmJitGateV1HashSha256 = ''
 }
-$qnxLaunchFailureV1ManifestName = 'QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt'
-$qnxLaunchFailureV1HashName = 'qnx-launch-failure-v1-sha256.txt'
+$qnxLaunchFailureV1ManifestName =
+    "${pgoImmediateLineagePrefix}QNX_LAUNCH_FAILURE_V1_BUILD_MANIFEST.txt"
+$qnxLaunchFailureV1HashName =
+    "${pgoImmediateLineagePrefix}qnx-launch-failure-v1-sha256.txt"
 $qnxLaunchFailureV1Manifest = Join-Path $staging `
     "lib\build-provenance\$qnxLaunchFailureV1ManifestName"
 $qnxLaunchFailureV1Hash = Join-Path $staging `
@@ -1751,6 +1910,11 @@ if ($RequireQnxLaunchFailureV1) {
     $qnxLaunchFailureV1EngineSha256 = ([regex]::Match(
         $qnxLaunchFailureV1EngineRows[0],
         '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    if ($RequireE2PgoGenerate -and
+            $qnxLaunchFailureV1EngineSha256 -cne
+                $pgoImmediateLineageExpectedEngineSha256) {
+        throw 'Nested parent-r3 launch-failure lineage identifies a non-parent engine'
+    }
     $qnxLaunchFailureV1ManifestSha256 = (
         Get-FileHash -Algorithm SHA256 $qnxLaunchFailureV1Manifest
     ).Hash.ToLowerInvariant()
@@ -2081,6 +2245,49 @@ $pgoJscRamMb = 'none'
 $pgoRamHttpCacheLimitMb = 'none'
 $pgoMemoryResourceCacheMb = 'none'
 $pgoPageCache = 'none'
+$pgoActiveAuthority = 'none'
+$pgoAllocatorEvidenceRole = 'none'
+$e2RepairCompleteName = 'none'
+$e2RepairCompleteSha256 = 'none'
+$e2RepairProfile = 'none'
+$e2RepairSourceTreeSha256 = 'none'
+$e2RepairBuildCheckpointSha256 = 'none'
+$e2RepairActiveEngineSha256 = 'none'
+$e2RepairActiveWebProcessSha256 = 'none'
+$e2RepairActiveNetworkProcessSha256 = 'none'
+$e2RepairActiveInjectedBundleSha256 = 'none'
+$e2RepairParentR3EvidenceIndexName = 'none'
+$e2RepairParentR3EvidenceIndexSha256 = 'none'
+$e2RepairParentR3ArchiveEntryCount = 'none'
+$e2RepairParentR3ArchiveTreeSha256 = 'none'
+$e2RepairToolGitHead = 'none'
+$e2RepairToolTree = 'none'
+$e2RepairToolBundleSha256 = 'none'
+$e2RepairToolArchiveSha256 = 'none'
+$e2RepairVolumeOwner = 'none'
+$e2ParentR3VolumeOwner = 'none'
+$e2RepairShellSha256 = 'none'
+$e2RepairEngineRecompiled = 'none'
+$e2RepairEngineRelinked = 'none'
+$e2RepairExplicitProfileDump = 'none'
+$e2ParentR3EvidenceRole = 'none'
+$e2ParentR3Profile = 'none'
+$e2ParentR3EngineSha256 = 'none'
+$e2ParentR3WebProcessSha256 = 'none'
+$e2ParentR3NetworkProcessSha256 = 'none'
+$e2ParentR3BuildManifestName = 'none'
+$e2ParentR3BuildManifestSha256 = 'none'
+$e2ParentR3ArtifactGateName = 'none'
+$e2ParentR3ArtifactGateSha256 = 'none'
+$e2ParentR3CompleteName = 'none'
+$e2ParentR3CompleteSha256 = 'none'
+$e2ParentR3PostbuildName = 'none'
+$e2ParentR3PostbuildSha256 = 'none'
+$e2ParentR3LibraryHashName = 'none'
+$e2ParentR3LibraryHashSha256 = 'none'
+$e2ParentR3ToolsHashName = 'none'
+$e2ParentR3ToolsHashSha256 = 'none'
+$e2ParentR3ComponentHashPolicy = 'none'
 $integratedTopEvidenceNames = @(
     'E1_INTEGRATED_BUILD_MANIFEST.txt',
     'E1_INTEGRATED_ARTIFACT_GATE.txt',
@@ -2099,7 +2306,668 @@ if (-not $RequireE2PgoGenerate -and
         (Test-Path $e2PostbuildFinalizationManifest)) {
     throw 'E2 postbuild finalization evidence is valid only in E2'
 }
-if ($requireIntegratedFamily) {
+if ($RequireE2PgoGenerate) {
+    $pgoActiveAuthority = 'e2-network-dump-v2-repair-v2'
+    $pgoStageManifestName =
+        'E2_PGO_NETWORK_DUMP_V2_REPAIR_MANIFEST.txt'
+    $pgoStageArtifactGateName =
+        'E2_PGO_NETWORK_DUMP_V2_REPAIR_GATE.txt'
+    $pgoStageLibraryHashName =
+        'E2_PGO_NETWORK_DUMP_V2_REPAIR_INSTALL_SHA256.txt'
+    $pgoStageStagedHashName = 'e2-pgo-generate-staged-sha256.txt'
+    $pgoStageToolsHashName = 'none'
+    $e2RepairCompleteName =
+        'E2_PGO_NETWORK_DUMP_V2_REPAIR_COMPLETE.txt'
+    $e2RepairBuildCheckpointName =
+        'E2_PGO_NETWORK_DUMP_V2_REPAIR_BUILD_CHECKPOINT.txt'
+    $e2RepairParentR3EvidenceIndexName =
+        'parent-r3/PARENT_R3_EVIDENCE_SHA256.txt'
+    $e2RepairProfile = 'bb10browser-2444-e2-pgo-generate-r4'
+    $e2ParentR3EvidenceRole = 'lineage-only'
+    $e2ParentR3Profile = 'bb10browser-2444-e2-pgo-generate-r3'
+    $e2ParentR3BuildManifestName =
+        'parent-r3/E2_PGO_GENERATE_BUILD_MANIFEST.txt'
+    $e2ParentR3ArtifactGateName =
+        'parent-r3/E2_PGO_GENERATE_ARTIFACT_GATE.txt'
+    $e2ParentR3CompleteName =
+        'parent-r3/E2_PGO_GENERATE_COMPLETE.txt'
+    $e2ParentR3PostbuildName =
+        'parent-r3/E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt'
+    $e2ParentR3LibraryHashName =
+        'parent-r3/e2-pgo-generate-library-sha256.txt'
+    $e2ParentR3ToolsHashName =
+        'parent-r3/e2-pgo-generate-tools-sha256.txt'
+    $e2ParentR3ComponentHashPolicy = 'match-parent-engine'
+    $pgoAllocatorEvidenceRole = 'parent-r3-lineage-only'
+    $pgoAllocatorEvidenceRecordedName =
+        'parent-r3/PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt'
+    $pgoAllocatorPolicy = 'system'
+
+    $e2ProvenanceRoot = Join-Path $staging 'lib\build-provenance'
+    $pgoStageManifest = Join-Path $e2ProvenanceRoot `
+        $pgoStageManifestName
+    $pgoStageArtifactGate = Join-Path $e2ProvenanceRoot `
+        $pgoStageArtifactGateName
+    $pgoStageLibraryHash = Join-Path $e2ProvenanceRoot `
+        $pgoStageLibraryHashName
+    $pgoStageStagedHash = Join-Path $e2ProvenanceRoot `
+        $pgoStageStagedHashName
+    $e2RepairComplete = Join-Path $e2ProvenanceRoot `
+        $e2RepairCompleteName
+    $e2RepairBuildCheckpoint = Join-Path $e2ProvenanceRoot `
+        $e2RepairBuildCheckpointName
+    $e2ParentR3Root = Join-Path $e2ProvenanceRoot 'parent-r3'
+    $e2RepairParentR3EvidenceIndex = Join-Path $e2ProvenanceRoot `
+        $e2RepairParentR3EvidenceIndexName
+    $e2RepairRequiredEvidence = @(
+        $pgoStageManifest,
+        $pgoStageArtifactGate,
+        $pgoStageLibraryHash,
+        $pgoStageStagedHash,
+        $e2RepairComplete,
+        $e2RepairBuildCheckpoint,
+        $e2RepairParentR3EvidenceIndex
+    )
+    foreach ($e2RepairEvidence in $e2RepairRequiredEvidence) {
+        if (-not (Test-Path -LiteralPath $e2RepairEvidence -PathType Leaf) -or
+                (Get-Item -LiteralPath $e2RepairEvidence).Length -le 0) {
+            throw "Required E2 r4 repair evidence is missing: $e2RepairEvidence"
+        }
+    }
+    foreach ($forbiddenFlatParentR3Evidence in @(
+        'E2_PGO_GENERATE_BUILD_MANIFEST.txt',
+        'E2_PGO_GENERATE_ARTIFACT_GATE.txt',
+        'E2_PGO_GENERATE_COMPLETE.txt',
+        'E2_PGO_POSTBUILD_FINALIZATION_MANIFEST.txt',
+        'e2-pgo-generate-library-sha256.txt',
+        'e2-pgo-generate-tools-sha256.txt',
+        'PGO_SYSTEM_ALLOCATOR_EVIDENCE.txt'
+    ) + $e1ComponentEvidenceNames) {
+        if (Test-Path -LiteralPath (Join-Path $e2ProvenanceRoot `
+                    $forbiddenFlatParentR3Evidence)) {
+            throw (
+                'E2 r3 lineage evidence must be nested under parent-r3: ' +
+                $forbiddenFlatParentR3Evidence
+            )
+        }
+    }
+
+    $pgoStageManifestText = [IO.File]::ReadAllText($pgoStageManifest)
+    $pgoStageArtifactGateText =
+        [IO.File]::ReadAllText($pgoStageArtifactGate)
+    $e2RepairCompleteText = [IO.File]::ReadAllText($e2RepairComplete)
+    foreach ($e2RepairManifestGate in @(
+        'schema=wpe2444-e2-network-dump-v2-repair-manifest-v2',
+        "profile=$e2RepairProfile",
+        'stage=e2-generate',
+        'pgo_mode=generate',
+        'pgo=generate-instrumented',
+        'training_only=1',
+        'profile_filename_pattern=%p-%m.profraw',
+        'explicit_profile_dump=ui-web-finalize-network-usr2-main-context-v2',
+        'engine_recompiled=1',
+        'engine_relinked=1',
+        'allocator_policy=system',
+        'mimalloc_compile_time=off',
+        'canonical_parent_r3_evidence=byte-exact-preserved',
+        'canonical_parent_r3_location=parent-r3',
+        'canonical_parent_r3_component_hashes=lineage-only',
+        'active_repair_is_old_e2_canonical=0',
+        'authoritative_repair_output=artifact-install',
+        'status=pass'
+    )) {
+        $e2RepairManifestParts = $e2RepairManifestGate.Split('=', 2)
+        if ((Get-ExactManifestValue -Text $pgoStageManifestText `
+                    -Field $e2RepairManifestParts[0] `
+                    -Context 'E2 r4 repair manifest') -cne
+                $e2RepairManifestParts[1]) {
+            throw "E2 r4 repair manifest mismatch: $($e2RepairManifestParts[0])"
+        }
+    }
+    foreach ($e2RepairGateContract in @(
+        'schema=wpe2444-e2-network-dump-v2-repair-artifact-gate-v2',
+        "profile=$e2RepairProfile",
+        'stage=e2-generate',
+        'binary_validation_scope=all-shipped-elf',
+        'shipped_elf_set=match-e1-and-parent-r3',
+        'install_path_set=match-parent-r3',
+        'install_content_change_allowlist=engine,web-process,network-process,injected-bundle',
+        'public_abi=match-e1',
+        'needed_soname=match-e1',
+        'tls_contract=match-e1',
+        'profile_sections=present',
+        'profile_runtime=static-present',
+        'allocator_policy=system',
+        'mimalloc_compile_time=off',
+        'canonical_parent_r3_evidence=byte-exact-preserved',
+        'canonical_parent_r3_location=parent-r3',
+        'canonical_parent_r3_component_hashes=lineage-only',
+        'canonical_parent_r3_complete_is_provenance-only',
+        'active_repair_is_old_e2_canonical=0',
+        'authoritative_repair_output=artifact-install',
+        'status=pass'
+    )) {
+        $e2RepairGateParts = $e2RepairGateContract.Split('=', 2)
+        if ((Get-ExactManifestValue -Text $pgoStageArtifactGateText `
+                    -Field $e2RepairGateParts[0] `
+                    -Context 'E2 r4 repair artifact gate') -cne
+                $e2RepairGateParts[1]) {
+            throw "E2 r4 repair artifact gate mismatch: $($e2RepairGateParts[0])"
+        }
+    }
+    foreach ($e2RepairCompleteContract in @(
+        'schema=wpe2444-e2-network-dump-v2-repair-complete-v2',
+        "profile=$e2RepairProfile",
+        'stage=e2-generate',
+        'canonical_parent_r3_evidence=byte-exact-preserved',
+        'canonical_parent_r3_location=parent-r3',
+        'canonical_parent_r3_component_hashes=lineage-only',
+        'canonical_parent_r3_complete_is_provenance-only',
+        'active_repair_is_old_e2_canonical=0',
+        'authoritative_repair_output=artifact-install',
+        'status=pass'
+    )) {
+        $e2RepairCompleteParts = $e2RepairCompleteContract.Split('=', 2)
+        if ((Get-ExactManifestValue -Text $e2RepairCompleteText `
+                    -Field $e2RepairCompleteParts[0] `
+                    -Context 'E2 r4 repair complete') -cne
+                $e2RepairCompleteParts[1]) {
+            throw "E2 r4 repair complete mismatch: $($e2RepairCompleteParts[0])"
+        }
+    }
+
+    $pgoStageManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $pgoStageManifest
+    ).Hash.ToLowerInvariant()
+    $pgoStageArtifactGateSha256 = (
+        Get-FileHash -Algorithm SHA256 $pgoStageArtifactGate
+    ).Hash.ToLowerInvariant()
+    $e2RepairCompleteSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2RepairComplete
+    ).Hash.ToLowerInvariant()
+    $e2RepairBuildCheckpointSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2RepairBuildCheckpoint
+    ).Hash.ToLowerInvariant()
+    $pgoStageLibraryHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $pgoStageLibraryHash
+    ).Hash.ToLowerInvariant()
+    $e2RepairParentR3EvidenceIndexSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2RepairParentR3EvidenceIndex
+    ).Hash.ToLowerInvariant()
+    if ($pgoStageManifestSha256 -cne $expectedE2RepairManifestSha256 -or
+            $pgoStageArtifactGateSha256 -cne
+                $expectedE2RepairGateSha256 -or
+            $e2RepairCompleteSha256 -cne
+                $expectedE2RepairCompleteSha256 -or
+            $e2RepairBuildCheckpointSha256 -cne
+                $expectedE2RepairBuildCheckpointSha256 -or
+            $pgoStageLibraryHashSha256 -cne
+                $expectedE2RepairInstallHashSha256 -or
+            $e2RepairParentR3EvidenceIndexSha256 -cne
+                $expectedE2ParentR3EvidenceSha256) {
+        throw 'B142 requires the exact finalized E2 r4 repair evidence set'
+    }
+    if ((Get-ExactManifestValue -Text $pgoStageArtifactGateText `
+                -Field 'repair_manifest_sha256' `
+                -Context 'E2 r4 repair artifact gate') -cne
+            $pgoStageManifestSha256 -or
+            (Get-ExactManifestValue -Text $e2RepairCompleteText `
+                -Field 'repair_manifest_sha256' `
+                -Context 'E2 r4 repair complete') -cne
+            $pgoStageManifestSha256 -or
+            (Get-ExactManifestValue -Text $e2RepairCompleteText `
+                -Field 'repair_gate_sha256' `
+                -Context 'E2 r4 repair complete') -cne
+            $pgoStageArtifactGateSha256) {
+        throw 'E2 r4 repair manifest/gate/complete hash chain is inconsistent'
+    }
+
+    $e2RepairCrossEvidence = @(
+        $pgoStageManifestText,
+        $pgoStageArtifactGateText,
+        $e2RepairCompleteText
+    )
+    $e2RepairExpectedCrossFields = [ordered]@{
+        'profile' = $e2RepairProfile
+        'stage' = 'e2-generate'
+        'active_engine_sha256' = $expectedE2RepairEngineSha256
+        'active_web_process_sha256' =
+            $expectedE2RepairWebProcessSha256
+        'active_network_process_sha256' =
+            $expectedE2RepairNetworkProcessSha256
+        'active_injected_bundle_sha256' =
+            $expectedE2RepairInjectedBundleSha256
+        'engine_sha256' = $expectedE2RepairEngineSha256
+        'web_process_sha256' = $expectedE2RepairWebProcessSha256
+        'network_process_sha256' =
+            $expectedE2RepairNetworkProcessSha256
+        'injected_bundle_sha256' =
+            $expectedE2RepairInjectedBundleSha256
+        'source_tree_sha256' = $expectedE2RepairSourceTreeSha256
+        'build_checkpoint_sha256' =
+            $expectedE2RepairBuildCheckpointSha256
+        'install_hash_manifest_sha256' =
+            $expectedE2RepairInstallHashSha256
+        'repair_hashes_sha256' = $expectedE2RepairHashesSha256
+        'repair_source_delta_sha256' =
+            $expectedE2RepairSourceDeltaSha256
+        'repair_rebuilt_outputs_sha256' =
+            $expectedE2RepairRebuiltOutputsSha256
+        'repair_abi_gate_sha256' = $expectedE2RepairAbiGateSha256
+        'parent_r3_evidence_sha256' =
+            $expectedE2ParentR3EvidenceSha256
+        'parent_r3_archive_entry_count' =
+            $expectedE2ParentR3ArchiveEntryCount
+        'parent_r3_archive_tree_sha256' =
+            $expectedE2ParentR3ArchiveTreeSha256
+        'parent_profile' = 'bb10browser-2444-e2-pgo-generate-r3'
+        'parent_e1_git_head' = $expectedParentE1GitHead
+        'parent_e1_webkit_sha256' = $expectedParentE1WebKitSha256
+        'parent_e1_build_manifest_sha256' =
+            $expectedParentE1BuildManifestSha256
+        'parent_e1_artifact_gate_sha256' =
+            $expectedParentE1ArtifactGateSha256
+        'parent_engine_sha256' =
+            $expectedParentE2PgoGenerateEngineSha256
+        'parent_web_process_sha256' =
+            $expectedParentE2WebProcessSha256
+        'parent_network_process_sha256' =
+            $expectedParentE2NetworkProcessSha256
+        'parent_build_manifest_sha256' =
+            $expectedParentE2PgoGenerateManifestSha256
+        'parent_artifact_gate_sha256' =
+            $expectedParentE2PgoGenerateArtifactGateSha256
+        'parent_complete_sha256' = $expectedParentE2CompleteSha256
+    }
+    foreach ($e2RepairExpectedCrossField in
+            $e2RepairExpectedCrossFields.GetEnumerator()) {
+        foreach ($e2RepairEvidenceText in $e2RepairCrossEvidence) {
+            if ((Get-ExactManifestValue -Text $e2RepairEvidenceText `
+                        -Field $e2RepairExpectedCrossField.Key `
+                        -Context 'E2 r4 repair cross-evidence') -cne
+                    "$($e2RepairExpectedCrossField.Value)") {
+                throw (
+                    'E2 r4 repair cross-evidence mismatch: ' +
+                    $e2RepairExpectedCrossField.Key
+                )
+            }
+        }
+    }
+    if ((Get-ExactManifestValue -Text $pgoStageArtifactGateText `
+                -Field 'candidate_sha256' `
+                -Context 'E2 r4 repair artifact gate') -cne
+            $expectedE2RepairEngineSha256) {
+        throw 'E2 r4 repair gate candidate is not the active repaired engine'
+    }
+
+    $e2RepairToolGitHead = Get-ExactManifestValue `
+        -Text $pgoStageManifestText -Field 'repair_tool_git_head' `
+        -Context 'E2 r4 repair manifest'
+    $e2RepairToolTree = Get-ExactManifestValue `
+        -Text $pgoStageManifestText -Field 'repair_tool_tree' `
+        -Context 'E2 r4 repair manifest'
+    $e2RepairToolBundleSha256 = Get-ExactManifestValue `
+        -Text $pgoStageManifestText -Field 'repair_tool_bundle_sha256' `
+        -Context 'E2 r4 repair manifest'
+    $e2RepairToolArchiveSha256 = Get-ExactManifestValue `
+        -Text $pgoStageManifestText -Field 'repair_tool_archive_sha256' `
+        -Context 'E2 r4 repair manifest'
+    if ($e2RepairToolGitHead -cne $expectedE2RepairToolGitHead -or
+            $e2RepairToolTree -cne $expectedE2RepairToolTree -or
+            $e2RepairToolBundleSha256 -cne
+                $expectedE2RepairToolBundleSha256 -or
+            $e2RepairToolArchiveSha256 -cne
+                $expectedE2RepairToolArchiveSha256) {
+        throw 'E2 r4 repair tool identity does not match the pinned producer'
+    }
+    $e2RepairVolumeOwner = $expectedE2VolumeOwner
+    $e2ParentR3VolumeOwner = '1f04df5fc4cf49b8bc1746c790a722bc'
+    $e2RepairShellSha256 = $expectedE2RepairShellSha256
+    $e2RepairSourceTreeSha256 = $expectedE2RepairSourceTreeSha256
+    $e2RepairActiveEngineSha256 = $expectedE2RepairEngineSha256
+    $e2RepairActiveWebProcessSha256 =
+        $expectedE2RepairWebProcessSha256
+    $e2RepairActiveNetworkProcessSha256 =
+        $expectedE2RepairNetworkProcessSha256
+    $e2RepairActiveInjectedBundleSha256 =
+        $expectedE2RepairInjectedBundleSha256
+    $e2RepairEngineRecompiled = '1'
+    $e2RepairEngineRelinked = '1'
+    $e2RepairExplicitProfileDump =
+        'ui-web-finalize-network-usr2-main-context-v2'
+    $pgoSourceEngineSha256 = $e2RepairActiveEngineSha256
+    $pgoProfileRuntimeSha256 = Get-ExactManifestValue `
+        -Text $pgoStageManifestText -Field 'profile_runtime_sha256' `
+        -Context 'E2 r4 repair manifest'
+    if ($pgoProfileRuntimeSha256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'E2 r4 profile runtime SHA256 is malformed'
+    }
+
+    $e2InstallHashLines = @(Get-Content $pgoStageLibraryHash)
+    $e2InstallHashInvalidLines = @($e2InstallHashLines |
+        Where-Object {
+            $_ -notmatch '^[0-9a-fA-F]{64}\s+\S+\s*$'
+        })
+    if ($e2InstallHashInvalidLines.Count -gt 0) {
+        throw 'E2 r4 repair install SHA256 manifest is malformed'
+    }
+    $e2InstallArtifacts = @(
+        [pscustomobject]@{
+            Name = 'engine'
+            Pattern = 'lib/libWPEWebKit-2\.0\.so\.1\.3\.5$'
+            Expected = $e2RepairActiveEngineSha256
+            Staged = $null
+        },
+        [pscustomobject]@{
+            Name = 'web process'
+            Pattern = 'libexec/wpe-webkit-2\.0/WPEWebProcess$'
+            Expected = $e2RepairActiveWebProcessSha256
+            Staged = Join-Path $staging `
+                'libexec\wpe-webkit-2.0\WPEWebProcess.bin'
+        },
+        [pscustomobject]@{
+            Name = 'network process'
+            Pattern = 'libexec/wpe-webkit-2\.0/WPENetworkProcess$'
+            Expected = $e2RepairActiveNetworkProcessSha256
+            Staged = Join-Path $staging `
+                'libexec\wpe-webkit-2.0\WPENetworkProcess.bin'
+        },
+        [pscustomobject]@{
+            Name = 'injected bundle'
+            Pattern =
+                'lib/wpe-webkit-2\.0/injected-bundle/libWPEInjectedBundle\.so$'
+            Expected = $e2RepairActiveInjectedBundleSha256
+            Staged = Join-Path $staging `
+                'lib\wpe-webkit-2.0\injected-bundle\libWPEInjectedBundle.so'
+        }
+    )
+    foreach ($e2InstallArtifact in $e2InstallArtifacts) {
+        $e2InstallArtifactRows = @($e2InstallHashLines |
+            Where-Object {
+                $_ -match (
+                    '^([0-9a-fA-F]{64})\s+\S*' +
+                    $e2InstallArtifact.Pattern + '\s*$'
+                )
+            })
+        if ($e2InstallArtifactRows.Count -ne 1) {
+            throw (
+                'E2 r4 repair install manifest must identify one ' +
+                $e2InstallArtifact.Name
+            )
+        }
+        $e2InstallArtifactSha256 = ([regex]::Match(
+            $e2InstallArtifactRows[0],
+            '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+        if ($e2InstallArtifactSha256 -cne
+                $e2InstallArtifact.Expected) {
+            throw (
+                'E2 r4 repair install hash mismatch: ' +
+                $e2InstallArtifact.Name
+            )
+        }
+        if ($null -ne $e2InstallArtifact.Staged) {
+            $e2ActualStagedArtifactSha256 = (
+                Get-FileHash -Algorithm SHA256 `
+                    $e2InstallArtifact.Staged
+            ).Hash.ToLowerInvariant()
+            if ($e2ActualStagedArtifactSha256 -cne
+                    $e2InstallArtifact.Expected) {
+                throw (
+                    'E2 r4 staged artifact does not match active repair: ' +
+                    $e2InstallArtifact.Name
+                )
+            }
+        }
+    }
+
+    $e2ParentR3BuildManifest = Join-Path $e2ProvenanceRoot `
+        $e2ParentR3BuildManifestName
+    $e2ParentR3ArtifactGate = Join-Path $e2ProvenanceRoot `
+        $e2ParentR3ArtifactGateName
+    $e2ParentR3Complete = Join-Path $e2ProvenanceRoot `
+        $e2ParentR3CompleteName
+    $e2ParentR3Postbuild = Join-Path $e2ProvenanceRoot `
+        $e2ParentR3PostbuildName
+    $e2ParentR3LibraryHash = Join-Path $e2ProvenanceRoot `
+        $e2ParentR3LibraryHashName
+    $e2ParentR3ToolsHash = Join-Path $e2ProvenanceRoot `
+        $e2ParentR3ToolsHashName
+    $e2ParentR3AllocatorEvidence = Join-Path $e2ParentR3Root `
+        $pgoAllocatorEvidenceName
+    $e2ParentR3RequiredEvidence = @(
+        $e2ParentR3BuildManifest,
+        $e2ParentR3ArtifactGate,
+        $e2ParentR3Complete,
+        $e2ParentR3Postbuild,
+        $e2ParentR3LibraryHash,
+        $e2ParentR3ToolsHash,
+        $e2ParentR3AllocatorEvidence
+    )
+    $e2ParentR3RequiredEvidence += @(
+        @($e1ComponentEvidenceNames | ForEach-Object {
+            Join-Path $e2ParentR3Root $_
+        })
+    )
+    foreach ($e2ParentR3Evidence in $e2ParentR3RequiredEvidence) {
+        if (-not (Test-Path -LiteralPath $e2ParentR3Evidence `
+                    -PathType Leaf) -or
+                (Get-Item -LiteralPath $e2ParentR3Evidence).Length -le 0) {
+            throw "Required parent-r3 lineage evidence is missing: $e2ParentR3Evidence"
+        }
+    }
+    $e2ParentR3BuildManifestSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3BuildManifest
+    ).Hash.ToLowerInvariant()
+    $e2ParentR3ArtifactGateSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3ArtifactGate
+    ).Hash.ToLowerInvariant()
+    $e2ParentR3CompleteSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3Complete
+    ).Hash.ToLowerInvariant()
+    $e2ParentR3PostbuildSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3Postbuild
+    ).Hash.ToLowerInvariant()
+    $e2ParentR3LibraryHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3LibraryHash
+    ).Hash.ToLowerInvariant()
+    $e2ParentR3ToolsHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3ToolsHash
+    ).Hash.ToLowerInvariant()
+    $pgoAllocatorEvidenceSha256 = (
+        Get-FileHash -Algorithm SHA256 $e2ParentR3AllocatorEvidence
+    ).Hash.ToLowerInvariant()
+    if ($e2ParentR3BuildManifestSha256 -cne
+                $expectedParentE2PgoGenerateManifestSha256 -or
+            $e2ParentR3ArtifactGateSha256 -cne
+                $expectedParentE2PgoGenerateArtifactGateSha256 -or
+            $e2ParentR3CompleteSha256 -cne
+                $expectedParentE2CompleteSha256 -or
+            $e2ParentR3PostbuildSha256 -cne
+                $expectedParentE2PostbuildFinalizationSha256 -or
+            $e2ParentR3LibraryHashSha256 -cne
+                $expectedParentE2LibraryHashSha256 -or
+            $e2ParentR3ToolsHashSha256 -cne
+                $expectedParentE2ToolsHashSha256 -or
+            $pgoAllocatorEvidenceSha256 -cne
+                $expectedParentE2AllocatorEvidenceSha256) {
+        throw 'Nested parent-r3 lineage does not match the exact E2 r3 parent'
+    }
+    foreach ($e2ParentProfileEvidence in @(
+        $e2ParentR3BuildManifest,
+        $e2ParentR3ArtifactGate,
+        $e2ParentR3Complete,
+        $e2ParentR3Postbuild
+    )) {
+        $e2ParentProfileEvidenceText =
+            [IO.File]::ReadAllText($e2ParentProfileEvidence)
+        if ((Get-ExactManifestValue -Text $e2ParentProfileEvidenceText `
+                    -Field 'profile' -Context 'parent-r3 lineage') -cne
+                $e2ParentR3Profile) {
+            throw 'Nested parent-r3 evidence identifies a different profile'
+        }
+    }
+    $e2ParentR3PostbuildText =
+        [IO.File]::ReadAllText($e2ParentR3Postbuild)
+    foreach ($e2ParentPostbuildContract in @(
+        'schema=wpe2444-e2-postbuild-finalization-v1',
+        'engine_recompiled=0',
+        'engine_relinked=0',
+        'install_invoked=0',
+        'status=pass'
+    )) {
+        $e2ParentPostbuildParts =
+            $e2ParentPostbuildContract.Split('=', 2)
+        if ((Get-ExactManifestValue -Text $e2ParentR3PostbuildText `
+                    -Field $e2ParentPostbuildParts[0] `
+                    -Context 'parent-r3 postbuild lineage') -cne
+                $e2ParentPostbuildParts[1]) {
+            throw (
+                'Nested parent-r3 postbuild contract mismatch: ' +
+                $e2ParentPostbuildParts[0]
+            )
+        }
+    }
+    $e2ParentR3IndexText =
+        [IO.File]::ReadAllText($e2RepairParentR3EvidenceIndex)
+    $e2ParentR3IndexContracts = [ordered]@{
+        'schema' =
+            'wpe2444-e2-network-dump-v2-parent-r3-evidence-index-v1'
+        'profile' = $e2ParentR3Profile
+        'owner_nonce' = '1f04df5fc4cf49b8bc1746c790a722bc'
+        'engine_sha256' = $expectedParentE2PgoGenerateEngineSha256
+        'build_manifest_sha256' =
+            $expectedParentE2PgoGenerateManifestSha256
+        'artifact_gate_sha256' =
+            $expectedParentE2PgoGenerateArtifactGateSha256
+        'complete_sha256' = $expectedParentE2CompleteSha256
+        'postbuild_sha256' =
+            $expectedParentE2PostbuildFinalizationSha256
+        'library_hash_sha256' = $expectedParentE2LibraryHashSha256
+        'allocator_sha256' =
+            $expectedParentE2AllocatorEvidenceSha256
+        'archive_entry_count' = $expectedE2ParentR3ArchiveEntryCount
+        'archive_tree_sha256' =
+            $expectedE2ParentR3ArchiveTreeSha256
+        'canonical_files' = 'byte-exact-readonly-parent'
+        'status' = 'pass'
+    }
+    foreach ($e2ParentR3IndexContract in
+            $e2ParentR3IndexContracts.GetEnumerator()) {
+        if ((Get-ExactManifestValue -Text $e2ParentR3IndexText `
+                    -Field $e2ParentR3IndexContract.Key `
+                    -Context 'parent-r3 evidence index') -cne
+                "$($e2ParentR3IndexContract.Value)") {
+            throw (
+                'Nested parent-r3 evidence index mismatch: ' +
+                $e2ParentR3IndexContract.Key
+            )
+        }
+    }
+    $e2RepairParentR3ArchiveEntryCount =
+        $expectedE2ParentR3ArchiveEntryCount
+    $e2RepairParentR3ArchiveTreeSha256 =
+        $expectedE2ParentR3ArchiveTreeSha256
+    $e2ParentR3EngineSha256 =
+        $expectedParentE2PgoGenerateEngineSha256
+    $e2ParentR3WebProcessSha256 = $expectedParentE2WebProcessSha256
+    $e2ParentR3NetworkProcessSha256 =
+        $expectedParentE2NetworkProcessSha256
+    foreach ($e2ParentComponentHashName in $e1ComponentHashNames) {
+        $e2ParentComponentHashPath = Join-Path $e2ParentR3Root `
+            $e2ParentComponentHashName
+        $e2ParentComponentEngineRows = @(
+            Get-Content $e2ParentComponentHashPath | Where-Object {
+                $_ -match '^([0-9a-fA-F]{64})\s+\S*libWPEWebKit-2\.0\.so\.1\.3\.5\s*$'
+            })
+        if ($e2ParentComponentEngineRows.Count -ne 1 -or
+                ([regex]::Match(
+                    $e2ParentComponentEngineRows[0],
+                    '^[0-9a-fA-F]{64}').Value).ToLowerInvariant() -cne
+                $e2ParentR3EngineSha256) {
+            throw (
+                'Nested parent-r3 component hash is not lineage-only: ' +
+                $e2ParentComponentHashName
+            )
+        }
+    }
+
+    $pgoStagedRows = @(Get-Content $pgoStageStagedHash |
+        Where-Object {
+            $_ -match '^([0-9a-fA-F]{64})\s+lib/libWPEWebKit-2\.0\.so\.1\s*$'
+        })
+    if ($pgoStagedRows.Count -ne 1) {
+        throw 'E2 r4 staged SHA256 must identify one packaged engine DSO'
+    }
+    $pgoStagedEngineSha256 = ([regex]::Match(
+        $pgoStagedRows[0],
+        '^[0-9a-fA-F]{64}').Value).ToLowerInvariant()
+    $actualPgoStagedEngineSha256 = (
+        Get-FileHash -Algorithm SHA256 `
+            (Join-Path $staging 'lib\libWPEWebKit-2.0.so.1')
+    ).Hash.ToLowerInvariant()
+    if ($pgoStagedEngineSha256 -cne $actualPgoStagedEngineSha256) {
+        throw 'E2 r4 staged SHA256 does not match the packaged engine'
+    }
+    if ($pgoStagedEngineSha256 -cne
+            $expectedE2RepairStagedEngineSha256) {
+        throw 'E2 r4 packaged engine is not the deterministic strip of the pinned repair engine'
+    }
+    $pgoStageStagedHashSha256 = (
+        Get-FileHash -Algorithm SHA256 $pgoStageStagedHash
+    ).Hash.ToLowerInvariant()
+
+    $parentE1GitHead = $expectedParentE1GitHead
+    $parentE1WebKitSha256 = $expectedParentE1WebKitSha256
+    $parentE1BuildManifestSha256 =
+        $expectedParentE1BuildManifestSha256
+    $parentE1ArtifactGateSha256 =
+        $expectedParentE1ArtifactGateSha256
+    $pgoParentE1ArtifactVolumeRecorded = $parentE1ArtifactVolume
+    $pgoParentE1LineageOverlayName =
+        $pgoParentE1LineageOverlayEvidenceName
+    $pgoParentE1LineageOverlay = Join-Path $e2ProvenanceRoot `
+        $pgoParentE1LineageOverlayName
+    if (-not (Test-Path -LiteralPath $pgoParentE1LineageOverlay `
+                -PathType Leaf)) {
+        throw 'E2 r4 parent E1 lineage overlay is missing'
+    }
+    $pgoParentE1LineageOverlayText =
+        [IO.File]::ReadAllText($pgoParentE1LineageOverlay)
+    foreach ($pgoParentOverlayGate in @(
+        'schema=bb10browser44-pgo-parent-e1-r3-lineage-overlay-v2',
+        'stage=e2-generate',
+        'policy=pgo-stage-current-engine-authority+exact-e1-historical-lineage+parent-r3-lineage-only',
+        "parent_e1_artifact_volume=$parentE1ArtifactVolume",
+        "parent_e1_git_head=$parentE1GitHead",
+        "parent_e1_webkit_sha256=$parentE1WebKitSha256",
+        "parent_e1_build_manifest_sha256=$parentE1BuildManifestSha256",
+        "parent_e1_artifact_gate_sha256=$parentE1ArtifactGateSha256",
+        "current_engine_sha256=$pgoSourceEngineSha256",
+        "current_engine_authority=$pgoStageManifestName+$pgoStageArtifactGateName+$e2RepairCompleteName+$pgoStageLibraryHashName",
+        'parent_r3_directory=parent-r3',
+        'parent_r3_role=lineage-only',
+        "parent_r3_evidence_sha256=$e2RepairParentR3EvidenceIndexSha256",
+        "parent_r3_archive_entry_count=$e2RepairParentR3ArchiveEntryCount",
+        "parent_r3_archive_tree_sha256=$e2RepairParentR3ArchiveTreeSha256",
+        'status=pass'
+    )) {
+        $pgoParentOverlayParts = $pgoParentOverlayGate.Split('=', 2)
+        if ((Get-ExactManifestValue `
+                    -Text $pgoParentE1LineageOverlayText `
+                    -Field $pgoParentOverlayParts[0] `
+                    -Context 'E2 r4 parent E1 lineage overlay') -cne
+                $pgoParentOverlayParts[1]) {
+            throw (
+                'E2 r4 parent E1 lineage overlay mismatch: ' +
+                $pgoParentOverlayParts[0]
+            )
+        }
+    }
+    $pgoParentE1LineageOverlaySha256 = (
+        Get-FileHash -Algorithm SHA256 $pgoParentE1LineageOverlay
+    ).Hash.ToLowerInvariant()
+}
+if ($requireIntegratedFamily -and -not $RequireE2PgoGenerate) {
     switch ($pgoStage) {
         'e1-off' {
             $pgoStageManifestName = 'E1_INTEGRATED_BUILD_MANIFEST.txt'
@@ -3106,17 +3974,6 @@ if ($requireIntegratedFamily) {
         $pgoStageManifest).Hash.ToLowerInvariant()
     $pgoStageArtifactGateSha256 = (Get-FileHash -Algorithm SHA256 `
         $pgoStageArtifactGate).Hash.ToLowerInvariant()
-    if ($RequireE2PgoGenerate -and (
-            $pgoStageManifestSha256 -cne
-                $expectedE2PgoGenerateManifestSha256 -or
-            $pgoStageArtifactGateSha256 -cne
-                $expectedE2PgoGenerateArtifactGateSha256 -or
-            $e2PostbuildFinalizationManifestSha256 -cne
-                $expectedE2PostbuildFinalizationSha256 -or
-            $pgoSourceEngineSha256 -cne
-                $expectedE2PgoGenerateEngineSha256)) {
-        throw 'B142 requires the exact finalized E2 PGO-generate artifact set'
-    }
     $pgoStageLibraryHashSha256 = (Get-FileHash -Algorithm SHA256 `
         $pgoStageLibraryHash).Hash.ToLowerInvariant()
     $pgoStageStagedHashSha256 = (Get-FileHash -Algorithm SHA256 `
@@ -3206,6 +4063,48 @@ Assert-AppSourcePinned
     "pgo_stage_tools_hash_manifest=$pgoStageToolsHashName"
     "pgo_stage_tools_hash_manifest_sha256=$pgoStageToolsHashSha256"
     "pgo_tool_bundle_sha256=$pgoToolBundleSha256"
+    "pgo_active_authority=$pgoActiveAuthority"
+    "e2_repair_volume_owner=$e2RepairVolumeOwner"
+    "e2_parent_r3_volume_owner=$e2ParentR3VolumeOwner"
+    "e2_repair_shell_sha256=$e2RepairShellSha256"
+    "e2_repair_complete=$e2RepairCompleteName"
+    "e2_repair_complete_sha256=$e2RepairCompleteSha256"
+    "e2_repair_profile=$e2RepairProfile"
+    "e2_repair_source_tree_sha256=$e2RepairSourceTreeSha256"
+    "e2_repair_build_checkpoint_sha256=$e2RepairBuildCheckpointSha256"
+    "e2_repair_active_engine_sha256=$e2RepairActiveEngineSha256"
+    "e2_repair_active_web_process_sha256=$e2RepairActiveWebProcessSha256"
+    "e2_repair_active_network_process_sha256=$e2RepairActiveNetworkProcessSha256"
+    "e2_repair_active_injected_bundle_sha256=$e2RepairActiveInjectedBundleSha256"
+    "e2_repair_parent_r3_evidence_index=$e2RepairParentR3EvidenceIndexName"
+    "e2_repair_parent_r3_evidence_index_sha256=$e2RepairParentR3EvidenceIndexSha256"
+    "e2_repair_parent_r3_archive_entry_count=$e2RepairParentR3ArchiveEntryCount"
+    "e2_repair_parent_r3_archive_tree_sha256=$e2RepairParentR3ArchiveTreeSha256"
+    "e2_repair_tool_git_head=$e2RepairToolGitHead"
+    "e2_repair_tool_tree=$e2RepairToolTree"
+    "e2_repair_tool_bundle_sha256=$e2RepairToolBundleSha256"
+    "e2_repair_tool_archive_sha256=$e2RepairToolArchiveSha256"
+    "e2_repair_engine_recompiled=$e2RepairEngineRecompiled"
+    "e2_repair_engine_relinked=$e2RepairEngineRelinked"
+    "e2_repair_explicit_profile_dump=$e2RepairExplicitProfileDump"
+    "e2_parent_r3_evidence_role=$e2ParentR3EvidenceRole"
+    "e2_parent_r3_profile=$e2ParentR3Profile"
+    "e2_parent_r3_engine_sha256=$e2ParentR3EngineSha256"
+    "e2_parent_r3_web_process_sha256=$e2ParentR3WebProcessSha256"
+    "e2_parent_r3_network_process_sha256=$e2ParentR3NetworkProcessSha256"
+    "e2_parent_r3_build_manifest=$e2ParentR3BuildManifestName"
+    "e2_parent_r3_build_manifest_sha256=$e2ParentR3BuildManifestSha256"
+    "e2_parent_r3_artifact_gate=$e2ParentR3ArtifactGateName"
+    "e2_parent_r3_artifact_gate_sha256=$e2ParentR3ArtifactGateSha256"
+    "e2_parent_r3_complete=$e2ParentR3CompleteName"
+    "e2_parent_r3_complete_sha256=$e2ParentR3CompleteSha256"
+    "e2_parent_r3_postbuild=$e2ParentR3PostbuildName"
+    "e2_parent_r3_postbuild_sha256=$e2ParentR3PostbuildSha256"
+    "e2_parent_r3_library_hash_manifest=$e2ParentR3LibraryHashName"
+    "e2_parent_r3_library_hash_manifest_sha256=$e2ParentR3LibraryHashSha256"
+    "e2_parent_r3_tools_hash_manifest=$e2ParentR3ToolsHashName"
+    "e2_parent_r3_tools_hash_manifest_sha256=$e2ParentR3ToolsHashSha256"
+    "e2_parent_r3_component_hash_policy=$e2ParentR3ComponentHashPolicy"
     "pgo_compiled_tool_git_head=$pgoCompiledToolGitHead"
     "pgo_compiled_tool_tree=$pgoCompiledToolTree"
     "pgo_compiled_tool_bundle_sha256=$pgoCompiledToolBundleSha256"
@@ -3233,6 +4132,7 @@ Assert-AppSourcePinned
     "pgo_allocator_policy=$pgoAllocatorPolicy"
     "pgo_allocator_evidence=$pgoAllocatorEvidenceRecordedName"
     "pgo_allocator_evidence_sha256=$pgoAllocatorEvidenceSha256"
+    "pgo_allocator_evidence_role=$pgoAllocatorEvidenceRole"
     "e1_integrated_manifest=$e1ManifestName"
     "e1_integrated_manifest_sha256=$e1ManifestSha256"
     "e1_integrated_artifact_gate=$e1ArtifactGateName"
@@ -3663,6 +4563,62 @@ $provenance = [pscustomobject]@{
     pgo_stage_tools_hash_manifest_sha256 = `
         $pgoStageToolsHashSha256
     pgo_tool_bundle_sha256 = $pgoToolBundleSha256
+    pgo_active_authority = $pgoActiveAuthority
+    e2_repair_volume_owner = $e2RepairVolumeOwner
+    e2_parent_r3_volume_owner = $e2ParentR3VolumeOwner
+    e2_repair_shell_sha256 = $e2RepairShellSha256
+    e2_repair_complete = $e2RepairCompleteName
+    e2_repair_complete_sha256 = $e2RepairCompleteSha256
+    e2_repair_profile = $e2RepairProfile
+    e2_repair_source_tree_sha256 = $e2RepairSourceTreeSha256
+    e2_repair_build_checkpoint_sha256 = `
+        $e2RepairBuildCheckpointSha256
+    e2_repair_active_engine_sha256 = $e2RepairActiveEngineSha256
+    e2_repair_active_web_process_sha256 = `
+        $e2RepairActiveWebProcessSha256
+    e2_repair_active_network_process_sha256 = `
+        $e2RepairActiveNetworkProcessSha256
+    e2_repair_active_injected_bundle_sha256 = `
+        $e2RepairActiveInjectedBundleSha256
+    e2_repair_parent_r3_evidence_index = `
+        $e2RepairParentR3EvidenceIndexName
+    e2_repair_parent_r3_evidence_index_sha256 = `
+        $e2RepairParentR3EvidenceIndexSha256
+    e2_repair_parent_r3_archive_entry_count = `
+        $e2RepairParentR3ArchiveEntryCount
+    e2_repair_parent_r3_archive_tree_sha256 = `
+        $e2RepairParentR3ArchiveTreeSha256
+    e2_repair_tool_git_head = $e2RepairToolGitHead
+    e2_repair_tool_tree = $e2RepairToolTree
+    e2_repair_tool_bundle_sha256 = $e2RepairToolBundleSha256
+    e2_repair_tool_archive_sha256 = $e2RepairToolArchiveSha256
+    e2_repair_engine_recompiled = $e2RepairEngineRecompiled
+    e2_repair_engine_relinked = $e2RepairEngineRelinked
+    e2_repair_explicit_profile_dump = $e2RepairExplicitProfileDump
+    e2_parent_r3_evidence_role = $e2ParentR3EvidenceRole
+    e2_parent_r3_profile = $e2ParentR3Profile
+    e2_parent_r3_engine_sha256 = $e2ParentR3EngineSha256
+    e2_parent_r3_web_process_sha256 = $e2ParentR3WebProcessSha256
+    e2_parent_r3_network_process_sha256 = `
+        $e2ParentR3NetworkProcessSha256
+    e2_parent_r3_build_manifest = $e2ParentR3BuildManifestName
+    e2_parent_r3_build_manifest_sha256 = `
+        $e2ParentR3BuildManifestSha256
+    e2_parent_r3_artifact_gate = $e2ParentR3ArtifactGateName
+    e2_parent_r3_artifact_gate_sha256 = `
+        $e2ParentR3ArtifactGateSha256
+    e2_parent_r3_complete = $e2ParentR3CompleteName
+    e2_parent_r3_complete_sha256 = $e2ParentR3CompleteSha256
+    e2_parent_r3_postbuild = $e2ParentR3PostbuildName
+    e2_parent_r3_postbuild_sha256 = $e2ParentR3PostbuildSha256
+    e2_parent_r3_library_hash_manifest = $e2ParentR3LibraryHashName
+    e2_parent_r3_library_hash_manifest_sha256 = `
+        $e2ParentR3LibraryHashSha256
+    e2_parent_r3_tools_hash_manifest = $e2ParentR3ToolsHashName
+    e2_parent_r3_tools_hash_manifest_sha256 = `
+        $e2ParentR3ToolsHashSha256
+    e2_parent_r3_component_hash_policy = `
+        $e2ParentR3ComponentHashPolicy
     pgo_compiled_tool_git_head = $pgoCompiledToolGitHead
     pgo_compiled_tool_tree = $pgoCompiledToolTree
     pgo_compiled_tool_bundle_sha256 = `
@@ -3697,6 +4653,7 @@ $provenance = [pscustomobject]@{
     pgo_allocator_policy = $pgoAllocatorPolicy
     pgo_allocator_evidence = $pgoAllocatorEvidenceRecordedName
     pgo_allocator_evidence_sha256 = $pgoAllocatorEvidenceSha256
+    pgo_allocator_evidence_role = $pgoAllocatorEvidenceRole
     package_descriptor_sha256 = $packageDescriptorSha256
     e1_integrated_manifest = $e1ManifestName
     e1_integrated_manifest_sha256 = $e1ManifestSha256
