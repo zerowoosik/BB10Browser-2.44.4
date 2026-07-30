@@ -139,20 +139,20 @@ function Set-ConsolidatedSetting {
     )
 
     $output = [Collections.Generic.List[string]]::new()
-    $matches = 0
+    $matchCount = 0
     foreach ($line in $Lines) {
         if ($line -match "^[ \t]*$([Regex]::Escape($Key))[ \t]*=") {
-            $matches++
+            $matchCount++
             $output.Add("$Key=$Value")
         }
         else {
             $output.Add($line)
         }
     }
-    if ($matches -gt 1) {
-        throw "Duplicate setting in source profile: $Key count=$matches"
+    if ($matchCount -gt 1) {
+        throw "Duplicate setting in source profile: $Key count=$matchCount"
     }
-    if ($matches -eq 0) {
+    if ($matchCount -eq 0) {
         $output.Add("$Key=$Value")
     }
     [string[]]$output.ToArray()
