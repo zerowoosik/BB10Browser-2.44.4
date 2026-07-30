@@ -15,7 +15,9 @@ param(
         'webprocess-prewarm',
         'production-baseline',
         'production-jit-off',
-        'production-dom-cache'
+        'production-dom-cache',
+        'production-dns-naver',
+        'production-dns-link'
     )]
     [string]$TestProfile = 'baseline1000',
     [ValidateRange(0, 10)]
@@ -1248,6 +1250,7 @@ $profileValues = [ordered]@{
     'dom-cache-preserve-hits' = 'off'
     'loading-visible-tiles-only' = 'on'
     'webprocess-prewarm' = 'off'
+    'dns-prefetch' = 'naver'
     'idle-prepaint-viewports' = '2'
     'idle-prepaint-viewports-mid' = '4'
     'idle-prepaint-viewports-max' = '6'
@@ -1295,6 +1298,13 @@ switch ($TestProfile) {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['dom-cache-preserve-hits'] = 'on'
     }
+    'production-dns-naver' {
+        $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-dns-link' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['dns-prefetch'] = 'on'
+    }
     default {
         throw "Unhandled test profile: $TestProfile"
     }
@@ -1308,7 +1318,7 @@ $requiredSettings = [ordered]@{
     'cache-model' = 'document-viewer'
     'content-filter' = 'on'
     'diagnostic-trace' = 'off'
-    'dns-prefetch' = 'naver'
+    'dns-prefetch' = $profileValues['dns-prefetch']
     'dom-probe' = 'off'
     'dom-cache-preserve-hits' =
         $profileValues['dom-cache-preserve-hits']

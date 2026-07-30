@@ -19,7 +19,9 @@ param(
         'webprocess-prewarm',
         'production-baseline',
         'production-jit-off',
-        'production-dom-cache'
+        'production-dom-cache',
+        'production-dns-naver',
+        'production-dns-link'
     )]
     [string[]]$Profiles = @(
         'baseline1000',
@@ -304,6 +306,7 @@ function Get-ProfileSettings {
         'loading-visible-tiles-only' = 'on'
         'webcore-phase-telemetry' = 'off'
         'webprocess-prewarm' = 'off'
+        'dns-prefetch' = 'naver'
         'idle-prepaint-viewports' = '2'
         'idle-prepaint-viewports-mid' = '4'
         'idle-prepaint-viewports-max' = '6'
@@ -350,6 +353,13 @@ function Get-ProfileSettings {
         'production-dom-cache' {
             $values['webprocess-prewarm'] = 'on'
             $values['dom-cache-preserve-hits'] = 'on'
+        }
+        'production-dns-naver' {
+            $values['webprocess-prewarm'] = 'on'
+        }
+        'production-dns-link' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['dns-prefetch'] = 'on'
         }
         default {
             throw "Unhandled profile: $Profile"
