@@ -5769,6 +5769,20 @@ foreach ($e1DefaultSetting in @(
     }
 }
 $mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
+foreach ($noTouchSourceContract in @(
+    '"clean-e3-no-touch-ab-v4"',
+    '#define LIVE_SCROLL_PROBE_MESSAGE_HANDLER "bb10LiveScrollProbe"',
+    "schema:'bb10-scroll-v1'",
+    'event=LIVE_SCROLL_PROBE generation=%u data=%s',
+    'distance_viewports=3 steps=36 touch_input=0',
+    'g_webkit_user_content_manager_remove_filter_by_id_fn(',
+    'GATE6_CONTENT_FILTER_TOGGLE requested=off active=0 action=reload',
+    'GATE6_CONTENT_FILTER_TOGGLE requested=on active=0 action=load'
+)) {
+    if (-not $mainSourceText.Contains($noTouchSourceContract)) {
+        throw "No-touch A/B or ad-filter source contract is missing: $noTouchSourceContract"
+    }
+}
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
     foreach ($pgoShutdownSourceContract in @(
         '"bb10-e2-pgo-dump-ui-profile"',

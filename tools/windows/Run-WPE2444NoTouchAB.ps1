@@ -71,7 +71,7 @@ $contentFilterUser =
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $root `
-        "device-results\b148-no-touch-ab-$stamp"
+        "device-results\b149-no-touch-ab-$stamp"
 }
 $resultRoot = [IO.Path]::GetFullPath($OutputRoot)
 $stateRoot = Join-Path $resultRoot '_state'
@@ -266,6 +266,7 @@ if ($filterOverride.Trim().ToLowerInvariant() -notin @('absent', 'on', '1',
 }
 
 $summaries = [Collections.Generic.List[object]]::new()
+$executedProfiles = [Collections.Generic.List[object]]::new()
 $completed = $false
 try {
     if (-not [string]::IsNullOrWhiteSpace($ReleaseBarRel)) {
@@ -276,7 +277,9 @@ try {
         }
     }
 
+    $profileOrdinal = 0
     foreach ($profile in $Profiles) {
+        $profileOrdinal++
         $lines = [string[]]$originalLines
         $profileSettings = Get-ProfileSettings -Profile $profile
         foreach ($entry in $profileSettings.GetEnumerator()) {
@@ -305,7 +308,8 @@ try {
             throw "Debug launch failed for $profile."
         }
 
-        $profileRoot = Join-Path $resultRoot $profile
+        $profileRunName = '{0:D2}-{1}' -f $profileOrdinal, $profile
+        $profileRoot = Join-Path $resultRoot $profileRunName
         $summary = & $benchmarkScript -DName $DName `
             -TestProfile $profile `
             -NaverRuns $NaverRuns -DaumRuns $DaumRuns `
@@ -316,6 +320,12 @@ try {
             -DeviceHost $DeviceHost -DeviceUser $DeviceUser `
             -PuttyDir $PuttyDir -KeyPath $KeyPath
         $summaries.Add($summary)
+        $executedProfiles.Add([pscustomobject]@{
+            ordinal = $profileOrdinal
+            profile = $profile
+            output_root = $profileRoot
+            status = $summary.status
+        })
     }
     $completed = $true
 }
@@ -330,10 +340,11 @@ finally {
 }
 
 $manifest = [pscustomobject]@{
-    schema = 'wpe2444-no-touch-ab-v1'
+    schema = 'wpe2444-no-touch-ab-v2'
     completed = $completed
     created_utc = [DateTimeOffset]::UtcNow.ToString('o')
     profiles = $Profiles
+    executed_profiles = $executedProfiles.ToArray()
     original_settings_sha256 = $originalHash
     summaries = $summaries.ToArray()
     output_root = $resultRoot

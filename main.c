@@ -109,6 +109,7 @@
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
+#define LIVE_SCROLL_PROBE_MESSAGE_HANDLER "bb10LiveScrollProbe"
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 98304
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
@@ -921,7 +922,7 @@ static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
 static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
 static const char *g_live_benchmark_profile =
-    "clean-e3-no-touch-ab-v3";
+    "clean-e3-no-touch-ab-v4";
 #endif
 /* A visible KEEP_AWAKE Screen window prevents the device display from
  * entering its normal five-minute idle timeout. Closing/backgrounding the
@@ -11914,6 +11915,70 @@ static void browser_install_document_start_policy(void)
 {
     static const char *fast_style =
         "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}";
+#if BB10_BUILD_DIAGNOSTICS
+    /*
+     * A load-finished timestamp alone cannot distinguish the visible-tile
+     * and prepaint candidates: both primarily change what happens when the
+     * page moves beyond its initial viewport.  In the clean Debug-only live
+     * benchmark profile, move the top document three viewports down and back
+     * without synthesising touch input.  The bounded run records rAF delay,
+     * lazy resource/image growth and DOM growth through a read-only script
+     * message.  Normal Debug sessions and every Release build omit it.
+     */
+    static const char *live_scroll_probe_script =
+        "(function(){'use strict';"
+        "if(window.top!==window||window.__bb10LiveScrollProbe)return;"
+        "window.__bb10LiveScrollProbe=1;"
+        "function send(o){try{var w=window.webkit,m=w&&w.messageHandlers,"
+        "h=m&&m.bb10LiveScrollProbe;if(h&&h.postMessage)"
+        "h.postMessage(JSON.stringify(o));}catch(e){}}"
+        "function resources(){var a=[],b=0,i;"
+        "try{a=performance.getEntriesByType?performance.getEntriesByType('resource'):[];"
+        "for(i=0;i<a.length;i++)b+=Number(a[i].transferSize||0);}catch(e){}"
+        "return{count:a.length,kb:Math.round(b/1024)};}"
+        "function images(){var a=document.images||[],c=0,i;"
+        "for(i=0;i<a.length;i++)if(a[i].complete)c++;"
+        "return{count:a.length,complete:c};}"
+        "function nodes(){try{return document.getElementsByTagName('*').length;}catch(e){return-1;}}"
+        "function run(){var started=performance.now?performance.now():Date.now(),"
+        "s=document.scrollingElement||document.documentElement||document.body,"
+        "vh=Math.max(1,window.innerHeight||(s&&s.clientHeight)||1),"
+        "beforeY=0,heightBefore=0,max=0,target=0,step=0,half=18,last=0,"
+        "intervals=[],r0=resources(),i0=images(),n0=nodes();"
+        "function now(){return performance.now?performance.now():Date.now();}"
+        "function getY(){try{return s?(s.scrollTop||window.pageYOffset||0):0;}catch(e){return 0;}}"
+        "function setY(y){try{if(!s)return;"
+        "if(s===document.body||s===document.documentElement)window.scrollTo(0,y);"
+        "else s.scrollTop=y;}catch(e){}}"
+        "function base(status){return{schema:'bb10-scroll-v1',status:status,"
+        "origin:String(location.origin||''),ready:String(document.readyState||''),"
+        "viewportHeight:vh,heightBefore:heightBefore,heightAfter:s?s.scrollHeight:0,"
+        "distancePx:Math.round(target),returnedTop:Math.abs(getY()-beforeY)<8,"
+        "domBefore:n0,domAfter:nodes(),resourceBefore:r0.count,"
+        "resourceAfter:resources().count,transferBeforeKB:r0.kb,"
+        "transferAfterKB:resources().kb,imageBefore:i0.count,"
+        "imageAfter:images().count,imageCompleteBefore:i0.complete,"
+        "imageCompleteAfter:images().complete,frameCount:intervals.length,"
+        "elapsedMs:Math.round(now()-started)};}"
+        "function finish(status){setTimeout(function(){var o=base(status),a=intervals.slice(0).sort(function(x,y){return x-y;}),"
+        "over34=0,over50=0,i;for(i=0;i<a.length;i++){if(a[i]>34)over34++;if(a[i]>50)over50++;}"
+        "o.frameP50Ms=a.length?Math.round(a[Math.floor((a.length-1)*.50)]):-1;"
+        "o.frameP95Ms=a.length?Math.round(a[Math.floor((a.length-1)*.95)]):-1;"
+        "o.frameMaxMs=a.length?Math.round(a[a.length-1]):-1;"
+        "o.framesOver34=over34;o.framesOver50=over50;send(o);},1200);}"
+        "function frame(ts){if(last>0)intervals.push(Math.max(0,ts-last));last=ts;step++;"
+        "if(step<=half)setY(beforeY+target*(step/half));"
+        "else setY(beforeY+target*Math.max(0,1-(step-half)/half));"
+        "if(step<half*2)raf(frame);else{setY(beforeY);finish('ok');}}"
+        "try{beforeY=getY();heightBefore=s?s.scrollHeight:0;"
+        "max=Math.max(0,heightBefore-vh);target=Math.min(Math.max(0,max-beforeY),vh*3);"
+        "if(target<64){finish('no-scroll-range');return;}"
+        "var raf=window.requestAnimationFrame||function(f){return setTimeout(function(){f(now());},33);};"
+        "raf(frame);}catch(e){var o=base('error');o.error=String(e&&e.name||e).slice(0,80);send(o);}}"
+        "function arm(){setTimeout(run,1500);}"
+        "if(document.readyState==='complete')arm();"
+        "else window.addEventListener('load',arm,false);})();";
+#endif
     /* The complete integration script is top-frame-only during normal use.
      * Child frames need only a white root to avoid uninitialised black iframe
      * surfaces; do not make them parse the large Telegram/Slack/YouTube
@@ -12750,6 +12815,20 @@ static void browser_install_document_start_policy(void)
         startup_timing_log("event=PAGE_TIMING_OBSERVER installed=%d frames=top timers=0",
                 content ? 1 : 0);
     }
+#if BB10_BUILD_DIAGNOSTICS
+    if (g_live_benchmark_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(live_scroll_probe_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        startup_timing_log(
+                "event=LIVE_SCROLL_PROBE_CONFIG enabled=1 installed=%d frames=top distance_viewports=3 steps=36 touch_input=0",
+                content ? 1 : 0);
+    }
+#endif
 
     if (g_app_diagnostics_enabled && g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
@@ -15082,6 +15161,51 @@ static void browser_check_memory_guard(app_state_t *state)
  * supported UserContentManager message channel for low-frequency focus state.
  * This engine enables the 2022 GLib API, whose signal passes JSCValue
  * directly. The message is a bounded integer and never contains typed text. */
+#if BB10_BUILD_DIAGNOSTICS
+static bool browser_live_scroll_probe_payload_is_safe(const char *text)
+{
+    static const char prefix[] = "{\"schema\":\"bb10-scroll-v1\",";
+    const unsigned char *cursor;
+    size_t length;
+
+    if (!text)
+        return false;
+    length = strlen(text);
+    if (length < 32 || length > 2048 ||
+            strncmp(text, prefix, sizeof(prefix) - 1) != 0)
+        return false;
+    for (cursor = (const unsigned char *)text; *cursor; ++cursor) {
+        if (*cursor < 0x20 || *cursor >= 0x7f)
+            return false;
+    }
+    return true;
+}
+
+static void webkit_live_scroll_probe_message_cb(void *manager,
+        void *message_value, void *user_data)
+{
+    char *text = NULL;
+
+    (void)manager;
+    (void)user_data;
+    if (!g_live_benchmark_enabled || !message_value ||
+            !g_jsc_value_to_string_fn)
+        return;
+    text = g_jsc_value_to_string_fn(message_value);
+    if (!browser_live_scroll_probe_payload_is_safe(text)) {
+        startup_timing_log(
+                "event=LIVE_SCROLL_PROBE_FAILED generation=%u reason=invalid-payload",
+                g_browser_navigation_generation);
+    } else {
+        startup_timing_log(
+                "event=LIVE_SCROLL_PROBE generation=%u data=%s",
+                g_browser_navigation_generation, text);
+    }
+    if (text && g_g_free_fn)
+        g_g_free_fn(text);
+}
+#endif
+
 static void webkit_input_focus_message_cb(void *manager,
         void *message_value, void *user_data)
 {
@@ -15477,6 +15601,9 @@ static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
     unsigned long input_focus_signal_id = 0;
+#if BB10_BUILD_DIAGNOSTICS
+    unsigned long live_probe_signal_id = 0;
+#endif
     unsigned long policy_signal_id = 0;
     unsigned long create_signal_id = 0;
 
@@ -15592,6 +15719,35 @@ static void connect_webkit_load_diagnostics(void *view)
     } else if (view == g_webkit_view) {
         app_log("GATE9_INPUT_FOCUS_BRIDGE registered=0 connected=0 reason=api-missing");
     }
+#if BB10_BUILD_DIAGNOSTICS
+    if (view == g_webkit_view && g_live_benchmark_enabled &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_to_string_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            live_probe_signal_id = g_signal_connect_data_fn(manager,
+                    "script-message-received::"
+                    LIVE_SCROLL_PROBE_MESSAGE_HANDLER,
+                    (void *)webkit_live_scroll_probe_message_cb,
+                    NULL,
+                    NULL,
+                    0);
+            if (live_probe_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager, LIVE_SCROLL_PROBE_MESSAGE_HANDLER, NULL);
+            }
+        }
+        startup_timing_log(
+                "event=LIVE_SCROLL_PROBE_BRIDGE registered=%d connected=%d signal_id=%lu payload=json",
+                registered ? 1 : 0, live_probe_signal_id ? 1 : 0,
+                live_probe_signal_id);
+    }
+#endif
     app_log("webkit load diagnostics connected view=%p", view);
 }
 

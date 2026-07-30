@@ -61,7 +61,7 @@ $target = "$DeviceUser@$DeviceHost"
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $root `
-        "device-results\b148-no-touch-$TestProfile-$stamp"
+        "device-results\b149-no-touch-$TestProfile-$stamp"
 }
 $resultRoot = [IO.Path]::GetFullPath($OutputRoot)
 $remoteControlPrefix = '/dev/shmem/bb10browser44-live-control'
@@ -70,7 +70,7 @@ $remoteControl = ''
 $remoteAck = ''
 $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
 $sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
-$benchmarkProfile = 'clean-e3-no-touch-ab-v3'
+$benchmarkProfile = 'clean-e3-no-touch-ab-v4'
 $escapedDName = [Regex]::Escape($DName)
 $deviceAppPrefix = "/apps/$DName/native/"
 
@@ -778,6 +778,11 @@ function Get-TimingEvidence {
         ' data=(\{.+\})$'
     $pageFailurePattern = $eventPrefix +
         'event=PAGE_TIMING_FAILED generation=' + $Generation + '(?: .*)?$'
+    $scrollPattern = $eventPrefix + 'event=LIVE_SCROLL_PROBE generation=' +
+        $Generation + ' data=(\{.+\})$'
+    $scrollFailurePattern = $eventPrefix +
+        'event=LIVE_SCROLL_PROBE_FAILED generation=' + $Generation +
+        '(?: .*)?$'
     do {
         $timing = Invoke-Device -Command "cat $remoteTiming 2>/dev/null" -AllowFailure
         if ($timing.ExitCode -eq 0) {
@@ -788,7 +793,16 @@ function Get-TimingEvidence {
             $hasPageFailure = @($timing.Lines | Where-Object {
                 $_ -match $pageFailurePattern
             }).Count -gt 0
-            if ($hasPage -or $hasPageFailure) { break }
+            $hasScroll = @($timing.Lines | Where-Object {
+                $_ -match $scrollPattern
+            }).Count -gt 0
+            $hasScrollFailure = @($timing.Lines | Where-Object {
+                $_ -match $scrollFailurePattern
+            }).Count -gt 0
+            if (($hasPage -or $hasPageFailure) -and
+                    ($hasScroll -or $hasScrollFailure)) {
+                break
+            }
         }
         else {
             $script:ProtocolMissCount++
@@ -800,6 +814,8 @@ function Get-TimingEvidence {
     $loadRows = [Collections.Generic.List[object]]::new()
     $pageRows = [Collections.Generic.List[object]]::new()
     $pageFailures = [Collections.Generic.List[string]]::new()
+    $scrollRows = [Collections.Generic.List[object]]::new()
+    $scrollFailures = [Collections.Generic.List[string]]::new()
     $commitPattern = $eventPrefix + 'event=NAV_COMMIT generation=' +
         $Generation + ' nav_ms=(\d+) uri=(\S+) free_mb=-?\d+$'
     $loadPattern = $eventPrefix + 'event=NAV_LOAD_FINISHED generation=' +
@@ -828,6 +844,20 @@ function Get-TimingEvidence {
         elseif ($line -match $pageFailurePattern) {
             $pageFailures.Add($line)
         }
+        elseif ($line -match $scrollPattern) {
+            try {
+                $candidate = $Matches[1] | ConvertFrom-Json
+                if ($candidate.origin -ceq $ExpectedOrigin) {
+                    $scrollRows.Add($candidate)
+                }
+            }
+            catch {
+                $scrollFailures.Add('scroll-json-invalid')
+            }
+        }
+        elseif ($line -match $scrollFailurePattern) {
+            $scrollFailures.Add($line)
+        }
     }
 
     $failureReasons = @()
@@ -848,6 +878,12 @@ function Get-TimingEvidence {
     }
     if ($pageRows.Count -ne 1) {
         $failureReasons += "page-timing-count-$($pageRows.Count)"
+    }
+    if ($scrollFailures.Count -gt 0) {
+        $failureReasons += 'scroll-probe-failed'
+    }
+    if ($scrollRows.Count -ne 1) {
+        $failureReasons += "scroll-probe-count-$($scrollRows.Count)"
     }
 
     $page = if ($pageRows.Count -eq 1) { $pageRows[0] } else { $null }
@@ -893,6 +929,77 @@ function Get-TimingEvidence {
             $failureReasons += 'page-event-order-invalid'
         }
     }
+    $scroll = if ($scrollRows.Count -eq 1) {
+        $scrollRows[0]
+    } else { $null }
+    if ($null -ne $scroll) {
+        if ($scroll.schema -cne 'bb10-scroll-v1') {
+            $failureReasons += 'scroll-schema-invalid'
+        }
+        if ($scroll.status -notin @('ok', 'no-scroll-range')) {
+            $failureReasons += 'scroll-status-invalid'
+        }
+        if ($scroll.origin -cne $ExpectedOrigin) {
+            $failureReasons += 'scroll-origin-mismatch'
+        }
+        $scrollRanges = [ordered]@{
+            'viewportHeight' = @(1.0, 10000.0)
+            'heightBefore' = @(0.0, 100000000.0)
+            'heightAfter' = @(0.0, 100000000.0)
+            'distancePx' = @(0.0, 10000000.0)
+            'domBefore' = @(-1.0, 1000000.0)
+            'domAfter' = @(-1.0, 1000000.0)
+            'resourceBefore' = @(0.0, 1000000.0)
+            'resourceAfter' = @(0.0, 1000000.0)
+            'transferBeforeKB' = @(0.0, 10485760.0)
+            'transferAfterKB' = @(0.0, 10485760.0)
+            'imageBefore' = @(0.0, 1000000.0)
+            'imageAfter' = @(0.0, 1000000.0)
+            'imageCompleteBefore' = @(0.0, 1000000.0)
+            'imageCompleteAfter' = @(0.0, 1000000.0)
+            'frameCount' = @(0.0, 1000.0)
+            'elapsedMs' = @(0.0, 600000.0)
+            'frameP50Ms' = @(-1.0, 600000.0)
+            'frameP95Ms' = @(-1.0, 600000.0)
+            'frameMaxMs' = @(-1.0, 600000.0)
+            'framesOver34' = @(0.0, 1000.0)
+            'framesOver50' = @(0.0, 1000.0)
+        }
+        foreach ($field in $scrollRanges.Keys) {
+            $property = $scroll.PSObject.Properties[$field]
+            if ($null -eq $property -or
+                    -not (Test-JsonNumericValue -Value $property.Value)) {
+                $failureReasons += "scroll-field-invalid-$field"
+                continue
+            }
+            $numericValue = [double]$property.Value
+            $range = $scrollRanges[$field]
+            if ([double]::IsNaN($numericValue) -or
+                    [double]::IsInfinity($numericValue) -or
+                    $numericValue -lt [double]$range[0] -or
+                    $numericValue -gt [double]$range[1]) {
+                $failureReasons += "scroll-field-out-of-range-$field"
+            }
+        }
+        if ($scroll.returnedTop -isnot [bool] -or
+                -not [bool]$scroll.returnedTop) {
+            $failureReasons += 'scroll-return-invalid'
+        }
+        if ($scroll.status -ceq 'ok' -and
+                ([int]$scroll.frameCount -lt 30 -or
+                 [double]$scroll.distancePx -lt 64.0)) {
+            $failureReasons += 'scroll-run-incomplete'
+        }
+        if ($scroll.status -ceq 'no-scroll-range' -and
+                ([int]$scroll.frameCount -ne 0 -or
+                 [double]$scroll.distancePx -ge 64.0)) {
+            $failureReasons += 'scroll-no-range-invalid'
+        }
+        if ([int]$scroll.framesOver50 -gt [int]$scroll.framesOver34 -or
+                [int]$scroll.framesOver34 -gt [int]$scroll.frameCount) {
+            $failureReasons += 'scroll-frame-count-order-invalid'
+        }
+    }
 
     [pscustomobject]@{
         CommitMs = $(if ($commitRows.Count -eq 1) {
@@ -902,6 +1009,7 @@ function Get-TimingEvidence {
             $loadRows[0].Milliseconds
         } else { $null })
         Page = $page
+        Scroll = $scroll
         EvidenceComplete = $failureReasons.Count -eq 0
         FailureReason = ($failureReasons -join ',')
         Raw = $lastText
@@ -1387,6 +1495,59 @@ try {
             transfer_kb = $(if ($null -ne $timing.Page) {
                 $timing.Page.transferKB
             } else { $null })
+            scroll_probe_complete = $timing.EvidenceComplete -and
+                $null -ne $timing.Scroll
+            scroll_probe_status = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.status
+            } else { $null })
+            scroll_distance_px = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.distancePx
+            } else { $null })
+            scroll_frame_count = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.frameCount
+            } else { $null })
+            scroll_frame_p50_ms = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.frameP50Ms
+            } else { $null })
+            scroll_frame_p95_ms = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.frameP95Ms
+            } else { $null })
+            scroll_frame_max_ms = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.frameMaxMs
+            } else { $null })
+            scroll_frames_over_34 = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.framesOver34
+            } else { $null })
+            scroll_frames_over_50 = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.framesOver50
+            } else { $null })
+            scroll_returned_to_start = $(if ($null -ne $timing.Scroll) {
+                $timing.Scroll.returnedTop
+            } else { $null })
+            lazy_resource_delta = $(if ($null -ne $timing.Scroll) {
+                [int64]$timing.Scroll.resourceAfter -
+                    [int64]$timing.Scroll.resourceBefore
+            } else { $null })
+            lazy_transfer_kb = $(if ($null -ne $timing.Scroll) {
+                [int64]$timing.Scroll.transferAfterKB -
+                    [int64]$timing.Scroll.transferBeforeKB
+            } else { $null })
+            scroll_dom_node_delta = $(if ($null -ne $timing.Scroll) {
+                [int64]$timing.Scroll.domAfter -
+                    [int64]$timing.Scroll.domBefore
+            } else { $null })
+            scroll_image_delta = $(if ($null -ne $timing.Scroll) {
+                [int64]$timing.Scroll.imageAfter -
+                    [int64]$timing.Scroll.imageBefore
+            } else { $null })
+            scroll_complete_image_delta = $(if ($null -ne $timing.Scroll) {
+                [int64]$timing.Scroll.imageCompleteAfter -
+                    [int64]$timing.Scroll.imageCompleteBefore
+            } else { $null })
+            scroll_height_delta = $(if ($null -ne $timing.Scroll) {
+                [int64]$timing.Scroll.heightAfter -
+                    [int64]$timing.Scroll.heightBefore
+            } else { $null })
             verified_dwell_seconds = $verifiedDwell
             ui_pid = $lastHealth.UiPid
             web_pid = $(if ($lastHealth.WebPids.Count -eq 1) {
@@ -1505,6 +1666,22 @@ catch {
             load_event_ms = $null
             resource_count = $null
             transfer_kb = $null
+            scroll_probe_complete = $false
+            scroll_probe_status = $null
+            scroll_distance_px = $null
+            scroll_frame_count = $null
+            scroll_frame_p50_ms = $null
+            scroll_frame_p95_ms = $null
+            scroll_frame_max_ms = $null
+            scroll_frames_over_34 = $null
+            scroll_frames_over_50 = $null
+            scroll_returned_to_start = $null
+            lazy_resource_delta = $null
+            lazy_transfer_kb = $null
+            scroll_dom_node_delta = $null
+            scroll_image_delta = $null
+            scroll_complete_image_delta = $null
+            scroll_height_delta = $null
             verified_dwell_seconds = 0
             ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
             web_pid = $null
@@ -1578,7 +1755,15 @@ finally {
             'commit_ms', 'native_load_finished_ms', 'first_paint_ms',
             'first_paint_available', 'first_contentful_paint_ms',
             'first_contentful_paint_available', 'dom_content_ms', 'load_event_ms',
-            'resource_count', 'transfer_kb', 'verified_dwell_seconds',
+            'resource_count', 'transfer_kb', 'scroll_probe_complete',
+            'scroll_probe_status', 'scroll_distance_px', 'scroll_frame_count',
+            'scroll_frame_p50_ms', 'scroll_frame_p95_ms',
+            'scroll_frame_max_ms', 'scroll_frames_over_34',
+            'scroll_frames_over_50', 'scroll_returned_to_start',
+            'lazy_resource_delta', 'lazy_transfer_kb',
+            'scroll_dom_node_delta', 'scroll_image_delta',
+            'scroll_complete_image_delta', 'scroll_height_delta',
+            'verified_dwell_seconds',
             'ui_pid', 'web_pid', 'web_pids', 'web_process_count',
             'active_web_process_count', 'cached_stopped_web_pids',
             'cached_stopped_web_process_count',
@@ -1597,7 +1782,7 @@ finally {
         $_.navigation_success
     } | Measure-Object).Count
     $summary = [pscustomobject]@{
-        schema = 'wpe2444-live-benchmark-v2'
+        schema = 'wpe2444-live-benchmark-v3'
         created_utc = [DateTimeOffset]::UtcNow.ToString('o')
         status = $(if ($completed) { 'completed' } else { 'failed' })
         error = $runErrorMessage
@@ -1610,13 +1795,16 @@ finally {
         result_count = $resultArray.Count
         navigation_success_count = $successCount
         navigation_failure_count = $resultArray.Count - $successCount
+        scroll_probe_success_count = ($resultArray | Where-Object {
+            $_.scroll_probe_complete
+        } | Measure-Object).Count
         device_unknown_count = $script:DeviceUnknownCount
         protocol_miss_count = $script:ProtocolMissCount
         cache_contract = 'single-ui-process-storage-preserved-web-network-observed'
         webapp_readiness = 'not-measured'
         input_latency = 'not-measured'
         video_playback = 'not-measured'
-        frame_rate = 'not-measured'
+        frame_rate = 'bounded-three-viewport-rAF-scroll-probe'
         release_measurement = 'not-performed-debug-controller-only'
         slack_left_foreground = $completed -and $slackFinalVerified
         output_root = $resultRoot

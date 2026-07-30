@@ -1,0 +1,357 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$ResultRoot,
+    [string]$OutputRoot = ''
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$resolvedResultRoot = [IO.Path]::GetFullPath(
+    (Resolve-Path -LiteralPath $ResultRoot -ErrorAction Stop).Path)
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    $OutputRoot = $resolvedResultRoot
+}
+$resolvedOutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+New-Item -ItemType Directory -Force -Path $resolvedOutputRoot | Out-Null
+
+$expectedControllerProfile = 'clean-e3-no-touch-ab-v4'
+$metricSpecs = [ordered]@{
+    'controller_nav_ms' = 'lower'
+    'commit_ms' = 'lower'
+    'native_load_finished_ms' = 'lower'
+    'first_paint_ms' = 'lower'
+    'first_contentful_paint_ms' = 'lower'
+    'dom_content_ms' = 'lower'
+    'load_event_ms' = 'lower'
+    'scroll_frame_p50_ms' = 'lower'
+    'scroll_frame_p95_ms' = 'lower'
+    'scroll_frame_max_ms' = 'lower'
+    'scroll_frames_over_34' = 'lower'
+    'scroll_frames_over_50' = 'lower'
+}
+$comparisonPairs = @(
+    [pscustomobject]@{
+        name = 'jit-off-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'jit-off'
+    },
+    [pscustomobject]@{
+        name = 'baseline5000-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'baseline5000'
+    },
+    [pscustomobject]@{
+        name = 'dfg3000-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'dfg3000'
+    },
+    [pscustomobject]@{
+        name = 'large-image-on-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'large-image-on'
+    },
+    [pscustomobject]@{
+        name = 'visible-tiles-on-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'visible-tiles-on'
+    },
+    [pscustomobject]@{
+        name = 'prepaint-3610-vs-prepaint-246'
+        control = 'prepaint-246'
+        candidate = 'prepaint-3610'
+    },
+    [pscustomobject]@{
+        name = 'cache-384-vs-cache-192'
+        control = 'cache-192'
+        candidate = 'cache-384'
+    }
+)
+
+function Write-Utf8Text {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowEmptyString()][string]$Text
+    )
+
+    [IO.File]::WriteAllText(
+        $Path, $Text, [Text.UTF8Encoding]::new($false))
+}
+
+function Get-Median {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [double[]]$Values
+    )
+
+    if ($Values.Count -eq 0) {
+        return $null
+    }
+    $sorted = [double[]]@($Values | Sort-Object)
+    $middle = [int][Math]::Floor($sorted.Count / 2.0)
+    if (($sorted.Count % 2) -eq 1) {
+        return [double]$sorted[$middle]
+    }
+    ([double]$sorted[$middle - 1] + [double]$sorted[$middle]) / 2.0
+}
+
+function Get-NumericProperty {
+    param(
+        [Parameter(Mandatory = $true)][object]$Row,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    $property = $Row.PSObject.Properties[$Name]
+    if ($null -eq $property -or $null -eq $property.Value) {
+        return $null
+    }
+    $number = 0.0
+    if (-not [double]::TryParse(
+            "$($property.Value)",
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$number)) {
+        return $null
+    }
+    if ([double]::IsNaN($number) -or
+            [double]::IsInfinity($number) -or $number -lt 0.0) {
+        return $null
+    }
+    [double]$number
+}
+
+function Get-StringProperty {
+    param(
+        [Parameter(Mandatory = $true)][object]$Row,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    $property = $Row.PSObject.Properties[$Name]
+    if ($null -eq $property -or $null -eq $property.Value) {
+        return ''
+    }
+    "$($property.Value)"
+}
+
+$acceptedRows = [Collections.Generic.List[object]]::new()
+$rejectedRows = [Collections.Generic.List[object]]::new()
+$resultFiles = @(
+    Get-ChildItem -LiteralPath $resolvedResultRoot -Recurse -File `
+        -Filter 'result.json' |
+        Sort-Object FullName
+)
+foreach ($file in $resultFiles) {
+    try {
+        $row = Get-Content -LiteralPath $file.FullName -Raw |
+            ConvertFrom-Json
+        $profile = Get-StringProperty -Row $row -Name 'test_profile'
+        $site = Get-StringProperty -Row $row -Name 'site'
+        $controller =
+            Get-StringProperty -Row $row -Name 'controller_profile'
+        $successProperty = $row.PSObject.Properties['navigation_success']
+        $scrollProperty = $row.PSObject.Properties['scroll_probe_complete']
+        $accepted = $profile -ne '' -and $site -ne '' -and
+            $controller -ceq $expectedControllerProfile -and
+            $null -ne $successProperty -and
+            [bool]$successProperty.Value -and
+            $null -ne $scrollProperty -and
+            [bool]$scrollProperty.Value
+        if ($accepted) {
+            $row | Add-Member -NotePropertyName '_source_file' `
+                -NotePropertyValue $file.FullName
+            $acceptedRows.Add($row)
+        }
+        else {
+            $rejectedRows.Add([pscustomobject]@{
+                file = $file.FullName
+                profile = $profile
+                site = $site
+                controller_profile = $controller
+                reason = 'not-successful-v4-scroll-evidence'
+            })
+        }
+    }
+    catch {
+        $rejectedRows.Add([pscustomobject]@{
+            file = $file.FullName
+            profile = ''
+            site = ''
+            controller_profile = ''
+            reason = "json-error:$($_.Exception.Message)"
+        })
+    }
+}
+if ($acceptedRows.Count -eq 0) {
+    throw "No successful $expectedControllerProfile result.json evidence found under $resolvedResultRoot"
+}
+
+$profileRows = [Collections.Generic.List[object]]::new()
+$profileGroups = $acceptedRows.ToArray() |
+    Group-Object { Get-StringProperty -Row $_ -Name 'test_profile' }
+foreach ($profileGroup in $profileGroups) {
+    $sites = @($profileGroup.Group |
+        ForEach-Object { Get-StringProperty -Row $_ -Name 'site' } |
+        Sort-Object -Unique)
+    $profileRows.Add([pscustomobject]@{
+        profile = $profileGroup.Name
+        successful_runs = $profileGroup.Count
+        site_count = $sites.Count
+        sites = ($sites -join ',')
+        minimum_runs_per_site = [int]((
+            $profileGroup.Group |
+                Group-Object { Get-StringProperty -Row $_ -Name 'site' } |
+                Measure-Object Count -Minimum
+        ).Minimum)
+    })
+}
+
+$siteComparisons = [Collections.Generic.List[object]]::new()
+$overallComparisons = [Collections.Generic.List[object]]::new()
+foreach ($pair in $comparisonPairs) {
+    foreach ($metric in $metricSpecs.Keys) {
+        $pairSiteRows = [Collections.Generic.List[object]]::new()
+        $allSites = @($acceptedRows.ToArray() |
+            Where-Object {
+                (Get-StringProperty -Row $_ -Name 'test_profile') -in
+                    @($pair.control, $pair.candidate)
+            } |
+            ForEach-Object { Get-StringProperty -Row $_ -Name 'site' } |
+            Sort-Object -Unique)
+        foreach ($site in $allSites) {
+            $controlValues = [Collections.Generic.List[double]]::new()
+            $candidateValues = [Collections.Generic.List[double]]::new()
+            foreach ($row in $acceptedRows) {
+                if ((Get-StringProperty -Row $row -Name 'site') -cne
+                        $site) {
+                    continue
+                }
+                $value = Get-NumericProperty -Row $row -Name $metric
+                if ($null -eq $value) {
+                    continue
+                }
+                $profile =
+                    Get-StringProperty -Row $row -Name 'test_profile'
+                if ($profile -ceq $pair.control) {
+                    $controlValues.Add([double]$value)
+                }
+                elseif ($profile -ceq $pair.candidate) {
+                    $candidateValues.Add([double]$value)
+                }
+            }
+            if ($controlValues.Count -eq 0 -or
+                    $candidateValues.Count -eq 0) {
+                continue
+            }
+            $controlMedian =
+                Get-Median -Values $controlValues.ToArray()
+            $candidateMedian =
+                Get-Median -Values $candidateValues.ToArray()
+            $delta = [double]$candidateMedian - [double]$controlMedian
+            $percent = if ([Math]::Abs([double]$controlMedian) -gt 0.000001) {
+                100.0 * $delta / [double]$controlMedian
+            }
+            else { $null }
+            $row = [pscustomobject]@{
+                comparison = $pair.name
+                control = $pair.control
+                candidate = $pair.candidate
+                site = $site
+                metric = $metric
+                direction = $metricSpecs[$metric]
+                control_runs = $controlValues.Count
+                candidate_runs = $candidateValues.Count
+                control_median = [Math]::Round([double]$controlMedian, 3)
+                candidate_median =
+                    [Math]::Round([double]$candidateMedian, 3)
+                delta = [Math]::Round($delta, 3)
+                percent = $(if ($null -ne $percent) {
+                    [Math]::Round([double]$percent, 3)
+                } else { $null })
+            }
+            $pairSiteRows.Add($row)
+            $siteComparisons.Add($row)
+        }
+        if ($pairSiteRows.Count -eq 0) {
+            continue
+        }
+        $percentValues = [double[]]@($pairSiteRows.ToArray() |
+            Where-Object { $null -ne $_.percent } |
+            ForEach-Object { [double]$_.percent })
+        $medianPercent = Get-Median -Values $percentValues
+        $minimumRuns = [int](($pairSiteRows.ToArray() |
+            ForEach-Object {
+                [Math]::Min($_.control_runs, $_.candidate_runs)
+            } | Measure-Object -Minimum).Minimum)
+        $confidence = if ($pairSiteRows.Count -ge 4 -and
+                $minimumRuns -ge 2) {
+            'repeat-supported'
+        }
+        elseif ($pairSiteRows.Count -ge 3) {
+            'preliminary'
+        }
+        else {
+            'insufficient'
+        }
+        $verdict = if ($null -eq $medianPercent) {
+            'no-percent'
+        }
+        elseif ([double]$medianPercent -le -5.0) {
+            'candidate-faster'
+        }
+        elseif ([double]$medianPercent -ge 5.0) {
+            'candidate-slower'
+        }
+        else {
+            'within-5-percent'
+        }
+        $overallComparisons.Add([pscustomobject]@{
+            comparison = $pair.name
+            control = $pair.control
+            candidate = $pair.candidate
+            metric = $metric
+            direction = $metricSpecs[$metric]
+            site_coverage = $pairSiteRows.Count
+            minimum_runs_per_side_per_site = $minimumRuns
+            median_site_percent = $(if ($null -ne $medianPercent) {
+                [Math]::Round([double]$medianPercent, 3)
+            } else { $null })
+            verdict = $verdict
+            confidence = $confidence
+        })
+    }
+}
+
+$profilePath = Join-Path $resolvedOutputRoot 'profile-coverage.csv'
+$sitePath = Join-Path $resolvedOutputRoot 'site-comparisons.csv'
+$overallPath = Join-Path $resolvedOutputRoot 'overall-comparisons.csv'
+$rejectedPath = Join-Path $resolvedOutputRoot 'rejected-evidence.csv'
+$profileRows.ToArray() | Export-Csv -LiteralPath $profilePath `
+    -NoTypeInformation -Encoding UTF8
+$siteComparisons.ToArray() | Export-Csv -LiteralPath $sitePath `
+    -NoTypeInformation -Encoding UTF8
+$overallComparisons.ToArray() | Export-Csv -LiteralPath $overallPath `
+    -NoTypeInformation -Encoding UTF8
+$rejectedRows.ToArray() | Export-Csv -LiteralPath $rejectedPath `
+    -NoTypeInformation -Encoding UTF8
+
+$summary = [pscustomobject]@{
+    schema = 'wpe2444-no-touch-comparison-summary-v1'
+    created_utc = [DateTimeOffset]::UtcNow.ToString('o')
+    result_root = $resolvedResultRoot
+    expected_controller_profile = $expectedControllerProfile
+    accepted_result_count = $acceptedRows.Count
+    rejected_result_count = $rejectedRows.Count
+    profile_coverage = $profileRows.ToArray()
+    overall_comparisons = $overallComparisons.ToArray()
+    outputs = [ordered]@{
+        profile_coverage_csv = $profilePath
+        site_comparisons_csv = $sitePath
+        overall_comparisons_csv = $overallPath
+        rejected_evidence_csv = $rejectedPath
+    }
+}
+$summaryPath = Join-Path $resolvedOutputRoot 'comparison-summary.json'
+Write-Utf8Text -Path $summaryPath `
+    -Text ($summary | ConvertTo-Json -Depth 12)
+$summary
