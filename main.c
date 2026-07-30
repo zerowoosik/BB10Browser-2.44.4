@@ -3829,7 +3829,7 @@ static void configure_e1_runtime_environment(void)
     large_image_async_visible =
         e1_boolean_setting("large-image-async-visible", false);
     loading_visible_tiles_only =
-        e1_boolean_setting("loading-visible-tiles-only", false);
+        e1_boolean_setting("loading-visible-tiles-only", true);
     loading_style_frame_coalesce =
         e1_boolean_setting("loading-style-frame-coalesce", false);
     render_timer_fallback =

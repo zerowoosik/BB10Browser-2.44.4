@@ -5081,7 +5081,7 @@ Assert-AppSourcePinned
     "selector_query_cache_entries_default=512"
     "dom_cache_preserve_hits_default=off"
     "large_image_async_visible_default=off"
-    "loading_visible_tiles_only_default=off"
+    "loading_visible_tiles_only_default=on"
     "loading_style_frame_coalesce_default=off"
     "qnx_render_timer_fallback_default=off"
     "keyboard_priority_default=off"
@@ -5554,7 +5554,7 @@ $provenance = [pscustomobject]@{
     selector_query_cache_entries_default = 512
     dom_cache_preserve_hits_default = 'off'
     large_image_async_visible_default = 'off'
-    loading_visible_tiles_only_default = 'off'
+    loading_visible_tiles_only_default = 'on'
     loading_style_frame_coalesce_default = 'off'
     qnx_render_timer_fallback_default = 'off'
     keyboard_priority_default = 'off'
