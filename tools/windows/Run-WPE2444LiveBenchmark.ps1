@@ -12,7 +12,10 @@ param(
         'prepaint-3610',
         'cache-192',
         'cache-384',
-        'webprocess-prewarm'
+        'webprocess-prewarm',
+        'production-baseline',
+        'production-jit-off',
+        'production-dom-cache'
     )]
     [string]$TestProfile = 'baseline1000',
     [ValidateRange(0, 10)]
@@ -37,6 +40,7 @@ param(
     [int]$PollMilliseconds = 1000,
     [ValidateRange(305, 360)]
     [int]$NavigationTimeoutSeconds = 330,
+    [switch]$PreserveDeviceArtifacts,
     [string]$OutputRoot = '',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
@@ -60,6 +64,7 @@ $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$sessionSuffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $root `
         "device-results\b151-app-only-$TestProfile-$stamp"
@@ -70,6 +75,8 @@ $remoteAckPrefix = '/dev/shmem/bb10browser44-live-ack'
 $remoteControl = ''
 $remoteAck = ''
 $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
+$remotePreserveDir =
+    "/dev/shmem/bb10browser44-live-preserved-$stamp-$sessionSuffix"
 $sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
 $benchmarkProfile = 'clean-e3-no-touch-ab-v5'
 $escapedDName = [Regex]::Escape($DName)
@@ -603,16 +610,35 @@ function Publish-LiveCommand {
         "url=$Url`ncomplete=1`n"
     Write-Utf8Text -Path $localControl -Text $record
     # A QNX /dev/shmem object created by cp does not preserve the path/open
-    # identity contract used by the in-app reader. Remove the exact prior
-    # PID-scoped object, then let PSCP create the final object directly. A
-    # partial upload cannot pass the complete=1 parser and is replaced by the
-    # next attempt.
-    $clear = Invoke-Device `
-        -Command ("rm -f $remoteControl && test ! -e $remoteControl && " +
-            "echo CONTROL_CLEARED") `
-        -AllowFailure
+    # identity contract used by the in-app reader. Move the exact prior
+    # PID-scoped object into a unique evidence directory when preservation is
+    # requested; the legacy mode removes it. PSCP then creates the final object
+    # directly. A partial upload cannot pass the complete=1 parser and is
+    # replaced by the next attempt.
+    $clear = if ($PreserveDeviceArtifacts) {
+        $preservedControl =
+            "$remotePreserveDir/control-seq-$Sequence-before.txt"
+        $preservedAck =
+            "$remotePreserveDir/ack-seq-$Sequence-before.txt"
+        Invoke-Device -Command (
+            "set -e; mkdir -p $remotePreserveDir; " +
+            "if [ -e $remoteControl ]; then " +
+            "test -f $remoteControl; test ! -L $remoteControl; " +
+            "test ! -e $preservedControl; " +
+            "mv $remoteControl $preservedControl; fi; " +
+            "if [ -f $remoteAck ]; then " +
+            "test ! -L $remoteAck; test ! -e $preservedAck; " +
+            "cp -p $remoteAck $preservedAck; fi; " +
+            "test ! -e $remoteControl; echo CONTROL_PRESERVED"
+        ) -AllowFailure
+    } else {
+        Invoke-Device `
+            -Command ("rm -f $remoteControl && " +
+                "test ! -e $remoteControl && echo CONTROL_CLEARED") `
+            -AllowFailure
+    }
     if ($clear.ExitCode -ne 0) {
-        throw "Could not clear prior live command seq=$Sequence"
+        throw "Could not prepare prior live command seq=$Sequence"
     }
     $copy = Copy-ToDevice -LocalPath $localControl -RemotePath $remoteControl
     # PSCP can return before the QNX /dev/shmem pathname becomes visible to a
@@ -1219,6 +1245,7 @@ $profileValues = [ordered]@{
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
     'image-decoder-priority-boost' = 'off'
+    'dom-cache-preserve-hits' = 'off'
     'loading-visible-tiles-only' = 'on'
     'webprocess-prewarm' = 'off'
     'idle-prepaint-viewports' = '2'
@@ -1257,6 +1284,17 @@ switch ($TestProfile) {
     'webprocess-prewarm' {
         $profileValues['webprocess-prewarm'] = 'on'
     }
+    'production-baseline' {
+        $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-jit-off' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jsc-jit'] = 'off'
+    }
+    'production-dom-cache' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['dom-cache-preserve-hits'] = 'on'
+    }
     default {
         throw "Unhandled test profile: $TestProfile"
     }
@@ -1272,7 +1310,8 @@ $requiredSettings = [ordered]@{
     'diagnostic-trace' = 'off'
     'dns-prefetch' = 'naver'
     'dom-probe' = 'off'
-    'dom-cache-preserve-hits' = 'off'
+    'dom-cache-preserve-hits' =
+        $profileValues['dom-cache-preserve-hits']
     'idle-animation-frame-ms' = '100'
     'idle-frame-ms' = '33'
     'interaction-metrics' = 'off'
@@ -1864,6 +1903,12 @@ finally {
         video_playback = 'not-measured'
         frame_rate = 'bounded-three-viewport-rAF-scroll-probe'
         release_measurement = 'not-performed-debug-controller-only'
+        preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
+        preserved_device_directory = if ($PreserveDeviceArtifacts) {
+            $remotePreserveDir
+        } else {
+            ''
+        }
         slack_left_foreground = $completed -and $slackFinalVerified
         output_root = $resultRoot
     }

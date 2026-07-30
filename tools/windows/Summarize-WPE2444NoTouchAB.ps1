@@ -71,6 +71,16 @@ $comparisonPairs = @(
         control = 'baseline1000'
         candidate = 'webprocess-prewarm'
     }
+    [pscustomobject]@{
+        name = 'production-jit-off-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-jit-off'
+    }
+    [pscustomobject]@{
+        name = 'production-dom-cache-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-dom-cache'
+    }
 )
 
 function Write-Utf8Text {

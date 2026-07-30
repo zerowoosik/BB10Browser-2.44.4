@@ -16,7 +16,10 @@ param(
         'prepaint-3610',
         'cache-192',
         'cache-384',
-        'webprocess-prewarm'
+        'webprocess-prewarm',
+        'production-baseline',
+        'production-jit-off',
+        'production-dom-cache'
     )]
     [string[]]$Profiles = @(
         'baseline1000',
@@ -40,6 +43,7 @@ param(
     [int]$NamuwikiRuns = 1,
     [ValidateRange(0, 10)]
     [int]$RuliwebRuns = 1,
+    [switch]$PreserveDeviceArtifacts,
     [string]$OutputRoot = '',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
@@ -265,6 +269,7 @@ function Get-ProfileSettings {
         'jsc-dfg-threshold' = 'default'
         'large-image-async-visible' = 'off'
         'image-decoder-priority-boost' = 'off'
+        'dom-cache-preserve-hits' = 'off'
         'loading-visible-tiles-only' = 'on'
         'webcore-phase-telemetry' = 'off'
         'webprocess-prewarm' = 'off'
@@ -303,6 +308,17 @@ function Get-ProfileSettings {
         }
         'webprocess-prewarm' {
             $values['webprocess-prewarm'] = 'on'
+        }
+        'production-baseline' {
+            $values['webprocess-prewarm'] = 'on'
+        }
+        'production-jit-off' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['jsc-jit'] = 'off'
+        }
+        'production-dom-cache' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['dom-cache-preserve-hits'] = 'on'
         }
         default {
             throw "Unhandled profile: $Profile"
@@ -409,6 +425,7 @@ try {
             -SlackRuns $SlackRuns -GoogleRuns $GoogleRuns `
             -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
             -RuliwebRuns $RuliwebRuns -OutputRoot $profileRoot `
+            -PreserveDeviceArtifacts:$PreserveDeviceArtifacts `
             -DeviceHost $DeviceHost -DeviceUser $DeviceUser `
             -PuttyDir $PuttyDir -KeyPath $KeyPath
         $summaries.Add($summary)
@@ -436,6 +453,7 @@ $manifest = [pscustomobject]@{
     profiles = $Profiles
     executed_profiles = $executedProfiles.ToArray()
     original_settings_sha256 = $originalHash
+    preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
     summaries = $summaries.ToArray()
     output_root = $resultRoot
 }
