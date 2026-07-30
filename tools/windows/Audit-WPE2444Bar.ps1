@@ -735,7 +735,7 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
         'GATE20_RAM_HTTP_CACHE enabled=1 path=%s prefix=%s initial_bytes=%llu limit_mb=%d model=%d/%s data_directory=default-persistent engine=qnx-flat-shm-v1 sources=%s,%s,%s',
         'GATE20_RAM_HTTP_CACHE_ATTACHED requested=%p actual=%p match=%d path=%s',
-        'GATE20_RAM_HTTP_CACHE_RESET persist=0 initial_bytes=%llu cleared=%d remaining_bytes=%llu source=%s scope=http+dom-cache scanner=qnx-reopen-per-mutation durable_data=cookies+localStorage+IndexedDB-preserved',
+        'GATE20_RAM_HTTP_CACHE_RESET persist=0 initial_bytes=%llu cleared=%d remaining_bytes=%llu source=fixed-session-scope scope=http+dom-cache scanner=qnx-reopen-per-mutation durable_data=cookies+localStorage+IndexedDB-preserved',
         'GATE5_TELEGRAM_STALL_RECOVERY action=recover reason=%s generation=%u samples=%u fault_checks=%u stall_checks=%u worker_stall_checks=%u',
         'GATE5_TELEGRAM_CACHE_CLEAR action=begin type=0x%x generation=%u timeout_ms=%d scope=ram-http+dom-cache durable_data=cookies+localStorage+IndexedDB-preserved',
         'GATE18_STANDARD_FDS repaired_mask=0x%x stdin=%d stdout=%d stderr=%d',
