@@ -15,15 +15,11 @@ param(
         'prepaint-3610',
         'cache-192',
         'cache-384',
-        'webprocess-prewarm',
-        'naver-media',
-        'app-fast-combined'
+        'webprocess-prewarm'
     )]
     [string[]]$Profiles = @(
         'baseline1000',
-        'webprocess-prewarm',
-        'naver-media',
-        'app-fast-combined'
+        'webprocess-prewarm'
     ),
     [ValidateRange(0, 10)]
     [int]$NaverRuns = 1,
@@ -267,7 +263,6 @@ function Get-ProfileSettings {
         'jsc-dfg-threshold' = 'default'
         'large-image-async-visible' = 'off'
         'loading-visible-tiles-only' = 'on'
-        'naver-secondary-media' = 'off'
         'webprocess-prewarm' = 'off'
         'idle-prepaint-viewports' = '2'
         'idle-prepaint-viewports-mid' = '4'
@@ -301,13 +296,6 @@ function Get-ProfileSettings {
         }
         'webprocess-prewarm' {
             $values['webprocess-prewarm'] = 'on'
-        }
-        'naver-media' {
-            $values['naver-secondary-media'] = 'on'
-        }
-        'app-fast-combined' {
-            $values['webprocess-prewarm'] = 'on'
-            $values['naver-secondary-media'] = 'on'
         }
         default {
             throw "Unhandled profile: $Profile"

@@ -11,9 +11,7 @@ param(
         'prepaint-3610',
         'cache-192',
         'cache-384',
-        'webprocess-prewarm',
-        'naver-media',
-        'app-fast-combined'
+        'webprocess-prewarm'
     )]
     [string]$TestProfile = 'baseline1000',
     [ValidateRange(0, 10)]
@@ -1220,7 +1218,6 @@ $profileValues = [ordered]@{
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
     'loading-visible-tiles-only' = 'on'
-    'naver-secondary-media' = 'off'
     'webprocess-prewarm' = 'off'
     'idle-prepaint-viewports' = '2'
     'idle-prepaint-viewports-mid' = '4'
@@ -1254,13 +1251,6 @@ switch ($TestProfile) {
     }
     'webprocess-prewarm' {
         $profileValues['webprocess-prewarm'] = 'on'
-    }
-    'naver-media' {
-        $profileValues['naver-secondary-media'] = 'on'
-    }
-    'app-fast-combined' {
-        $profileValues['webprocess-prewarm'] = 'on'
-        $profileValues['naver-secondary-media'] = 'on'
     }
     default {
         throw "Unhandled test profile: $TestProfile"
@@ -1306,7 +1296,6 @@ $requiredSettings = [ordered]@{
     'messageport-handler-coalescing' = 'off'
     'mimalloc-collect' = 'off'
     'network-trace' = 'off'
-    'naver-secondary-media' = $profileValues['naver-secondary-media']
     'nicosia-painting-threads' = '2'
     'page-animation-frame-ms' = '33'
     'page-cache' = 'on'
@@ -1458,6 +1447,39 @@ try {
         $navigationSuccess = $terminal.State -ceq 'finished' -and
             $timing.EvidenceComplete -and
             $lastHealth.State -ceq 'HEALTHY'
+        $controllerPreNavigationMs = $null
+        if ($null -ne $timing.LoadFinishedMs -and
+                [double]$terminal.NavigationMs -ge
+                    [double]$timing.LoadFinishedMs) {
+            $controllerPreNavigationMs =
+                [double]$terminal.NavigationMs -
+                [double]$timing.LoadFinishedMs
+        }
+        $controllerCommitMs = if (
+                $null -ne $controllerPreNavigationMs -and
+                $null -ne $timing.CommitMs) {
+            [double]$controllerPreNavigationMs +
+                [double]$timing.CommitMs
+        } else { $null }
+        $controllerFirstContentfulPaintMs = if (
+                $null -ne $controllerPreNavigationMs -and
+                $null -ne $timing.Page -and
+                [double]$timing.Page.firstContentfulPaintMs -ge 0.0) {
+            [double]$controllerPreNavigationMs +
+                [double]$timing.Page.firstContentfulPaintMs
+        } else { $null }
+        $controllerDomContentMs = if (
+                $null -ne $controllerPreNavigationMs -and
+                $null -ne $timing.Page) {
+            [double]$controllerPreNavigationMs +
+                [double]$timing.Page.domContentMs
+        } else { $null }
+        $controllerLoadEventMs = if (
+                $null -ne $controllerPreNavigationMs -and
+                $null -ne $timing.Page) {
+            [double]$controllerPreNavigationMs +
+                [double]$timing.Page.loadEventMs
+        } else { $null }
         $row = [pscustomobject]@{
             test_profile = $TestProfile
             site = $workload.Name
@@ -1480,6 +1502,13 @@ try {
             start_observed = $terminal.StartObserved
             controller_profile = $terminal.Profile
             controller_nav_ms = $terminal.NavigationMs
+            controller_pre_navigation_ms =
+                $controllerPreNavigationMs
+            controller_commit_ms = $controllerCommitMs
+            controller_first_contentful_paint_ms =
+                $controllerFirstContentfulPaintMs
+            controller_dom_content_ms = $controllerDomContentMs
+            controller_load_event_ms = $controllerLoadEventMs
             timing_evidence_complete = $timing.EvidenceComplete
             timing_failure_reason = $timing.FailureReason
             commit_ms = $timing.CommitMs
@@ -1667,6 +1696,11 @@ catch {
             controller_nav_ms = $(if ($null -ne $attemptAck) {
                 $attemptAck.NavigationMs
             } else { $null })
+            controller_pre_navigation_ms = $null
+            controller_commit_ms = $null
+            controller_first_contentful_paint_ms = $null
+            controller_dom_content_ms = $null
+            controller_load_event_ms = $null
             timing_evidence_complete = $false
             timing_failure_reason = "harness-stage-$($script:CurrentStage)"
             commit_ms = $null
@@ -1764,6 +1798,9 @@ finally {
             'input_latency', 'video_playback', 'frame_rate',
             'terminal_state', 'terminal_reason', 'generation',
             'start_observed', 'controller_profile', 'controller_nav_ms',
+            'controller_pre_navigation_ms', 'controller_commit_ms',
+            'controller_first_contentful_paint_ms',
+            'controller_dom_content_ms', 'controller_load_event_ms',
             'timing_evidence_complete', 'timing_failure_reason',
             'commit_ms', 'native_load_finished_ms', 'first_paint_ms',
             'first_paint_available', 'first_contentful_paint_ms',
@@ -1795,7 +1832,7 @@ finally {
         $_.navigation_success
     } | Measure-Object).Count
     $summary = [pscustomobject]@{
-        schema = 'wpe2444-live-benchmark-v3'
+        schema = 'wpe2444-live-benchmark-v4'
         created_utc = [DateTimeOffset]::UtcNow.ToString('o')
         status = $(if ($completed) { 'completed' } else { 'failed' })
         error = $runErrorMessage

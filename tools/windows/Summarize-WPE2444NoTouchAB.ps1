@@ -18,6 +18,11 @@ New-Item -ItemType Directory -Force -Path $resolvedOutputRoot | Out-Null
 $expectedControllerProfile = 'clean-e3-no-touch-ab-v5'
 $metricSpecs = [ordered]@{
     'controller_nav_ms' = 'lower'
+    'controller_pre_navigation_ms' = 'lower'
+    'controller_commit_ms' = 'lower'
+    'controller_first_contentful_paint_ms' = 'lower'
+    'controller_dom_content_ms' = 'lower'
+    'controller_load_event_ms' = 'lower'
     'commit_ms' = 'lower'
     'native_load_finished_ms' = 'lower'
     'first_paint_ms' = 'lower'
@@ -65,16 +70,6 @@ $comparisonPairs = @(
         name = 'webprocess-prewarm-vs-baseline1000'
         control = 'baseline1000'
         candidate = 'webprocess-prewarm'
-    },
-    [pscustomobject]@{
-        name = 'naver-media-vs-baseline1000'
-        control = 'baseline1000'
-        candidate = 'naver-media'
-    },
-    [pscustomobject]@{
-        name = 'app-fast-combined-vs-baseline1000'
-        control = 'baseline1000'
-        candidate = 'app-fast-combined'
     }
 )
 
@@ -129,6 +124,50 @@ function Get-NumericProperty {
         return $null
     }
     [double]$number
+}
+
+function Get-ComparisonMetricValue {
+    param(
+        [Parameter(Mandatory = $true)][object]$Row,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    $direct = Get-NumericProperty -Row $Row -Name $Name
+    if ($null -ne $direct) {
+        return [double]$direct
+    }
+    $derivedComponents = @{
+        'controller_commit_ms' = 'commit_ms'
+        'controller_first_contentful_paint_ms' =
+            'first_contentful_paint_ms'
+        'controller_dom_content_ms' = 'dom_content_ms'
+        'controller_load_event_ms' = 'load_event_ms'
+    }
+    if ($Name -cne 'controller_pre_navigation_ms' -and
+            -not $derivedComponents.ContainsKey($Name)) {
+        return $null
+    }
+    $controllerNavigation =
+        Get-NumericProperty -Row $Row -Name 'controller_nav_ms'
+    $nativeLoadFinished =
+        Get-NumericProperty -Row $Row -Name 'native_load_finished_ms'
+    if ($null -eq $controllerNavigation -or
+            $null -eq $nativeLoadFinished -or
+            [double]$controllerNavigation -lt
+                [double]$nativeLoadFinished) {
+        return $null
+    }
+    $preNavigation = [double]$controllerNavigation -
+        [double]$nativeLoadFinished
+    if ($Name -ceq 'controller_pre_navigation_ms') {
+        return $preNavigation
+    }
+    $component = Get-NumericProperty -Row $Row `
+        -Name $derivedComponents[$Name]
+    if ($null -eq $component) {
+        return $null
+    }
+    $preNavigation + [double]$component
 }
 
 function Get-StringProperty {
@@ -236,7 +275,7 @@ foreach ($pair in $comparisonPairs) {
                         $site) {
                     continue
                 }
-                $value = Get-NumericProperty -Row $row -Name $metric
+                $value = Get-ComparisonMetricValue -Row $row -Name $metric
                 if ($null -eq $value) {
                     continue
                 }
@@ -346,7 +385,7 @@ $rejectedRows.ToArray() | Export-Csv -LiteralPath $rejectedPath `
     -NoTypeInformation -Encoding UTF8
 
 $summary = [pscustomobject]@{
-    schema = 'wpe2444-no-touch-comparison-summary-v1'
+    schema = 'wpe2444-no-touch-comparison-summary-v2'
     created_utc = [DateTimeOffset]::UtcNow.ToString('o')
     result_root = $resolvedResultRoot
     expected_controller_profile = $expectedControllerProfile
