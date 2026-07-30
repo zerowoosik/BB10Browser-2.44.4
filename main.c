@@ -1110,6 +1110,7 @@ static GFileNewForPathFn g_file_new_for_path_fn;
 static WebKitSettingsSetUserAgentFn g_webkit_settings_set_user_agent_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_javascript_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_javascript_can_open_windows_automatically_fn;
+static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_dns_prefetching_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_webgl_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_webaudio_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_media_stream_fn;
@@ -2801,6 +2802,8 @@ static void browser_prefetch_configured_dns(void)
     };
     char mode[24];
     const char *source = NULL;
+    void *settings = NULL;
+    bool link_prefetch = false;
     size_t i;
 
     if (g_browser_dns_prefetch_done)
@@ -2819,6 +2822,29 @@ static void browser_prefetch_configured_dns(void)
                 mode, source ? source : "?");
         return;
     }
+
+    /*
+     * "naver" preserves the measured seven-host startup prefetch only.
+     * The explicit "on" variant additionally enables WebKit's standard
+     * per-page link DNS speculation so it can be isolated in an app-only
+     * A/B before becoming a production default.
+     */
+    link_prefetch = strcasecmp(mode, "naver") != 0 &&
+        browser_text_is_true(mode);
+    if (g_webkit_view && g_webkit_web_view_get_settings_fn)
+        settings = g_webkit_web_view_get_settings_fn(g_webkit_view);
+    if (settings && g_webkit_settings_set_enable_dns_prefetching_fn) {
+        g_webkit_settings_set_enable_dns_prefetching_fn(
+                settings, link_prefetch ? 1 : 0);
+        app_log("GATE5_LINK_DNS_PREFETCH enabled=%d source=%s",
+                link_prefetch ? 1 : 0, source ? source : "config");
+    } else {
+        app_log("GATE5_LINK_DNS_PREFETCH enabled=0 requested=%d settings=%p symbol=%p source=%s",
+                link_prefetch ? 1 : 0, settings,
+                (void *)g_webkit_settings_set_enable_dns_prefetching_fn,
+                source ? source : "config");
+    }
+
     if (!g_webkit_web_context_prefetch_dns_fn &&
             (!g_webkit_network_session || !g_webkit_network_session_prefetch_dns_fn)) {
         app_log("GATE5_DNS_PREFETCH_UNAVAILABLE context=%p context_symbol=%p session=%p session_symbol=%p",
@@ -16066,6 +16092,9 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_javascript_can_open_windows_automatically_fn,
             WebKitSettingsSetBoolFn,
             "webkit_settings_set_javascript_can_open_windows_automatically");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_enable_dns_prefetching_fn,
+            WebKitSettingsSetBoolFn,
+            "webkit_settings_set_enable_dns_prefetching");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_enable_webgl_fn,
             WebKitSettingsSetBoolFn,
             "webkit_settings_set_enable_webgl");
