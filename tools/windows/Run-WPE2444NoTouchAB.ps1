@@ -114,14 +114,110 @@ function Assert-SafeDeviceCommand {
 }
 
 function Invoke-Device {
-    param([Parameter(Mandatory = $true)][string]$Command)
+    param(
+        [Parameter(Mandatory = $true)][string]$Command,
+        [switch]$AllowFailure
+    )
 
     Assert-SafeDeviceCommand -Command $Command
-    $output = @(& $plink -batch -ssh $target -i $KeyPath $Command 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw "Device command failed rc=$LASTEXITCODE output=$($output -join ' ')"
+    $oldPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $plink -batch -ssh $target -i $KeyPath `
+            $Command 2>&1)
+        $rc = $LASTEXITCODE
     }
-    $output
+    finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if (-not $AllowFailure -and $rc -ne 0) {
+        throw "Device command failed rc=$rc output=$($output -join ' ')"
+    }
+    @($output | ForEach-Object { "$_" })
+}
+
+function Get-PidinRows {
+    @(Invoke-Device -Command 'pidin ar 2>/dev/null' |
+        ForEach-Object {
+            if ($_ -match '^\s*(\d+)\s+(\S+)') {
+                [pscustomobject]@{
+                    Pid = [int64]$Matches[1]
+                    Image = $Matches[2]
+                    Line = "$_"
+                }
+            }
+        })
+}
+
+function Get-DNameProcesses {
+    $prefix = "/apps/$DName/native/"
+    @(Get-PidinRows | Where-Object {
+            $_.Image -eq $DName -or
+            $_.Image.StartsWith($prefix, [StringComparison]::Ordinal)
+        })
+}
+
+function Assert-NoSiblingBrowser {
+    $targetPrefix = "/apps/$DName/native/"
+    $siblings = @(Get-PidinRows | Where-Object {
+            ($_.Image -match '^com\.example\.BB10Browser44') -or
+            ($_.Image -match '^/apps/com\.example\.BB10Browser44')
+        } | Where-Object {
+            $_.Image -ne $DName -and
+            -not $_.Image.StartsWith(
+                $targetPrefix,
+                [StringComparison]::Ordinal
+            )
+        })
+    if ($siblings.Count -gt 0) {
+        throw "Another BB10Browser44 package is running; refusing a contaminated A/B run: $($siblings.Line -join ' | ')"
+    }
+}
+
+function Stop-DNameProcesses {
+    $processes = @(Get-DNameProcesses)
+    if ($processes.Count -eq 0) {
+        return
+    }
+
+    $entryProcesses = @($processes | Where-Object {
+            $_.Image -eq $DName
+        })
+    if ($entryProcesses.Count -ne 1) {
+        throw "Expected exactly one Debug entry process before graceful restart: $($processes.Line -join ' | ')"
+    }
+    $entryPid = $entryProcesses[0].Pid
+    $termOutput = @(Invoke-Device -Command (
+            "if kill -TERM $entryPid 2>/dev/null; " +
+            "then echo TERM_SENT:$entryPid; " +
+            "elif [ ! -d /proc/$entryPid ]; " +
+            "then echo TERM_RACED:$entryPid; " +
+            "else echo TERM_FAILED:$entryPid; exit 78; fi"
+        ))
+    if ($termOutput -notcontains "TERM_SENT:$entryPid" -and
+            $termOutput -notcontains "TERM_RACED:$entryPid") {
+        throw "TERM delivery was not confirmed for Debug PID=$entryPid"
+    }
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 250
+        $remaining = @(Get-DNameProcesses)
+    } while ($remaining.Count -gt 0 -and
+        $watch.Elapsed.TotalSeconds -lt 15)
+    $watch.Stop()
+    if ($remaining.Count -gt 0) {
+        throw "Graceful Debug shutdown timed out after 15s; abrupt cleanup is forbidden: $($remaining.Line -join ' | ')"
+    }
+}
+
+function Start-Debug {
+    Assert-NoSiblingBrowser
+    & $launchScript -DName $DName -DeviceHost $DeviceHost `
+        -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Debug launch failed.'
+    }
 }
 
 function Set-ConsolidatedSetting {
@@ -281,6 +377,11 @@ try {
             throw 'Release BAR pre-install failed.'
         }
     }
+    & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
+        -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Debug BAR one-time install failed.'
+    }
 
     $profileOrdinal = 0
     foreach ($profile in $Profiles) {
@@ -299,19 +400,10 @@ try {
         )
         $profileHash = (Get-FileHash -LiteralPath $profilePath `
             -Algorithm SHA256).Hash.ToLower()
+        Stop-DNameProcesses
         Publish-Settings -LocalPath $profilePath `
             -ExpectedSha256 $profileHash
-
-        & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
-            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "Debug BAR restart install failed for $profile."
-        }
-        & $launchScript -DName $DName -DeviceHost $DeviceHost `
-            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "Debug launch failed for $profile."
-        }
+        Start-Debug
 
         $profileRunName = '{0:D2}-{1}' -f $profileOrdinal, $profile
         $profileRoot = Join-Path $resultRoot $profileRunName
@@ -335,19 +427,17 @@ try {
     $completed = $true
 }
 finally {
+    Stop-DNameProcesses
     Publish-Settings -LocalPath $originalPath -ExpectedSha256 $originalHash
-    & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
-        -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
-    if ($LASTEXITCODE -eq 0) {
-        & $launchScript -DName $DName -DeviceHost $DeviceHost `
-            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
-    }
+    Start-Debug
 }
 
 $manifest = [pscustomobject]@{
-    schema = 'wpe2444-no-touch-ab-v3'
+    schema = 'wpe2444-no-touch-ab-v4'
     completed = $completed
     created_utc = [DateTimeOffset]::UtcNow.ToString('o')
+    debug_install_count = 1
+    profile_restart_strategy = 'exact-dname-sigterm-navigator'
     profiles = $Profiles
     executed_profiles = $executedProfiles.ToArray()
     original_settings_sha256 = $originalHash
