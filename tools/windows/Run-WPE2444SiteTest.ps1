@@ -56,6 +56,7 @@ param(
     [string]$RamHttpCache = 'auto',
     [switch]$CleanPerformance,
     [switch]$DiagnosticTrace,
+    [switch]$PreserveDeviceArtifacts,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
     [switch]$WaitForCaptchaResponse,
@@ -81,7 +82,10 @@ $stamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([Guid]::NewGuid().ToString('N'
 $safeName = ($Name -replace '[^A-Za-z0-9_.-]', '_')
 $remoteBackup = "$remoteDir/settings.pre-site-test-$stamp.conf"
 $remoteRestoreTemp = "$remoteDir/settings.restore-site-test-$stamp.conf"
+$remoteRestoreFallback = "$remoteDir/settings.restore-fallback-site-test-$stamp.conf"
 $remoteLaunch = "/var/tmp/bb10browser44-site-test-$stamp.pps"
+$remotePreserveSharedDir = "$remoteDir/site-test-preserved-$stamp"
+$remotePreserveRamDir = "/dev/shmem/bb10browser44-site-test-preserved-$stamp"
 $work = Join-Path $root ".device\site-tests\$stamp-$safeName"
 $launchFile = Join-Path $work 'launch.pps'
 $settingsBefore = Join-Path $work 'settings.before.conf'
@@ -674,7 +678,21 @@ try {
     # post-failure pidin cannot reliably recover its ASLR load base.
     $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then m=$(pidin -p "$p" mem 2>/dev/null); if echo "$m" | grep WPEWebKit-2.0.so.1 >/dev/null 2>&1; then echo "pid=$p"; echo "$m"; exit 0; fi; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
     Stop-DNameProcesses
-    Invoke-Device "rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    if ($PreserveDeviceArtifacts) {
+        $preserveSharedCommand =
+            "mkdir -p $remotePreserveSharedDir $remotePreserveRamDir; " +
+            "for f in $remoteDir/debug.log $remoteDir/stderr.log $remoteDomDump; do " +
+            "[ -f `"`$f`" ] || continue; test ! -L `"`$f`"; " +
+            "mv `"`$f`" $remotePreserveSharedDir/; done; " +
+            "for f in /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog; do " +
+            "[ -f `"`$f`" ] || continue; test ! -L `"`$f`"; " +
+            "mv `"`$f`" $remotePreserveRamDir/; done; " +
+            "test ! -e $remoteProcessMap"
+        Invoke-Device $preserveSharedCommand | Out-Null
+        Invoke-Device "($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    } else {
+        Invoke-Device "rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    }
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
@@ -780,7 +798,11 @@ finally {
         $restoreFailure = ''
         $relaunchFailure = ''
         try {
-            $restore = Invoke-Device "rm -f $remoteRestoreTemp; cp -p $remoteBackup $remoteRestoreTemp; chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync"
+            if ($PreserveDeviceArtifacts) {
+                $restore = Invoke-Device "test ! -e $remoteRestoreTemp; cp -p $remoteBackup $remoteRestoreTemp; chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync"
+            } else {
+                $restore = Invoke-Device "rm -f $remoteRestoreTemp; cp -p $remoteBackup $remoteRestoreTemp; chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync"
+            }
             Write-Lines (Join-Path $work 'restore.log') $restore
             Copy-FromDevice $remoteSettings $settingsRestored | Out-Null
             $beforeHash = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash
@@ -793,9 +815,14 @@ finally {
             $primaryRestoreFailure =
                 Protect-SensitiveText -Text $_.Exception.Message
             try {
-                & $pscp -batch -scp -i $KeyPath $settingsBefore "${target}:$remoteRestoreTemp" | Out-Null
+                $fallbackRestoreTemp = if ($PreserveDeviceArtifacts) {
+                    $remoteRestoreFallback
+                } else {
+                    $remoteRestoreTemp
+                }
+                & $pscp -batch -scp -i $KeyPath $settingsBefore "${target}:$fallbackRestoreTemp" | Out-Null
                 if ($LASTEXITCODE -ne 0) { throw 'Could not upload local settings backup for restore fallback' }
-                Invoke-Device "chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync" | Out-Null
+                Invoke-Device "chmod 644 $fallbackRestoreTemp; mv $fallbackRestoreTemp $remoteSettings; sync" | Out-Null
                 Copy-FromDevice $remoteSettings $settingsRestored | Out-Null
                 $beforeHash = (Get-FileHash -Algorithm SHA256 $settingsBefore).Hash
                 $restoredHash = (Get-FileHash -Algorithm SHA256 $settingsRestored).Hash
@@ -833,11 +860,14 @@ finally {
                     Protect-SensitiveText -Text $_.Exception.Message
             }
         }
-        Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
+        if (-not $PreserveDeviceArtifacts) {
+            Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
+        }
         # Preserve the on-device backup whenever either half of recovery
         # fails. It is the only independent rollback source if a later launch
         # or manual investigation is required.
-        if (-not $restoreFailure -and -not $relaunchFailure) {
+        if (-not $PreserveDeviceArtifacts -and
+                -not $restoreFailure -and -not $relaunchFailure) {
             Invoke-Device "rm -f $remoteBackup" -AllowFailure | Out-Null
         }
         if ($restoreFailure -or $relaunchFailure) {
@@ -1124,6 +1154,17 @@ $result = [ordered]@{
     webfont_block = $effectiveWebfontBlock
     ram_http_cache = $RamHttpCache
     diagnostic_trace = [bool]$DiagnosticTrace
+    preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
+    preserved_shared_directory = if ($PreserveDeviceArtifacts) {
+        $remotePreserveSharedDir
+    } else {
+        ''
+    }
+    preserved_ram_directory = if ($PreserveDeviceArtifacts) {
+        $remotePreserveRamDir
+    } else {
+        ''
+    }
     slack_captcha_probe = [bool]$SlackCaptchaProbe
     require_captcha_response = [bool]$RequireCaptchaResponse
     wait_for_captcha_response = [bool]$WaitForCaptchaResponse
