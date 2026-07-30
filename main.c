@@ -139,6 +139,7 @@
 #define SLACK_CAPTCHA_PROBE_REARM_THROTTLE_MS 1000
 #define CONTENT_FILTER_RULES_FILE "assets/content-blocker.json"
 #define CONTENT_FILTER_IDENTIFIER "bb10browser-general-20260713-83dea671"
+#define CONTENT_FILTER_USER_FILE LOG_DIR "/content-filter-user.txt"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
 #define TELEGRAM_COLD_RETRY_FAULT_SAMPLE_MS 2000
@@ -280,8 +281,11 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_CHROME_FORWARD_X 56
 #define BROWSER_CHROME_RELOAD_X 108
 #define BROWSER_CHROME_URL_X 160
-/* Leave the final 70px for the Shift/Alt and A/Han status badges. */
-#define BROWSER_CHROME_URL_RIGHT 650
+/* Keep the filter switch inside the address row, then leave the final 70px
+ * for the Shift/Alt and A/Han status badges. */
+#define BROWSER_CHROME_URL_RIGHT 598
+#define BROWSER_CHROME_FILTER_X 602
+#define BROWSER_CHROME_FILTER_WIDTH 48
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
 #define BROWSER_WEB_WINDOW_MAX 4
@@ -432,6 +436,8 @@ typedef void (*WebKitUserContentFilterStoreSaveFromFileFn)(void *store,
 typedef void *(*WebKitUserContentFilterStoreSaveFromFileFinishFn)(void *store,
         void *result, GError **error);
 typedef void (*WebKitUserContentManagerAddFilterFn)(void *manager, void *filter);
+typedef void (*WebKitUserContentManagerRemoveFilterByIdFn)(
+        void *manager, const char *identifier);
 typedef void (*WebKitUserContentFilterUnrefFn)(void *filter);
 typedef void *(*GFileNewForPathFn)(const char *path);
 typedef void (*WebKitSettingsSetUserAgentFn)(void *settings, const char *user_agent);
@@ -915,7 +921,7 @@ static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
 static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
 static const char *g_live_benchmark_profile =
-    "clean-e3-baseline1000-full-v2";
+    "clean-e3-no-touch-ab-v3";
 #endif
 /* A visible KEEP_AWAKE Screen window prevents the device display from
  * entering its normal five-minute idle timeout. Closing/backgrounding the
@@ -1094,6 +1100,8 @@ static WebKitUserContentFilterStoreSaveFromFileFn
 static WebKitUserContentFilterStoreSaveFromFileFinishFn
     g_webkit_user_content_filter_store_save_from_file_finish_fn;
 static WebKitUserContentManagerAddFilterFn g_webkit_user_content_manager_add_filter_fn;
+static WebKitUserContentManagerRemoveFilterByIdFn
+    g_webkit_user_content_manager_remove_filter_by_id_fn;
 static WebKitUserContentFilterUnrefFn g_webkit_user_content_filter_unref_fn;
 static GFileNewForPathFn g_file_new_for_path_fn;
 static WebKitSettingsSetUserAgentFn g_webkit_settings_set_user_agent_fn;
@@ -8049,8 +8057,52 @@ static bool browser_live_benchmark_setting_equals(const char *key,
     return strcasecmp(value, expected) == 0;
 }
 
+static bool browser_live_benchmark_setting_is_one_of(const char *key,
+        const char *const *allowed, size_t allowed_count)
+{
+    char shared_path[192];
+    char sandbox_path[128];
+    char value[64];
+    int shared_length;
+    int sandbox_length;
+    size_t index;
+
+    if (!key || !allowed || allowed_count == 0)
+        return false;
+    shared_length = snprintf(shared_path, sizeof(shared_path),
+            LOG_DIR "/%s.txt", key);
+    sandbox_length = snprintf(sandbox_path, sizeof(sandbox_path),
+            "data/%s.txt", key);
+    if (shared_length <= 0 || (size_t)shared_length >= sizeof(shared_path) ||
+            sandbox_length <= 0 ||
+            (size_t)sandbox_length >= sizeof(sandbox_path) ||
+            !read_config_text(shared_path, sandbox_path, value,
+                sizeof(value), NULL))
+        return false;
+    for (index = 0; index < allowed_count; ++index) {
+        if (allowed[index] && strcasecmp(value, allowed[index]) == 0)
+            return true;
+    }
+    return false;
+}
+
 static bool browser_live_benchmark_profile_is_clean(void)
 {
+    static const char *const jit_values[] = {
+        "off", "baseline", "dfg"
+    };
+    static const char *const baseline_threshold_values[] = {
+        "1000", "5000"
+    };
+    static const char *const dfg_threshold_values[] = {
+        "default", "3000", "5000"
+    };
+    static const char *const boolean_values[] = {
+        "off", "on"
+    };
+    static const char *const ram_cache_values[] = {
+        "192", "384"
+    };
     static const struct {
         const char *key;
         const char *value;
@@ -8071,17 +8123,13 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "jsc-concurrent-gc", "auto" },
         { "jsc-concurrent-jit", "off" },
         { "jsc-gc-markers", "auto" },
-        { "jsc-jit", "baseline" },
         { "jsc-jit-scale", "100" },
         { "jsc-regexp-jit", "off" },
-        { "jsc-baseline-threshold", "1000" },
         { "jsc-ram", "768" },
         { "keyboard-metrics", "off" },
         { "keep-awake", "on" },
-        { "large-image-async-visible", "off" },
         { "loading-frame-ms", "16" },
         { "loading-style-frame-coalesce", "off" },
-        { "loading-visible-tiles-only", "off" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },
@@ -8100,7 +8148,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "qnx-interactive-qos", "on" },
         { "qnx-render-timer-fallback", "off" },
         { "ram-http-cache", "on" },
-        { "ram-http-cache-limit-mb", "192" },
         { "ram-http-cache-model", "web-browser" },
         { "ram-http-cache-persist", "off" },
         { "sampling-profiler", "off" },
@@ -8131,6 +8178,50 @@ static bool browser_live_benchmark_profile_is_clean(void)
         if (!browser_live_benchmark_setting_equals(required[index].key,
                     required[index].value))
             return false;
+    }
+    if (!browser_live_benchmark_setting_is_one_of("jsc-jit",
+                jit_values, sizeof(jit_values) / sizeof(jit_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "jsc-baseline-threshold", baseline_threshold_values,
+                sizeof(baseline_threshold_values) /
+                    sizeof(baseline_threshold_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "jsc-dfg-threshold", dfg_threshold_values,
+                sizeof(dfg_threshold_values) /
+                    sizeof(dfg_threshold_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "large-image-async-visible", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "loading-visible-tiles-only", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "ram-http-cache-limit-mb", ram_cache_values,
+                sizeof(ram_cache_values) / sizeof(ram_cache_values[0]))) {
+        return false;
+    }
+    if (!((browser_live_benchmark_setting_equals(
+                        "idle-prepaint-viewports", "2") &&
+                    browser_live_benchmark_setting_equals(
+                        "idle-prepaint-viewports-mid", "4") &&
+                    browser_live_benchmark_setting_equals(
+                        "idle-prepaint-viewports-max", "6")) ||
+                (browser_live_benchmark_setting_equals(
+                        "idle-prepaint-viewports", "3") &&
+                    browser_live_benchmark_setting_equals(
+                        "idle-prepaint-viewports-mid", "6") &&
+                    browser_live_benchmark_setting_equals(
+                        "idle-prepaint-viewports-max", "10")))) {
+        return false;
+    }
+    {
+        char user_choice[24];
+
+        if (read_text_file_trimmed(CONTENT_FILTER_USER_FILE,
+                    user_choice, sizeof(user_choice)) &&
+                !browser_text_is_true(user_choice)) {
+            return false;
+        }
     }
     return true;
 }
@@ -11353,6 +11444,7 @@ static void browser_log_loading_heartbeat(app_state_t *state)
 typedef struct {
     bool active;
     bool cancelled;
+    bool reload_after_install;
     const char *profile;
     const char *identifier;
     const char *rules_file;
@@ -11365,6 +11457,18 @@ typedef struct {
 } content_filter_install_t;
 
 static content_filter_install_t g_content_filter_installs[2];
+static void *g_content_filter_manager;
+static bool g_content_filter_requested_enabled = true;
+static bool g_content_filter_active;
+static bool g_content_filter_toggle_pending;
+static bool g_content_filter_failed;
+
+static bool content_filter_is_general(
+        const content_filter_install_t *install)
+{
+    return install && install->identifier &&
+        strcmp(install->identifier, CONTENT_FILTER_IDENTIFIER) == 0;
+}
 
 static void content_filter_install_cleanup(content_filter_install_t *install)
 {
@@ -11387,11 +11491,18 @@ static void content_filter_install_cleanup(content_filter_install_t *install)
 static void content_filter_install_complete(content_filter_install_t *install,
         void *filter, const char *source)
 {
+    bool general;
+    bool installed;
+    bool reload_after_install;
+
     if (!install) {
         return;
     }
+    general = content_filter_is_general(install);
+    installed = filter && install->manager && !install->cancelled;
+    reload_after_install = install->reload_after_install;
     if (filter) {
-        if (install->manager && !install->cancelled) {
+        if (installed) {
             g_webkit_user_content_manager_add_filter_fn(
                     install->manager, filter);
         }
@@ -11412,6 +11523,39 @@ static void content_filter_install_complete(content_filter_install_t *install,
                 install->profile, now_ms() - install->started_ms);
         startup_timing_log("event=CONTENT_FILTER_FAILED profile=%s ms=%lld",
                 install->profile, now_ms() - install->started_ms);
+    }
+    if (general) {
+        if (installed) {
+            g_content_filter_active = true;
+            g_content_filter_failed = false;
+        } else if (!install->cancelled) {
+            g_content_filter_active = false;
+            g_content_filter_failed = true;
+        }
+        g_content_filter_toggle_pending = false;
+        g_native_overlay_dirty = true;
+    }
+    content_filter_install_cleanup(install);
+    if (general && installed && reload_after_install &&
+            g_state.browser_ready) {
+        set_browser_status(&g_state, "Ad blocking on - reloading");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on active=1 action=reload");
+        browser_reload(&g_state);
+    }
+}
+
+static void content_filter_install_abort(content_filter_install_t *install)
+{
+    if (!install) {
+        return;
+    }
+    if (content_filter_is_general(install)) {
+        g_content_filter_toggle_pending = false;
+        if (!install->cancelled) {
+            g_content_filter_active = false;
+            g_content_filter_failed = true;
+        }
+        g_native_overlay_dirty = true;
     }
     content_filter_install_cleanup(install);
 }
@@ -11448,14 +11592,14 @@ static void content_filter_start_save(content_filter_install_t *install)
         return;
     }
     if (install->cancelled) {
-        content_filter_install_cleanup(install);
+        content_filter_install_abort(install);
         return;
     }
     install->file = g_file_new_for_path_fn(install->rules_path);
     if (!install->file) {
         app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=rules-file-object path=%s",
                 install->profile, install->rules_path);
-        content_filter_install_cleanup(install);
+        content_filter_install_abort(install);
         return;
     }
     g_webkit_user_content_filter_store_save_from_file_fn(install->store,
@@ -11493,7 +11637,7 @@ static void content_filter_load_finished(void *source_object, void *result,
         g_error_free(error);
     }
     if (install->cancelled) {
-        content_filter_install_cleanup(install);
+        content_filter_install_abort(install);
         return;
     }
     content_filter_start_save(install);
@@ -11520,9 +11664,50 @@ static void browser_cancel_content_filter_installs_for_shutdown(void)
     }
 }
 
+static bool content_filter_write_user_choice(bool enabled)
+{
+    char temporary_path[sizeof(CONTENT_FILTER_USER_FILE) + 48];
+    const char *value = enabled ? "on\n" : "off\n";
+    size_t length = strlen(value);
+    size_t written = 0;
+    int sync_result;
+    int close_result;
+    int fd;
+
+    mkdir_if_needed("/accounts/1000/shared/misc");
+    if (mkdir_if_needed(LOG_DIR) != 0 ||
+            !format_buffer(temporary_path, sizeof(temporary_path),
+                "%s.tmp-%ld", CONTENT_FILTER_USER_FILE, (long)getpid())) {
+        return false;
+    }
+    fd = open(temporary_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        return false;
+    }
+    while (written < length) {
+        ssize_t result = write(fd, value + written, length - written);
+
+        if (result < 0 && errno == EINTR) {
+            continue;
+        }
+        if (result <= 0) {
+            close(fd);
+            return false;
+        }
+        written += (size_t)result;
+    }
+    sync_result = fsync(fd);
+    close_result = close(fd);
+    if (sync_result != 0 || close_result != 0) {
+        return false;
+    }
+    return rename(temporary_path, CONTENT_FILTER_USER_FILE) == 0;
+}
+
 static void browser_start_content_filter(void *manager,
         content_filter_install_t *install, const char *profile,
-        const char *identifier, const char *rules_file)
+        const char *identifier, const char *rules_file,
+        bool reload_after_install)
 {
     const char *home = getenv("HOME");
     const char *package_name = package_name_from_home(home);
@@ -11540,6 +11725,7 @@ static void browser_start_content_filter(void *manager,
     install->identifier = identifier;
     install->rules_file = rules_file;
     install->manager = manager;
+    install->reload_after_install = reload_after_install;
     install->started_ms = now_ms();
 
     if (!format_buffer(data_path, sizeof(data_path), "%s/data", home) ||
@@ -11549,7 +11735,7 @@ static void browser_start_content_filter(void *manager,
                 "%s/%s", stores_path, profile)) {
         app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=store-path-too-long",
                 profile);
-        content_filter_install_cleanup(install);
+        content_filter_install_abort(install);
         return;
     }
     mkdir_if_needed(data_path);
@@ -11561,7 +11747,7 @@ static void browser_start_content_filter(void *manager,
                     "/apps/%s/native/%s", package_name, rules_file)) {
             app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=rules-path-too-long",
                     profile);
-            content_filter_install_cleanup(install);
+            content_filter_install_abort(install);
             return;
         }
     } else {
@@ -11569,7 +11755,7 @@ static void browser_start_content_filter(void *manager,
                     "%s", rules_file)) {
             app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=rules-path-too-long",
                     profile);
-            content_filter_install_cleanup(install);
+            content_filter_install_abort(install);
             return;
         }
     }
@@ -11578,7 +11764,7 @@ static void browser_start_content_filter(void *manager,
     if (!install->store) {
         app_log("GATE6_CONTENT_FILTER enabled=0 profile=%s reason=store-create-failed path=%s",
                 profile, install->store_path);
-        content_filter_install_cleanup(install);
+        content_filter_install_abort(install);
         return;
     }
     g_webkit_user_content_filter_store_load_fn(install->store,
@@ -11599,7 +11785,11 @@ static void browser_install_content_filters(void *manager)
     bool content_enabled = true;
     bool webfont_enabled = true;
 
-    if (read_config_text(LOG_DIR "/content-filter.txt",
+    if (read_text_file_trimmed(CONTENT_FILTER_USER_FILE,
+                content_buf, sizeof(content_buf))) {
+        content_source = CONTENT_FILTER_USER_FILE;
+        content_enabled = browser_text_is_true(content_buf);
+    } else if (read_config_text(LOG_DIR "/content-filter.txt",
                 "data/content-filter.txt", content_buf, sizeof(content_buf),
                 &content_source)) {
         content_enabled = browser_text_is_true(content_buf);
@@ -11609,6 +11799,12 @@ static void browser_install_content_filters(void *manager)
                 &webfont_source)) {
         webfont_enabled = browser_text_is_true(webfont_buf);
     }
+    g_content_filter_manager = manager;
+    g_content_filter_requested_enabled = content_enabled;
+    g_content_filter_active = false;
+    g_content_filter_failed = false;
+    g_content_filter_toggle_pending = content_enabled;
+    g_native_overlay_dirty = true;
     if (!manager || !g_webkit_user_content_filter_store_new_fn ||
             !g_webkit_user_content_filter_store_load_fn ||
             !g_webkit_user_content_filter_store_load_finish_fn ||
@@ -11619,6 +11815,8 @@ static void browser_install_content_filters(void *manager)
             !g_file_new_for_path_fn) {
         app_log("GATE6_CONTENT_FILTER enabled=0 reason=api-unavailable content=%d webfont=%d",
                 content_enabled ? 1 : 0, webfont_enabled ? 1 : 0);
+        g_content_filter_toggle_pending = false;
+        g_content_filter_failed = content_enabled;
         return;
     }
 
@@ -11632,13 +11830,84 @@ static void browser_install_content_filters(void *manager)
     if (content_enabled) {
         browser_start_content_filter(manager, &g_content_filter_installs[0],
                 "general-third-party", CONTENT_FILTER_IDENTIFIER,
-                CONTENT_FILTER_RULES_FILE);
+                CONTENT_FILTER_RULES_FILE, false);
     }
     if (webfont_enabled) {
         browser_start_content_filter(manager, &g_content_filter_installs[1],
                 "webfont", WEBFONT_FILTER_IDENTIFIER,
-                WEBFONT_FILTER_RULES_FILE);
+                WEBFONT_FILTER_RULES_FILE, false);
     }
+}
+
+static void browser_toggle_content_filter(app_state_t *state)
+{
+    content_filter_install_t *general_install =
+        &g_content_filter_installs[0];
+    bool enable;
+
+    if (!state || !state->browser_ready || !g_content_filter_manager) {
+        return;
+    }
+    enable = !g_content_filter_requested_enabled;
+    if (enable && general_install->active) {
+        set_browser_status(state, "Ad filter is still changing");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on rejected=busy");
+        return;
+    }
+    if (!enable && g_content_filter_active &&
+            !g_webkit_user_content_manager_remove_filter_by_id_fn) {
+        set_browser_status(state, "Ad filter switch unavailable");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=off rejected=remove-api");
+        return;
+    }
+    if (!content_filter_write_user_choice(enable)) {
+        set_browser_status(state, "Could not save ad filter setting");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=%s rejected=persist errno=%d",
+                enable ? "on" : "off", errno);
+        return;
+    }
+
+    g_content_filter_requested_enabled = enable;
+    g_content_filter_failed = false;
+    g_native_overlay_dirty = true;
+    if (!enable) {
+        if (general_install->active) {
+            general_install->cancelled = true;
+            general_install->manager = NULL;
+            general_install->reload_after_install = false;
+        }
+        if (g_content_filter_active) {
+            g_webkit_user_content_manager_remove_filter_by_id_fn(
+                    g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
+        }
+        g_content_filter_active = false;
+        g_content_filter_toggle_pending = false;
+        set_browser_status(state, "Ad blocking off - reloading");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=off active=0 action=reload");
+        browser_reload(state);
+        return;
+    }
+
+    if (!g_webkit_user_content_filter_store_new_fn ||
+            !g_webkit_user_content_filter_store_load_fn ||
+            !g_webkit_user_content_filter_store_load_finish_fn ||
+            !g_webkit_user_content_filter_store_save_from_file_fn ||
+            !g_webkit_user_content_filter_store_save_from_file_finish_fn ||
+            !g_webkit_user_content_manager_add_filter_fn ||
+            !g_webkit_user_content_filter_unref_fn ||
+            !g_file_new_for_path_fn) {
+        g_content_filter_toggle_pending = false;
+        g_content_filter_failed = true;
+        set_browser_status(state, "Ad filter switch unavailable");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on rejected=add-api");
+        return;
+    }
+    g_content_filter_toggle_pending = true;
+    set_browser_status(state, "Enabling ad blocking");
+    browser_start_content_filter(g_content_filter_manager, general_install,
+            "general-third-party", CONTENT_FILTER_IDENTIFIER,
+            CONTENT_FILTER_RULES_FILE, true);
+    app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on active=0 action=load");
 }
 
 static void browser_install_document_start_policy(void)
@@ -15666,6 +15935,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_user_content_manager_add_filter_fn,
             WebKitUserContentManagerAddFilterFn,
             "webkit_user_content_manager_add_filter");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(
+            g_webkit_user_content_manager_remove_filter_by_id_fn,
+            WebKitUserContentManagerRemoveFilterByIdFn,
+            "webkit_user_content_manager_remove_filter_by_id");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_user_content_filter_unref_fn,
             WebKitUserContentFilterUnrefFn,
             "webkit_user_content_filter_unref");
@@ -17454,6 +17727,12 @@ static void format_native_url_editor(const app_state_t *state, char *output,
 static void draw_browser_top_tab(const app_state_t *state)
 {
     char line[96];
+    float filter_fill_r;
+    float filter_fill_g;
+    float filter_fill_b;
+    float filter_text_r;
+    float filter_text_g;
+    float filter_text_b;
     int height;
     int visible_height;
     int tab_y;
@@ -17513,6 +17792,43 @@ static void draw_browser_top_tab(const app_state_t *state)
         format_native_url_editor(state, line, sizeof(line));
         draw_line(line, BROWSER_CHROME_URL_X + 10, control_y + 16,
                 0.045f, 0.05f, 0.06f);
+
+        if (g_content_filter_toggle_pending) {
+            filter_fill_r = 0.42f;
+            filter_fill_g = 0.31f;
+            filter_fill_b = 0.05f;
+            filter_text_r = 1.0f;
+            filter_text_g = 0.90f;
+            filter_text_b = 0.48f;
+        } else if (g_content_filter_active) {
+            filter_fill_r = 0.025f;
+            filter_fill_g = 0.30f;
+            filter_fill_b = 0.14f;
+            filter_text_r = 0.48f;
+            filter_text_g = 1.0f;
+            filter_text_b = 0.69f;
+        } else if (g_content_filter_failed) {
+            filter_fill_r = 0.35f;
+            filter_fill_g = 0.07f;
+            filter_fill_b = 0.08f;
+            filter_text_r = 1.0f;
+            filter_text_g = 0.64f;
+            filter_text_b = 0.64f;
+        } else {
+            filter_fill_r = 0.070f;
+            filter_fill_g = 0.078f;
+            filter_fill_b = 0.090f;
+            filter_text_r = 0.52f;
+            filter_text_g = 0.54f;
+            filter_text_b = 0.58f;
+        }
+        draw_rounded_bordered_rect(BROWSER_CHROME_FILTER_X, control_y,
+                BROWSER_CHROME_FILTER_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
+                0.23f, 0.24f, 0.27f,
+                filter_fill_r, filter_fill_g, filter_fill_b);
+        draw_text_centered(g_font, "AD", BROWSER_CHROME_FILTER_X, control_y,
+                BROWSER_CHROME_FILTER_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
+                filter_text_r, filter_text_g, filter_text_b);
     } else {
         if (state->browser_home_visible) {
             snprintf(line, sizeof(line), "BB10Browser Home");
@@ -21000,6 +21316,12 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=forward point=%d,%d",
                                 x, y);
                         browser_go_forward(state);
+                    } else if (x >= BROWSER_CHROME_FILTER_X &&
+                            x < BROWSER_CHROME_FILTER_X +
+                                BROWSER_CHROME_FILTER_WIDTH) {
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter point=%d,%d",
+                                x, y);
+                        browser_toggle_content_filter(state);
                     } else if (x >= BROWSER_CHROME_URL_X &&
                             x < BROWSER_CHROME_URL_RIGHT) {
                         /* The first transition into the editor selects all,
@@ -21959,6 +22281,7 @@ static bool shutdown_webkit_for_pgo_training(void)
      */
     g_state.browser_ready = false;
     browser_cancel_content_filter_installs_for_shutdown();
+    g_content_filter_manager = NULL;
     if (g_native_input_context &&
             g_webkit_web_view_set_input_method_context_fn &&
             g_webkit_view) {

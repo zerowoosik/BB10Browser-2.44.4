@@ -1,0 +1,343 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$DebugBarRel,
+    [string]$ReleaseBarRel = '',
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$DName =
+        'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
+    [ValidateSet(
+        'jit-off',
+        'baseline1000',
+        'baseline5000',
+        'dfg3000',
+        'large-image-on',
+        'visible-tiles-on',
+        'prepaint-246',
+        'prepaint-3610',
+        'cache-192',
+        'cache-384'
+    )]
+    [string[]]$Profiles = @(
+        'jit-off',
+        'baseline1000',
+        'baseline5000',
+        'dfg3000',
+        'large-image-on',
+        'visible-tiles-on',
+        'prepaint-246',
+        'prepaint-3610',
+        'cache-192',
+        'cache-384'
+    ),
+    [ValidateRange(0, 10)]
+    [int]$NaverRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$DaumRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$YouTubeRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$TelegramRuns = 1,
+    [ValidateRange(0, 3)]
+    [int]$SlackRuns = 0,
+    [ValidateRange(0, 10)]
+    [int]$GoogleRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$DcInsideRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$NamuwikiRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$RuliwebRuns = 1,
+    [string]$OutputRoot = '',
+    [string]$DeviceHost = '169.254.0.1',
+    [string]$DeviceUser = 'root',
+    [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
+    [string]$KeyPath = 'C:\bb10dev\bb10ssh\private.ppk'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$installScript = Join-Path $PSScriptRoot 'Install-Rooted.ps1'
+$launchScript = Join-Path $PSScriptRoot 'Launch-Rooted.ps1'
+$benchmarkScript = Join-Path $PSScriptRoot 'Run-WPE2444LiveBenchmark.ps1'
+$plink = Join-Path $PuttyDir 'PLINK.EXE'
+$pscp = Join-Path $PuttyDir 'PSCP.EXE'
+$target = "$DeviceUser@$DeviceHost"
+$remoteSettings =
+    '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
+$remoteSettingsStaging =
+    '/accounts/1000/shared/misc/BB10Browser44/settings.conf.codex-ab.tmp'
+$contentFilterUser =
+    '/accounts/1000/shared/misc/BB10Browser44/content-filter-user.txt'
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+    $OutputRoot = Join-Path $root `
+        "device-results\b148-no-touch-ab-$stamp"
+}
+$resultRoot = [IO.Path]::GetFullPath($OutputRoot)
+$stateRoot = Join-Path $resultRoot '_state'
+
+foreach ($required in @(
+    $installScript,
+    $launchScript,
+    $benchmarkScript,
+    $plink,
+    $pscp,
+    $KeyPath,
+    (Join-Path $root $DebugBarRel)
+)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Missing required path: $required"
+    }
+}
+$releaseBarPath = if ([string]::IsNullOrWhiteSpace($ReleaseBarRel)) {
+    ''
+}
+else {
+    Join-Path $root $ReleaseBarRel
+}
+if (-not [string]::IsNullOrWhiteSpace($releaseBarPath) -and
+        -not (Test-Path -LiteralPath $releaseBarPath -PathType Leaf)) {
+    throw "Missing Release BAR: $ReleaseBarRel"
+}
+New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
+
+function Assert-SafeDeviceCommand {
+    param([Parameter(Mandatory = $true)][string]$Command)
+
+    foreach ($pattern in @(
+        ('\b' + 'rm' + 'dir' + '\b'),
+        ('\b' + 'sl' + 'ay' + '\b'),
+        ('\b' + 'pk' + 'ill' + '\b'),
+        ('\bkill\s+-' + '9\b'),
+        ('\bSIG' + 'KILL\b')
+    )) {
+        if ($Command -match $pattern) {
+            throw "Unsafe device command rejected: $pattern"
+        }
+    }
+}
+
+function Invoke-Device {
+    param([Parameter(Mandatory = $true)][string]$Command)
+
+    Assert-SafeDeviceCommand -Command $Command
+    $output = @(& $plink -batch -ssh $target -i $KeyPath $Command 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Device command failed rc=$LASTEXITCODE output=$($output -join ' ')"
+    }
+    $output
+}
+
+function Set-ConsolidatedSetting {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Lines,
+        [Parameter(Mandatory = $true)][string]$Key,
+        [Parameter(Mandatory = $true)][string]$Value
+    )
+
+    $output = [Collections.Generic.List[string]]::new()
+    $matches = 0
+    foreach ($line in $Lines) {
+        if ($line -match "^[ \t]*$([Regex]::Escape($Key))[ \t]*=") {
+            $matches++
+            $output.Add("$Key=$Value")
+        }
+        else {
+            $output.Add($line)
+        }
+    }
+    if ($matches -gt 1) {
+        throw "Duplicate setting in source profile: $Key count=$matches"
+    }
+    if ($matches -eq 0) {
+        $output.Add("$Key=$Value")
+    }
+    [string[]]$output.ToArray()
+}
+
+function Get-ProfileSettings {
+    param([Parameter(Mandatory = $true)][string]$Profile)
+
+    $values = [ordered]@{
+        'live-benchmark-control' = 'on'
+        'startup-timing' = 'on'
+        'app-diagnostics' = 'off'
+        'content-filter' = 'on'
+        'keep-awake' = 'on'
+        'jsc-concurrent-jit' = 'off'
+        'jsc-regexp-jit' = 'off'
+        'jsc-jit-scale' = '100'
+        'jsc-jit' = 'baseline'
+        'jsc-baseline-threshold' = '1000'
+        'jsc-dfg-threshold' = 'default'
+        'large-image-async-visible' = 'off'
+        'loading-visible-tiles-only' = 'off'
+        'idle-prepaint-viewports' = '2'
+        'idle-prepaint-viewports-mid' = '4'
+        'idle-prepaint-viewports-max' = '6'
+        'ram-http-cache-limit-mb' = '192'
+    }
+    switch ($Profile) {
+        'jit-off' {
+            $values['jsc-jit'] = 'off'
+        }
+        'baseline1000' {}
+        'baseline5000' {
+            $values['jsc-baseline-threshold'] = '5000'
+        }
+        'dfg3000' {
+            $values['jsc-jit'] = 'dfg'
+            $values['jsc-dfg-threshold'] = '3000'
+        }
+        'large-image-on' {
+            $values['large-image-async-visible'] = 'on'
+        }
+        'visible-tiles-on' {
+            $values['loading-visible-tiles-only'] = 'on'
+        }
+        'prepaint-246' {}
+        'prepaint-3610' {
+            $values['idle-prepaint-viewports'] = '3'
+            $values['idle-prepaint-viewports-mid'] = '6'
+            $values['idle-prepaint-viewports-max'] = '10'
+        }
+        'cache-192' {}
+        'cache-384' {
+            $values['ram-http-cache-limit-mb'] = '384'
+        }
+        default {
+            throw "Unhandled profile: $Profile"
+        }
+    }
+    $values
+}
+
+function Publish-Settings {
+    param(
+        [Parameter(Mandatory = $true)][string]$LocalPath,
+        [Parameter(Mandatory = $true)][string]$ExpectedSha256
+    )
+
+    & $pscp -batch -scp -i $KeyPath $LocalPath `
+        "${target}:$remoteSettingsStaging"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Settings staging copy failed.'
+    }
+    Invoke-Device -Command (
+        "chmod 600 $remoteSettingsStaging; " +
+        "mv $remoteSettingsStaging $remoteSettings"
+    ) | Out-Null
+    $verificationPath = "$LocalPath.published"
+    & $pscp -batch -scp -i $KeyPath "${target}:$remoteSettings" `
+        $verificationPath
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Published settings verification download failed.'
+    }
+    $publishedHash = (Get-FileHash -LiteralPath $verificationPath `
+        -Algorithm SHA256).Hash.ToLower()
+    if ($publishedHash -cne $ExpectedSha256) {
+        throw "Published settings hash mismatch: $publishedHash"
+    }
+}
+
+$originalPath = Join-Path $stateRoot 'settings-original.conf'
+& $pscp -batch -scp -i $KeyPath "${target}:$remoteSettings" $originalPath
+if ($LASTEXITCODE -ne 0) {
+    throw 'Original settings download failed.'
+}
+$originalLines = [IO.File]::ReadAllLines($originalPath)
+$originalHash =
+    (Get-FileHash -LiteralPath $originalPath -Algorithm SHA256).Hash.ToLower()
+$filterOverride = @(
+    Invoke-Device -Command `
+        "if [ -f $contentFilterUser ]; then cat $contentFilterUser; else echo absent; fi"
+) -join "`n"
+[IO.File]::WriteAllText(
+    (Join-Path $stateRoot 'content-filter-user-original.txt'),
+    $filterOverride + "`n",
+    [Text.UTF8Encoding]::new($false)
+)
+if ($filterOverride.Trim().ToLowerInvariant() -notin @('absent', 'on', '1',
+        'true', 'yes', 'auto')) {
+    throw 'The user ad-filter override is off; refusing to falsify A/B results.'
+}
+
+$summaries = [Collections.Generic.List[object]]::new()
+$completed = $false
+try {
+    if (-not [string]::IsNullOrWhiteSpace($ReleaseBarRel)) {
+        & $installScript -BarRel $ReleaseBarRel -DeviceHost $DeviceHost `
+            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Release BAR pre-install failed.'
+        }
+    }
+
+    foreach ($profile in $Profiles) {
+        $lines = [string[]]$originalLines
+        $profileSettings = Get-ProfileSettings -Profile $profile
+        foreach ($entry in $profileSettings.GetEnumerator()) {
+            $lines = Set-ConsolidatedSetting -Lines $lines `
+                -Key $entry.Key -Value $entry.Value
+        }
+        $profilePath = Join-Path $stateRoot "settings-$profile.conf"
+        [IO.File]::WriteAllText(
+            $profilePath,
+            (($lines -join "`n") + "`n"),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $profileHash = (Get-FileHash -LiteralPath $profilePath `
+            -Algorithm SHA256).Hash.ToLower()
+        Publish-Settings -LocalPath $profilePath `
+            -ExpectedSha256 $profileHash
+
+        & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
+            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Debug BAR restart install failed for $profile."
+        }
+        & $launchScript -DName $DName -DeviceHost $DeviceHost `
+            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Debug launch failed for $profile."
+        }
+
+        $profileRoot = Join-Path $resultRoot $profile
+        $summary = & $benchmarkScript -DName $DName `
+            -TestProfile $profile `
+            -NaverRuns $NaverRuns -DaumRuns $DaumRuns `
+            -YouTubeRuns $YouTubeRuns -TelegramRuns $TelegramRuns `
+            -SlackRuns $SlackRuns -GoogleRuns $GoogleRuns `
+            -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
+            -RuliwebRuns $RuliwebRuns -OutputRoot $profileRoot `
+            -DeviceHost $DeviceHost -DeviceUser $DeviceUser `
+            -PuttyDir $PuttyDir -KeyPath $KeyPath
+        $summaries.Add($summary)
+    }
+    $completed = $true
+}
+finally {
+    Publish-Settings -LocalPath $originalPath -ExpectedSha256 $originalHash
+    & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
+        -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+    if ($LASTEXITCODE -eq 0) {
+        & $launchScript -DName $DName -DeviceHost $DeviceHost `
+            -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+    }
+}
+
+$manifest = [pscustomobject]@{
+    schema = 'wpe2444-no-touch-ab-v1'
+    completed = $completed
+    created_utc = [DateTimeOffset]::UtcNow.ToString('o')
+    profiles = $Profiles
+    original_settings_sha256 = $originalHash
+    summaries = $summaries.ToArray()
+    output_root = $resultRoot
+}
+[IO.File]::WriteAllText(
+    (Join-Path $resultRoot 'manifest.json'),
+    ($manifest | ConvertTo-Json -Depth 16),
+    [Text.UTF8Encoding]::new($false)
+)
+$manifest

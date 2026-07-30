@@ -1,16 +1,37 @@
 param(
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
-    [ValidateRange(1, 10)]
+    [ValidateSet(
+        'jit-off',
+        'baseline1000',
+        'baseline5000',
+        'dfg3000',
+        'large-image-on',
+        'visible-tiles-on',
+        'prepaint-246',
+        'prepaint-3610',
+        'cache-192',
+        'cache-384'
+    )]
+    [string]$TestProfile = 'baseline1000',
+    [ValidateRange(0, 10)]
     [int]$NaverRuns = 3,
-    [ValidateRange(1, 10)]
+    [ValidateRange(0, 10)]
     [int]$DaumRuns = 3,
-    [ValidateRange(1, 10)]
+    [ValidateRange(0, 10)]
     [int]$YouTubeRuns = 2,
-    [ValidateRange(1, 10)]
+    [ValidateRange(0, 10)]
     [int]$TelegramRuns = 2,
     [ValidateRange(0, 3)]
     [int]$SlackRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$GoogleRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$DcInsideRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$NamuwikiRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$RuliwebRuns = 1,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
     [ValidateRange(305, 360)]
@@ -39,7 +60,8 @@ $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
-    $OutputRoot = Join-Path $root "device-results\b144-live-benchmark-$stamp"
+    $OutputRoot = Join-Path $root `
+        "device-results\b148-no-touch-$TestProfile-$stamp"
 }
 $resultRoot = [IO.Path]::GetFullPath($OutputRoot)
 $remoteControlPrefix = '/dev/shmem/bb10browser44-live-control'
@@ -48,7 +70,7 @@ $remoteControl = ''
 $remoteAck = ''
 $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
 $sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
-$benchmarkProfile = 'clean-e3-baseline1000-full-v2'
+$benchmarkProfile = 'clean-e3-no-touch-ab-v3'
 $escapedDName = [Regex]::Escape($DName)
 $deviceAppPrefix = "/apps/$DName/native/"
 
@@ -1015,7 +1037,16 @@ function Wait-HealthyDwell {
 }
 
 $workloads = [Collections.Generic.List[object]]::new()
-$roundMeasure = @($NaverRuns, $DaumRuns, $YouTubeRuns, $TelegramRuns) |
+$roundMeasure = @(
+    $NaverRuns,
+    $DaumRuns,
+    $YouTubeRuns,
+    $TelegramRuns,
+    $GoogleRuns,
+    $DcInsideRuns,
+    $NamuwikiRuns,
+    $RuliwebRuns
+) |
     Measure-Object -Maximum
 $roundCount = [int]$roundMeasure.Maximum
 for ($round = 1; $round -le $roundCount; $round++) {
@@ -1037,12 +1068,31 @@ for ($round = 1; $round -le $roundCount; $round++) {
         Add-WorkloadRow $workloads 'telegram' 'https://web.telegram.org/k/' `
             'https://web.telegram.org' $round 60
     }
+    if ($round -le $GoogleRuns) {
+        Add-WorkloadRow $workloads 'google' 'https://www.google.com/?hl=ko' `
+            'https://www.google.com' $round 15
+    }
+    if ($round -le $DcInsideRuns) {
+        Add-WorkloadRow $workloads 'dcinside' 'https://m.dcinside.com/' `
+            'https://m.dcinside.com' $round 30
+    }
+    if ($round -le $NamuwikiRuns) {
+        Add-WorkloadRow $workloads 'namuwiki' 'https://namu.wiki/' `
+            'https://namu.wiki' $round 30
+    }
+    if ($round -le $RuliwebRuns) {
+        Add-WorkloadRow $workloads 'ruliweb' 'https://m.ruliweb.com/' `
+            'https://m.ruliweb.com' $round 30
+    }
 }
 # Slack stays last because its authenticated SPA can replace WebProcess during
 # long hydration and should remain visible when the unattended run completes.
 for ($slackRun = 1; $slackRun -le $SlackRuns; $slackRun++) {
     Add-WorkloadRow $workloads 'slack' 'https://app.slack.com/client/' `
         'https://app.slack.com' $slackRun 240
+}
+if ($workloads.Count -eq 0) {
+    throw 'At least one site run must be selected.'
 }
 
 $results = [Collections.Generic.List[object]]::new()
@@ -1054,6 +1104,49 @@ $runErrorRecord = $null
 $runErrorMessage = ''
 $completed = $false
 $slackFinalVerified = $false
+$profileValues = [ordered]@{
+    'jsc-jit' = 'baseline'
+    'jsc-baseline-threshold' = '1000'
+    'jsc-dfg-threshold' = 'default'
+    'large-image-async-visible' = 'off'
+    'loading-visible-tiles-only' = 'off'
+    'idle-prepaint-viewports' = '2'
+    'idle-prepaint-viewports-mid' = '4'
+    'idle-prepaint-viewports-max' = '6'
+    'ram-http-cache-limit-mb' = '192'
+}
+switch ($TestProfile) {
+    'jit-off' {
+        $profileValues['jsc-jit'] = 'off'
+    }
+    'baseline1000' {}
+    'baseline5000' {
+        $profileValues['jsc-baseline-threshold'] = '5000'
+    }
+    'dfg3000' {
+        $profileValues['jsc-jit'] = 'dfg'
+        $profileValues['jsc-dfg-threshold'] = '3000'
+    }
+    'large-image-on' {
+        $profileValues['large-image-async-visible'] = 'on'
+    }
+    'visible-tiles-on' {
+        $profileValues['loading-visible-tiles-only'] = 'on'
+    }
+    'prepaint-246' {}
+    'prepaint-3610' {
+        $profileValues['idle-prepaint-viewports'] = '3'
+        $profileValues['idle-prepaint-viewports-mid'] = '6'
+        $profileValues['idle-prepaint-viewports-max'] = '10'
+    }
+    'cache-192' {}
+    'cache-384' {
+        $profileValues['ram-http-cache-limit-mb'] = '384'
+    }
+    default {
+        throw "Unhandled test profile: $TestProfile"
+    }
+}
 $requiredSettings = [ordered]@{
     'live-benchmark-control' = 'on'
     'active-frame-ms' = '16'
@@ -1074,16 +1167,20 @@ $requiredSettings = [ordered]@{
     'jsc-concurrent-gc' = 'auto'
     'jsc-concurrent-jit' = 'off'
     'jsc-gc-markers' = 'auto'
-    'jsc-jit' = 'baseline'
+    'jsc-jit' = $profileValues['jsc-jit']
     'jsc-jit-scale' = '100'
     'jsc-regexp-jit' = 'off'
-    'jsc-baseline-threshold' = '1000'
+    'jsc-baseline-threshold' = $profileValues['jsc-baseline-threshold']
+    'jsc-dfg-threshold' = $profileValues['jsc-dfg-threshold']
     'jsc-ram' = '768'
     'keyboard-metrics' = 'off'
-    'large-image-async-visible' = 'off'
+    'large-image-async-visible' = $profileValues['large-image-async-visible']
     'loading-frame-ms' = '16'
     'loading-style-frame-coalesce' = 'off'
-    'loading-visible-tiles-only' = 'off'
+    'loading-visible-tiles-only' = $profileValues['loading-visible-tiles-only']
+    'idle-prepaint-viewports' = $profileValues['idle-prepaint-viewports']
+    'idle-prepaint-viewports-mid' = $profileValues['idle-prepaint-viewports-mid']
+    'idle-prepaint-viewports-max' = $profileValues['idle-prepaint-viewports-max']
     'memory-resource-cache-mb' = '128'
     'memory-pressure-monitor' = 'off'
     'memory-pressure-trace' = 'off'
@@ -1102,7 +1199,7 @@ $requiredSettings = [ordered]@{
     'qnx-interactive-qos' = 'on'
     'qnx-render-timer-fallback' = 'off'
     'ram-http-cache' = 'on'
-    'ram-http-cache-limit-mb' = '192'
+    'ram-http-cache-limit-mb' = $profileValues['ram-http-cache-limit-mb']
     'ram-http-cache-model' = 'web-browser'
     'ram-http-cache-persist' = 'off'
     'sampling-profiler' = 'off'
@@ -1241,6 +1338,7 @@ try {
             $timing.EvidenceComplete -and
             $lastHealth.State -ceq 'HEALTHY'
         $row = [pscustomobject]@{
+            test_profile = $TestProfile
             site = $workload.Name
             run = $workload.Run
             sequence = $sequence
@@ -1358,6 +1456,7 @@ catch {
     if ($null -ne $script:CurrentWorkload -and
             $script:CurrentSequence -gt 0 -and -not $alreadyRecorded) {
         $incompleteRow = [pscustomobject]@{
+            test_profile = $TestProfile
             site = $script:CurrentWorkload.Name
             run = $script:CurrentWorkload.Run
             sequence = $script:CurrentSequence
@@ -1431,6 +1530,7 @@ catch {
     }
     $failure = [pscustomobject]@{
         schema = 'wpe2444-live-benchmark-failure-v1'
+        test_profile = $TestProfile
         failed_utc = [DateTimeOffset]::UtcNow.ToString('o')
         error = $runErrorMessage
         current_site = $(if ($null -ne $script:CurrentWorkload) {
@@ -1468,7 +1568,7 @@ finally {
     }
     else {
         $resultColumns = @(
-            'site', 'run', 'sequence', 'url', 'expected_origin',
+            'test_profile', 'site', 'run', 'sequence', 'url', 'expected_origin',
             'requested_origin', 'observed_origin', 'attempt_complete',
             'completion_stage', 'navigation_success', 'webapp_ready',
             'input_latency', 'video_playback', 'frame_rate',
@@ -1502,6 +1602,8 @@ finally {
         status = $(if ($completed) { 'completed' } else { 'failed' })
         error = $runErrorMessage
         dname = $DName
+        test_profile = $TestProfile
+        profile_settings = $profileValues
         ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
         controller_ready = $(if ($null -ne $ready) { $ready.State } else { $null })
         controller_profile = $(if ($null -ne $ready) { $ready.Profile } else { $null })
