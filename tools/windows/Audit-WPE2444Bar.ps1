@@ -95,8 +95,8 @@ $expectedE3DepsVolume =
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
 $expectedHotBaselineSettingsSha256 =
-    '1185aa76ad695cfc825bfa48f937055ddbc0f6fd125de815a927114621e3084f'
-$expectedHotBaselineSettingsBytes = [long]4136
+    '7d729639d7b4c212c7381ab5b783d3fbd977bc4a771cc122c5f956a2c2a2d181'
+$expectedHotBaselineSettingsBytes = [long]4187
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
     'collection_policy' = 'general-web-unattended-load-only-v1'
@@ -5747,6 +5747,7 @@ foreach ($e1DefaultSetting in @(
     'dom-cache-preserve-hits=off',
     'large-image-async-visible=off',
     'loading-visible-tiles-only=on',
+    'naver-secondary-media=off',
     'loading-style-frame-coalesce=off',
     'qnx-render-timer-fallback=off',
     'keyboard-priority=off',
@@ -5760,7 +5761,8 @@ foreach ($e1DefaultSetting in @(
     'live-benchmark-control=off',
     'sampling-profiler=off',
     'webcore-phase-telemetry=off',
-    'webcore-phase-report-ms=5000'
+    'webcore-phase-report-ms=5000',
+    'webprocess-prewarm=off'
 )) {
     $e1DefaultPattern =
         "(?m)^$([regex]::Escape($e1DefaultSetting))\r?$"
@@ -5770,10 +5772,12 @@ foreach ($e1DefaultSetting in @(
 }
 $mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
 foreach ($noTouchSourceContract in @(
-    '"clean-e3-no-touch-ab-v4"',
+    '"clean-e3-no-touch-ab-v5"',
     '#define LIVE_SCROLL_PROBE_MESSAGE_HANDLER "bb10LiveScrollProbe"',
     "schema:'bb10-scroll-v1'",
     'event=LIVE_SCROLL_PROBE generation=%u data=%s',
+    'GATE5_WEBPROCESS_PREWARM enabled=1 started=1',
+    'GATE6_NAVER_SECONDARY_MEDIA enabled=1 installed=%d',
     'distance_viewports=3 steps=36 touch_input=0',
     'g_webkit_user_content_manager_remove_filter_by_id_fn(',
     'GATE6_CONTENT_FILTER_TOGGLE requested=off active=0 action=reload',

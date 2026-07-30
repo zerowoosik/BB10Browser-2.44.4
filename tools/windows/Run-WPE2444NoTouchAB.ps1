@@ -11,23 +11,19 @@ param(
         'baseline5000',
         'dfg3000',
         'large-image-on',
-        'visible-tiles-on',
         'prepaint-246',
         'prepaint-3610',
         'cache-192',
-        'cache-384'
+        'cache-384',
+        'webprocess-prewarm',
+        'naver-media',
+        'app-fast-combined'
     )]
     [string[]]$Profiles = @(
-        'jit-off',
         'baseline1000',
-        'baseline5000',
-        'dfg3000',
-        'large-image-on',
-        'visible-tiles-on',
-        'prepaint-246',
-        'prepaint-3610',
-        'cache-192',
-        'cache-384'
+        'webprocess-prewarm',
+        'naver-media',
+        'app-fast-combined'
     ),
     [ValidateRange(0, 10)]
     [int]$NaverRuns = 1,
@@ -71,7 +67,7 @@ $contentFilterUser =
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $root `
-        "device-results\b149-no-touch-ab-$stamp"
+        "device-results\b151-app-only-ab-$stamp"
 }
 $resultRoot = [IO.Path]::GetFullPath($OutputRoot)
 $stateRoot = Join-Path $resultRoot '_state'
@@ -174,7 +170,9 @@ function Get-ProfileSettings {
         'jsc-baseline-threshold' = '1000'
         'jsc-dfg-threshold' = 'default'
         'large-image-async-visible' = 'off'
-        'loading-visible-tiles-only' = 'off'
+        'loading-visible-tiles-only' = 'on'
+        'naver-secondary-media' = 'off'
+        'webprocess-prewarm' = 'off'
         'idle-prepaint-viewports' = '2'
         'idle-prepaint-viewports-mid' = '4'
         'idle-prepaint-viewports-max' = '6'
@@ -195,9 +193,6 @@ function Get-ProfileSettings {
         'large-image-on' {
             $values['large-image-async-visible'] = 'on'
         }
-        'visible-tiles-on' {
-            $values['loading-visible-tiles-only'] = 'on'
-        }
         'prepaint-246' {}
         'prepaint-3610' {
             $values['idle-prepaint-viewports'] = '3'
@@ -207,6 +202,16 @@ function Get-ProfileSettings {
         'cache-192' {}
         'cache-384' {
             $values['ram-http-cache-limit-mb'] = '384'
+        }
+        'webprocess-prewarm' {
+            $values['webprocess-prewarm'] = 'on'
+        }
+        'naver-media' {
+            $values['naver-secondary-media'] = 'on'
+        }
+        'app-fast-combined' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['naver-secondary-media'] = 'on'
         }
         default {
             throw "Unhandled profile: $Profile"
@@ -340,7 +345,7 @@ finally {
 }
 
 $manifest = [pscustomobject]@{
-    schema = 'wpe2444-no-touch-ab-v2'
+    schema = 'wpe2444-no-touch-ab-v3'
     completed = $completed
     created_utc = [DateTimeOffset]::UtcNow.ToString('o')
     profiles = $Profiles

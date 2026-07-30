@@ -15,7 +15,7 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
 $resolvedOutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 New-Item -ItemType Directory -Force -Path $resolvedOutputRoot | Out-Null
 
-$expectedControllerProfile = 'clean-e3-no-touch-ab-v4'
+$expectedControllerProfile = 'clean-e3-no-touch-ab-v5'
 $metricSpecs = [ordered]@{
     'controller_nav_ms' = 'lower'
     'commit_ms' = 'lower'
@@ -52,11 +52,6 @@ $comparisonPairs = @(
         candidate = 'large-image-on'
     },
     [pscustomobject]@{
-        name = 'visible-tiles-on-vs-baseline1000'
-        control = 'baseline1000'
-        candidate = 'visible-tiles-on'
-    },
-    [pscustomobject]@{
         name = 'prepaint-3610-vs-prepaint-246'
         control = 'prepaint-246'
         candidate = 'prepaint-3610'
@@ -65,6 +60,21 @@ $comparisonPairs = @(
         name = 'cache-384-vs-cache-192'
         control = 'cache-192'
         candidate = 'cache-384'
+    },
+    [pscustomobject]@{
+        name = 'webprocess-prewarm-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'webprocess-prewarm'
+    },
+    [pscustomobject]@{
+        name = 'naver-media-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'naver-media'
+    },
+    [pscustomobject]@{
+        name = 'app-fast-combined-vs-baseline1000'
+        control = 'baseline1000'
+        candidate = 'app-fast-combined'
     }
 )
 

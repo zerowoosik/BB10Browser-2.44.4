@@ -7,11 +7,13 @@ param(
         'baseline5000',
         'dfg3000',
         'large-image-on',
-        'visible-tiles-on',
         'prepaint-246',
         'prepaint-3610',
         'cache-192',
-        'cache-384'
+        'cache-384',
+        'webprocess-prewarm',
+        'naver-media',
+        'app-fast-combined'
     )]
     [string]$TestProfile = 'baseline1000',
     [ValidateRange(0, 10)]
@@ -61,7 +63,7 @@ $target = "$DeviceUser@$DeviceHost"
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $root `
-        "device-results\b149-no-touch-$TestProfile-$stamp"
+        "device-results\b151-app-only-$TestProfile-$stamp"
 }
 $resultRoot = [IO.Path]::GetFullPath($OutputRoot)
 $remoteControlPrefix = '/dev/shmem/bb10browser44-live-control'
@@ -70,7 +72,7 @@ $remoteControl = ''
 $remoteAck = ''
 $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
 $sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
-$benchmarkProfile = 'clean-e3-no-touch-ab-v4'
+$benchmarkProfile = 'clean-e3-no-touch-ab-v5'
 $escapedDName = [Regex]::Escape($DName)
 $deviceAppPrefix = "/apps/$DName/native/"
 
@@ -1217,7 +1219,9 @@ $profileValues = [ordered]@{
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
-    'loading-visible-tiles-only' = 'off'
+    'loading-visible-tiles-only' = 'on'
+    'naver-secondary-media' = 'off'
+    'webprocess-prewarm' = 'off'
     'idle-prepaint-viewports' = '2'
     'idle-prepaint-viewports-mid' = '4'
     'idle-prepaint-viewports-max' = '6'
@@ -1238,9 +1242,6 @@ switch ($TestProfile) {
     'large-image-on' {
         $profileValues['large-image-async-visible'] = 'on'
     }
-    'visible-tiles-on' {
-        $profileValues['loading-visible-tiles-only'] = 'on'
-    }
     'prepaint-246' {}
     'prepaint-3610' {
         $profileValues['idle-prepaint-viewports'] = '3'
@@ -1250,6 +1251,16 @@ switch ($TestProfile) {
     'cache-192' {}
     'cache-384' {
         $profileValues['ram-http-cache-limit-mb'] = '384'
+    }
+    'webprocess-prewarm' {
+        $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'naver-media' {
+        $profileValues['naver-secondary-media'] = 'on'
+    }
+    'app-fast-combined' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['naver-secondary-media'] = 'on'
     }
     default {
         throw "Unhandled test profile: $TestProfile"
@@ -1295,6 +1306,7 @@ $requiredSettings = [ordered]@{
     'messageport-handler-coalescing' = 'off'
     'mimalloc-collect' = 'off'
     'network-trace' = 'off'
+    'naver-secondary-media' = $profileValues['naver-secondary-media']
     'nicosia-painting-threads' = '2'
     'page-animation-frame-ms' = '33'
     'page-cache' = 'on'
@@ -1325,6 +1337,7 @@ $requiredSettings = [ordered]@{
     'webcore-phase-telemetry' = 'off'
     'webfont-block' = 'on'
     'webkit-ipc-trace' = 'off'
+    'webprocess-prewarm' = $profileValues['webprocess-prewarm']
     'webprocess-allocator' = 'system'
     'worker-microtask-budget' = '0'
     'youtube-mobile-mode' = 'on'

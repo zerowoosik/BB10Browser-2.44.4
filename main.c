@@ -922,7 +922,7 @@ static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
 static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
 static const char *g_live_benchmark_profile =
-    "clean-e3-no-touch-ab-v4";
+    "clean-e3-no-touch-ab-v5";
 #endif
 /* A visible KEEP_AWAKE Screen window prevents the device display from
  * entering its normal five-minute idle timeout. Closing/backgrounding the
@@ -1017,6 +1017,9 @@ static void *g_wpe_view_backend;
 static void *g_webkit_view_backend;
 static void *g_webkit_context;
 static void *g_webkit_view;
+static bool g_webprocess_prewarm_checked;
+static bool g_webprocess_prewarm_finished;
+static long long g_webprocess_prewarm_started_ms;
 static void *g_chrome_wpe_view_backend;
 static void *g_chrome_webkit_view_backend;
 static void *g_chrome_webkit_view;
@@ -1887,8 +1890,8 @@ static bool packaged_settings_lookup(const char *key,
  * Debug experiment cannot enable production diagnostics. Debug contains the
  * diagnostic code, but follows the ordinary config precedence and therefore
  * stays quiet unless a test explicitly opts in. Standalone experiments such
- * as gl-repro, nettle-benchmark and startup-smoke are intentionally outside
- * this list because they replace or delay normal browsing. */
+ * as gl-repro and startup-smoke are intentionally outside this list because
+ * they replace or delay normal browsing. */
 static bool build_diagnostic_profile_lookup(const char *key,
         char *output, size_t output_size, const char **source_path)
 {
@@ -2785,154 +2788,6 @@ static int browser_trackpad_kinetic_idle_ms(void);
 static double browser_trackpad_resample_decay(void);
 static int browser_trackpad_joystick_direction(void);
 
-#define NETTLE_BENCHMARK_BLOCK_BYTES (1024u * 1024u)
-#define NETTLE_BENCHMARK_ROUNDS 64u
-#define NETTLE_BENCHMARK_AES128_KEY_BYTES 16u
-#define NETTLE_BENCHMARK_SHA256_DIGEST_BYTES 32u
-
-typedef union {
-    uint64_t alignment;
-    unsigned char bytes[512];
-} NettleBenchmarkContext;
-
-typedef void (*NettleAes128SetEncryptKeyFn)(void *context,
-        const unsigned char *key);
-typedef void (*NettleAes128EncryptFn)(const void *context, size_t length,
-        unsigned char *destination, const unsigned char *source);
-typedef void (*NettleSha256InitFn)(void *context);
-typedef void (*NettleSha256UpdateFn)(void *context, size_t length,
-        const unsigned char *data);
-typedef void (*NettleSha256DigestFn)(void *context, size_t length,
-        unsigned char *digest);
-
-static double nettle_benchmark_elapsed_seconds(const struct timespec *start,
-        const struct timespec *end)
-{
-    return (double)(end->tv_sec - start->tv_sec) +
-        (double)(end->tv_nsec - start->tv_nsec) / 1000000000.0;
-}
-
-/* b90: BB10 rejects ELF files copied onto writable storage even for root.
- * Run the Nettle microbenchmark inside the signed app instead. The selected
- * dispatch path is process-global after the first crypto call, so compare
- * legacy and armv7-neon in separate launches. The normal default is off. */
-static bool run_nettle_benchmark_if_requested(void)
-{
-    static const unsigned char key[NETTLE_BENCHMARK_AES128_KEY_BYTES] = {
-        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
-        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
-    };
-    char enabled_buf[24];
-    const char *source_path = NULL;
-    const char *override = getenv("NETTLE_FAT_OVERRIDE");
-    const char *profile = override ? "armv7-neon" : "legacy";
-    const char *dynamic_error;
-    void *nettle_handle;
-    NettleAes128SetEncryptKeyFn aes128_set_encrypt_key_fn;
-    NettleAes128EncryptFn aes128_encrypt_fn;
-    NettleSha256InitFn sha256_init_fn;
-    NettleSha256UpdateFn sha256_update_fn;
-    NettleSha256DigestFn sha256_digest_fn;
-    unsigned char *source;
-    unsigned char *destination;
-    NettleBenchmarkContext aes;
-    NettleBenchmarkContext sha;
-    unsigned char digest[NETTLE_BENCHMARK_SHA256_DIGEST_BYTES];
-    struct timespec start;
-    struct timespec end;
-    double seconds;
-    unsigned int round;
-    const unsigned int total_bytes =
-        NETTLE_BENCHMARK_BLOCK_BYTES * NETTLE_BENCHMARK_ROUNDS;
-
-    if (!read_config_text(LOG_DIR "/nettle-benchmark.txt",
-                "data/nettle-benchmark.txt", enabled_buf,
-                sizeof(enabled_buf), &source_path) ||
-            !browser_text_is_true(enabled_buf)) {
-        app_log("GATE0_NETTLE_BENCH enabled=0 source=%s",
-                source_path ? source_path : "default-off");
-        return false;
-    }
-
-    nettle_handle = dlopen("libnettle.so.8", RTLD_NOW | RTLD_LOCAL);
-    if (!nettle_handle) {
-        dynamic_error = dlerror();
-        app_log("GATE0_NETTLE_BENCH_FAIL reason=dlopen error=%s",
-                dynamic_error ? dynamic_error : "unknown");
-        flush_runtime_logs_if_due(true);
-        return false;
-    }
-    dlerror();
-    aes128_set_encrypt_key_fn = (NettleAes128SetEncryptKeyFn)
-        dlsym(nettle_handle, "nettle_aes128_set_encrypt_key");
-    aes128_encrypt_fn = (NettleAes128EncryptFn)
-        dlsym(nettle_handle, "nettle_aes128_encrypt");
-    sha256_init_fn = (NettleSha256InitFn)
-        dlsym(nettle_handle, "nettle_sha256_init");
-    sha256_update_fn = (NettleSha256UpdateFn)
-        dlsym(nettle_handle, "nettle_sha256_update");
-    sha256_digest_fn = (NettleSha256DigestFn)
-        dlsym(nettle_handle, "nettle_sha256_digest");
-    dynamic_error = dlerror();
-    if (!aes128_set_encrypt_key_fn || !aes128_encrypt_fn ||
-            !sha256_init_fn || !sha256_update_fn || !sha256_digest_fn) {
-        app_log("GATE0_NETTLE_BENCH_FAIL reason=dlsym error=%s",
-                dynamic_error ? dynamic_error : "missing-symbol");
-        dlclose(nettle_handle);
-        flush_runtime_logs_if_due(true);
-        return false;
-    }
-
-    source = malloc(NETTLE_BENCHMARK_BLOCK_BYTES);
-    destination = malloc(NETTLE_BENCHMARK_BLOCK_BYTES);
-    if (!source || !destination) {
-        app_log("GATE0_NETTLE_BENCH_FAIL reason=malloc source=%p destination=%p",
-                (void *)source, (void *)destination);
-        free(source);
-        free(destination);
-        dlclose(nettle_handle);
-        flush_runtime_logs_if_due(true);
-        return false;
-    }
-
-    memset(source, 0x5a, NETTLE_BENCHMARK_BLOCK_BYTES);
-    memset(&aes, 0, sizeof(aes));
-    memset(&sha, 0, sizeof(sha));
-    app_log("GATE0_NETTLE_BENCH_BEGIN profile=%s override=%s bytes=%u source=%s",
-            profile, override ? override : "none", total_bytes,
-            source_path ? source_path : "?");
-
-    aes128_set_encrypt_key_fn(aes.bytes, key);
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    for (round = 0; round < NETTLE_BENCHMARK_ROUNDS; ++round)
-        aes128_encrypt_fn(aes.bytes, NETTLE_BENCHMARK_BLOCK_BYTES,
-                destination, source);
-    clock_gettime(CLOCK_MONOTONIC, &end);
-    seconds = nettle_benchmark_elapsed_seconds(&start, &end);
-    app_log("GATE0_NETTLE_BENCH_AES128 profile=%s mbps=%.2f bytes=%u seconds=%.6f",
-            profile, seconds > 0.0 ? 64.0 / seconds : 0.0,
-            total_bytes, seconds);
-
-    clock_gettime(CLOCK_MONOTONIC, &start);
-    for (round = 0; round < NETTLE_BENCHMARK_ROUNDS; ++round) {
-        sha256_init_fn(sha.bytes);
-        sha256_update_fn(sha.bytes, NETTLE_BENCHMARK_BLOCK_BYTES, source);
-        sha256_digest_fn(sha.bytes, sizeof(digest), digest);
-    }
-    clock_gettime(CLOCK_MONOTONIC, &end);
-    seconds = nettle_benchmark_elapsed_seconds(&start, &end);
-    app_log("GATE0_NETTLE_BENCH_SHA256 profile=%s mbps=%.2f bytes=%u seconds=%.6f digest0=%02x",
-            profile, seconds > 0.0 ? 64.0 / seconds : 0.0,
-            total_bytes, seconds, digest[0]);
-
-    free(source);
-    free(destination);
-    dlclose(nettle_handle);
-    app_log("GATE0_NETTLE_BENCH_DONE profile=%s", profile);
-    flush_runtime_logs_if_due(true);
-    return true;
-}
-
 static void browser_prefetch_configured_dns(void)
 {
     static const char *const naver_hosts[] = {
@@ -3387,10 +3242,11 @@ static bool browser_remove_tree_bounded(const char *path, unsigned depth,
  * written flat HTTP records can poison Telegram's next process: first launch
  * reaches #page-chats, immediate cache reuse leaves the Worker bootstrap RPCs
  * pending. Reboot appeared to fix it only because /dev/shmem was erased.
- * Therefore the complete volatile namespace is session-scoped by default and
- * is pruned before NetworkProcess creation. ram-http-cache-persist=on remains
- * an explicit A/B escape hatch. Cookies/localStorage/IndexedDB stay in the
- * separate persistent data directory and are never touched.
+ * Therefore the complete volatile namespace is always session-scoped and is
+ * pruned before NetworkProcess creation. The old persistence escape hatch was
+ * removed after it reproduced the poisoned Telegram Worker bootstrap. Cookies,
+ * localStorage and IndexedDB stay in the separate persistent data directory
+ * and are never touched.
  *
  * WebKit 2.40+ requires the custom NetworkSession to be supplied as a
  * construct-only WebView property.  If API2, the constructor symbol, or the
@@ -3403,19 +3259,16 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
     char enabled_buf[24];
     char model_buf[32];
     char limit_buf[32];
-    char cache_persist_buf[24];
     char cache_prefix[128];
     char capacity_env[32];
     const char *enabled_source = NULL;
     const char *model_source = NULL;
     const char *limit_source = NULL;
-    const char *cache_persist_source = NULL;
     int model = 1;
     int limit_mb = 192;
     uint64_t limit_bytes;
     uint64_t initial_bytes;
     bool namespace_available = false;
-    bool cache_persist = false;
 
     g_webkit_requested_network_session = NULL;
     g_browser_ram_http_cache_active = false;
@@ -3484,23 +3337,15 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
         g_browser_ram_http_cache_path[0] = '\0';
         return;
     }
-    if (read_config_text(LOG_DIR "/ram-http-cache-persist.txt",
-                "data/ram-http-cache-persist.txt",
-                cache_persist_buf, sizeof(cache_persist_buf),
-                &cache_persist_source)) {
-        cache_persist = browser_text_is_true(cache_persist_buf);
-    }
-    if (!cache_persist) {
+    {
         uint64_t bytes_before = initial_bytes;
         bool cleared = browser_clear_flat_shm_cache(cache_prefix);
         uint64_t bytes_after = browser_flat_shm_cache_size_capped(
                 cache_prefix, limit_bytes, NULL);
 
-        app_log("GATE20_RAM_HTTP_CACHE_RESET persist=0 initial_bytes=%llu cleared=%d remaining_bytes=%llu source=%s scope=http+dom-cache scanner=qnx-reopen-per-mutation durable_data=cookies+localStorage+IndexedDB-preserved",
+        app_log("GATE20_RAM_HTTP_CACHE_RESET persist=0 initial_bytes=%llu cleared=%d remaining_bytes=%llu source=fixed-session-scope scope=http+dom-cache scanner=qnx-reopen-per-mutation durable_data=cookies+localStorage+IndexedDB-preserved",
                 (unsigned long long)bytes_before, cleared ? 1 : 0,
-                (unsigned long long)bytes_after,
-                cache_persist_source ?
-                cache_persist_source : "default-off");
+                (unsigned long long)bytes_after);
         if (!cleared) {
             app_log("GATE20_RAM_HTTP_CACHE enabled=0 reason=session-reset-failed path=%s fallback_model=%d/%s",
                     g_browser_ram_http_cache_path, g_browser_cache_model,
@@ -3509,11 +3354,6 @@ static void browser_prepare_ram_http_cache_session(bool api2_constructor)
             return;
         }
         initial_bytes = bytes_after;
-    } else {
-        app_log("GATE20_RAM_HTTP_CACHE_RESET persist=1 initial_bytes=%llu cleared=0 remaining_bytes=%llu source=%s scope=none durable_data=unchanged",
-                (unsigned long long)initial_bytes,
-                (unsigned long long)initial_bytes,
-                cache_persist_source ? cache_persist_source : "config-on");
     }
     if (initial_bytes > limit_bytes) {
         bool cleared = browser_clear_flat_shm_cache(cache_prefix);
@@ -8197,6 +8037,12 @@ static bool browser_live_benchmark_profile_is_clean(void)
                 "loading-visible-tiles-only", boolean_values,
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
+                "naver-secondary-media", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "webprocess-prewarm", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
                 "ram-http-cache-limit-mb", ram_cache_values,
                 sizeof(ram_cache_values) / sizeof(ram_cache_values[0]))) {
         return false;
@@ -8344,6 +8190,97 @@ static bool browser_test_auto_start_url_enabled(void)
             source_path ? source_path : "default-off",
             enabled ? 1 : 0);
     return enabled;
+}
+
+/*
+ * The native home is immediately usable while the Site View is still on its
+ * initial empty document. A tiny asynchronous evaluation there forces the
+ * real WebProcess, WebCore DOM bindings and Baseline-JIT machinery into memory
+ * without creating a history entry or navigating the hidden Site View. This
+ * is deliberately one-shot and settings-gated so the first-navigation gain
+ * and the extra resident memory can be measured with the same BAR.
+ */
+static void browser_webprocess_prewarm_finished_cb(void *source_object,
+        void *result, void *user_data)
+{
+    GError *error = NULL;
+    void *javascript_result = NULL;
+    long long elapsed_ms;
+
+    (void)user_data;
+    if (g_webkit_web_view_run_javascript_finish_fn) {
+        javascript_result = g_webkit_web_view_run_javascript_finish_fn(
+                source_object, result, (void **)&error);
+    }
+    elapsed_ms = g_webprocess_prewarm_started_ms > 0 ?
+        now_ms() - g_webprocess_prewarm_started_ms : -1;
+    g_webprocess_prewarm_finished = javascript_result != NULL;
+    app_log("GATE5_WEBPROCESS_PREWARM finished=%d elapsed_ms=%lld home_visible=%d error_code=%d",
+            g_webprocess_prewarm_finished ? 1 : 0,
+            elapsed_ms,
+            g_state.browser_home_visible ? 1 : 0,
+            error ? error->code : 0);
+    startup_timing_log("event=WEBPROCESS_PREWARM finished=%d elapsed_ms=%lld home_visible=%d error_code=%d",
+            g_webprocess_prewarm_finished ? 1 : 0,
+            elapsed_ms,
+            g_state.browser_home_visible ? 1 : 0,
+            error ? error->code : 0);
+    if (javascript_result && g_webkit_javascript_result_unref_fn)
+        g_webkit_javascript_result_unref_fn(javascript_result);
+    if (error)
+        g_error_free(error);
+}
+
+static void browser_start_webprocess_prewarm(void)
+{
+    static const char *prewarm_script =
+        "(function(){'use strict';var d=document,f=d.createDocumentFragment(),"
+        "n=d.createElement('span'),v=0,i;"
+        "f.appendChild(n);function hot(x){return(((x*33)^(x>>>3))+17)>>>0;}"
+        "for(i=0;i<1100;i++)v=hot(v+i);"
+        "if(window.Promise)Promise.resolve(v);"
+        "return f.firstChild===n&&n.nodeType===1?v:-1;})()";
+    char buffer[24];
+    const char *source_path = NULL;
+    bool enabled = false;
+
+    if (g_webprocess_prewarm_checked)
+        return;
+    g_webprocess_prewarm_checked = true;
+    if (read_config_text(LOG_DIR "/webprocess-prewarm.txt",
+                "data/webprocess-prewarm.txt",
+                buffer, sizeof(buffer), &source_path)) {
+        enabled = browser_text_is_true(buffer);
+    }
+    if (!enabled) {
+        app_log("GATE5_WEBPROCESS_PREWARM enabled=0 source=%s",
+                source_path ? source_path : "default-off");
+        startup_timing_log("event=WEBPROCESS_PREWARM enabled=0 source=%s",
+                source_path ? source_path : "default-off");
+        return;
+    }
+    if (g_startup_smoke_enabled) {
+        app_log("GATE5_WEBPROCESS_PREWARM enabled=0 reason=startup-smoke-already-warm source=%s",
+                source_path ? source_path : "config-on");
+        return;
+    }
+    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn ||
+            !g_webkit_web_view_run_javascript_finish_fn) {
+        app_log("GATE5_WEBPROCESS_PREWARM enabled=0 reason=javascript-api-unavailable view=%p run=%p finish=%p source=%s",
+                g_webkit_view,
+                (void *)g_webkit_web_view_run_javascript_fn,
+                (void *)g_webkit_web_view_run_javascript_finish_fn,
+                source_path ? source_path : "config-on");
+        return;
+    }
+
+    g_webprocess_prewarm_started_ms = now_ms();
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, prewarm_script,
+            NULL, browser_webprocess_prewarm_finished_cb, NULL);
+    app_log("GATE5_WEBPROCESS_PREWARM enabled=1 started=1 workload=dom-jsc-baseline calls=1100 source=%s",
+            source_path ? source_path : "config-on");
+    startup_timing_log("event=WEBPROCESS_PREWARM enabled=1 started=1 workload=dom-jsc-baseline calls=1100 source=%s",
+            source_path ? source_path : "config-on");
 }
 
 static bool browser_remote_dom_probe_enabled(void)
@@ -10021,6 +9958,7 @@ static void browser_show_native_home(app_state_t *state)
     app_log("GATE5_NATIVE_HOME visible=1 configured_start_ignored=%s auto_remote_ignored=%d layout=2x4 search=google",
             configured_start[0] ? configured_start : "(none)",
             legacy_auto_remote ? 1 : 0);
+    browser_start_webprocess_prewarm();
 }
 
 static void browser_start_gate5(app_state_t *state)
@@ -12041,6 +11979,47 @@ static void browser_install_document_start_policy(void)
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
         "if(!add()){new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}})();";
+    /*
+     * Experimental app-only Naver policy. Keep the parser's first twelve
+     * images and every explicit eager/high-priority image unchanged, then
+     * mark only later homepage media as lazy/async. The observer has both a
+     * node budget and a short lifetime so it cannot become permanent DOM work.
+     */
+    static const char *naver_secondary_media_script =
+        "(function(){'use strict';if(window.top!==window||"
+        "(location.hostname!=='m.naver.com'&&location.hostname!=='www.naver.com')||"
+        "window.__bb10NaverSecondaryMedia)return;"
+        "var s={version:1,seen:0,deferred:0,frames:0,budget:384,active:true},o=null;"
+        "window.__bb10NaverSecondaryMedia=s;"
+        "function image(n){var u=String(n.getAttribute('src')||'');s.seen++;"
+        "if(s.seen<=12||n.getAttribute('loading')==='eager'||"
+        "String(n.getAttribute('fetchpriority')||'').toLowerCase()==='high'||"
+        "String(n.getAttribute('importance')||'').toLowerCase()==='high'||"
+        "/^(data|blob):/i.test(u))return;"
+        "if(!n.hasAttribute('loading'))n.setAttribute('loading','lazy');"
+        "if(!n.hasAttribute('decoding'))n.setAttribute('decoding','async');"
+        "if(!n.hasAttribute('fetchpriority'))n.setAttribute('fetchpriority','low');"
+        "s.deferred++;}"
+        "function one(n){if(!n||n.nodeType!==1||s.budget--<=0)return;"
+        "var t=String(n.tagName||'').toLowerCase();"
+        "if(t==='img')image(n);else if(t==='iframe'&&!n.hasAttribute('loading')){"
+        "n.setAttribute('loading','lazy');s.frames++;}}"
+        "function scan(n){if(!n||s.budget<=0)return;one(n);"
+        "if(!n.querySelectorAll||s.budget<=0)return;"
+        "var q=n.querySelectorAll('img,iframe'),i;"
+        "for(i=0;i<q.length&&s.budget>0;i++)one(q[i]);}"
+        "function stop(r){if(!s.active)return;s.active=false;s.stopReason=r;"
+        "if(o)try{o.disconnect();}catch(e){}}"
+        "scan(document.documentElement);"
+        "if(window.MutationObserver){o=new MutationObserver(function(ms){var i,j,a;"
+        "for(i=0;i<ms.length&&s.budget>0;i++){a=ms[i].addedNodes;"
+        "for(j=0;a&&j<a.length&&s.budget>0;j++)scan(a[j]);}"
+        "if(s.budget<=0)stop('budget');});"
+        "o.observe(document,{childList:true,subtree:true});}"
+        "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',"
+        "function(){setTimeout(function(){stop('dom-ready');},750);},false);"
+        "else setTimeout(function(){stop('already-ready');},750);"
+        "setTimeout(function(){stop('timeout');},4000);})();";
     /* Debug keeps the event-loop probe enabled, but starts it after load and
      * samples once per second. The old four callbacks per second competed with
      * hydration/layout during the exact window being measured. */
@@ -12505,6 +12484,7 @@ static void browser_install_document_start_policy(void)
     char recaptcha_handshake_timeout_script[2600];
     char policy_buf[24];
     char preconnect_buf[24];
+    char naver_secondary_media_buf[24];
     char hangul_buf[24];
     char touch_buf[24];
     char pinch_buf[24];
@@ -12519,6 +12499,7 @@ static void browser_install_document_start_policy(void)
     char slack_probe_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
+    const char *naver_secondary_media_source = NULL;
     const char *hangul_source = NULL;
     const char *touch_source = NULL;
     const char *pinch_source = NULL;
@@ -12533,6 +12514,7 @@ static void browser_install_document_start_policy(void)
     const char *slack_probe_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
+    bool naver_secondary_media = false;
     bool performance_probe_enabled = false;
     bool capability_probe_enabled = true;
     bool telegram_storage_probe_enabled = true;
@@ -12565,6 +12547,14 @@ static void browser_install_document_start_policy(void)
                 preconnect_buf, sizeof(preconnect_buf), &preconnect_source)) {
         preconnect_naver = strcasecmp(preconnect_buf, "naver") == 0 ||
             browser_text_is_true(preconnect_buf);
+    }
+    if (read_config_text(LOG_DIR "/naver-secondary-media.txt",
+                "data/naver-secondary-media.txt",
+                naver_secondary_media_buf,
+                sizeof(naver_secondary_media_buf),
+                &naver_secondary_media_source)) {
+        naver_secondary_media =
+            browser_text_is_true(naver_secondary_media_buf);
     }
     if (read_config_text(LOG_DIR "/hangul-input.txt", "data/hangul-input.txt",
                 hangul_buf, sizeof(hangul_buf), &hangul_source)) {
@@ -13148,6 +13138,24 @@ static void browser_install_document_start_policy(void)
                 preconnect_source ? preconnect_source : "default-off");
         startup_timing_log("event=PRECONNECT_CONFIG profile=off installed=0 source=%s",
                 preconnect_source ? preconnect_source : "default-off");
+    }
+
+    if (naver_secondary_media && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(
+                naver_secondary_media_script, 1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE6_NAVER_SECONDARY_MEDIA enabled=1 installed=%d protected_first_images=12 node_budget=384 max_ms=4000 source=%s",
+                content ? 1 : 0,
+                naver_secondary_media_source ?
+                naver_secondary_media_source : "config-on");
+    } else {
+        app_log("GATE6_NAVER_SECONDARY_MEDIA enabled=0 source=%s",
+                naver_secondary_media_source ?
+                naver_secondary_media_source : "default-off");
     }
 
     if (g_touch_highlight_enabled && g_webkit_user_script_new_fn &&
@@ -22791,7 +22799,6 @@ int main(int argc, char *argv[])
             device_free_memory_mb());
     flush_runtime_logs_if_due(true);
     configure_wpe_child_environment();
-    run_nettle_benchmark_if_requested();
     browser_set_startup_progress(52, "child-env-ready");
     app_log("GATE0_STARTUP_CHECKPOINT stage=child-env-ready");
     startup_timing_log("event=STARTUP_CHECKPOINT stage=child-env-ready free_mb=%lld",
