@@ -95,8 +95,8 @@ $expectedE3DepsVolume =
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
 $expectedHotBaselineSettingsSha256 =
-    '7d729639d7b4c212c7381ab5b783d3fbd977bc4a771cc122c5f956a2c2a2d181'
-$expectedHotBaselineSettingsBytes = [long]4187
+    '3ef23cb2b13ee4798abb05eb20c3e6125a0a6106504c616e11af838eec121665'
+$expectedHotBaselineSettingsBytes = [long]4160
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
     'collection_policy' = 'general-web-unattended-load-only-v1'
