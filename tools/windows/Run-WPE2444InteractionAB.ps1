@@ -1275,7 +1275,11 @@ function Get-CanonicalExperimentValue {
             if ($trimmed -notin @('on', 'off', 'naver', 'default')) {
                 throw "dns-prefetch value must be on, off, naver, or default: $Value"
             }
-            return $(if ($trimmed -in @('on', 'naver')) { 'naver' } else { 'off' })
+            # B157 gives "on" a distinct meaning: retain the measured Naver
+            # host prefetch and additionally enable WebKit link DNS
+            # speculation. Keep it distinct from the Naver-only baseline so
+            # the harness cannot reject or mislabel that A/B.
+            return $(if ($trimmed -in @('on', 'naver')) { $trimmed } else { 'off' })
         }
         'preconnect' {
             if ($trimmed -notin @('on', 'off', 'naver', 'default')) {
