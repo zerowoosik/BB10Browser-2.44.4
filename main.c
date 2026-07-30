@@ -16955,10 +16955,12 @@ static void configure_native_overlay_window(void)
 static void configure_native_keep_awake(void)
 {
     screen_window_t window = bbutil_screen_window();
+    screen_window_t chrome_window = bbutil_chrome_overlay_window();
     char buffer[24];
     const char *source_path = NULL;
     int idle_mode;
     int property_rc;
+    int chrome_property_rc = -1;
     int flush_rc = 0;
 
     g_keep_awake_enabled = true;
@@ -16980,14 +16982,26 @@ static void configure_native_keep_awake(void)
         SCREEN_IDLE_MODE_KEEP_AWAKE : SCREEN_IDLE_MODE_NORMAL;
     property_rc = screen_set_window_property_iv(window,
             SCREEN_PROPERTY_IDLE_MODE, &idle_mode);
-    if (property_rc == 0) {
+    if (chrome_window && chrome_window != window) {
+        chrome_property_rc = screen_set_window_property_iv(chrome_window,
+                SCREEN_PROPERTY_IDLE_MODE, &idle_mode);
+    }
+    if (property_rc == 0 &&
+            (!chrome_window || chrome_window == window ||
+                chrome_property_rc == 0)) {
         flush_rc = screen_flush_context(g_screen_context, 0);
     }
-    app_log("GATE6_KEEP_AWAKE enabled=%d mode=%d property_rc=%d flush_rc=%d source=%s errno=%d",
-            g_keep_awake_enabled ? 1 : 0, idle_mode, property_rc, flush_rc,
-            g_keep_awake_source, property_rc != 0 || flush_rc != 0 ? errno : 0);
-    startup_timing_log("event=KEEP_AWAKE enabled=%d mode=%d property_rc=%d flush_rc=%d source=%s",
-            g_keep_awake_enabled ? 1 : 0, idle_mode, property_rc, flush_rc,
+    app_log("GATE6_KEEP_AWAKE enabled=%d mode=%d property_rc=%d chrome_window=%p chrome_property_rc=%d flush_rc=%d source=%s errno=%d",
+            g_keep_awake_enabled ? 1 : 0, idle_mode, property_rc,
+            (void *)chrome_window, chrome_property_rc, flush_rc,
+            g_keep_awake_source,
+            property_rc != 0 ||
+                (chrome_window && chrome_window != window &&
+                    chrome_property_rc != 0) ||
+                flush_rc != 0 ? errno : 0);
+    startup_timing_log("event=KEEP_AWAKE enabled=%d mode=%d property_rc=%d chrome_property_rc=%d flush_rc=%d source=%s",
+            g_keep_awake_enabled ? 1 : 0, idle_mode, property_rc,
+            chrome_property_rc, flush_rc,
             g_keep_awake_source);
 }
 
@@ -21758,6 +21772,10 @@ static int initialize_native_shell(app_state_t *state)
             glClear(GL_COLOR_BUFFER_BIT);
             bbutil_present_chrome_overlay();
         }
+        /* This sibling becomes the topmost visible native window. Apply the
+         * idle policy after creation as well as to the parent window so Screen
+         * does not ignore KEEP_AWAKE once the address chrome is composed. */
+        configure_native_keep_awake();
         app_log("GATE9_NATIVE_CHROME_CREATE ok=1 size=%dx%d zorder=%d sensitivity=never owner=app",
                 state->screen_width, NATIVE_CHROME_OVERLAY_HEIGHT,
                 NATIVE_CHROME_OVERLAY_ZORDER);
