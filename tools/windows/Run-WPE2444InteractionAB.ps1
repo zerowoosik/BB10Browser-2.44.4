@@ -103,6 +103,18 @@ param(
     # and is separate from the existing pointer/trackpad gesture phase.
     [switch]$KeyboardTypingPhase,
 
+    # Keep every device-side test artifact by moving it to a token-scoped
+    # directory on the same filesystem. No QNX rm/rmdir path is executed.
+    [switch]$PreserveDeviceArtifacts,
+
+    # Measure T1/T2 on the shipped E3 engine with the production JIT and
+    # visible-tile winner instead of the historical JIT-off E1 baseline.
+    [switch]$ProductionE3Profile,
+
+    # Use the packaged general-core page so the physical input field is
+    # deterministic and independent of the network.
+    [switch]$PackagedKeyboardFixture,
+
     [ValidateRange(5, 200)]
     [int]$KeyboardSamplesPerPhase = 30
 )
@@ -120,6 +132,13 @@ if ($StartupOnly -and $KeyboardTypingPhase) {
 }
 if ($KeyboardTypingPhase -and -not $isE1Experiment) {
     throw '-KeyboardTypingPhase is available only with -E1Experiment.'
+}
+if (($ProductionE3Profile -or $PackagedKeyboardFixture) -and
+        -not $KeyboardTypingPhase) {
+    throw '-ProductionE3Profile and -PackagedKeyboardFixture require -KeyboardTypingPhase.'
+}
+if ($ProductionE3Profile -and -not $isE1Experiment) {
+    throw '-ProductionE3Profile is available only with -E1Experiment.'
 }
 if ($isE1Experiment) {
     # Release hard-forces startup-timing and keyboard-metrics off. Keep the
@@ -193,6 +212,15 @@ $e1BaselineVector = [ordered]@{
     'jsc-regexp-jit' = 'off'
     'webassembly' = 'off'
 }
+if ($ProductionE3Profile) {
+    $e1BaselineVector['loading-visible-tiles-only'] = 'on'
+    $e1BaselineVector['jsc-jit'] = 'baseline'
+    $e1BaselineVector['jsc-concurrent-jit'] = 'off'
+    $e1BaselineVector['jsc-baseline-threshold'] = '1000'
+    $e1BaselineVector['jsc-dfg-threshold'] = 'default'
+    $e1BaselineVector['jsc-jit-scale'] = '100'
+    $e1BaselineVector['jsc-ram'] = '768'
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
@@ -211,6 +239,16 @@ $remoteBackup = "/var/tmp/bb10browser44-interaction-ab-$token-backup"
 $remoteRestoreStage = "$remoteSharedDir/.interaction-ab-$token-stage"
 $remoteRestoreJournal = "$remoteSharedDir/.interaction-ab-$token-journal"
 $remoteLaunch = "/var/tmp/bb10browser44-interaction-ab-$token.pps"
+$remoteVarPreserve =
+    "/var/tmp/bb10browser44-interaction-preserved-$token"
+$remoteSharedPreserve =
+    "$remoteSharedDir/interaction-preserved-$token"
+$remoteShmemPreserve =
+    "/dev/shmem/bb10browser44-interaction-preserved-$token"
+$packagedKeyboardUri =
+    "file:///apps/$DName/native/assets/pgo-general-core.html"
+$script:preservedFileOrdinal = 0
+$script:settingsPublishOrdinal = 0
 $resultRoot = Join-Path $root "device-results\$ResultSet"
 $work = Join-Path $resultRoot "$token-$effectiveExperiment-$Order"
 $snapshotLocal = Join-Path $work 'settings-snapshot'
@@ -278,6 +316,95 @@ function Invoke-Device {
         throw "Device command failed rc=$rc command=$Command output=$($output -join ' | ')"
     }
     return @($output | ForEach-Object { "$_" })
+}
+
+function Initialize-RemotePreservation {
+    if (-not $PreserveDeviceArtifacts) { return }
+
+    $command = (
+        "set -e; umask 077; " +
+        "test ! -e '$remoteVarPreserve'; test ! -L '$remoteVarPreserve'; " +
+        "mkdir '$remoteVarPreserve'; " +
+        "echo '$token' > '$remoteVarPreserve/.owner'; " +
+        "test ! -e '$remoteSharedPreserve'; " +
+        "test ! -L '$remoteSharedPreserve'; " +
+        "mkdir '$remoteSharedPreserve'; " +
+        "echo '$token' > '$remoteSharedPreserve/.owner'; " +
+        "test ! -e '$remoteShmemPreserve'; " +
+        "test ! -L '$remoteShmemPreserve'; " +
+        "mkdir '$remoteShmemPreserve'; " +
+        "echo '$token' > '$remoteShmemPreserve/.owner'; " +
+        "sync; echo PRESERVATION_READY"
+    )
+    $output = @(Invoke-Device $command)
+    if ($output -notcontains 'PRESERVATION_READY') {
+        throw 'Device artifact preservation directories were not initialized'
+    }
+}
+
+function Get-RemotePreserveRoot {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if ($Path.StartsWith('/dev/shmem/',
+            [StringComparison]::Ordinal)) {
+        return $remoteShmemPreserve
+    }
+    if ($Path.StartsWith('/var/tmp/',
+            [StringComparison]::Ordinal)) {
+        return $remoteVarPreserve
+    }
+    if ($Path.StartsWith("$remoteSharedDir/",
+            [StringComparison]::Ordinal)) {
+        return $remoteSharedPreserve
+    }
+    throw "No same-filesystem preservation root for device path: $Path"
+}
+
+function Preserve-RemoteFileIfPresent {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Label = ''
+    )
+
+    if (-not $PreserveDeviceArtifacts) {
+        throw 'Preserve-RemoteFileIfPresent requires -PreserveDeviceArtifacts'
+    }
+    if ($Path -notmatch
+            '^/[A-Za-z0-9._/-]+$') {
+        throw "Unsafe device file path for preservation: $Path"
+    }
+    $leaf = @($Path -split '/')[-1]
+    if ($leaf -notmatch '^[A-Za-z0-9._-]+$') {
+        throw "Unsafe device file leaf for preservation: $leaf"
+    }
+    $safeLabel = if ([string]::IsNullOrWhiteSpace($Label)) {
+        $leaf
+    } else {
+        $Label
+    }
+    if ($safeLabel -notmatch '^[A-Za-z0-9._-]+$') {
+        throw "Unsafe device preservation label: $safeLabel"
+    }
+    $script:preservedFileOrdinal++
+    $rootForPath = Get-RemotePreserveRoot -Path $Path
+    $destination = "{0}/file-{1:D3}-{2}" -f
+        $rootForPath, $script:preservedFileOrdinal, $safeLabel
+    $command = (
+        "set -e; test -d '$rootForPath'; " +
+        "test ! -L '$rootForPath'; " +
+        "if [ ! -e '$Path' ] && [ ! -L '$Path' ]; then " +
+        "echo FILE_ALREADY_ABSENT; " +
+        "else test -f '$Path'; test ! -L '$Path'; " +
+        "test ! -e '$destination'; test ! -L '$destination'; " +
+        "mv '$Path' '$destination'; sync; " +
+        "test ! -e '$Path'; test -f '$destination'; " +
+        "test ! -L '$destination'; echo FILE_PRESERVED; fi"
+    )
+    $output = @(Invoke-Device $command)
+    if ($output -notcontains 'FILE_ALREADY_ABSENT' -and
+            $output -notcontains 'FILE_PRESERVED') {
+        throw "Device file preservation was not verified: $Path"
+    }
 }
 
 function Get-DisplayBrightness {
@@ -452,6 +579,26 @@ function Remove-RemoteOwnedDirectory {
     if ($owner -cne $token) {
         throw "Owned directory token mismatch directory=$Directory owner=$owner"
     }
+    if ($PreserveDeviceArtifacts) {
+        $rootForPath = Get-RemotePreserveRoot -Path $Directory
+        $leaf = @($Directory -split '/')[-1]
+        if ($leaf -notmatch '^[A-Za-z0-9._-]+$') {
+            throw "Unsafe owned-directory leaf for preservation: $leaf"
+        }
+        $destination = "$rootForPath/owned-$leaf"
+        $output = @(Invoke-Device (
+            "set -e; test -d '$rootForPath'; " +
+            "test ! -L '$rootForPath'; " +
+            "test ! -e '$destination'; test ! -L '$destination'; " +
+            "mv '$Directory' '$destination'; sync; " +
+            "test ! -e '$Directory'; test -d '$destination'; " +
+            "test ! -L '$destination'; echo OWNED_DIRECTORY_PRESERVED"
+        ))
+        if ($output -notcontains 'OWNED_DIRECTORY_PRESERVED') {
+            throw "Owned directory preservation was not verified: $Directory"
+        }
+        return
+    }
     $commands = @(
         "set -e",
         "test -d '$Directory'",
@@ -538,7 +685,11 @@ function Stop-DNameProcesses {
 }
 
 function Acquire-DeviceLock {
-    $command = "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; if ! echo '$token' > '$remoteLock/owner'; then rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; exit 75; fi; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; sync; echo LOCK_ACQUIRED"
+    $command = if ($PreserveDeviceArtifacts) {
+        "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; if ! echo '$token' > '$remoteLock/owner'; then echo LOCK_OWNER_WRITE_FAILED; exit 75; fi; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; sync; echo LOCK_ACQUIRED"
+    } else {
+        "set -e; if ! mkdir '$remoteLock' 2>/dev/null; then echo LOCK_BUSY; cat '$remoteLock/owner' 2>/dev/null; exit 73; fi; test ! -L '$remoteLock'; if ! echo '$token' > '$remoteLock/owner'; then rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; exit 75; fi; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; sync; echo LOCK_ACQUIRED"
+    }
     $output = Invoke-Device $command
     if ($output -notcontains 'LOCK_ACQUIRED') {
         throw "Device lock did not confirm acquisition: $($output -join ' | ')"
@@ -546,7 +697,12 @@ function Acquire-DeviceLock {
 }
 
 function Release-DeviceLock {
-    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
+    $command = if ($PreserveDeviceArtifacts) {
+        $preservedLock = "$remoteVarPreserve/owned-lock"
+        "set -e; if [ ! -e '$remoteVarPreserve' ]; then test ! -L '$remoteVarPreserve'; mkdir '$remoteVarPreserve'; echo '$token' > '$remoteVarPreserve/.owner'; fi; test -d '$remoteVarPreserve'; test ! -L '$remoteVarPreserve'; test -f '$remoteVarPreserve/.owner'; test ! -L '$remoteVarPreserve/.owner'; preserve_owner=`$(cat '$remoteVarPreserve/.owner'); test `"`$preserve_owner`" = '$token'; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; test ! -e '$preservedLock'; test ! -L '$preservedLock'; mv '$remoteLock' '$preservedLock'; sync; test ! -e '$remoteLock'; test -d '$preservedLock'; test ! -L '$preservedLock'; echo LOCK_RELEASED"
+    } else {
+        "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); if [ `"`$owner`" != '$token' ]; then echo LOCK_OWNER_MISMATCH:`$owner; exit 74; fi; rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_RELEASED"
+    }
     $output = Invoke-Device $command
     if ($output -notcontains 'LOCK_RELEASED') {
         throw "Device lock did not confirm release: $($output -join ' | ')"
@@ -570,7 +726,12 @@ function Get-DeviceLockOwnershipState {
 }
 
 function Remove-OwnedDeviceLockFragment {
-    $command = "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); test `"`$owner`" = '$token'; rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_FRAGMENT_RELEASED"
+    $command = if ($PreserveDeviceArtifacts) {
+        $preservedLock = "$remoteVarPreserve/owned-lock-fragment"
+        "set -e; if [ ! -e '$remoteVarPreserve' ]; then test ! -L '$remoteVarPreserve'; mkdir '$remoteVarPreserve'; echo '$token' > '$remoteVarPreserve/.owner'; fi; test -d '$remoteVarPreserve'; test ! -L '$remoteVarPreserve'; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); test `"`$owner`" = '$token'; test ! -e '$preservedLock'; test ! -L '$preservedLock'; mv '$remoteLock' '$preservedLock'; sync; test ! -e '$remoteLock'; test -d '$preservedLock'; echo LOCK_FRAGMENT_RELEASED"
+    } else {
+        "set -e; test -d '$remoteLock'; test ! -L '$remoteLock'; entries=`$(LC_ALL=C ls -1A '$remoteLock'); test `"`$entries`" = 'owner'; test -f '$remoteLock/owner'; test ! -L '$remoteLock/owner'; owner=`$(cat '$remoteLock/owner'); test `"`$owner`" = '$token'; rm -f '$remoteLock/owner'; entries=`$(LC_ALL=C ls -1A '$remoteLock' || true); test -z `"`$entries`"; rm -r '$remoteLock'; sync; test ! -e '$remoteLock'; test ! -L '$remoteLock'; echo LOCK_FRAGMENT_RELEASED"
+    }
     $output = @(Invoke-Device $command)
     if ($output -notcontains 'LOCK_FRAGMENT_RELEASED') {
         throw 'Owned interaction A/B device lock fragment release was not verified'
@@ -643,6 +804,10 @@ function Wait-RemoteFile {
 function Remove-RemoteFileVerified {
     param([Parameter(Mandatory = $true)][string]$Path)
 
+    if ($PreserveDeviceArtifacts) {
+        Preserve-RemoteFileIfPresent -Path $Path
+        return
+    }
     $output = Invoke-Device "if rm -f '$Path' && test ! -e '$Path'; then echo FILE_ABSENT; else echo FILE_REMOVE_FAILED; exit 75; fi"
     if ($output -notcontains 'FILE_ABSENT') {
         throw "Remote file removal was not verified: $Path output=$($output -join ' | ')"
@@ -815,6 +980,10 @@ function Set-CommonMeasurementProfile {
     }
     foreach ($entry in $values.GetEnumerator()) {
         Set-ConfigValue -Path $Path -Name $entry.Key -Value $entry.Value
+    }
+    if ($PackagedKeyboardFixture) {
+        Set-ConfigValue -Path $Path -Name 'start-url' `
+            -Value $packagedKeyboardUri
     }
 }
 
@@ -1182,7 +1351,30 @@ function Apply-VariantSettings {
     $local = $variantFiles[$Variant]
     $remoteNew = "$remoteSharedSettings.new-$token"
     Copy-ToDevice -Local $local -Remote $remoteNew
-    Invoke-Device "set -e; chmod 644 '$remoteNew'; mv '$remoteNew' '$remoteSharedSettings'; sync" | Out-Null
+    if ($PreserveDeviceArtifacts) {
+        $script:settingsPublishOrdinal++
+        $previous = "{0}/settings-before-publish-{1:D3}.conf" -f
+            $remoteSharedPreserve, $script:settingsPublishOrdinal
+        $command = (
+            "set -e; test -d '$remoteSharedPreserve'; " +
+            "test ! -L '$remoteSharedPreserve'; " +
+            "test -f '$remoteNew'; test ! -L '$remoteNew'; " +
+            "chmod 644 '$remoteNew'; " +
+            "if [ -e '$remoteSharedSettings' ] || " +
+            "[ -L '$remoteSharedSettings' ]; then " +
+            "test -f '$remoteSharedSettings'; " +
+            "test ! -L '$remoteSharedSettings'; " +
+            "test ! -e '$previous'; test ! -L '$previous'; " +
+            "mv '$remoteSharedSettings' '$previous'; fi; " +
+            "test ! -e '$remoteSharedSettings'; " +
+            "test ! -L '$remoteSharedSettings'; " +
+            "mv '$remoteNew' '$remoteSharedSettings'; sync"
+        )
+        Invoke-Device $command | Out-Null
+    }
+    else {
+        Invoke-Device "set -e; chmod 644 '$remoteNew'; mv '$remoteNew' '$remoteSharedSettings'; sync" | Out-Null
+    }
     $localHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $local).Hash.ToLowerInvariant()
     $deviceHash = Get-DeviceSha256 $remoteSharedSettings
     if ($localHash -ne $deviceHash) {
@@ -1455,18 +1647,26 @@ function Reset-KeyboardMetricWindow {
     )
 
     Assert-AppPidAlive -AppProcessId $AppProcessId
-    # Keep the inode: WebProcess already owns an O_APPEND descriptor. Removing
-    # and recreating the pathname would strand its writer on an unlinked inode.
-    $output = Invoke-Device `
-        "set -e; : > '$MetricPath'; sync; echo KEYBOARD_WINDOW_ZEROED"
-    if ($output -notcontains 'KEYBOARD_WINDOW_ZEROED') {
-        throw "Keyboard metric window was not zeroed: $($output -join ' | ')"
+    if (-not $PreserveDeviceArtifacts) {
+        # Keep the inode: WebProcess already owns an O_APPEND descriptor.
+        # Removing and recreating the pathname would strand its writer on an
+        # unlinked inode.
+        $output = Invoke-Device `
+            "set -e; : > '$MetricPath'; sync; echo KEYBOARD_WINDOW_ZEROED"
+        if ($output -notcontains 'KEYBOARD_WINDOW_ZEROED') {
+            throw "Keyboard metric window was not zeroed: $($output -join ' | ')"
+        }
     }
     $bytes = Wait-StableRemoteSize -Path $MetricPath -StableSamples 2
     $count = Get-KeyboardMetricSampleCount -MetricPath $MetricPath
     Assert-AppPidAlive -AppProcessId $AppProcessId
     if ($bytes -ne 0 -or $count -ne 0) {
-        throw "Keyboard metric window did not start empty bytes=$bytes samples=$count"
+        $mode = if ($PreserveDeviceArtifacts) {
+            'fresh non-destructive'
+        } else {
+            'zeroed'
+        }
+        throw "Keyboard metric window did not start empty mode=$mode bytes=$bytes samples=$count"
     }
 }
 
@@ -1706,8 +1906,25 @@ function Invoke-KeyboardTypingMeasurement {
     if ($stableSampleCount -lt $KeyboardSamplesPerPhase) {
         throw "Keyboard metric source lost complete records after quiesce samples=$stableSampleCount required=$KeyboardSamplesPerPhase"
     }
-    $stageOutput = Invoke-Device `
+    $stageCommand = if ($PreserveDeviceArtifacts) {
+        $stateSnapshot =
+            "$remoteShmemPreserve/state-run-$RunNumber.state"
+        (
+            "set -e; test ! -e '$stagePath'; " +
+            "test ! -L '$stagePath'; " +
+            "cp '$metricPath' '$stagePath'; " +
+            "if [ -e '$statePath' ] || [ -L '$statePath' ]; then " +
+            "test -f '$statePath'; test ! -L '$statePath'; " +
+            "test ! -e '$stateSnapshot'; " +
+            "test ! -L '$stateSnapshot'; " +
+            "cp '$statePath' '$stateSnapshot'; fi; " +
+            "sync; echo KEYBOARD_STAGE_CREATED"
+        )
+    }
+    else {
         "set -e; rm -f '$stagePath'; cp '$metricPath' '$stagePath'; sync; echo KEYBOARD_STAGE_CREATED"
+    }
+    $stageOutput = Invoke-Device $stageCommand
     if ($stageOutput -notcontains 'KEYBOARD_STAGE_CREATED') {
         throw "Keyboard metric stage was not created: $($stageOutput -join ' | ')"
     }
@@ -1792,6 +2009,22 @@ function Get-AbsoluteUriHost {
     return $uri.DnsSafeHost.ToLowerInvariant()
 }
 
+function Test-ExpectedNavigationTarget {
+    param([Parameter(Mandatory = $true)][string]$Text)
+
+    if ($PackagedKeyboardFixture) {
+        return $Text -ceq $packagedKeyboardUri
+    }
+    return (Get-AbsoluteUriHost $Text) -ieq $ExpectedHost
+}
+
+function Get-ExpectedNavigationLabel {
+    if ($PackagedKeyboardFixture) {
+        return "uri=$packagedKeyboardUri"
+    }
+    return "host=$ExpectedHost"
+}
+
 function Get-TimingFields {
     param([Parameter(Mandatory = $true)][string]$Line)
 
@@ -1813,14 +2046,14 @@ function Find-NavigationCommit {
         if (-not [int]::TryParse($fields.generation, [ref]$generation) -or
                 -not [long]::TryParse($fields.nav_ms, [ref]$navMs) -or
                 $generation -le 0 -or $navMs -lt 0 -or
-                (Get-AbsoluteUriHost $fields.uri) -ine $ExpectedHost) { continue }
+                -not (Test-ExpectedNavigationTarget $fields.uri)) { continue }
         $startFound = $false
         foreach ($candidate in $Lines) {
             if ($candidate -match '\bevent=NAV_START\b' -and
                     $candidate -match "\bgeneration=$generation\b") {
                 $startFields = Get-TimingFields -Line $candidate
                 if ($startFields.ContainsKey('uri') -and
-                        (Get-AbsoluteUriHost $startFields.uri) -ieq $ExpectedHost) {
+                        (Test-ExpectedNavigationTarget $startFields.uri)) {
                     $startFound = $true
                     break
                 }
@@ -1854,7 +2087,8 @@ function Wait-NavigationCommit {
         Start-Sleep -Milliseconds 300
     } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     $watch.Stop()
-    throw "No NAV_START/NAV_COMMIT pair for expected host=$ExpectedHost within $TimeoutSeconds seconds"
+    $target = Get-ExpectedNavigationLabel
+    throw "No NAV_START/NAV_COMMIT pair for expected $target within $TimeoutSeconds seconds"
 }
 
 function Find-NavigationLoad {
@@ -1874,7 +2108,7 @@ function Find-NavigationLoad {
                 [int]::TryParse($fields.generation, [ref]$parsedGeneration) -and
                 [long]::TryParse($fields.nav_ms, [ref]$navMs) -and
                 $parsedGeneration -eq $Generation -and $navMs -ge 0 -and
-                (Get-AbsoluteUriHost $fields.uri) -ieq $ExpectedHost) {
+                (Test-ExpectedNavigationTarget $fields.uri)) {
             return [pscustomobject]@{
                 Generation = $parsedGeneration
                 Uri = $fields.uri
@@ -1904,7 +2138,8 @@ function Wait-NavigationLoad {
         Start-Sleep -Milliseconds 300
     } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     $watch.Stop()
-    throw "No NAV_LOAD_FINISHED for generation=$Generation host=$ExpectedHost within $TimeoutSeconds seconds"
+    $target = Get-ExpectedNavigationLabel
+    throw "No NAV_LOAD_FINISHED for generation=$Generation $target within $TimeoutSeconds seconds"
 }
 
 function Find-PageTiming {
@@ -2079,7 +2314,7 @@ function Get-TimingSummary {
                         [ref]$parsedProcessMs) -and
                     $parsedGeneration -eq $Generation -and
                     $parsedProcessMs -ge 0 -and
-                    (Get-AbsoluteUriHost $fields.uri) -ieq $ExpectedHost) {
+                    (Test-ExpectedNavigationTarget $fields.uri)) {
                 $processNavStartMs = $parsedProcessMs
             }
         }
@@ -2162,32 +2397,87 @@ foreach ($name in $expected.Keys) {
     }
 }
 if ($isE1Experiment) {
-    foreach ($property in @('require_e1_integrated',
-            'e1_runtime_defaults',
-            'e1_integrated_source_engine_sha256',
-            'build_flavor',
-            'diagnostic_profile')) {
-        if (-not ($provenance.PSObject.Properties.Name -contains $property)) {
-            throw "E1 provenance is missing mandatory property: $property"
-        }
+    $mandatoryExperimentProperties = @(
+        'e1_runtime_defaults',
+        'build_flavor',
+        'diagnostic_profile'
+    )
+    if ($ProductionE3Profile) {
+        $mandatoryExperimentProperties += @(
+            'require_e3_pgo_use',
+            'pgo_stage',
+            'pgo_stage_complete_status',
+            'pgo_stage_staged_engine_sha256',
+            'pgo_stage_source_engine_sha256',
+            'pgo_parent_e1_artifact_volume',
+            'keyboard_state_contract',
+            'keyboard_attribution',
+            'keyboard_coverage',
+            'keyboard_priority_default',
+            'keyboard_metrics_default'
+        )
     }
-    if ($provenance.require_e1_integrated -isnot [bool] -or
-            $provenance.require_e1_integrated -ne $true) {
-        throw 'E1 A/B refuses a BAR not packaged with require_e1_integrated=true.'
+    else {
+        $mandatoryExperimentProperties += @(
+            'require_e1_integrated',
+            'e1_integrated_source_engine_sha256'
+        )
+    }
+    foreach ($property in $mandatoryExperimentProperties) {
+        if (-not ($provenance.PSObject.Properties.Name -contains $property)) {
+            throw "Experiment provenance is missing mandatory property: $property"
+        }
     }
     if ("$($provenance.build_flavor)" -cne 'Debug' -or
             "$($provenance.diagnostic_profile)" -cne 'debug-opt-in') {
-        throw "E1 A/B requires the Debug diagnostic package because Release forces startup/keyboard metrics off: flavor=$($provenance.build_flavor) profile=$($provenance.diagnostic_profile)"
+        throw "Keyboard A/B requires the Debug diagnostic package because Release forces startup/keyboard metrics off: flavor=$($provenance.build_flavor) profile=$($provenance.diagnostic_profile)"
     }
     if ("$($provenance.e1_runtime_defaults)" -cne
             'baseline-opt-in-process-restart') {
         throw "Unexpected E1 runtime contract: $($provenance.e1_runtime_defaults)"
     }
-    # This is the unstripped artifact hash. expected.engine is the independently
-    # verified installed/staged DSO after assemble-runtime.sh strips its copy,
-    # so those two hashes must not be equated.
-    $e1SourceEngineHash = Normalize-Sha256 `
-        "$($provenance.e1_integrated_source_engine_sha256)"
+    if ($ProductionE3Profile) {
+        if ($provenance.require_e3_pgo_use -isnot [bool] -or
+                $provenance.require_e3_pgo_use -ne $true) {
+            throw 'Production E3 A/B refuses a BAR not packaged with require_e3_pgo_use=true.'
+        }
+        if ("$($provenance.pgo_stage)" -cne 'e3-use' -or
+                "$($provenance.pgo_stage_complete_status)" -cne 'pass') {
+            throw "Production E3 PGO contract is incomplete stage=$($provenance.pgo_stage) status=$($provenance.pgo_stage_complete_status)"
+        }
+        $e3StagedEngineHash = Normalize-Sha256 `
+            "$($provenance.pgo_stage_staged_engine_sha256)"
+        if ($e3StagedEngineHash -ne $expected.engine) {
+            throw "Production E3 staged engine hash mismatch provenance=$e3StagedEngineHash expected=$($expected.engine)"
+        }
+        if ("$($provenance.pgo_parent_e1_artifact_volume)" -cne
+                'bb10browser-2444-artifacts-e1-integrated-r3') {
+            throw "Unexpected E3 parent E1 artifact volume: $($provenance.pgo_parent_e1_artifact_volume)"
+        }
+        if ("$($provenance.keyboard_state_contract)" -cne
+                '384-bytes+3x128+offsets-0-128-256' -or
+                "$($provenance.keyboard_attribution)" -cne
+                    'newest-only-32ms-match-no-input-serialization' -or
+                "$($provenance.keyboard_coverage)" -cne
+                    'native-web-key-events-only-ime-and-js-bridge-excluded' -or
+                "$($provenance.keyboard_priority_default)" -cne 'off' -or
+                "$($provenance.keyboard_metrics_default)" -cne 'off') {
+            throw 'Production E3 keyboard measurement contracts do not match the audited engine.'
+        }
+        $e1SourceEngineHash = Normalize-Sha256 `
+            "$($provenance.pgo_stage_source_engine_sha256)"
+    }
+    else {
+        if ($provenance.require_e1_integrated -isnot [bool] -or
+                $provenance.require_e1_integrated -ne $true) {
+            throw 'E1 A/B refuses a BAR not packaged with require_e1_integrated=true.'
+        }
+        # This is the unstripped artifact hash. expected.engine is the
+        # independently verified installed/staged DSO after assemble-runtime.sh
+        # strips its copy, so those two hashes must not be equated.
+        $e1SourceEngineHash = Normalize-Sha256 `
+            "$($provenance.e1_integrated_source_engine_sha256)"
+    }
 }
 
 New-Item -ItemType Directory -Force $snapshotLocal | Out-Null
@@ -2205,6 +2495,7 @@ $restoreVerified = $false
 $finalStopVerified = $false
 $primaryError = $null
 $restoreError = $null
+$preservationInitialized = $false
 $settingsWasPresent = $false
 $snapshotKnobNames = @()
 $snapshotHashes = @{}
@@ -2225,6 +2516,8 @@ try {
     $lockHeld = $true
     $script:lockAcquisitionReconciled = $true
     $deviceSessionStarted = $true
+    Initialize-RemotePreservation
+    $preservationInitialized = [bool]$PreserveDeviceArtifacts
     Stop-DNameProcesses
     Assert-NoSiblingBrowser
 
@@ -2372,7 +2665,7 @@ try {
         }
         else {
             [void](Assert-DisplayAwake)
-            Invoke-Device "rm -f '$remoteTiming'" | Out-Null
+            Remove-RemoteFileVerified -Path $remoteTiming
             Invoke-Device "cat '$remoteLaunch' > /pps/system/navigator/control" | Out-Null
             $appPid = Wait-AppPid
             $activeAppPid = $appPid
@@ -2435,7 +2728,12 @@ try {
                 -AppProcessId $appPid
         }
         if ($KeyboardTypingPhase) {
-            Start-Sleep -Seconds 2
+            $fixtureSettleSeconds = if ($PackagedKeyboardFixture) {
+                13
+            } else {
+                2
+            }
+            Start-Sleep -Seconds $fixtureSettleSeconds
             $metricsExpected = Test-E1KeyboardMetricsExpected `
                 -Variant $variant
             $keyboardMeasurement = Invoke-KeyboardTypingMeasurement `
@@ -2556,11 +2854,28 @@ try {
         $runRows += [pscustomobject]$row
         [pscustomobject]$row | ConvertTo-Json -Depth 5 |
             Set-Content -Encoding ASCII (Join-Path $runDir 'run.json')
-        if ($collectInteractionMetrics) {
-            Invoke-Device "rm -f '$metricPath' '$remoteTiming'" -AllowFailure | Out-Null
+        if ($PreserveDeviceArtifacts -and $preservationInitialized) {
+            if ($collectInteractionMetrics) {
+                Preserve-RemoteFileIfPresent -Path $metricPath `
+                    -Label ("interaction-run-{0:D2}.log" -f $runNumber)
+            }
+            foreach ($keyboardPath in @($remoteKeyboardPaths)) {
+                Preserve-RemoteFileIfPresent -Path $keyboardPath `
+                    -Label ("keyboard-run-{0:D2}-{1}" -f
+                        $runNumber, (@($keyboardPath -split '/')[-1]))
+            }
+            Preserve-RemoteFileIfPresent -Path $remoteTiming `
+                -Label ("timing-run-{0:D2}.log" -f $runNumber)
         }
-        else {
-            Invoke-Device "rm -f '$remoteTiming'" -AllowFailure | Out-Null
+        elseif (-not $PreserveDeviceArtifacts) {
+            if ($collectInteractionMetrics) {
+                Invoke-Device "rm -f '$metricPath' '$remoteTiming'" `
+                    -AllowFailure | Out-Null
+            }
+            else {
+                Invoke-Device "rm -f '$remoteTiming'" `
+                    -AllowFailure | Out-Null
+            }
         }
         $activeRunDirectory = ''
         $activeAppPid = 0
@@ -2616,13 +2931,26 @@ try {
         startup_only = [bool]$StartupOnly
         interaction_metrics_collected = [bool]$collectInteractionMetrics
         keyboard_typing_phase = [bool]$KeyboardTypingPhase
+        production_e3_profile = [bool]$ProductionE3Profile
+        packaged_keyboard_fixture = [bool]$PackagedKeyboardFixture
+        preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
+        preserved_var_root = if ($PreserveDeviceArtifacts) {
+            $remoteVarPreserve
+        } else { '' }
+        preserved_shared_root = if ($PreserveDeviceArtifacts) {
+            $remoteSharedPreserve
+        } else { '' }
+        preserved_shmem_root = if ($PreserveDeviceArtifacts) {
+            $remoteShmemPreserve
+        } else { '' }
         keyboard_samples_per_phase = $KeyboardSamplesPerPhase
         keyboard_comparison_valid = $false
         keyboard_latency_comparison_valid = $keyboardComparisonValid
         keyboard_response_rate_measured = $false
         keyboard_comparison_scope =
             'completed-presentations-latency-only'
-        jsc_jit_fixed_off = [bool]($isE1Experiment -or
+        jsc_jit_fixed_off = [bool]((
+                $isE1Experiment -and -not $ProductionE3Profile) -or
             $ForceJscJitOff)
         allow_missing_fcp = [bool]$AllowMissingFcp
         startup_navigation_retries = $StartupNavigationRetries
@@ -2634,6 +2962,9 @@ try {
         dname = $DName
         device = $DeviceHost
         expected_host = $ExpectedHost
+        expected_navigation_uri = if ($PackagedKeyboardFixture) {
+            $packagedKeyboardUri
+        } else { '' }
         bar_rel = $BarRel
         provenance_rel = $ProvenanceRel
         provenance_sha256 = $actualProvenanceHash
@@ -2763,7 +3094,28 @@ finally {
                     $stageMoves -join '; '
                 } else { ':' }
                 $restoreCommitStarted = $true
-                $commitCommand = 'set -e; rm -f "{0}"; {1}; sync' -f $remoteSharedSettings, $stageMoveText
+                $commitCommand = if ($PreserveDeviceArtifacts) {
+                    $beforeRestore =
+                        "$remoteSharedPreserve/settings-before-restore.conf"
+                    (
+                        "set -e; test -d '$remoteSharedPreserve'; " +
+                        "test ! -L '$remoteSharedPreserve'; " +
+                        "if [ -e '$remoteSharedSettings' ] || " +
+                        "[ -L '$remoteSharedSettings' ]; then " +
+                        "test -f '$remoteSharedSettings'; " +
+                        "test ! -L '$remoteSharedSettings'; " +
+                        "test ! -e '$beforeRestore'; " +
+                        "test ! -L '$beforeRestore'; " +
+                        "mv '$remoteSharedSettings' '$beforeRestore'; fi; " +
+                        "test ! -e '$remoteSharedSettings'; " +
+                        "test ! -L '$remoteSharedSettings'; " +
+                        "$stageMoveText; sync"
+                    )
+                }
+                else {
+                    'set -e; rm -f "{0}"; {1}; sync' -f
+                        $remoteSharedSettings, $stageMoveText
+                }
                 Invoke-Device $commitCommand | Out-Null
 
                 $actualNames = @(Get-RemoteTopLevelTxtNames $remoteSharedDir)
@@ -2795,7 +3147,32 @@ finally {
                 $restoreFailure = $_.Exception.Message
                 if ($journalCreated -and $restoreCommitStarted) {
                     try {
-                        $rollbackCommand = 'set -e; rm -f "{0}"; if [ "$(cat "{1}/settings.present")" = 1 ]; then cp -p "{1}/settings.conf" "{0}"; fi; sync' -f $remoteSharedSettings, $remoteRestoreJournal
+                        $rollbackCommand = if ($PreserveDeviceArtifacts) {
+                            $failedRestore =
+                                "$remoteSharedPreserve/settings-failed-restore.conf"
+                            (
+                                "set -e; test -d '$remoteSharedPreserve'; " +
+                                "test ! -L '$remoteSharedPreserve'; " +
+                                "if [ -e '$remoteSharedSettings' ] || " +
+                                "[ -L '$remoteSharedSettings' ]; then " +
+                                "test -f '$remoteSharedSettings'; " +
+                                "test ! -L '$remoteSharedSettings'; " +
+                                "test ! -e '$failedRestore'; " +
+                                "test ! -L '$failedRestore'; " +
+                                "mv '$remoteSharedSettings' '$failedRestore'; " +
+                                "fi; test ! -e '$remoteSharedSettings'; " +
+                                "test ! -L '$remoteSharedSettings'; " +
+                                "if [ `"`$(cat " +
+                                "'$remoteRestoreJournal/settings.present')`" " +
+                                "= 1 ]; then cp -p " +
+                                "'$remoteRestoreJournal/settings.conf' " +
+                                "'$remoteSharedSettings'; fi; sync"
+                            )
+                        }
+                        else {
+                            'set -e; rm -f "{0}"; if [ "$(cat "{1}/settings.present")" = 1 ]; then cp -p "{1}/settings.conf" "{0}"; fi; sync' -f
+                                $remoteSharedSettings, $remoteRestoreJournal
+                        }
                         Invoke-Device $rollbackCommand | Out-Null
                     }
                     catch {
@@ -2826,13 +3203,34 @@ finally {
         }
     }
     if ($deviceSessionStarted -and $finalStopVerified) {
-        foreach ($metricPath in $remoteMetricPaths) {
-            Invoke-Device "rm -f '$metricPath'" -AllowFailure | Out-Null
+        if ($PreserveDeviceArtifacts -and $preservationInitialized) {
+            foreach ($metricPath in $remoteMetricPaths) {
+                Preserve-RemoteFileIfPresent -Path $metricPath `
+                    -Label (@($metricPath -split '/')[-1])
+            }
+            foreach ($keyboardPath in $remoteKeyboardPaths) {
+                Preserve-RemoteFileIfPresent -Path $keyboardPath `
+                    -Label (@($keyboardPath -split '/')[-1])
+            }
+            Preserve-RemoteFileIfPresent -Path $remoteTiming `
+                -Label 'final-timing.log'
+            Preserve-RemoteFileIfPresent -Path $remoteLaunch `
+                -Label 'launch.pps'
+            Preserve-RemoteFileIfPresent `
+                -Path "$remoteSharedSettings.new-$token" `
+                -Label 'unpublished-settings.conf'
         }
-        foreach ($keyboardPath in $remoteKeyboardPaths) {
-            Invoke-Device "rm -f '$keyboardPath'" -AllowFailure | Out-Null
+        elseif (-not $PreserveDeviceArtifacts) {
+            foreach ($metricPath in $remoteMetricPaths) {
+                Invoke-Device "rm -f '$metricPath'" `
+                    -AllowFailure | Out-Null
+            }
+            foreach ($keyboardPath in $remoteKeyboardPaths) {
+                Invoke-Device "rm -f '$keyboardPath'" `
+                    -AllowFailure | Out-Null
+            }
+            Invoke-Device "rm -f '$remoteTiming' '$remoteLaunch' '$remoteSharedSettings.new-$token'" -AllowFailure | Out-Null
         }
-        Invoke-Device "rm -f '$remoteTiming' '$remoteLaunch' '$remoteSharedSettings.new-$token'" -AllowFailure | Out-Null
     }
 
     $safeState = $finalStopVerified -and
