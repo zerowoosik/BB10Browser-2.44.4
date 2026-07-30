@@ -95,8 +95,8 @@ $expectedE3DepsVolume =
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
 $expectedHotBaselineSettingsSha256 =
-    '3e7c43140c5a4c5ca1bbe677013d684d24cdf7832736ded6fc115e6b0a42ec13'
-$expectedHotBaselineSettingsBytes = [long]4159
+    '29b7b3b22387d6742737c1e80a51be3a4ce6c70ac3e222f00c74cb2e47ed55a6'
+$expectedHotBaselineSettingsBytes = [long]4215
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
     'collection_policy' = 'general-web-unattended-load-only-v1'
@@ -5746,6 +5746,7 @@ foreach ($e1DefaultSetting in @(
     'selector-query-cache-entries=512',
     'dom-cache-preserve-hits=off',
     'large-image-async-visible=off',
+    'image-decoder-priority-boost=off',
     'loading-visible-tiles-only=on',
     'loading-style-frame-coalesce=off',
     'qnx-render-timer-fallback=off',
@@ -5759,6 +5760,7 @@ foreach ($e1DefaultSetting in @(
     'keyboard-page-animation-frame-ms=16',
     'live-benchmark-control=off',
     'sampling-profiler=off',
+    'jsc-gc-telemetry=off',
     'webcore-phase-telemetry=off',
     'webcore-phase-report-ms=5000',
     'webprocess-prewarm=on'
@@ -5905,7 +5907,8 @@ if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
     throw 'Packaged product settings must keep diagnostic URL autostart disabled'
 }
 if ($settingsText -notmatch '(?m)^jsc-concurrent-gc=auto\s*$' -or
-        $settingsText -notmatch '(?m)^jsc-gc-markers=auto\s*$') {
+        $settingsText -notmatch '(?m)^jsc-gc-markers=auto\s*$' -or
+        $settingsText -notmatch '(?m)^jsc-gc-telemetry=off\s*$') {
     throw 'Packaged settings must preserve JSC platform GC defaults'
 }
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=160\s*$' -or

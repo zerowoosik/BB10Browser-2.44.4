@@ -11,6 +11,7 @@ param(
         'baseline5000',
         'dfg3000',
         'large-image-on',
+        'image-priority-on',
         'prepaint-246',
         'prepaint-3610',
         'cache-192',
@@ -262,6 +263,7 @@ function Get-ProfileSettings {
         'jsc-baseline-threshold' = '1000'
         'jsc-dfg-threshold' = 'default'
         'large-image-async-visible' = 'off'
+        'image-decoder-priority-boost' = 'off'
         'loading-visible-tiles-only' = 'on'
         'webprocess-prewarm' = 'off'
         'idle-prepaint-viewports' = '2'
@@ -283,6 +285,9 @@ function Get-ProfileSettings {
         }
         'large-image-on' {
             $values['large-image-async-visible'] = 'on'
+        }
+        'image-priority-on' {
+            $values['image-decoder-priority-boost'] = 'on'
         }
         'prepaint-246' {}
         'prepaint-3610' {

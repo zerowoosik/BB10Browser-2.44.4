@@ -7,6 +7,7 @@ param(
         'baseline5000',
         'dfg3000',
         'large-image-on',
+        'image-priority-on',
         'prepaint-246',
         'prepaint-3610',
         'cache-192',
@@ -1217,6 +1218,7 @@ $profileValues = [ordered]@{
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
+    'image-decoder-priority-boost' = 'off'
     'loading-visible-tiles-only' = 'on'
     'webprocess-prewarm' = 'off'
     'idle-prepaint-viewports' = '2'
@@ -1238,6 +1240,9 @@ switch ($TestProfile) {
     }
     'large-image-on' {
         $profileValues['large-image-async-visible'] = 'on'
+    }
+    'image-priority-on' {
+        $profileValues['image-decoder-priority-boost'] = 'on'
     }
     'prepaint-246' {}
     'prepaint-3610' {
@@ -1272,10 +1277,13 @@ $requiredSettings = [ordered]@{
     'idle-frame-ms' = '33'
     'interaction-metrics' = 'off'
     'interaction-page-animation-frame-ms' = '100'
+    'image-decoder-priority-boost' =
+        $profileValues['image-decoder-priority-boost']
     'jsc-compile-report' = 'off'
     'jsc-concurrent-gc' = 'auto'
     'jsc-concurrent-jit' = 'off'
     'jsc-gc-markers' = 'auto'
+    'jsc-gc-telemetry' = 'off'
     'jsc-jit' = $profileValues['jsc-jit']
     'jsc-jit-scale' = '100'
     'jsc-regexp-jit' = 'off'

@@ -21,7 +21,11 @@ param(
     [ValidateRange(0, 8)]
     [int]$JscGcMarkers = 0,
     [ValidateSet('auto', 'on', 'off')]
+    [string]$JscGcTelemetry = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
     [string]$WebCorePhaseTelemetry = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$ImageDecoderPriorityBoost = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscRegexpJit = 'auto',
     [ValidateScript({ $_ -eq 0 -or ($_ -ge 64 -and $_ -le 1024) })]
@@ -109,6 +113,7 @@ if ($WaitForCaptchaResponse -and -not $SlackCaptchaProbe) {
 if ($CleanPerformance -and
         ($DiagnosticTrace -or $SlackCaptchaProbe -or
          $RequireCaptchaResponse -or $WaitForCaptchaResponse -or
+         $JscGcTelemetry -eq 'on' -or
          $WebCorePhaseTelemetry -eq 'on' -or
          $RequireWebAssembly -or
          -not [string]::IsNullOrWhiteSpace($RequiredDomText))) {
@@ -614,9 +619,16 @@ try {
     if ($JscGcMarkers -gt 0) {
         $testSettings['jsc-gc-markers'] = "$JscGcMarkers"
     }
+    if ($JscGcTelemetry -ne 'auto') {
+        $testSettings['jsc-gc-telemetry'] = $JscGcTelemetry
+    }
     if ($WebCorePhaseTelemetry -ne 'auto') {
         $testSettings['webcore-phase-telemetry'] =
             $WebCorePhaseTelemetry
+    }
+    if ($ImageDecoderPriorityBoost -ne 'auto') {
+        $testSettings['image-decoder-priority-boost'] =
+            $ImageDecoderPriorityBoost
     }
     if ($effectiveJscRegexpJit -ne 'auto') {
         $testSettings['jsc-regexp-jit'] = $effectiveJscRegexpJit
@@ -1094,7 +1106,9 @@ $result = [ordered]@{
     jsc_concurrent_jit = $effectiveJscConcurrentJit
     jsc_concurrent_gc = $effectiveJscConcurrentGc
     jsc_gc_markers = $JscGcMarkers
+    jsc_gc_telemetry = $JscGcTelemetry
     webcore_phase_telemetry = $WebCorePhaseTelemetry
+    image_decoder_priority_boost = $ImageDecoderPriorityBoost
     jsc_regexp_jit = $effectiveJscRegexpJit
     jsc_ram_mb = $effectiveJscRamMB
     jsc_baseline_threshold = $effectiveJscBaselineThreshold

@@ -1903,6 +1903,7 @@ static bool build_diagnostic_profile_lookup(const char *key,
          * input-latency run.  Keep the explicit dom-probe knob available. */
         "interaction-metrics",
         "jsc-compile-report",
+        "jsc-gc-telemetry",
         "keyboard-metrics",
         "live-benchmark-control",
         "memory-pressure-trace",
@@ -3624,6 +3625,7 @@ static void configure_e1_runtime_environment(void)
     long selector_cache_entries;
     bool preserve_dom_cache_hits;
     bool large_image_async_visible;
+    bool image_decoder_priority_boost;
     bool loading_visible_tiles_only;
     bool loading_style_frame_coalesce;
     bool render_timer_fallback;
@@ -3667,6 +3669,8 @@ static void configure_e1_runtime_environment(void)
         e1_boolean_setting("dom-cache-preserve-hits", false);
     large_image_async_visible =
         e1_boolean_setting("large-image-async-visible", false);
+    image_decoder_priority_boost =
+        e1_boolean_setting("image-decoder-priority-boost", false);
     loading_visible_tiles_only =
         e1_boolean_setting("loading-visible-tiles-only", true);
     loading_style_frame_coalesce =
@@ -3718,6 +3722,8 @@ static void configure_e1_runtime_environment(void)
             preserve_dom_cache_hits ? "1" : "0", 1);
     setenv("BB10_WPE_LARGE_IMAGE_ASYNC_VISIBLE",
             large_image_async_visible ? "1" : "0", 1);
+    setenv("BB10_WPE_IMAGE_DECODER_PRIORITY_BOOST",
+            image_decoder_priority_boost ? "1" : "0", 1);
     setenv("BB10_WPE_LOADING_VISIBLE_TILES_ONLY",
             loading_visible_tiles_only ? "1" : "0", 1);
     setenv("BB10_WPE_LOADING_STYLE_FRAME_COALESCE",
@@ -3844,11 +3850,12 @@ static void configure_e1_runtime_environment(void)
     e1_set_integer_environment("BB10_WPE_WEBCORE_PHASE_REPORT_MS",
             phase_report_ms);
 
-    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d phase_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
+    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d image_decoder_priority=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d phase_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
             allocator, mimalloc_collect ? 1 : 0, worker_budget,
             messageport_coalescing ? 1 : 0, style_cache_entries,
             selector_cache_entries, preserve_dom_cache_hits ? 1 : 0,
             large_image_async_visible ? 1 : 0,
+            image_decoder_priority_boost ? 1 : 0,
             loading_visible_tiles_only ? 1 : 0,
             loading_style_frame_coalesce ? 1 : 0,
             render_timer_fallback ? 1 : 0,
@@ -4273,11 +4280,14 @@ static void configure_wpe_child_environment(void)
          */
         char concurrent_gc_buf[16];
         char gc_markers_buf[16];
+        char gc_telemetry_buf[16];
         const char *concurrent_gc_source = NULL;
         const char *gc_markers_source = NULL;
+        const char *gc_telemetry_source = NULL;
         static char gc_markers_env[16];
         bool concurrent_gc_override = false;
         bool concurrent_gc = false;
+        bool gc_telemetry = false;
         long gc_markers = 0;
 
         if (read_config_text(LOG_DIR "/jsc-concurrent-gc.txt",
@@ -4309,6 +4319,11 @@ static void configure_wpe_child_environment(void)
                 }
             }
         }
+        if (read_config_text(LOG_DIR "/jsc-gc-telemetry.txt",
+                    "data/jsc-gc-telemetry.txt",
+                    gc_telemetry_buf, sizeof(gc_telemetry_buf),
+                    &gc_telemetry_source))
+            gc_telemetry = browser_text_is_true(gc_telemetry_buf);
 
         if (concurrent_gc_override) {
             setenv("JSC_useConcurrentGC",
@@ -4323,17 +4338,24 @@ static void configure_wpe_child_environment(void)
         } else {
             unsetenv("JSC_numberOfGCMarkers");
         }
-        app_log("GATE8_JSC_GC concurrent=%s markers=%s sources=%s,%s",
+        if (gc_telemetry)
+            setenv("JSC_logGC", "1", 1);
+        else
+            unsetenv("JSC_logGC");
+        app_log("GATE8_JSC_GC concurrent=%s markers=%s telemetry=%d sources=%s,%s,%s",
                 concurrent_gc_override ?
                 (concurrent_gc ? "on" : "off") : "auto",
                 gc_markers > 0 ? gc_markers_env : "auto",
+                gc_telemetry ? 1 : 0,
                 concurrent_gc_source ? concurrent_gc_source : "default-auto",
-                gc_markers_source ? gc_markers_source : "default-auto");
+                gc_markers_source ? gc_markers_source : "default-auto",
+                gc_telemetry_source ? gc_telemetry_source : "default-off");
         startup_timing_log(
-                "event=JSC_GC concurrent=%s markers=%s",
+                "event=JSC_GC concurrent=%s markers=%s telemetry=%d",
                 concurrent_gc_override ?
                 (concurrent_gc ? "on" : "off") : "auto",
-                gc_markers > 0 ? gc_markers_env : "auto");
+                gc_markers > 0 ? gc_markers_env : "auto",
+                gc_telemetry ? 1 : 0);
     }
     {
         /* 100 is upstream policy. 75 and 50 compile hot code sooner; keep
@@ -7963,6 +7985,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "jsc-concurrent-gc", "auto" },
         { "jsc-concurrent-jit", "off" },
         { "jsc-gc-markers", "auto" },
+        { "jsc-gc-telemetry", "off" },
         { "jsc-jit-scale", "100" },
         { "jsc-regexp-jit", "off" },
         { "jsc-ram", "768" },
@@ -8031,6 +8054,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
                     sizeof(dfg_threshold_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "large-image-async-visible", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "image-decoder-priority-boost", boolean_values,
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "loading-visible-tiles-only", boolean_values,

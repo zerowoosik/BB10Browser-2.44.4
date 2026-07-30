@@ -85,8 +85,8 @@ $expectedE3ProfileVolume =
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
 $expectedHotBaselineSettingsSha256 =
-    '3e7c43140c5a4c5ca1bbe677013d684d24cdf7832736ded6fc115e6b0a42ec13'
-$expectedHotBaselineSettingsBytes = [long]4159
+    '29b7b3b22387d6742737c1e80a51be3a4ce6c70ac3e222f00c74cb2e47ed55a6'
+$expectedHotBaselineSettingsBytes = [long]4215
 $expectedE3UnifiedInputCSha256 =
     '8bd28c4627ca50c25d9e5c2eedaa86dc40311d853d111121a9513d3ae81f5707'
 $expectedE3UnifiedInputCxxSha256 =
