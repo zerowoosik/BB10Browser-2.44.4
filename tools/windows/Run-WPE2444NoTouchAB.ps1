@@ -44,6 +44,9 @@ param(
     [ValidateRange(0, 10)]
     [int]$RuliwebRuns = 1,
     [switch]$PreserveDeviceArtifacts,
+    [switch]$SkipDebugInstall,
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')]
+    [string]$ExpectedInstalledEngineSha256 = '',
     [string]$OutputRoot = '',
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
@@ -63,6 +66,8 @@ $remoteSettings =
     '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
 $remoteSettingsStaging =
     '/accounts/1000/shared/misc/BB10Browser44/settings.conf.codex-ab.tmp'
+$installedEngine =
+    "/apps/$DName/native/lib/libWPEWebKit-2.0.so.1"
 $contentFilterUser =
     '/accounts/1000/shared/misc/BB10Browser44/content-filter-user.txt'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -95,6 +100,14 @@ else {
 if (-not [string]::IsNullOrWhiteSpace($releaseBarPath) -and
         -not (Test-Path -LiteralPath $releaseBarPath -PathType Leaf)) {
     throw "Missing Release BAR: $ReleaseBarRel"
+}
+if ($SkipDebugInstall -and
+        [string]::IsNullOrWhiteSpace($ExpectedInstalledEngineSha256)) {
+    throw 'SkipDebugInstall requires ExpectedInstalledEngineSha256'
+}
+if ($SkipDebugInstall -and
+        -not [string]::IsNullOrWhiteSpace($ReleaseBarRel)) {
+    throw 'SkipDebugInstall cannot be combined with ReleaseBarRel'
 }
 New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
 
@@ -218,6 +231,24 @@ function Start-Debug {
         -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
     if ($LASTEXITCODE -ne 0) {
         throw 'Debug launch failed.'
+    }
+}
+
+function Get-InstalledEngineSha256 {
+    $localPath = Join-Path $stateRoot 'installed-engine.bin'
+    try {
+        & $pscp -batch -scp -i $KeyPath "${target}:$installedEngine" `
+            $localPath
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Installed engine download failed.'
+        }
+        (Get-FileHash -LiteralPath $localPath `
+            -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    finally {
+        if (Test-Path -LiteralPath $localPath -PathType Leaf) {
+            Remove-Item -Force -LiteralPath $localPath
+        }
     }
 }
 
@@ -380,18 +411,28 @@ if ($filterOverride.Trim().ToLowerInvariant() -notin @('absent', 'on', '1',
 $summaries = [Collections.Generic.List[object]]::new()
 $executedProfiles = [Collections.Generic.List[object]]::new()
 $completed = $false
+$installedEngineSha256 = ''
 try {
-    if (-not [string]::IsNullOrWhiteSpace($ReleaseBarRel)) {
-        & $installScript -BarRel $ReleaseBarRel -DeviceHost $DeviceHost `
+    if ($SkipDebugInstall) {
+        $installedEngineSha256 = Get-InstalledEngineSha256
+        if ($installedEngineSha256 -cne
+                $ExpectedInstalledEngineSha256.ToLowerInvariant()) {
+            throw "Installed engine hash mismatch: $installedEngineSha256"
+        }
+    } else {
+        if (-not [string]::IsNullOrWhiteSpace($ReleaseBarRel)) {
+            & $installScript -BarRel $ReleaseBarRel -DeviceHost $DeviceHost `
+                -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Release BAR pre-install failed.'
+            }
+        }
+        & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
             -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
         if ($LASTEXITCODE -ne 0) {
-            throw 'Release BAR pre-install failed.'
+            throw 'Debug BAR one-time install failed.'
         }
-    }
-    & $installScript -BarRel $DebugBarRel -DeviceHost $DeviceHost `
-        -DeviceUser $DeviceUser -PuttyDir $PuttyDir -KeyPath $KeyPath
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Debug BAR one-time install failed.'
+        $installedEngineSha256 = Get-InstalledEngineSha256
     }
 
     $profileOrdinal = 0
@@ -448,7 +489,9 @@ $manifest = [pscustomobject]@{
     schema = 'wpe2444-no-touch-ab-v4'
     completed = $completed
     created_utc = [DateTimeOffset]::UtcNow.ToString('o')
-    debug_install_count = 1
+    debug_install_count = if ($SkipDebugInstall) { 0 } else { 1 }
+    debug_install_skipped = [bool]$SkipDebugInstall
+    installed_engine_sha256 = $installedEngineSha256
     profile_restart_strategy = 'exact-dname-sigterm-navigator'
     profiles = $Profiles
     executed_profiles = $executedProfiles.ToArray()
