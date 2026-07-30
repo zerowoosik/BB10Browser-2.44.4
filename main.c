@@ -7976,7 +7976,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "diagnostic-trace", "off" },
         { "dns-prefetch", "naver" },
         { "dom-probe", "off" },
-        { "dom-cache-preserve-hits", "off" },
         { "idle-animation-frame-ms", "100" },
         { "idle-frame-ms", "33" },
         { "interaction-metrics", "off" },
@@ -8044,6 +8043,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
     }
     if (!browser_live_benchmark_setting_is_one_of("jsc-jit",
                 jit_values, sizeof(jit_values) / sizeof(jit_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "dom-cache-preserve-hits", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "jsc-baseline-threshold", baseline_threshold_values,
                 sizeof(baseline_threshold_values) /

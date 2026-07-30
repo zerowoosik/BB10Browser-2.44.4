@@ -5774,6 +5774,7 @@ foreach ($e1DefaultSetting in @(
 $mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
 foreach ($noTouchSourceContract in @(
     '"clean-e3-no-touch-ab-v5"',
+    '"dom-cache-preserve-hits", boolean_values',
     '#define LIVE_SCROLL_PROBE_MESSAGE_HANDLER "bb10LiveScrollProbe"',
     "schema:'bb10-scroll-v1'",
     'event=LIVE_SCROLL_PROBE generation=%u data=%s',
