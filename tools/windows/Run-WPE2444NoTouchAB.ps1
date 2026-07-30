@@ -238,7 +238,7 @@ function Get-InstalledEngineSha256 {
     $localPath = Join-Path $stateRoot 'installed-engine.bin'
     try {
         & $pscp -batch -scp -i $KeyPath "${target}:$installedEngine" `
-            $localPath
+            $localPath | Out-Host
         if ($LASTEXITCODE -ne 0) {
             throw 'Installed engine download failed.'
         }
