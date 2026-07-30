@@ -227,7 +227,7 @@ function Publish-Settings {
         throw 'Settings staging copy failed.'
     }
     Invoke-Device -Command (
-        "chmod 600 $remoteSettingsStaging; " +
+        "chmod 644 $remoteSettingsStaging; " +
         "mv $remoteSettingsStaging $remoteSettings"
     ) | Out-Null
     $verificationPath = "$LocalPath.published"
