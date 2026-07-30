@@ -522,7 +522,7 @@ function Get-RemoteDirectoryNames {
 
     $marker = '__BB10_DIRECTORY_LIST_COMPLETE__'
     $lines = @(Invoke-Device `
-        "set -e; test -d '$Directory'; test ! -L '$Directory'; LC_ALL=C ls -1A '$Directory'; echo '$marker'")
+        "set -e; test -d '$Directory'; test ! -L '$Directory'; LC_ALL=C ls -1a '$Directory'; echo '$marker'")
     if ($lines.Count -lt 1 -or $lines[-1].Trim() -cne $marker) {
         throw "Directory listing did not complete: $Directory"
     }
@@ -530,6 +530,11 @@ function Get-RemoteDirectoryNames {
     if ($lines.Count -gt 1) {
         foreach ($line in $lines[0..($lines.Count - 2)]) {
             $name = "$line"
+            # QNX ls does not implement the expected POSIX -A behavior.
+            # Enumerate with -a and remove only the two synthetic entries.
+            if ($name -in @('.', '..')) {
+                continue
+            }
             if ([string]::IsNullOrWhiteSpace($name)) {
                 continue
             }
@@ -2013,14 +2018,17 @@ function Test-ExpectedNavigationTarget {
     param([Parameter(Mandatory = $true)][string]$Text)
 
     if ($PackagedKeyboardFixture) {
-        return $Text -ceq $packagedKeyboardUri
+        # Startup timing intentionally redacts local file paths. The settings
+        # file hash and exact packaged start-url are verified independently.
+        return $Text -ceq 'file:[redacted]' -or
+            $Text -ceq $packagedKeyboardUri
     }
     return (Get-AbsoluteUriHost $Text) -ieq $ExpectedHost
 }
 
 function Get-ExpectedNavigationLabel {
     if ($PackagedKeyboardFixture) {
-        return "uri=$packagedKeyboardUri"
+        return 'uri=file:[redacted]'
     }
     return "host=$ExpectedHost"
 }
