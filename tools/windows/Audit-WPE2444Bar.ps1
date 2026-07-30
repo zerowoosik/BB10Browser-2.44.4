@@ -95,8 +95,8 @@ $expectedE3DepsVolume =
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
 $expectedHotBaselineSettingsSha256 =
-    '3ef23cb2b13ee4798abb05eb20c3e6125a0a6106504c616e11af838eec121665'
-$expectedHotBaselineSettingsBytes = [long]4160
+    '3e7c43140c5a4c5ca1bbe677013d684d24cdf7832736ded6fc115e6b0a42ec13'
+$expectedHotBaselineSettingsBytes = [long]4159
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
     'collection_policy' = 'general-web-unattended-load-only-v1'
@@ -5761,7 +5761,7 @@ foreach ($e1DefaultSetting in @(
     'sampling-profiler=off',
     'webcore-phase-telemetry=off',
     'webcore-phase-report-ms=5000',
-    'webprocess-prewarm=off'
+    'webprocess-prewarm=on'
 )) {
     $e1DefaultPattern =
         "(?m)^$([regex]::Escape($e1DefaultSetting))\r?$"

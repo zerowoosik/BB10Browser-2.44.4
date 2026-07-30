@@ -1018,7 +1018,6 @@ static void *g_webkit_view_backend;
 static void *g_webkit_context;
 static void *g_webkit_view;
 static bool g_webprocess_prewarm_checked;
-static bool g_webprocess_prewarm_finished;
 static long long g_webprocess_prewarm_started_ms;
 static void *g_chrome_wpe_view_backend;
 static void *g_chrome_webkit_view_backend;
@@ -8202,6 +8201,7 @@ static void browser_webprocess_prewarm_finished_cb(void *source_object,
 {
     GError *error = NULL;
     void *javascript_result = NULL;
+    bool finished;
     long long elapsed_ms;
 
     (void)user_data;
@@ -8211,14 +8211,14 @@ static void browser_webprocess_prewarm_finished_cb(void *source_object,
     }
     elapsed_ms = g_webprocess_prewarm_started_ms > 0 ?
         now_ms() - g_webprocess_prewarm_started_ms : -1;
-    g_webprocess_prewarm_finished = javascript_result != NULL;
+    finished = javascript_result != NULL;
     app_log("GATE5_WEBPROCESS_PREWARM finished=%d elapsed_ms=%lld home_visible=%d error_code=%d",
-            g_webprocess_prewarm_finished ? 1 : 0,
+            finished ? 1 : 0,
             elapsed_ms,
             g_state.browser_home_visible ? 1 : 0,
             error ? error->code : 0);
     startup_timing_log("event=WEBPROCESS_PREWARM finished=%d elapsed_ms=%lld home_visible=%d error_code=%d",
-            g_webprocess_prewarm_finished ? 1 : 0,
+            finished ? 1 : 0,
             elapsed_ms,
             g_state.browser_home_visible ? 1 : 0,
             error ? error->code : 0);
