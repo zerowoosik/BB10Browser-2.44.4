@@ -50,6 +50,8 @@ param(
     [int]$NamuwikiRuns = 1,
     [ValidateRange(0, 10)]
     [int]$RuliwebRuns = 1,
+    [ValidateRange(90, 300)]
+    [int]$ControllerReadyTimeoutSeconds = 90,
     [switch]$PreserveDeviceArtifacts,
     [switch]$SkipDebugInstall,
     [ValidatePattern('^[0-9A-Fa-f]{64}$')]
@@ -505,6 +507,7 @@ try {
             -SlackRuns $SlackRuns -GoogleRuns $GoogleRuns `
             -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
             -RuliwebRuns $RuliwebRuns -OutputRoot $profileRoot `
+            -ControllerReadyTimeoutSeconds $ControllerReadyTimeoutSeconds `
             -PreserveDeviceArtifacts:$PreserveDeviceArtifacts `
             -DeviceHost $DeviceHost -DeviceUser $DeviceUser `
             -PuttyDir $PuttyDir -KeyPath $KeyPath

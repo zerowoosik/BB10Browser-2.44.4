@@ -45,6 +45,8 @@ param(
     [int]$RuliwebRuns = 1,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
+    [ValidateRange(90, 300)]
+    [int]$ControllerReadyTimeoutSeconds = 90,
     [ValidateRange(305, 360)]
     [int]$NavigationTimeoutSeconds = 330,
     [switch]$PreserveDeviceArtifacts,
@@ -583,7 +585,8 @@ function Get-LiveAck {
 function Wait-LiveControllerReady {
     param([Parameter(Mandatory = $true)][int64]$ExpectedPid)
 
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(90)
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(
+        $ControllerReadyTimeoutSeconds)
     while ([DateTimeOffset]::UtcNow -lt $deadline) {
         $ack = Get-LiveAck
         if ($null -ne $ack -and $ack.Pid -eq $ExpectedPid -and
@@ -1513,6 +1516,7 @@ try {
                 CommitMs = $null
                 LoadFinishedMs = $null
                 Page = $null
+                Scroll = $null
                 EvidenceComplete = $false
                 FailureReason = "terminal-$($terminal.State)-$($terminal.Reason)"
                 Raw = ''
