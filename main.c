@@ -922,7 +922,7 @@ static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
 static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
 static const char *g_live_benchmark_profile =
-    "clean-e3-no-touch-ab-v5";
+    "clean-e3-no-touch-ab-v6";
 #endif
 /* A visible KEEP_AWAKE Screen window prevents the device display from
  * entering its normal five-minute idle timeout. Closing/backgrounding the
@@ -7991,6 +7991,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
     static const char *const ram_cache_values[] = {
         "192", "384"
     };
+    static const char *const worker_microtask_budget_values[] = {
+        "0", "128", "256", "512"
+    };
     static const struct {
         const char *key;
         const char *value;
@@ -8021,7 +8024,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },
-        { "messageport-handler-coalescing", "off" },
         { "mimalloc-collect", "off" },
         { "network-trace", "off" },
         { "nicosia-painting-threads", "2" },
@@ -8055,7 +8057,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "webfont-block", "on" },
         { "webkit-ipc-trace", "off" },
         { "webprocess-allocator", "system" },
-        { "worker-microtask-budget", "0" },
         { "youtube-mobile-mode", "on" }
     };
     size_t index;
@@ -8095,6 +8096,15 @@ static bool browser_live_benchmark_profile_is_clean(void)
             !browser_live_benchmark_setting_is_one_of(
                 "ram-http-cache-limit-mb", ram_cache_values,
                 sizeof(ram_cache_values) / sizeof(ram_cache_values[0]))) {
+        return false;
+    }
+    if (!browser_live_benchmark_setting_is_one_of(
+                "messageport-handler-coalescing", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "worker-microtask-budget", worker_microtask_budget_values,
+                sizeof(worker_microtask_budget_values) /
+                    sizeof(worker_microtask_budget_values[0]))) {
         return false;
     }
     if (!((browser_live_benchmark_setting_equals(

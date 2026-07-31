@@ -15,7 +15,7 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
 $resolvedOutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 New-Item -ItemType Directory -Force -Path $resolvedOutputRoot | Out-Null
 
-$expectedControllerProfile = 'clean-e3-no-touch-ab-v5'
+$expectedControllerProfile = 'clean-e3-no-touch-ab-v6'
 $metricSpecs = [ordered]@{
     'controller_nav_ms' = 'lower'
     'controller_pre_navigation_ms' = 'lower'
@@ -110,6 +110,41 @@ $comparisonPairs = @(
         name = 'production-dns-link-vs-production-dns-naver'
         control = 'production-dns-naver'
         candidate = 'production-dns-link'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-128-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-128'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-256-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-256'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-512-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-512'
+    }
+    [pscustomobject]@{
+        name = 'production-messageport-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-messageport'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-128-messageport-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-128-messageport'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-256-messageport-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-256-messageport'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-512-messageport-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-512-messageport'
     }
 )
 
@@ -425,7 +460,7 @@ $rejectedRows.ToArray() | Export-Csv -LiteralPath $rejectedPath `
     -NoTypeInformation -Encoding UTF8
 
 $summary = [pscustomobject]@{
-    schema = 'wpe2444-no-touch-comparison-summary-v2'
+    schema = 'wpe2444-no-touch-comparison-summary-v3'
     created_utc = [DateTimeOffset]::UtcNow.ToString('o')
     result_root = $resolvedResultRoot
     expected_controller_profile = $expectedControllerProfile

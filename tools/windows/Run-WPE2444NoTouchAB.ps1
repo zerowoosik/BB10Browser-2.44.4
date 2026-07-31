@@ -26,7 +26,14 @@ param(
         'production-style-cache',
         'production-style-coalesce',
         'production-dns-naver',
-        'production-dns-link'
+        'production-dns-link',
+        'production-worker-128',
+        'production-worker-256',
+        'production-worker-512',
+        'production-messageport',
+        'production-worker-128-messageport',
+        'production-worker-256-messageport',
+        'production-worker-512-messageport'
     )]
     [string[]]$Profiles = @(
         'baseline1000',
@@ -321,6 +328,8 @@ function Get-ProfileSettings {
         'style-dedup-cache-entries' = '1024'
         'selector-query-cache-entries' = '512'
         'loading-style-frame-coalesce' = 'off'
+        'worker-microtask-budget' = '0'
+        'messageport-handler-coalescing' = 'off'
     }
     switch ($Profile) {
         'jit-off' {
@@ -391,6 +400,37 @@ function Get-ProfileSettings {
         'production-dns-link' {
             $values['webprocess-prewarm'] = 'on'
             $values['dns-prefetch'] = 'on'
+        }
+        'production-worker-128' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '128'
+        }
+        'production-worker-256' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '256'
+        }
+        'production-worker-512' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '512'
+        }
+        'production-messageport' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['messageport-handler-coalescing'] = 'on'
+        }
+        'production-worker-128-messageport' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '128'
+            $values['messageport-handler-coalescing'] = 'on'
+        }
+        'production-worker-256-messageport' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '256'
+            $values['messageport-handler-coalescing'] = 'on'
+        }
+        'production-worker-512-messageport' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '512'
+            $values['messageport-handler-coalescing'] = 'on'
         }
         default {
             throw "Unhandled profile: $Profile"

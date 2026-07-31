@@ -22,7 +22,14 @@ param(
         'production-style-cache',
         'production-style-coalesce',
         'production-dns-naver',
-        'production-dns-link'
+        'production-dns-link',
+        'production-worker-128',
+        'production-worker-256',
+        'production-worker-512',
+        'production-messageport',
+        'production-worker-128-messageport',
+        'production-worker-256-messageport',
+        'production-worker-512-messageport'
     )]
     [string]$TestProfile = 'baseline1000',
     [ValidateRange(0, 10)]
@@ -87,7 +94,7 @@ $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
 $remotePreserveDir =
     "/dev/shmem/bb10browser44-live-preserved-$stamp-$sessionSuffix"
 $sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
-$benchmarkProfile = 'clean-e3-no-touch-ab-v5'
+$benchmarkProfile = 'clean-e3-no-touch-ab-v6'
 $escapedDName = [Regex]::Escape($DName)
 $deviceAppPrefix = "/apps/$DName/native/"
 
@@ -1266,6 +1273,8 @@ $profileValues = [ordered]@{
     'style-dedup-cache-entries' = '1024'
     'selector-query-cache-entries' = '512'
     'loading-style-frame-coalesce' = 'off'
+    'worker-microtask-budget' = '0'
+    'messageport-handler-coalescing' = 'off'
 }
 switch ($TestProfile) {
     'jit-off' {
@@ -1337,6 +1346,37 @@ switch ($TestProfile) {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['dns-prefetch'] = 'on'
     }
+    'production-worker-128' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '128'
+    }
+    'production-worker-256' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '256'
+    }
+    'production-worker-512' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '512'
+    }
+    'production-messageport' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['messageport-handler-coalescing'] = 'on'
+    }
+    'production-worker-128-messageport' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '128'
+        $profileValues['messageport-handler-coalescing'] = 'on'
+    }
+    'production-worker-256-messageport' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '256'
+        $profileValues['messageport-handler-coalescing'] = 'on'
+    }
+    'production-worker-512-messageport' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '512'
+        $profileValues['messageport-handler-coalescing'] = 'on'
+    }
     default {
         throw "Unhandled test profile: $TestProfile"
     }
@@ -1383,7 +1423,8 @@ $requiredSettings = [ordered]@{
     'memory-resource-cache-mb' = '128'
     'memory-pressure-monitor' = 'off'
     'memory-pressure-trace' = 'off'
-    'messageport-handler-coalescing' = 'off'
+    'messageport-handler-coalescing' =
+        $profileValues['messageport-handler-coalescing']
     'mimalloc-collect' = 'off'
     'network-trace' = 'off'
     'nicosia-painting-threads' = '2'
@@ -1420,7 +1461,7 @@ $requiredSettings = [ordered]@{
     'webkit-ipc-trace' = 'off'
     'webprocess-prewarm' = $profileValues['webprocess-prewarm']
     'webprocess-allocator' = 'system'
-    'worker-microtask-budget' = '0'
+    'worker-microtask-budget' = $profileValues['worker-microtask-budget']
     'youtube-mobile-mode' = 'on'
 }
 
