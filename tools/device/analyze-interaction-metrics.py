@@ -5,6 +5,7 @@ The app and WPE compositor append one-line records to the same file in
 ``/dev/shmem`` when ``interaction-metrics=on``.  This tool joins those records
 by interaction sequence and reports latency/stall distributions separately for
 each input log (run) and for the phase in which input began (loading/loaded).
+``--kind trackpad`` isolates Q20 optical-trackpad groups from touch input.
 
 Only numeric timing/state fields are consumed.  The metric format deliberately
 contains no URL, DOM, key, or pointer-coordinate data, and this analyzer makes
@@ -158,6 +159,15 @@ class Interaction:
         if loading == 0:
             return "loaded"
         return "unknown"
+
+    @property
+    def kind(self) -> Optional[int]:
+        return self.first_value((
+            ("APP_INPUT", "kind"),
+            ("APP_DISPATCH", "kind"),
+            ("APP_SUMMARY", "kind"),
+            ("WPE_PRESENT_PROXY", "kind"),
+        ))
 
 
 @dataclass
@@ -675,10 +685,16 @@ def _print_group(phase: str, interactions: Sequence[Interaction],
             ",".join(str(value) for value in metrics["freeze_sequences"])))
 
 
-def print_run(run: ParsedRun, freeze_ms: int) -> None:
-    print("== run={} path={} records={} interactions={} ignored_lines={} ==".format(
-        run.label, run.path, run.records_seen, len(run.interactions),
-        run.ignored_lines))
+def print_run(run: ParsedRun, freeze_ms: int,
+              selected_kind: Optional[int], kind_label: str) -> None:
+    interactions = [
+        item for item in run.interactions.values()
+        if selected_kind is None or item.kind == selected_kind
+    ]
+    print("== run={} path={} records={} interactions={} kind={} "
+          "ignored_lines={} ==".format(
+              run.label, run.path, run.records_seen, len(interactions),
+              kind_label, run.ignored_lines))
     if run.errors:
         print("  validation=FAILED errors={}".format(len(run.errors)))
         for error in run.errors:
@@ -690,13 +706,12 @@ def print_run(run: ParsedRun, freeze_ms: int) -> None:
 
     phase_order = ("loading", "loaded", "unknown")
     groups = {
-        phase: [item for item in run.interactions.values()
-                if item.phase == phase]
+        phase: [item for item in interactions if item.phase == phase]
         for phase in phase_order
     }
     nonempty_phases = [phase for phase in phase_order if groups[phase]]
     if len(nonempty_phases) > 1:
-        _print_group("all", list(run.interactions.values()), freeze_ms)
+        _print_group("all", interactions, freeze_ms)
     for phase in nonempty_phases:
         _print_group(phase, groups[phase], freeze_ms)
 
@@ -729,6 +744,8 @@ APP_SUMMARY seq=2 kind=2 input_ms=2000 move_ms=2001 axis_ms=-1 dispatch_ms=2003 
     run = parse_stream(io.StringIO(valid), "self-test", "<memory>")
     assert not run.errors, run.errors
     assert len(run.interactions) == 2
+    assert run.interactions[1].kind == 1
+    assert run.interactions[2].kind == 2
     loading = _group_metrics([run.interactions[1]], 100)
     loaded = _group_metrics([run.interactions[2]], 100)
     assert loading["input_to_swap"] == [20]
@@ -778,6 +795,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="input-to-swap or max-loop-gap freeze-candidate threshold "
              "(default: 100)")
     parser.add_argument(
+        "--kind", choices=("all", "touch", "trackpad"), default="all",
+        help="input kind to report (default: all)")
+    parser.add_argument(
         "--self-test", action="store_true",
         help="run the embedded parser/statistics smoke test")
     args = parser.parse_args(argv)
@@ -803,10 +823,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not any(run.records_seen for run in runs):
         print("no interaction metric records found", file=sys.stderr)
         return 2
+    kind_values = {"all": None, "touch": 1, "trackpad": 2}
     for index, run in enumerate(runs):
         if index:
             print()
-        print_run(run, args.freeze_ms)
+        print_run(run, args.freeze_ms, kind_values[args.kind], args.kind)
     return 2 if any(run.errors for run in runs) else 0
 
 

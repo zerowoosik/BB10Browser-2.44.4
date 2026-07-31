@@ -230,11 +230,11 @@ static int g_touch_dispatch_ms = 16;
  * full display-frame of avoidable latency. */
 static int g_trackpad_dispatch_ms = 8;
 /* End a trackpad phase promptly enough for WebCore's native kinetic history
- * to remain fresh. Sparse later Q20 packets interrupt the active curve and
- * begin a new phase, using inertia to bridge rather than expose the gap. */
-static int g_trackpad_kinetic_idle_ms = 120;
+ * to remain fresh. The 96ms response profile also exposes the bounded
+ * residual before a tiny optical packet can feel stuck behind a 120ms hold. */
+static int g_trackpad_kinetic_idle_ms = 96;
 /* Loading stalls may leave the resampler timeline behind. Keep one complete
- * 160ms WebCore capture window so the prompt 120ms PhaseEnded handoff retains
+ * 160ms WebCore capture window so the prompt 96ms PhaseEnded handoff retains
  * the physical stroke instead of replaying stale work. */
 static int g_trackpad_capture_horizon_ms = 160;
 /* Layer-only V6 holds the newest scene/tile work until this quiet interval.
@@ -19207,11 +19207,11 @@ static bool browser_screen_to_web_point(app_state_t *state, int screen_x,
  * a real finger emits a few motion samples before release. */
 #define BROWSER_TOUCH_TAP_MAX_MS 700
 #define BROWSER_TOUCH_CLICK_SLOP_PX 8
-#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 120
+#define BROWSER_TRACKPAD_SETTLE_IDLE_DEFAULT_MS 96
 #define BROWSER_TRACKPAD_CAPTURE_HORIZON_DEFAULT_MS 160
 #define BROWSER_TRACKPAD_RESAMPLE_FRAME_MS 16
 #define BROWSER_TRACKPAD_CATCHUP_MAX_STEPS 3
-#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.75
+#define BROWSER_TRACKPAD_DECAY_DEFAULT 0.65
 #define BROWSER_TRACKPAD_MAX_PX_PER_MS 3.5
 #define BROWSER_TRACKPAD_RESIDUAL_LIMIT_PX 24
 #define BROWSER_TRACKPAD_CHROME_THRESHOLD_PX 48
@@ -19391,7 +19391,7 @@ static int browser_trackpad_kinetic_idle_ms(void)
     }
     app_log("GATE9_TRACKPAD_KINETIC group_idle_ms=%d engine=webcore-native elastic=off source=%s",
             g_trackpad_kinetic_idle_ms,
-            source_path ? source_path : "default-120");
+            source_path ? source_path : "default-96");
     return g_trackpad_kinetic_idle_ms;
 }
 
@@ -19441,7 +19441,7 @@ static double browser_trackpad_resample_decay(void)
     }
     app_log("GATE9_TRACKPAD_RESAMPLE decay=%.3f impulse_fraction=%.3f frame_ms=%d source=%s",
             decay, 1.0 - decay, BROWSER_TRACKPAD_RESAMPLE_FRAME_MS,
-            source_path ? source_path : "default-0.75");
+            source_path ? source_path : "default-0.65");
     return decay;
 }
 
@@ -21261,7 +21261,13 @@ static void browser_step_trackpad_scroll(app_state_t *state)
         total_y = state->browser_trackpad_velocity_y *
                 BROWSER_TRACKPAD_RESAMPLE_FRAME_MS +
             state->browser_trackpad_fraction_y;
-        delta_y = (int)total_y;
+        /* Symmetric nearest-integer error diffusion preserves the eventual
+         * packet distance but does not make sub-pixel optical input wait for
+         * repeated truncation toward zero. With the default Q20 scale, an
+         * isolated raw_y=1 sample becomes dispatchable after about 32ms
+         * instead of about 80ms. */
+        delta_y = (int)(total_y > 0.0 ? total_y + 0.5 :
+            total_y < 0.0 ? total_y - 0.5 : 0.0);
         state->browser_trackpad_fraction_y = total_y - delta_y;
         if (delta_y) {
             state->browser_scroll_pending_y += delta_y;
@@ -21296,7 +21302,7 @@ static void browser_step_trackpad_scroll(app_state_t *state)
         return;
 
     /* End promptly inside WebCore's capture window. Flush the finite
-     * geometric tail as one bounded final sample so a faster 0.75 response
+     * geometric tail as one bounded final sample so a faster 0.65 response
      * does not lose distance, while PhaseEnded still contains enough recent
      * history to start native inertia. A later sparse hardware packet simply
      * interrupts that curve and begins the next precise-axis phase. */
@@ -21321,7 +21327,7 @@ static void browser_step_trackpad_scroll(app_state_t *state)
     state->browser_trackpad_velocity_y = 0.0;
     state->browser_trackpad_last_step_ms = 0;
     browser_end_input_streams(state, true, "trackpad-resample-end");
-    app_log("GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6",
+    app_log("GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group96-capture160-nearest-residual-r7",
             idle_ms, handoff_velocity, residual_y, residual_delta_y,
             handoff_sample_age_ms, catchup_steps);
 }

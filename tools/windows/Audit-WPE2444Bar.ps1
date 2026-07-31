@@ -730,7 +730,7 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'GATE9_SCROLL_STATE_PUBLICATION version=v10 mode=fixed-slot bytes=%d',
         'GATE9_AXIS_TIMESTAMP_CLAMP requested=%u effective=%u policy=strict-monotonic-r1',
         'GATE9_TRACKPAD_CATCHUP dropped_ms=%lld steps=%d remaining_ms=%lld horizon_ms=%d',
-        'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group120-capture160-residual-r6',
+        'GATE18_TRACKPAD_SCROLL_END idle_ms=%lld handoff_velocity=%.3f residual_y=%.3f residual_delta=%d sample_age_ms=%lld catchup_steps=%d resampler=group96-capture160-nearest-residual-r7',
         'GATE18_PAGE_ANIMATION idle_ms=%ld loading_ms=%ld interaction_ms=%ld settling_ms=%ld input_compositor_ms=16 sources=%s,%s,%s,%s',
         'GATE19_FOREGROUND_INPUT_WAKE reason=%s lifecycle=%d idle_ms=%lld activity=0x%x restore_delay_ms=%d restore_passes=%d',
         'GATE20_RAM_HTTP_CACHE enabled=1 path=%s prefix=%s initial_bytes=%llu limit_mb=%d model=%d/%s data_directory=default-persistent engine=qnx-flat-shm-v1 sources=%s,%s,%s',
@@ -5454,7 +5454,7 @@ foreach ($activePackageInput in @(
 foreach ($v12PackageSetting in @(
     'scroll_state_publication=fixed-slot-223-v10',
     'axis_timestamp=strict-monotonic-r1',
-    'trackpad_resampler=group120-capture160-residual-webcore-handoff-r6',
+    'trackpad_resampler=group96-capture160-nearest-residual-webcore-handoff-r7',
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1',
     'foreground_wake=lifecycle-four-pass-idle-activity-only-r5',
@@ -5511,9 +5511,9 @@ foreach ($v12PackageSetting in @(
     'kinetic_max_velocity_default=4200',
     'kinetic_max_duration_ms_default=4000',
     'kinetic_stale_timeout_ms_default=5000',
-    'trackpad_kinetic_idle_ms_default=120',
+    'trackpad_kinetic_idle_ms_default=96',
     'trackpad_capture_horizon_ms_default=160',
-    'trackpad_resample_decay_default=0.75',
+    'trackpad_resample_decay_default=0.65',
     'nicosia_painting_threads_default=2',
     'painting_outstanding_cap_default=2',
     'scroll_raster_fast_interval_ms_default=64',
@@ -5895,9 +5895,9 @@ if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
     throw 'Packaged settings must enable the generation-safe V10 async scroll overlay'
 }
 if ($settingsText -notmatch '(?m)^kinetic-scroll=native\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=120\s*$' -or
+        $settingsText -notmatch '(?m)^trackpad-kinetic-idle-ms=96\s*$' -or
         $settingsText -notmatch '(?m)^trackpad-capture-horizon-ms=160\s*$' -or
-        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.75\s*$') {
+        $settingsText -notmatch '(?m)^trackpad-resample-decay=0\.65\s*$') {
     throw 'Packaged settings must end sparse Q20 packet groups inside the bounded WebCore kinetic capture window'
 }
 if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
