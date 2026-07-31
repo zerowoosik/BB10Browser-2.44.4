@@ -94,7 +94,7 @@ $remoteTiming = '/dev/shmem/bb10browser44-timing.log'
 $remotePreserveDir =
     "/dev/shmem/bb10browser44-live-preserved-$stamp-$sessionSuffix"
 $sharedSettings = '/accounts/1000/shared/misc/BB10Browser44/settings.conf'
-$benchmarkProfile = 'clean-e3-no-touch-ab-v6'
+$benchmarkProfile = 'clean-e3-no-touch-ab-v7'
 $escapedDName = [Regex]::Escape($DName)
 $deviceAppPrefix = "/apps/$DName/native/"
 

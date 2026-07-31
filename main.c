@@ -922,7 +922,7 @@ static char g_live_benchmark_ack_file[LIVE_BENCHMARK_PATH_LEN];
 static char g_live_benchmark_requested_origin[BROWSER_URL_LEN];
 static char g_live_benchmark_observed_origin[BROWSER_URL_LEN];
 static const char *g_live_benchmark_profile =
-    "clean-e3-no-touch-ab-v6";
+    "clean-e3-no-touch-ab-v7";
 #endif
 /* A visible KEEP_AWAKE Screen window prevents the device display from
  * entering its normal five-minute idle timeout. Closing/backgrounding the
@@ -7991,6 +7991,15 @@ static bool browser_live_benchmark_profile_is_clean(void)
     static const char *const ram_cache_values[] = {
         "192", "384"
     };
+    static const char *const dns_prefetch_values[] = {
+        "naver", "on"
+    };
+    static const char *const style_cache_values[] = {
+        "1024", "4096"
+    };
+    static const char *const selector_cache_values[] = {
+        "512", "2048"
+    };
     static const char *const worker_microtask_budget_values[] = {
         "0", "128", "256", "512"
     };
@@ -8003,7 +8012,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "cache-model", "document-viewer" },
         { "content-filter", "on" },
         { "diagnostic-trace", "off" },
-        { "dns-prefetch", "naver" },
         { "dom-probe", "off" },
         { "idle-animation-frame-ms", "100" },
         { "idle-frame-ms", "33" },
@@ -8020,7 +8028,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "keyboard-metrics", "off" },
         { "keep-awake", "on" },
         { "loading-frame-ms", "16" },
-        { "loading-style-frame-coalesce", "off" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },
@@ -8041,12 +8048,10 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "ram-http-cache-model", "web-browser" },
         { "ram-http-cache-persist", "off" },
         { "sampling-profiler", "off" },
-        { "selector-query-cache-entries", "512" },
         { "settling-page-animation-frame-ms", "66" },
         { "slack-captcha-probe", "off" },
         { "slack-ua", "supported-safari" },
         { "startup-timing", "on" },
-        { "style-dedup-cache-entries", "1024" },
         { "telegram-cold-idb-retry", "off" },
         { "telegram-worker-mode", "main" },
         { "test-auto-start-url", "off" },
@@ -8095,7 +8100,22 @@ static bool browser_live_benchmark_profile_is_clean(void)
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "ram-http-cache-limit-mb", ram_cache_values,
-                sizeof(ram_cache_values) / sizeof(ram_cache_values[0]))) {
+                sizeof(ram_cache_values) / sizeof(ram_cache_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "dns-prefetch", dns_prefetch_values,
+                sizeof(dns_prefetch_values) /
+                    sizeof(dns_prefetch_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "loading-style-frame-coalesce", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "style-dedup-cache-entries", style_cache_values,
+                sizeof(style_cache_values) /
+                    sizeof(style_cache_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "selector-query-cache-entries", selector_cache_values,
+                sizeof(selector_cache_values) /
+                    sizeof(selector_cache_values[0]))) {
         return false;
     }
     if (!browser_live_benchmark_setting_is_one_of(

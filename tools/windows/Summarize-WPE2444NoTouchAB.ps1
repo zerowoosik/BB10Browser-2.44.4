@@ -1,7 +1,13 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ResultRoot,
-    [string]$OutputRoot = ''
+    [string]$OutputRoot = '',
+    [ValidateSet(
+        'clean-e3-no-touch-ab-v5',
+        'clean-e3-no-touch-ab-v6',
+        'clean-e3-no-touch-ab-v7'
+    )]
+    [string]$ExpectedControllerProfile = 'clean-e3-no-touch-ab-v7'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,7 +21,6 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
 $resolvedOutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 New-Item -ItemType Directory -Force -Path $resolvedOutputRoot | Out-Null
 
-$expectedControllerProfile = 'clean-e3-no-touch-ab-v6'
 $metricSpecs = [ordered]@{
     'controller_nav_ms' = 'lower'
     'controller_pre_navigation_ms' = 'lower'
@@ -107,8 +112,10 @@ $comparisonPairs = @(
         candidate = 'production-style-coalesce'
     }
     [pscustomobject]@{
-        name = 'production-dns-link-vs-production-dns-naver'
-        control = 'production-dns-naver'
+        # production-baseline already pins dns-prefetch=naver, so reusing its
+        # symmetric observations avoids an otherwise identical control run.
+        name = 'production-dns-link-vs-production-baseline'
+        control = 'production-baseline'
         candidate = 'production-dns-link'
     }
     [pscustomobject]@{
