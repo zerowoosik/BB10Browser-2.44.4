@@ -81,6 +81,36 @@ $comparisonPairs = @(
         control = 'production-baseline'
         candidate = 'production-dom-cache'
     }
+    [pscustomobject]@{
+        name = 'production-large-image-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-large-image'
+    }
+    [pscustomobject]@{
+        name = 'production-image-priority-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-image-priority'
+    }
+    [pscustomobject]@{
+        name = 'production-cache-384-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-cache-384'
+    }
+    [pscustomobject]@{
+        name = 'production-style-cache-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-style-cache'
+    }
+    [pscustomobject]@{
+        name = 'production-style-coalesce-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-style-coalesce'
+    }
+    [pscustomobject]@{
+        name = 'production-dns-link-vs-production-dns-naver'
+        control = 'production-dns-naver'
+        candidate = 'production-dns-link'
+    }
 )
 
 function Write-Utf8Text {

@@ -20,6 +20,11 @@ param(
         'production-baseline',
         'production-jit-off',
         'production-dom-cache',
+        'production-large-image',
+        'production-image-priority',
+        'production-cache-384',
+        'production-style-cache',
+        'production-style-coalesce',
         'production-dns-naver',
         'production-dns-link'
     )]
@@ -311,6 +316,9 @@ function Get-ProfileSettings {
         'idle-prepaint-viewports-mid' = '4'
         'idle-prepaint-viewports-max' = '6'
         'ram-http-cache-limit-mb' = '192'
+        'style-dedup-cache-entries' = '1024'
+        'selector-query-cache-entries' = '512'
+        'loading-style-frame-coalesce' = 'off'
     }
     switch ($Profile) {
         'jit-off' {
@@ -353,6 +361,27 @@ function Get-ProfileSettings {
         'production-dom-cache' {
             $values['webprocess-prewarm'] = 'on'
             $values['dom-cache-preserve-hits'] = 'on'
+        }
+        'production-large-image' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['large-image-async-visible'] = 'on'
+        }
+        'production-image-priority' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['image-decoder-priority-boost'] = 'on'
+        }
+        'production-cache-384' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['ram-http-cache-limit-mb'] = '384'
+        }
+        'production-style-cache' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['style-dedup-cache-entries'] = '4096'
+            $values['selector-query-cache-entries'] = '2048'
+        }
+        'production-style-coalesce' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['loading-style-frame-coalesce'] = 'on'
         }
         'production-dns-naver' {
             $values['webprocess-prewarm'] = 'on'

@@ -16,6 +16,11 @@ param(
         'production-baseline',
         'production-jit-off',
         'production-dom-cache',
+        'production-large-image',
+        'production-image-priority',
+        'production-cache-384',
+        'production-style-cache',
+        'production-style-coalesce',
         'production-dns-naver',
         'production-dns-link'
     )]
@@ -1255,6 +1260,9 @@ $profileValues = [ordered]@{
     'idle-prepaint-viewports-mid' = '4'
     'idle-prepaint-viewports-max' = '6'
     'ram-http-cache-limit-mb' = '192'
+    'style-dedup-cache-entries' = '1024'
+    'selector-query-cache-entries' = '512'
+    'loading-style-frame-coalesce' = 'off'
 }
 switch ($TestProfile) {
     'jit-off' {
@@ -1297,6 +1305,27 @@ switch ($TestProfile) {
     'production-dom-cache' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['dom-cache-preserve-hits'] = 'on'
+    }
+    'production-large-image' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['large-image-async-visible'] = 'on'
+    }
+    'production-image-priority' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['image-decoder-priority-boost'] = 'on'
+    }
+    'production-cache-384' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['ram-http-cache-limit-mb'] = '384'
+    }
+    'production-style-cache' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['style-dedup-cache-entries'] = '4096'
+        $profileValues['selector-query-cache-entries'] = '2048'
+    }
+    'production-style-coalesce' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['loading-style-frame-coalesce'] = 'on'
     }
     'production-dns-naver' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1342,7 +1371,8 @@ $requiredSettings = [ordered]@{
     'keyboard-metrics' = 'off'
     'large-image-async-visible' = $profileValues['large-image-async-visible']
     'loading-frame-ms' = '16'
-    'loading-style-frame-coalesce' = 'off'
+    'loading-style-frame-coalesce' =
+        $profileValues['loading-style-frame-coalesce']
     'loading-visible-tiles-only' = $profileValues['loading-visible-tiles-only']
     'idle-prepaint-viewports' = $profileValues['idle-prepaint-viewports']
     'idle-prepaint-viewports-mid' = $profileValues['idle-prepaint-viewports-mid']
@@ -1369,11 +1399,13 @@ $requiredSettings = [ordered]@{
     'ram-http-cache-model' = 'web-browser'
     'ram-http-cache-persist' = 'off'
     'sampling-profiler' = 'off'
-    'selector-query-cache-entries' = '512'
+    'selector-query-cache-entries' =
+        $profileValues['selector-query-cache-entries']
     'settling-page-animation-frame-ms' = '66'
     'slack-captcha-probe' = 'off'
     'slack-ua' = 'supported-safari'
-    'style-dedup-cache-entries' = '1024'
+    'style-dedup-cache-entries' =
+        $profileValues['style-dedup-cache-entries']
     'telegram-cold-idb-retry' = 'off'
     'telegram-worker-mode' = 'main'
     'test-auto-start-url' = 'off'
