@@ -1249,7 +1249,7 @@ for ($round = 1; $round -le $roundCount; $round++) {
     if ($round -le $RedditRuns) {
         Add-WorkloadRow $workloads 'reddit' `
             'https://www.reddit.com/r/blackberry/' `
-            'https://www.reddit.com' $round 45
+            'https://www.reddit.com' $round 120
     }
 }
 # Slack stays last because its authenticated SPA can replace WebProcess during
