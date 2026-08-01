@@ -360,14 +360,18 @@ foreach ($requiredRelative in @(
     }
 }
 
-# B160 -> current-app E3 may change only the rebuilt entry and package-local
-# provenance. Settings remain byte-identical to the measured product baseline.
+# B160 -> current-app E3 may change the rebuilt entry and package-local
+# provenance. B163 additionally carries the audited app-only scroll-settle
+# setting; older build IDs keep byte-identical product settings.
 $allowedAppDelta = @(
     $entryRelative,
     $packageInputsRelative,
     $containerRuntimeManifestRelative,
     $runtimeManifestRelative
 )
+if ($ExpectedBuildId -ge 163) {
+    $allowedAppDelta += $settingsRelative
+}
 if ($productFiles.Count -ne $appBaseFiles.Count) {
     throw 'B161 app-base staging changed the B160 product file count'
 }
@@ -391,9 +395,9 @@ if ($productFiles[$settingsRelative].sha256 -cne
         $expectedProductBaseSettingsSha256 -or
         $appBaseFiles[$settingsRelative].sha256 -cne
             $ExpectedSettingsSha256 -or
-        $ExpectedSettingsSha256 -cne
-            $expectedProductBaseSettingsSha256) {
-    throw 'B161 settings must remain byte-identical to the product baseline'
+        ($ExpectedBuildId -lt 163 -and $ExpectedSettingsSha256 -cne
+            $expectedProductBaseSettingsSha256)) {
+    throw 'B161-B162 settings must match the product baseline; B163 must match its audited app-only settings'
 }
 if ($appBaseFiles[$entryRelative].sha256 -cne
         $ExpectedEntrySha256) {
