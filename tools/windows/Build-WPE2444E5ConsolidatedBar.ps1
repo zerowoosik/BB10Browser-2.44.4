@@ -31,6 +31,11 @@ $expectedProductBaseEngineSha256 =
     'ec1759fc538eef44d260fe364df6e7dbc7543f28ee676ff21abc3d9493c83ea5'
 $expectedProductBaseSettingsSha256 =
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
+$expectedAppSettingsSha256 = if ($BuildId -ge 163) {
+    '05400c42d8f97d41d318cfb819d2841c8146d57d136bee6148bf6edf134b1585'
+} else {
+    $expectedProductBaseSettingsSha256
+}
 $expectedProductBaseArtifactVolume =
     'bb10browser-2444-artifacts-e3-pgo-use-r4'
 $expectedDepsVolume =
@@ -472,7 +477,7 @@ if (-not $appBaseStaging.StartsWith(
 if ($appBaseAppCommit -cne $appCommit -or
         $appBaseBarSha256 -cne (Get-LowerSha256 -Path $appBaseBar) -or
         $appBaseEngineSha256 -cne $expectedProductBaseEngineSha256 -or
-        $appBaseSettingsSha256 -cne $expectedProductBaseSettingsSha256 -or
+        $appBaseSettingsSha256 -cne $expectedAppSettingsSha256 -or
         $appBaseProfile -cne "b$BuildId-e3-pgo-use-r4" -or
         $appBaseBuildId -ne $BuildId -or
         $appBaseFlavor -cne $BuildFlavor -or
