@@ -112,6 +112,8 @@ $domDump = Join-Path $work 'dom-dump.html'
 $slackCaptchaLog = Join-Path $work 'slack-captcha.log'
 $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
 $remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
+$remoteMemoryProcessSample =
+    "/var/tmp/bb10browser44-site-test-$stamp-process-sample.log"
 $remoteSlackCaptchaLog = '/dev/shmem/bb10browser44-slack-captcha.log'
 $resultJson = Join-Path $work 'result.json'
 
@@ -776,12 +778,13 @@ try {
         # process code column contains shared mappings, so the independent
         # data column is retained instead of being mislabeled as private RSS.
         $remoteMemoryWait = (
-            'i=0; while [ "$i" -lt {0} ]; do ' +
+            'test ! -e {3}; i=0; while [ "$i" -lt {0} ]; do ' +
             'echo MEMORY_SAMPLE_BEGIN index=$i; ' +
             'grep -E ''^(MemTotal|MemFree):'' /proc/meminfo 2>/dev/null; ' +
-            'u=$(pidin ar 2>/dev/null | grep '' {2}$'' | awk ''{{ print $1; exit }}''); ' +
-            'w=$(pidin ar 2>/dev/null | grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPEWebProcess[.]bin'' | awk ''{{ print $1; exit }}''); ' +
-            'n=$(pidin ar 2>/dev/null | grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPENetworkProcess[.]bin'' | awk ''{{ print $1; exit }}''); ' +
+            'pidin ar 2>/dev/null > {3}; ' +
+            'u=$(grep '' {2}$'' {3} | awk ''{{ print $1; exit }}''); ' +
+            'w=$(grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPEWebProcess[.]bin'' {3} | awk ''{{ print $1; exit }}''); ' +
+            'n=$(grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPENetworkProcess[.]bin'' {3} | awk ''{{ print $1; exit }}''); ' +
             'echo MEMORY_ROLE role=ui pid=${{u:-0}}; ' +
             'if [ -n "$u" ]; then pidin -p $u -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
             'echo MEMORY_ROLE role=web pid=${{w:-0}}; ' +
@@ -789,10 +792,13 @@ try {
             'echo MEMORY_ROLE role=network pid=${{n:-0}}; ' +
             'if [ -n "$n" ]; then pidin -p $n -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
             'if [ -z "$u" ] || [ -z "$w" ] || [ -z "$n" ]; then ' +
-            'echo MEMORY_CORE_EXITED index=$i; echo MEMORY_SAMPLE_END; exit 0; fi; ' +
+            'echo MEMORY_CORE_EXITED index=$i; echo MEMORY_SAMPLE_END; ' +
+            'rm -f {3}; exit 0; fi; ' +
             'echo MEMORY_SAMPLE_END; sleep {1}; ' +
-            'i=$(expr "$i" + 1); done; echo MEMORY_WAIT_LIMIT; exit 0'
-        ) -f $pollCount, $MemoryPollSeconds, $DName
+            'i=$(expr "$i" + 1); done; rm -f {3}; ' +
+            'echo MEMORY_WAIT_LIMIT; exit 0'
+        ) -f $pollCount, $MemoryPollSeconds, $DName,
+            $remoteMemoryProcessSample
         $memoryTimeline = Invoke-Device $remoteMemoryWait -AllowFailure
         if (@($memoryTimeline | Where-Object {
                     "$($_)" -match '^MEMORY_CORE_EXITED\b'
@@ -932,6 +938,8 @@ finally {
         if (-not $PreserveDeviceArtifacts) {
             Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
         }
+        Invoke-Device "rm -f $remoteMemoryProcessSample" `
+            -AllowFailure | Out-Null
         # Preserve the on-device backup whenever either half of recovery
         # fails. It is the only independent rollback source if a later launch
         # or manual investigation is required.
