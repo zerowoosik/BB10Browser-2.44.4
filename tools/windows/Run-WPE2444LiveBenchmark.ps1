@@ -31,6 +31,9 @@ param(
         'production-worker-256',
         'production-worker-512',
         'production-messageport',
+        'production-reddit-recovery4',
+        'production-reddit-raster',
+        'production-reddit-cull-off',
         'production-worker-128-messageport',
         'production-worker-256-messageport',
         'production-worker-512-messageport'
@@ -54,6 +57,8 @@ param(
     [int]$NamuwikiRuns = 1,
     [ValidateRange(0, 10)]
     [int]$RuliwebRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$RedditRuns = 0,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
     [ValidateRange(90, 300)]
@@ -1201,7 +1206,8 @@ $roundMeasure = @(
     $GoogleRuns,
     $DcInsideRuns,
     $NamuwikiRuns,
-    $RuliwebRuns
+    $RuliwebRuns,
+    $RedditRuns
 ) |
     Measure-Object -Maximum
 $roundCount = [int]$roundMeasure.Maximum
@@ -1239,6 +1245,11 @@ for ($round = 1; $round -le $roundCount; $round++) {
     if ($round -le $RuliwebRuns) {
         Add-WorkloadRow $workloads 'ruliweb' 'https://m.ruliweb.com/' `
             'https://m.ruliweb.com' $round 30
+    }
+    if ($round -le $RedditRuns) {
+        Add-WorkloadRow $workloads 'reddit' `
+            'https://www.reddit.com/r/blackberry/' `
+            'https://www.reddit.com' $round 45
     }
 }
 # Slack stays last because its authenticated SPA can replace WebProcess during
@@ -1280,6 +1291,12 @@ $profileValues = [ordered]@{
     'loading-style-frame-coalesce' = 'off'
     'worker-microtask-budget' = '0'
     'messageport-handler-coalescing' = 'off'
+    'scroll-first-raster' = 'on'
+    'cull-offscreen-tiles' = 'on'
+    'scroll-raster-idle-tiles' = '3'
+    'scroll-raster-idle-tiles-max' = '4'
+    'idle-upload-tiles' = '3'
+    'idle-upload-tiles-max' = '4'
 }
 switch ($TestProfile) {
     'jit-off' {
@@ -1383,6 +1400,19 @@ switch ($TestProfile) {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['messageport-handler-coalescing'] = 'on'
     }
+    'production-reddit-recovery4' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['scroll-raster-idle-tiles'] = '4'
+        $profileValues['idle-upload-tiles'] = '4'
+    }
+    'production-reddit-raster' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['scroll-first-raster'] = 'off'
+    }
+    'production-reddit-cull-off' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['cull-offscreen-tiles'] = 'off'
+    }
     'production-worker-128-messageport' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['worker-microtask-budget'] = '128'
@@ -1447,6 +1477,14 @@ $requiredSettings = [ordered]@{
     'memory-pressure-trace' = 'off'
     'messageport-handler-coalescing' =
         $profileValues['messageport-handler-coalescing']
+    'scroll-first-raster' = $profileValues['scroll-first-raster']
+    'cull-offscreen-tiles' = $profileValues['cull-offscreen-tiles']
+    'scroll-raster-idle-tiles' =
+        $profileValues['scroll-raster-idle-tiles']
+    'scroll-raster-idle-tiles-max' =
+        $profileValues['scroll-raster-idle-tiles-max']
+    'idle-upload-tiles' = $profileValues['idle-upload-tiles']
+    'idle-upload-tiles-max' = $profileValues['idle-upload-tiles-max']
     'mimalloc-collect' = 'off'
     'network-trace' = 'off'
     'nicosia-painting-threads' = '2'
