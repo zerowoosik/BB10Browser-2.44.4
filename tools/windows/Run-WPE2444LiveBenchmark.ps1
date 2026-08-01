@@ -820,10 +820,12 @@ function Test-JsonNumericValue {
 function Get-TimingEvidence {
     param(
         [Parameter(Mandatory = $true)][uint64]$Generation,
-        [Parameter(Mandatory = $true)][string]$ExpectedOrigin
+        [Parameter(Mandatory = $true)][string]$ExpectedOrigin,
+        [ValidateRange(30, 180)]
+        [int]$TimeoutSeconds = 30
     )
 
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
     $lastText = ''
     $eventPrefix = '^t_ms=\d+ process_ms=\d+ '
     $pagePattern = $eventPrefix + 'event=PAGE_TIMING generation=' +
@@ -1249,7 +1251,7 @@ for ($round = 1; $round -le $roundCount; $round++) {
     if ($round -le $RedditRuns) {
         Add-WorkloadRow $workloads 'reddit' `
             'https://www.reddit.com/r/blackberry/' `
-            'https://www.reddit.com' $round 120
+            'https://www.reddit.com' $round 45
     }
 }
 # Slack stays last because its authenticated SPA can replace WebProcess during
@@ -1609,8 +1611,12 @@ try {
 
         $script:CurrentStage = 'timing-evidence'
         if ($terminal.State -ceq 'finished') {
+            $timingTimeoutSeconds = if ($workload.Name -ceq 'reddit') {
+                120
+            } else { 30 }
             $timing = Get-TimingEvidence -Generation $generation `
-                -ExpectedOrigin $workload.ExpectedOrigin
+                -ExpectedOrigin $workload.ExpectedOrigin `
+                -TimeoutSeconds $timingTimeoutSeconds
         }
         else {
             $timing = [pscustomobject]@{
