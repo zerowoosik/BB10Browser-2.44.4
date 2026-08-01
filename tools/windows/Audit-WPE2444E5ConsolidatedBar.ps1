@@ -324,6 +324,8 @@ $engineRelative = 'lib/libWPEWebKit-2.0.so.1'
 $entryRelative = 'BB10Browser44'
 $settingsRelative = 'data/settings.conf'
 $packageInputsRelative = 'lib/build-provenance/PACKAGE_INPUTS.txt'
+$containerRuntimeManifestRelative =
+    'lib/build-provenance/runtime-sha256.txt'
 $runtimeManifestRelative =
     'lib/build-provenance/runtime-windows-sha256.txt'
 foreach ($requiredRelative in @(
@@ -331,6 +333,7 @@ foreach ($requiredRelative in @(
     $entryRelative,
     $settingsRelative,
     $packageInputsRelative,
+    $containerRuntimeManifestRelative,
     $runtimeManifestRelative
 )) {
     foreach ($fileSet in @(
@@ -358,6 +361,7 @@ foreach ($requiredRelative in @(
 $allowedAppDelta = @(
     $entryRelative,
     $packageInputsRelative,
+    $containerRuntimeManifestRelative,
     $runtimeManifestRelative
 )
 if ($productFiles.Count -ne $appBaseFiles.Count) {
