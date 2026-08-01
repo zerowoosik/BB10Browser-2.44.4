@@ -25,7 +25,7 @@ function Get-DNameProcesses {
     if ($LASTEXITCODE -ne 0) { throw 'Device process collection failed' }
 
     $prefix = "/apps/$DName/native/"
-    $matches = @()
+    $processRows = @()
     foreach ($line in $rows) {
         if ($line -notmatch '^\s*(\d+)\s+(\S+)') { continue }
         $pidText = $Matches[1]
@@ -35,13 +35,13 @@ function Get-DNameProcesses {
                     [StringComparison]::Ordinal)) {
             continue
         }
-        $matches += [pscustomobject]@{
+        $processRows += [pscustomobject]@{
             Pid = [int]$pidText
             Image = $image
             Line = $line
         }
     }
-    return $matches
+    return $processRows
 }
 
 function Stop-DNameGracefully {
