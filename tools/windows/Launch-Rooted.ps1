@@ -3,6 +3,7 @@ param(
     [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
     [string]$LogPath = '/accounts/1000/shared/misc/BB10Browser44/debug.log',
     [int]$WaitSeconds = 8,
+    [switch]$StopAfterWait,
     [string]$DeviceHost = '169.254.0.1',
     [string]$DeviceUser = 'root',
     [string]$PuttyDir = 'C:\bb10dev\bb10ssh\putty',
@@ -18,6 +19,58 @@ $target = "$DeviceUser@$DeviceHost"
 $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $requestId = "bb10browser44-codex-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+
+function Get-DNameProcesses {
+    $rows = @(& $plink -batch -ssh $target -i $KeyPath 'pidin ar 2>/dev/null')
+    if ($LASTEXITCODE -ne 0) { throw 'Device process collection failed' }
+
+    $prefix = "/apps/$DName/native/"
+    $matches = @()
+    foreach ($line in $rows) {
+        if ($line -notmatch '^\s*(\d+)\s+(\S+)') { continue }
+        $pidText = $Matches[1]
+        $image = $Matches[2]
+        if ($image -ne $DName -and
+                -not $image.StartsWith($prefix,
+                    [StringComparison]::Ordinal)) {
+            continue
+        }
+        $matches += [pscustomobject]@{
+            Pid = [int]$pidText
+            Image = $image
+            Line = $line
+        }
+    }
+    return $matches
+}
+
+function Stop-DNameGracefully {
+    $processes = @(Get-DNameProcesses)
+    if ($processes.Count -eq 0) { return }
+
+    $entries = @($processes | Where-Object { $_.Image -eq $DName })
+    if ($entries.Count -eq 0) {
+        throw "Orphaned dname children found; refusing forced cleanup: $($processes.Line -join ' | ')"
+    }
+    foreach ($entry in $entries) {
+        & $plink -batch -ssh $target -i $KeyPath `
+            "kill -TERM $($entry.Pid) >/dev/null 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Graceful TERM failed for exact dname pid=$($entry.Pid)"
+        }
+    }
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 250
+        $remaining = @(Get-DNameProcesses)
+    } while ($remaining.Count -gt 0 -and $watch.Elapsed.TotalSeconds -lt 15)
+    $watch.Stop()
+    if ($remaining.Count -gt 0) {
+        throw "Graceful dname cleanup timed out; refusing forced termination: $($remaining.Line -join ' | ')"
+    }
+    "PROCESS_STOPPED:$DName" | Write-Output
+}
 
 foreach ($required in @($plink, $pscp, $KeyPath)) {
     if (-not (Test-Path $required)) { throw "Missing required path: $required" }
@@ -55,6 +108,7 @@ if ($statusText -match 'APP CRASH_SIGNAL') {
     exit 20
 }
 if ($statusText -match "PROCESS_RUNNING:$([regex]::Escape($DName))") {
+    if ($StopAfterWait) { Stop-DNameGracefully }
     exit 0
 }
 exit 21
