@@ -771,14 +771,13 @@ try {
             "SITE_TEST_CAPTCHA_WAIT_LIMIT name=$safeOutputName elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
         }
     } elseif ($CollectMemoryTimeline) {
-        $pollCount = [Math]::Ceiling(
-            $WaitSeconds / [double]$MemoryPollSeconds)
         # One persistent SSH session avoids launch-time contention while still
         # preserving a 5-second UI/Web/Network data-size timeline. pidin's
         # process code column contains shared mappings, so the independent
         # data column is retained instead of being mislabeled as private RSS.
         $remoteMemoryWait = (
-            'test ! -e {3}; i=0; while [ "$i" -lt {0} ]; do ' +
+            'test ! -e {3}; start=$SECONDS; i=0; ' +
+            'while [ $(expr $SECONDS - $start) -lt {0} ]; do ' +
             'echo MEMORY_SAMPLE_BEGIN index=$i; ' +
             'grep -E ''^(MemTotal|MemFree):'' /proc/meminfo 2>/dev/null; ' +
             'pidin ar 2>/dev/null > {3}; ' +
@@ -796,8 +795,8 @@ try {
             'rm -f {3}; exit 0; fi; ' +
             'echo MEMORY_SAMPLE_END; sleep {1}; ' +
             'i=$(expr "$i" + 1); done; rm -f {3}; ' +
-            'echo MEMORY_WAIT_LIMIT; exit 0'
-        ) -f $pollCount, $MemoryPollSeconds, $DName,
+            'echo MEMORY_WAIT_LIMIT elapsed=$(expr $SECONDS - $start); exit 0'
+        ) -f $WaitSeconds, $MemoryPollSeconds, $DName,
             $remoteMemoryProcessSample
         $memoryTimeline = Invoke-Device $remoteMemoryWait -AllowFailure
         if (@($memoryTimeline | Where-Object {
@@ -808,6 +807,7 @@ try {
         } else {
             $waitOutcome = 'memory-wait-limit'
         }
+        $waitWatch.Stop()
         # Capture the live slog2 tail before settings restore and relaunch can
         # overwrite the closest system-level evidence of an OS memory action.
         $systemLines = Invoke-Device `
