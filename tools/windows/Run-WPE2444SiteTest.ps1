@@ -779,9 +779,9 @@ try {
             'i=0; while [ "$i" -lt {0} ]; do ' +
             'echo MEMORY_SAMPLE_BEGIN index=$i; ' +
             'grep -E ''^(MemTotal|MemFree):'' /proc/meminfo 2>/dev/null; ' +
-            'u=$(pidin ar 2>/dev/null | awk ''$2 == "{2}" {{ print $1; exit }}''); ' +
-            'w=$(pidin ar 2>/dev/null | awk ''$2 == "/apps/{2}/native/libexec/wpe-webkit-2.0/WPEWebProcess.bin" {{ print $1; exit }}''); ' +
-            'n=$(pidin ar 2>/dev/null | awk ''$2 == "/apps/{2}/native/libexec/wpe-webkit-2.0/WPENetworkProcess.bin" {{ print $1; exit }}''); ' +
+            'u=$(pidin ar 2>/dev/null | grep '' {2}$'' | awk ''{{ print $1; exit }}''); ' +
+            'w=$(pidin ar 2>/dev/null | grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPEWebProcess[.]bin'' | awk ''{{ print $1; exit }}''); ' +
+            'n=$(pidin ar 2>/dev/null | grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPENetworkProcess[.]bin'' | awk ''{{ print $1; exit }}''); ' +
             'echo MEMORY_ROLE role=ui pid=${{u:-0}}; ' +
             'if [ -n "$u" ]; then pidin -p $u -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
             'echo MEMORY_ROLE role=web pid=${{w:-0}}; ' +
