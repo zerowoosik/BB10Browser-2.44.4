@@ -31,9 +31,6 @@ param(
         'production-worker-256',
         'production-worker-512',
         'production-messageport',
-        'production-reddit-recovery4',
-        'production-reddit-raster',
-        'production-reddit-cull-off',
         'production-worker-128-messageport',
         'production-worker-256-messageport',
         'production-worker-512-messageport'
@@ -1401,19 +1398,6 @@ switch ($TestProfile) {
     'production-messageport' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['messageport-handler-coalescing'] = 'on'
-    }
-    'production-reddit-recovery4' {
-        $profileValues['webprocess-prewarm'] = 'on'
-        $profileValues['scroll-raster-idle-tiles'] = '4'
-        $profileValues['idle-upload-tiles'] = '4'
-    }
-    'production-reddit-raster' {
-        $profileValues['webprocess-prewarm'] = 'on'
-        $profileValues['scroll-first-raster'] = 'off'
-    }
-    'production-reddit-cull-off' {
-        $profileValues['webprocess-prewarm'] = 'on'
-        $profileValues['cull-offscreen-tiles'] = 'off'
     }
     'production-worker-128-messageport' {
         $profileValues['webprocess-prewarm'] = 'on'

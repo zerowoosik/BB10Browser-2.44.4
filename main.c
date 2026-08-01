@@ -242,10 +242,11 @@ static int g_trackpad_kinetic_idle_ms = 96;
  * 160ms WebCore capture window so the prompt 96ms PhaseEnded handoff retains
  * the physical stroke instead of replaying stale work. */
 static int g_trackpad_capture_horizon_ms = 160;
-/* Layer-only V6 holds the newest scene/tile work until this quiet interval.
- * 350ms is long enough to cover the final async-wheel callbacks without the
- * old 1400ms blank-page delay. scroll-settle-ms.txt remains a live knob. */
-static int g_scroll_smooth_settle_ms = 350;
+/* Keep a short quiet interval after physical scrolling before replaying held
+ * scene/tile work. 200ms still covers the 96ms trackpad phase handoff while
+ * beginning visible-tile recovery 150ms earlier than the legacy V6 value.
+ * scroll-settle-ms.txt remains a live rollback knob. */
+static int g_scroll_smooth_settle_ms = 200;
 static bool g_touch_early_scroll_priority = false;
 /* Interaction scheduling keeps the native event loop responsive while the
  * WebProcess is hydrating a page. The production default is enabled, with a

@@ -5910,6 +5910,10 @@ if ($settingsText -notmatch '(?m)^interaction-scheduling=on\s*$' -or
         $settingsText -notmatch '(?m)^main-loop-glib-budget-ms=6\s*$') {
     throw 'Packaged settings must bound GLib batches while preserving immediate backlog service'
 }
+if ($ExpectedBuildId -ge 163 -and
+        $settingsText -notmatch '(?m)^scroll-settle-ms=200\s*$') {
+    throw 'B163+ settings must start post-scroll tile recovery after 200ms'
+}
 if ($settingsText -notmatch '(?m)^test-auto-start-url=off\s*$') {
     throw 'Packaged product settings must keep diagnostic URL autostart disabled'
 }
