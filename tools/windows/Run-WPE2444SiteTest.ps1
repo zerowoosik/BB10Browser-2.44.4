@@ -326,8 +326,10 @@ $acceptedHostPattern = '(?:' +
     (@($acceptedHttpsHosts | ForEach-Object {
                 [Regex]::Escape($_)
             }) -join '|') + ')'
+# DOM diagnostics embed a host-only URL inside JSON, so a closing quote is a
+# valid exact-host boundary alongside path, port, query and whitespace.
 $acceptedHttpsUriPattern =
-    "https://$acceptedHostPattern(?=[:/?#\s]|$)"
+    "https://$acceptedHostPattern(?=[:/?#\s`"]|$)"
 $safeStartUrl = Protect-SensitiveText -Text $StartUrl
 $safeOutputName = $safeName
 
