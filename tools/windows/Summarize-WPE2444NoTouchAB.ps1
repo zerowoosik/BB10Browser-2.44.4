@@ -92,6 +92,11 @@ $comparisonPairs = @(
         candidate = 'production-large-image'
     }
     [pscustomobject]@{
+        name = 'production-fcp-image-admission-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-fcp-image-admission'
+    }
+    [pscustomobject]@{
         name = 'production-image-priority-vs-production-baseline'
         control = 'production-baseline'
         candidate = 'production-image-priority'
@@ -117,6 +122,21 @@ $comparisonPairs = @(
         name = 'production-dns-link-vs-production-baseline'
         control = 'production-baseline'
         candidate = 'production-dns-link'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-32-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-32'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-64-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-64'
+    }
+    [pscustomobject]@{
+        name = 'production-worker-96-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-worker-96'
     }
     [pscustomobject]@{
         name = 'production-worker-128-vs-production-baseline'

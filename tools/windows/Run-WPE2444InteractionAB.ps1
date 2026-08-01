@@ -104,7 +104,7 @@ param(
     [switch]$KeyboardTypingPhase,
 
     # Keep every device-side test artifact by moving it to a token-scoped
-    # directory on the same filesystem. No QNX rm/rmdir path is executed.
+    # directory on the same filesystem. No QNX directory-removal path runs.
     [switch]$PreserveDeviceArtifacts,
 
     # Measure T1/T2 on the shipped E3 engine with the production JIT and
@@ -193,6 +193,7 @@ $e1BaselineVector = [ordered]@{
     'selector-query-cache-entries' = '512'
     'dom-cache-preserve-hits' = 'off'
     'large-image-async-visible' = 'off'
+    'fcp-image-admission' = 'off'
     'image-decoder-priority-boost' = 'off'
     'loading-visible-tiles-only' = 'off'
     'loading-style-frame-coalesce' = 'off'
@@ -685,7 +686,7 @@ function Stop-DNameProcesses {
         $watch.Elapsed.TotalSeconds -lt 15)
     $watch.Stop()
     if ($remaining.Count -gt 0) {
-        throw "Graceful dname cleanup timed out after 15s; refusing SIGKILL because BB10 KGSL retains orphaned EGL contexts: $($remaining.Line -join ' | ')"
+        throw "Graceful dname cleanup timed out after 15s; refusing forced termination because BB10 KGSL retains orphaned EGL contexts: $($remaining.Line -join ' | ')"
     }
 }
 
@@ -1649,6 +1650,28 @@ function Get-KeyboardMetricSampleCount {
     throw "Could not count E1 keyboard metrics: $MetricPath output=$($lines -join ' | ')"
 }
 
+function Get-AppKeyboardMetricEventCount {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricPath,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('arrival', 'dispatch')]
+        [string]$EventName
+    )
+
+    $prefix =
+        'APP_KEYBOARD_NATIVE feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1 '
+    $command = "if [ -f '$MetricPath' ]; then grep -c '^$prefix" +
+        "event=$EventName ' '$MetricPath' 2>/dev/null || true; else echo 0; fi"
+    $lines = @(Invoke-Device $command -AllowFailure)
+    foreach ($line in @($lines | Select-Object -Last 3)) {
+        $count = -1
+        if ([int]::TryParse($line.Trim(), [ref]$count) -and $count -ge 0) {
+            return $count
+        }
+    }
+    throw "Could not count app keyboard event=$EventName path=$MetricPath output=$($lines -join ' | ')"
+}
+
 function Reset-KeyboardMetricWindow {
     param(
         [Parameter(Mandatory = $true)][string]$MetricPath,
@@ -1713,12 +1736,158 @@ function Get-LatencyStats {
     }
 }
 
-function Get-KeyboardMetricSummary {
+function Get-OptionalLatencyStats {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [long[]]$Values
+    )
+
+    if ($Values.Count -eq 0) {
+        return [pscustomobject][ordered]@{
+            count = 0
+            p50_ms = [long]-1
+            p95_ms = [long]-1
+            max_ms = [long]-1
+        }
+    }
+    Get-LatencyStats -Values $Values
+}
+
+function Get-AppKeyboardMetricSummary {
     param(
         [Parameter(Mandatory = $true)][string]$MetricFile,
         [Parameter(Mandatory = $true)]
         [ValidateRange(1, 200)]
-        [int]$ExpectedSampleCount
+        [int]$ExpectedArrivalCount
+    )
+
+    $arrivals = @()
+    $dispatches = @()
+    $arrivalBySequence = @{}
+    $dispatchByArrival = @{}
+    $seenDispatchSequence = @{}
+    $lastArrivalSequence = 0L
+    $lastDispatchSequence = 0L
+    foreach ($line in [IO.File]::ReadAllLines($MetricFile)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line -notmatch
+                '^APP_KEYBOARD_NATIVE feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1 ') {
+            throw "Unexpected line in app keyboard metric file: $line"
+        }
+        $fields = Get-MetricFields -Line $line
+        if (-not $fields.ContainsKey('event')) {
+            throw "App keyboard metric is missing event: $line"
+        }
+        $eventName = "$($fields['event'])"
+        if ($eventName -eq 'arrival') {
+            $values = @{}
+            foreach ($field in @('arrival_seq', 'input_ms', 'nav')) {
+                $parsed = 0L
+                if (-not $fields.ContainsKey($field) -or
+                        -not [long]::TryParse("$($fields[$field])",
+                            [ref]$parsed)) {
+                    throw "Malformed app keyboard arrival field=$field line=$line"
+                }
+                $values[$field] = $parsed
+            }
+            $identity = "$($values.arrival_seq)"
+            if ($values.arrival_seq -le $lastArrivalSequence -or
+                    $values.input_ms -le 0 -or $values.nav -le 0 -or
+                    $arrivalBySequence.ContainsKey($identity)) {
+                throw "Non-monotonic/duplicate app keyboard arrival: $line"
+            }
+            $lastArrivalSequence = $values.arrival_seq
+            $record = [pscustomobject]$values
+            $arrivalBySequence[$identity] = $record
+            $arrivals += $record
+            continue
+        }
+        if ($eventName -eq 'dispatch') {
+            $values = @{}
+            foreach ($field in @('arrival_seq', 'dispatch_seq', 'k1_seq',
+                    'input_ms', 'dispatch_ms', 'nav', 'kind',
+                    'k1_published')) {
+                $parsed = 0L
+                if (-not $fields.ContainsKey($field) -or
+                        -not [long]::TryParse("$($fields[$field])",
+                            [ref]$parsed)) {
+                    throw "Malformed app keyboard dispatch field=$field line=$line"
+                }
+                $values[$field] = $parsed
+            }
+            $arrivalIdentity = "$($values.arrival_seq)"
+            $dispatchIdentity = "$($values.dispatch_seq)"
+            if ($values.arrival_seq -le 0 -or
+                    $values.dispatch_seq -le $lastDispatchSequence -or
+                    $values.input_ms -le 0 -or
+                    $values.dispatch_ms -lt $values.input_ms -or
+                    $values.nav -le 0 -or $values.kind -lt 1 -or
+                    $values.kind -gt 8 -or
+                    $values.k1_published -notin @(0, 1) -or
+                    (($values.k1_published -eq 1) -ne
+                        ($values.k1_seq -gt 0)) -or
+                    $dispatchByArrival.ContainsKey($arrivalIdentity) -or
+                    $seenDispatchSequence.ContainsKey($dispatchIdentity)) {
+                throw "Non-monotonic/duplicate app keyboard dispatch: $line"
+            }
+            $lastDispatchSequence = $values.dispatch_seq
+            $record = [pscustomobject]$values
+            $dispatchByArrival[$arrivalIdentity] = $record
+            $seenDispatchSequence[$dispatchIdentity] = $true
+            $dispatches += $record
+            continue
+        }
+        throw "Unknown app keyboard metric event=$eventName line=$line"
+    }
+
+    foreach ($dispatch in $dispatches) {
+        $identity = "$($dispatch.arrival_seq)"
+        if (-not $arrivalBySequence.ContainsKey($identity)) {
+            throw "App keyboard dispatch has no arrival: arrival_seq=$identity"
+        }
+        $arrival = $arrivalBySequence[$identity]
+        if ([long]$dispatch.input_ms -ne [long]$arrival.input_ms -or
+                [long]$dispatch.nav -ne [long]$arrival.nav) {
+            throw "App keyboard arrival/dispatch identity mismatch: arrival_seq=$identity"
+        }
+    }
+
+    $rawArrivalCount = $arrivals.Count
+    if ($rawArrivalCount -lt $ExpectedArrivalCount) {
+        throw "App keyboard metric file contains only $rawArrivalCount/$ExpectedArrivalCount physical arrivals: $MetricFile"
+    }
+    # Freeze the predetermined first N physical arrivals. Later keys are
+    # disclosed but cannot repair a missing dispatch or presentation.
+    $selectedArrivals = @($arrivals | Select-Object -First $ExpectedArrivalCount)
+    $selectedDispatches = @()
+    foreach ($arrival in $selectedArrivals) {
+        $identity = "$($arrival.arrival_seq)"
+        if ($dispatchByArrival.ContainsKey($identity)) {
+            $selectedDispatches += $dispatchByArrival[$identity]
+        }
+    }
+    $publishedCount = @($selectedDispatches | Where-Object {
+        [long]$_.k1_published -eq 1
+    }).Count
+    return [pscustomobject][ordered]@{
+        raw_arrival_count = $rawArrivalCount
+        arrival_count = $selectedArrivals.Count
+        arrivals_after_target_discarded =
+            $rawArrivalCount - $selectedArrivals.Count
+        dispatch_count = $selectedDispatches.Count
+        k1_published_count = $publishedCount
+        selected_arrivals = $selectedArrivals
+        selected_dispatches = $selectedDispatches
+    }
+}
+
+function Get-KeyboardMetricSummary {
+    param(
+        [Parameter(Mandatory = $true)][string]$MetricFile,
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]]$ExpectedDispatches
     )
 
     $records = @()
@@ -1782,36 +1951,68 @@ function Get-KeyboardMetricSummary {
                 throw "Invalid keyboard metric delta=$($delta.Key) line=$line"
             }
         }
+        $values['input_to_dispatch_ms'] =
+            $values.dispatch_ms - $values.input_ms
+        $values['dispatch_to_handled_ms'] =
+            $values.handled_ms - $values.dispatch_ms
+        $values['handled_to_scene_ms'] =
+            $values.scene_ms - $values.handled_ms
         $records += [pscustomobject]$values
     }
     $rawSampleCount = $records.Count
-    if ($rawSampleCount -lt $ExpectedSampleCount) {
-        throw "Keyboard metric file contains only $rawSampleCount/$ExpectedSampleCount complete records: $MetricFile"
+    $recordByIdentity = @{}
+    foreach ($record in $records) {
+        $recordByIdentity[("{0}:{1}" -f $record.nav, $record.seq)] = $record
     }
-    # The window is zeroed before the prompt. Analyze the predetermined first
-    # N complete presentations; disclose, but never cherry-pick, later records
-    # produced when the user finishes typing before returning to the console.
-    $records = @($records | Select-Object -First $ExpectedSampleCount)
+    $selectedRecords = @()
+    $expectedPresentations = 0
+    foreach ($dispatch in $ExpectedDispatches) {
+        if ([long]$dispatch.k1_published -ne 1) { continue }
+        $expectedPresentations++
+        $identity = "{0}:{1}" -f $dispatch.nav, $dispatch.k1_seq
+        if (-not $recordByIdentity.ContainsKey($identity)) { continue }
+        $record = $recordByIdentity[$identity]
+        if ([long]$record.input_ms -ne [long]$dispatch.input_ms -or
+                [long]$record.dispatch_ms -ne [long]$dispatch.dispatch_ms -or
+                [long]$record.nav -ne [long]$dispatch.nav -or
+                [long]$record.kind -ne [long]$dispatch.kind) {
+            throw "App/engine keyboard timestamp identity mismatch: $identity"
+        }
+        $selectedRecords += $record
+    }
 
-    $visibleCount = @($records | Where-Object {
+    $visibleCount = @($selectedRecords | Where-Object {
         [long]$_.visible_upload -eq 1
     }).Count
     return [pscustomobject][ordered]@{
         raw_sample_count = $rawSampleCount
-        sample_count = $records.Count
+        sample_count = $selectedRecords.Count
+        expected_presentation_count = $expectedPresentations
+        missing_presentation_count =
+            $expectedPresentations - $selectedRecords.Count
         samples_after_target_discarded =
-            $rawSampleCount - $records.Count
+            $rawSampleCount - $selectedRecords.Count
         visible_upload_count = $visibleCount
-        visible_upload_percent = [Math]::Round(
-            100.0 * $visibleCount / $records.Count, 1)
-        input_to_swap = Get-LatencyStats -Values @(
-            $records | ForEach-Object { [long]$_.input_to_swap_ms })
-        dispatch_to_swap = Get-LatencyStats -Values @(
-            $records | ForEach-Object { [long]$_.dispatch_to_swap_ms })
-        handled_to_swap = Get-LatencyStats -Values @(
-            $records | ForEach-Object { [long]$_.handled_to_swap_ms })
-        scene_to_swap = Get-LatencyStats -Values @(
-            $records | ForEach-Object { [long]$_.scene_to_swap_ms })
+        visible_upload_percent = if ($selectedRecords.Count) {
+            [Math]::Round(100.0 * $visibleCount / $selectedRecords.Count, 1)
+        } else { 0.0 }
+        input_to_dispatch = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object {
+                [long]$_.input_to_dispatch_ms })
+        dispatch_to_handled = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object {
+                [long]$_.dispatch_to_handled_ms })
+        handled_to_scene = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object {
+                [long]$_.handled_to_scene_ms })
+        input_to_swap = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object { [long]$_.input_to_swap_ms })
+        dispatch_to_swap = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object { [long]$_.dispatch_to_swap_ms })
+        handled_to_swap = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object { [long]$_.handled_to_swap_ms })
+        scene_to_swap = Get-OptionalLatencyStats -Values @(
+            $selectedRecords | ForEach-Object { [long]$_.scene_to_swap_ms })
     }
 }
 
@@ -1828,10 +2029,11 @@ function New-KeyboardMeasurementResult {
             0
         }
         physical_input_required = $PhysicalInputRequired
-        # Presentation records prove complete engine samples, not the total
-        # number of physical keydowns. Keep that stronger claim false.
+        # The app-side RAM counter upgrades this only after the first-N native
+        # arrival window is parsed and correlated with dispatch records.
         physical_input_count_verified = $false
         complete_metric_sample_count_verified = $false
+        response_rate_measured = $false
         injected_input = $false
         metrics_expected = $MetricsExpected
         metrics_available = $false
@@ -1844,11 +2046,28 @@ function New-KeyboardMeasurementResult {
         file = ''
         bytes = 0L
         sha256 = ''
+        app_file = ''
+        app_bytes = 0L
+        app_sha256 = ''
+        raw_arrival_count = 0
+        arrival_count = 0
+        arrivals_after_target_discarded = 0
+        dispatch_count = 0
+        k1_published_count = 0
+        arrival_to_dispatch_percent = 0.0
+        dispatch_to_present_percent = 0.0
+        arrival_to_present_percent = 0.0
         raw_sample_count = 0
         sample_count = 0
         samples_after_target_discarded = 0
         visible_upload_count = 0
         visible_upload_percent = 0.0
+        input_to_dispatch_p50_ms = [long]-1
+        input_to_dispatch_p95_ms = [long]-1
+        dispatch_to_handled_p50_ms = [long]-1
+        dispatch_to_handled_p95_ms = [long]-1
+        handled_to_scene_p50_ms = [long]-1
+        handled_to_scene_p95_ms = [long]-1
         input_to_swap_p50_ms = -1L
         input_to_swap_p95_ms = -1L
         dispatch_to_swap_p50_ms = -1L
@@ -1883,37 +2102,56 @@ function Invoke-KeyboardTypingMeasurement {
     }
 
     $metricPath = "/dev/shmem/bb10browser-keyboard-$AppProcessId.metrics"
+    $appMetricPath =
+        "/dev/shmem/bb10browser-keyboard-$AppProcessId.appmetrics"
     $statePath = "/dev/shmem/bb10browser-keyboard-$AppProcessId.state"
-    $stagePath = "/dev/shmem/bb10browser-keyboard-ab-$token-$RunNumber.metrics"
+    $stagePath =
+        "/dev/shmem/bb10browser-keyboard-ab-$token-$RunNumber.metrics"
+    $appStagePath =
+        "/dev/shmem/bb10browser-keyboard-ab-$token-$RunNumber.appmetrics"
     [void]$remoteKeyboardPaths.Add($metricPath)
+    [void]$remoteKeyboardPaths.Add($appMetricPath)
     [void]$remoteKeyboardPaths.Add($statePath)
     [void]$remoteKeyboardPaths.Add($stagePath)
+    [void]$remoteKeyboardPaths.Add($appStagePath)
     Wait-RemoteFile -Path $metricPath -TimeoutSeconds 45 `
+        -AppProcessId $AppProcessId
+    Wait-RemoteFile -Path $appMetricPath -TimeoutSeconds 45 `
         -AppProcessId $AppProcessId
     Reset-KeyboardMetricWindow -MetricPath $metricPath `
         -AppProcessId $AppProcessId
+    Reset-KeyboardMetricWindow -MetricPath $appMetricPath `
+        -AppProcessId $AppProcessId
 
-    $completed = 0
+    $arrived = 0
     do {
         $remaining = [Math]::Max(0,
-            $KeyboardSamplesPerPhase - $completed)
-        Read-Host "[$RunNumber/4 $Variant keyboard] On the PHONE, focus the same text field and type $remaining more distinct ASCII key(s). Wait for each visible update, stop typing, then press Enter in this Windows console" | Out-Null
+            $KeyboardSamplesPerPhase - $arrived)
+        Read-Host "[$RunNumber/4 $Variant keyboard] On the PHONE, focus the same text field and type $remaining more distinct lowercase ASCII letter/digit key(s), without modifiers or key repeat. Stop typing, then press Enter in this Windows console" | Out-Null
         Start-Sleep -Milliseconds 750
         Assert-AppPidAlive -AppProcessId $AppProcessId
-        $completed = Get-KeyboardMetricSampleCount -MetricPath $metricPath
-        if ($completed -lt $KeyboardSamplesPerPhase) {
-            Write-Warning "variant=$Variant has $completed/$KeyboardSamplesPerPhase complete input-to-swap record(s); repeat only the missing physical inputs"
+        $arrived = Get-AppKeyboardMetricEventCount `
+            -MetricPath $appMetricPath -EventName arrival
+        if ($arrived -lt $KeyboardSamplesPerPhase) {
+            Write-Warning "variant=$Variant has $arrived/$KeyboardSamplesPerPhase verified native key arrival(s); type only the missing physical inputs"
         }
-    } while ($completed -lt $KeyboardSamplesPerPhase)
+    } while ($arrived -lt $KeyboardSamplesPerPhase)
 
-    # The app removes its PID-scoped RAM file during graceful shutdown. Copy
-    # a byte-identical RAM snapshot while the user is no longer typing, prove
-    # source/stage equality, then transfer and hash only the immutable stage.
+    # Give the final published scene its full bounded presentation window.
+    # Never request replacement keys for missing presentations: doing so would
+    # hide the response-rate failure this channel is meant to measure.
+    Start-Sleep -Seconds 2
+    Assert-AppPidAlive -AppProcessId $AppProcessId
+
+    # The app removes its PID-scoped RAM files during graceful shutdown. Copy
+    # byte-identical RAM snapshots while the user is no longer typing, prove
+    # source/stage equality, then transfer and hash only immutable stages.
     $stableBytes = Wait-StableRemoteSize -Path $metricPath
-    $stableSampleCount =
-        Get-KeyboardMetricSampleCount -MetricPath $metricPath
-    if ($stableSampleCount -lt $KeyboardSamplesPerPhase) {
-        throw "Keyboard metric source lost complete records after quiesce samples=$stableSampleCount required=$KeyboardSamplesPerPhase"
+    $stableAppBytes = Wait-StableRemoteSize -Path $appMetricPath
+    $stableArrivalCount = Get-AppKeyboardMetricEventCount `
+        -MetricPath $appMetricPath -EventName arrival
+    if ($stableArrivalCount -lt $KeyboardSamplesPerPhase) {
+        throw "App keyboard metric source lost arrivals after quiesce arrivals=$stableArrivalCount required=$KeyboardSamplesPerPhase"
     }
     $stageCommand = if ($PreserveDeviceArtifacts) {
         $stateSnapshot =
@@ -1921,7 +2159,10 @@ function Invoke-KeyboardTypingMeasurement {
         (
             "set -e; test ! -e '$stagePath'; " +
             "test ! -L '$stagePath'; " +
+            "test ! -e '$appStagePath'; " +
+            "test ! -L '$appStagePath'; " +
             "cp '$metricPath' '$stagePath'; " +
+            "cp '$appMetricPath' '$appStagePath'; " +
             "if [ -e '$statePath' ] || [ -L '$statePath' ]; then " +
             "test -f '$statePath'; test ! -L '$statePath'; " +
             "test ! -e '$stateSnapshot'; " +
@@ -1931,7 +2172,10 @@ function Invoke-KeyboardTypingMeasurement {
         )
     }
     else {
-        "set -e; rm -f '$stagePath'; cp '$metricPath' '$stagePath'; sync; echo KEYBOARD_STAGE_CREATED"
+        "set -e; rm -f '$stagePath' '$appStagePath'; " +
+            "cp '$metricPath' '$stagePath'; " +
+            "cp '$appMetricPath' '$appStagePath'; " +
+            "sync; echo KEYBOARD_STAGE_CREATED"
     }
     $stageOutput = Invoke-Device $stageCommand
     if ($stageOutput -notcontains 'KEYBOARD_STAGE_CREATED') {
@@ -1939,49 +2183,111 @@ function Invoke-KeyboardTypingMeasurement {
     }
     $sourceBytesAfterStage = Wait-StableRemoteSize -Path $metricPath `
         -StableSamples 2
+    $appSourceBytesAfterStage = Wait-StableRemoteSize -Path $appMetricPath `
+        -StableSamples 2
     $stageBytes = Wait-StableRemoteSize -Path $stagePath -StableSamples 2
+    $appStageBytes = Wait-StableRemoteSize -Path $appStagePath `
+        -StableSamples 2
     if ($stableBytes -ne $sourceBytesAfterStage -or
             $stableBytes -ne $stageBytes) {
         throw "Keyboard metric changed during snapshot source_before=$stableBytes source_after=$sourceBytesAfterStage stage=$stageBytes"
     }
+    if ($stableAppBytes -ne $appSourceBytesAfterStage -or
+            $stableAppBytes -ne $appStageBytes) {
+        throw "App keyboard metric changed during snapshot source_before=$stableAppBytes source_after=$appSourceBytesAfterStage stage=$appStageBytes"
+    }
 
     $sourceHash = Get-DeviceSha256 $metricPath
     $remoteHash = Get-DeviceSha256 $stagePath
+    $appSourceHash = Get-DeviceSha256 $appMetricPath
+    $appRemoteHash = Get-DeviceSha256 $appStagePath
     if ($sourceHash -ne $remoteHash) {
         throw "Keyboard metric stage content mismatch source_sha=$sourceHash stage_sha=$remoteHash"
     }
+    if ($appSourceHash -ne $appRemoteHash) {
+        throw "App keyboard metric stage content mismatch source_sha=$appSourceHash stage_sha=$appRemoteHash"
+    }
     $sourceBytesAfterHash = Wait-StableRemoteSize -Path $metricPath `
+        -StableSamples 2
+    $appSourceBytesAfterHash = Wait-StableRemoteSize -Path $appMetricPath `
         -StableSamples 2
     if ($sourceBytesAfterHash -ne $stableBytes) {
         throw "Keyboard metric source grew during hash verification before=$stableBytes after=$sourceBytesAfterHash"
     }
+    if ($appSourceBytesAfterHash -ne $stableAppBytes) {
+        throw "App keyboard metric source grew during hash verification before=$stableAppBytes after=$appSourceBytesAfterHash"
+    }
     $local = Join-Path $RunDirectory 'keyboard.metrics'
+    $appLocal = Join-Path $RunDirectory 'keyboard.appmetrics'
     Copy-FromDevice -Remote $stagePath -Local $local
+    Copy-FromDevice -Remote $appStagePath -Local $appLocal
     $localHash = (Get-FileHash -Algorithm SHA256 `
         -LiteralPath $local).Hash.ToLowerInvariant()
+    $appLocalHash = (Get-FileHash -Algorithm SHA256 `
+        -LiteralPath $appLocal).Hash.ToLowerInvariant()
     $localBytes = (Get-Item -LiteralPath $local).Length
+    $appLocalBytes = (Get-Item -LiteralPath $appLocal).Length
     if ($localBytes -ne $stageBytes -or $localHash -ne $remoteHash) {
         throw "Keyboard metric copy mismatch remote_bytes=$stageBytes local_bytes=$localBytes remote_sha=$remoteHash local_sha=$localHash"
     }
-
-    $summary = Get-KeyboardMetricSummary -MetricFile $local `
-        -ExpectedSampleCount $KeyboardSamplesPerPhase
-    if ($summary.sample_count -ne $KeyboardSamplesPerPhase) {
-        throw "Keyboard metric parser window mismatch actual=$($summary.sample_count) expected=$KeyboardSamplesPerPhase"
+    if ($appLocalBytes -ne $appStageBytes -or
+            $appLocalHash -ne $appRemoteHash) {
+        throw "App keyboard metric copy mismatch remote_bytes=$appStageBytes local_bytes=$appLocalBytes remote_sha=$appRemoteHash local_sha=$appLocalHash"
     }
+
+    $appSummary = Get-AppKeyboardMetricSummary -MetricFile $appLocal `
+        -ExpectedArrivalCount $KeyboardSamplesPerPhase
+    $summary = Get-KeyboardMetricSummary -MetricFile $local `
+        -ExpectedDispatches $appSummary.selected_dispatches
+    $allComplete =
+        $appSummary.arrival_count -eq $KeyboardSamplesPerPhase -and
+        $appSummary.dispatch_count -eq $KeyboardSamplesPerPhase -and
+        $appSummary.k1_published_count -eq $KeyboardSamplesPerPhase -and
+        $summary.sample_count -eq $KeyboardSamplesPerPhase
     $result.metrics_available = $true
-    $result.comparison_eligible = $true
-    $result.complete_metric_sample_count_verified = $true
-    $result.status = 'verified-first-n-window'
+    $result.response_rate_measured = $true
+    $result.physical_input_count_verified = $true
+    $result.comparison_eligible = $allComplete
+    $result.complete_metric_sample_count_verified = $allComplete
+    $result.status = if ($allComplete) {
+        'verified-first-n-arrivals-complete-presentations'
+    } else {
+        'verified-first-n-arrivals-partial-response'
+    }
     $result.file = $local
     $result.bytes = $localBytes
     $result.sha256 = $localHash
+    $result.app_file = $appLocal
+    $result.app_bytes = $appLocalBytes
+    $result.app_sha256 = $appLocalHash
+    $result.raw_arrival_count = $appSummary.raw_arrival_count
+    $result.arrival_count = $appSummary.arrival_count
+    $result.arrivals_after_target_discarded =
+        $appSummary.arrivals_after_target_discarded
+    $result.dispatch_count = $appSummary.dispatch_count
+    $result.k1_published_count = $appSummary.k1_published_count
+    $result.arrival_to_dispatch_percent = [Math]::Round(
+        100.0 * $appSummary.dispatch_count / $appSummary.arrival_count, 1)
+    $result.dispatch_to_present_percent = if ($appSummary.dispatch_count) {
+        [Math]::Round(
+            100.0 * $summary.sample_count / $appSummary.dispatch_count, 1)
+    } else { 0.0 }
+    $result.arrival_to_present_percent = [Math]::Round(
+        100.0 * $summary.sample_count / $appSummary.arrival_count, 1)
     $result.raw_sample_count = $summary.raw_sample_count
     $result.sample_count = $summary.sample_count
     $result.samples_after_target_discarded =
         $summary.samples_after_target_discarded
     $result.visible_upload_count = $summary.visible_upload_count
     $result.visible_upload_percent = $summary.visible_upload_percent
+    $result.input_to_dispatch_p50_ms = $summary.input_to_dispatch.p50_ms
+    $result.input_to_dispatch_p95_ms = $summary.input_to_dispatch.p95_ms
+    $result.dispatch_to_handled_p50_ms =
+        $summary.dispatch_to_handled.p50_ms
+    $result.dispatch_to_handled_p95_ms =
+        $summary.dispatch_to_handled.p95_ms
+    $result.handled_to_scene_p50_ms = $summary.handled_to_scene.p50_ms
+    $result.handled_to_scene_p95_ms = $summary.handled_to_scene.p95_ms
     $result.input_to_swap_p50_ms = $summary.input_to_swap.p50_ms
     $result.input_to_swap_p95_ms = $summary.input_to_swap.p95_ms
     $result.dispatch_to_swap_p50_ms = $summary.dispatch_to_swap.p50_ms
@@ -2813,6 +3119,8 @@ try {
                 $keyboardMeasurement.physical_input_count_verified
             keyboard_complete_metric_sample_count_verified = `
                 $keyboardMeasurement.complete_metric_sample_count_verified
+            keyboard_response_rate_measured = `
+                $keyboardMeasurement.response_rate_measured
             keyboard_injected_input = $keyboardMeasurement.injected_input
             keyboard_metrics_expected = $keyboardMeasurement.metrics_expected
             keyboard_metrics_available = `
@@ -2823,6 +3131,23 @@ try {
             keyboard_metrics_file = $keyboardMeasurement.file
             keyboard_metrics_bytes = $keyboardMeasurement.bytes
             keyboard_metrics_sha256 = $keyboardMeasurement.sha256
+            keyboard_app_metrics_file = $keyboardMeasurement.app_file
+            keyboard_app_metrics_bytes = $keyboardMeasurement.app_bytes
+            keyboard_app_metrics_sha256 = $keyboardMeasurement.app_sha256
+            keyboard_raw_arrival_count = `
+                $keyboardMeasurement.raw_arrival_count
+            keyboard_arrival_count = $keyboardMeasurement.arrival_count
+            keyboard_arrivals_after_target_discarded = `
+                $keyboardMeasurement.arrivals_after_target_discarded
+            keyboard_dispatch_count = $keyboardMeasurement.dispatch_count
+            keyboard_k1_published_count = `
+                $keyboardMeasurement.k1_published_count
+            keyboard_arrival_to_dispatch_percent = `
+                $keyboardMeasurement.arrival_to_dispatch_percent
+            keyboard_dispatch_to_present_percent = `
+                $keyboardMeasurement.dispatch_to_present_percent
+            keyboard_arrival_to_present_percent = `
+                $keyboardMeasurement.arrival_to_present_percent
             keyboard_raw_sample_count = `
                 $keyboardMeasurement.raw_sample_count
             keyboard_sample_count = $keyboardMeasurement.sample_count
@@ -2832,6 +3157,18 @@ try {
                 $keyboardMeasurement.visible_upload_count
             keyboard_visible_upload_percent = `
                 $keyboardMeasurement.visible_upload_percent
+            keyboard_input_to_dispatch_p50_ms = `
+                $keyboardMeasurement.input_to_dispatch_p50_ms
+            keyboard_input_to_dispatch_p95_ms = `
+                $keyboardMeasurement.input_to_dispatch_p95_ms
+            keyboard_dispatch_to_handled_p50_ms = `
+                $keyboardMeasurement.dispatch_to_handled_p50_ms
+            keyboard_dispatch_to_handled_p95_ms = `
+                $keyboardMeasurement.dispatch_to_handled_p95_ms
+            keyboard_handled_to_scene_p50_ms = `
+                $keyboardMeasurement.handled_to_scene_p50_ms
+            keyboard_handled_to_scene_p95_ms = `
+                $keyboardMeasurement.handled_to_scene_p95_ms
             keyboard_input_to_swap_p50_ms = `
                 $keyboardMeasurement.input_to_swap_p50_ms
             keyboard_input_to_swap_p95_ms = `
@@ -2909,6 +3246,7 @@ try {
         -not [bool]$_.fcp_complete
     }).Count -eq 0
     $keyboardComparisonValid = $false
+    $keyboardResponseRateMeasured = $false
     if ($KeyboardTypingPhase) {
         $keyboardComparisonValid =
             @($runRows | Where-Object {
@@ -2917,7 +3255,16 @@ try {
                 [int]$_.keyboard_sample_count -ne
                     [int]$_.keyboard_requested_samples
             }).Count -eq 0
+        $keyboardResponseRateMeasured =
+            @($runRows | Where-Object {
+                -not [bool]$_.keyboard_response_rate_measured -or
+                -not [bool]$_.keyboard_physical_input_count_verified -or
+                [int]$_.keyboard_arrival_count -ne
+                    [int]$_.keyboard_requested_samples
+            }).Count -eq 0
     }
+    $keyboardQuantitativeComparisonValid =
+        $keyboardComparisonValid -and $keyboardResponseRateMeasured
     $summary = [ordered]@{
         created_utc = [DateTime]::UtcNow.ToString('o')
         experiment = $effectiveExperiment
@@ -2958,9 +3305,14 @@ try {
         keyboard_samples_per_phase = $KeyboardSamplesPerPhase
         keyboard_comparison_valid = $false
         keyboard_latency_comparison_valid = $keyboardComparisonValid
-        keyboard_response_rate_measured = $false
+        keyboard_response_rate_measured = $keyboardResponseRateMeasured
+        keyboard_response_rate_comparison_valid =
+            $keyboardResponseRateMeasured
+        keyboard_quantitative_comparison_valid =
+            $keyboardQuantitativeComparisonValid
+        keyboard_text_correctness_verified = $false
         keyboard_comparison_scope =
-            'completed-presentations-latency-only'
+            'first-n-native-arrivals+matched-dispatches+presentations'
         jsc_jit_fixed_off = [bool]((
                 $isE1Experiment -and -not $ProductionE3Profile) -or
             $ForceJscJitOff)
@@ -3200,7 +3552,7 @@ finally {
         }
     }
 
-    # Always leave this dname stopped. Never use broad slay/process-name
+    # Always leave this dname stopped. Never use broad process-name
     # cleanup because Release and Debug may coexist on the device.
     if ($deviceSessionStarted) {
         try {
@@ -3316,14 +3668,25 @@ elseif ($KeyboardTypingPhase) {
         [int]$_.keyboard_sample_count -ne
             [int]$_.keyboard_requested_samples
     }).Count -eq 0
-    "KEYBOARD_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) latency_comparison_valid=$keyboardComparisonValid response_rate_measured=false overall_comparison_valid=false result=$work"
+    $keyboardResponseRateMeasured = @($runRows | Where-Object {
+        -not [bool]$_.keyboard_response_rate_measured -or
+        -not [bool]$_.keyboard_physical_input_count_verified -or
+        [int]$_.keyboard_arrival_count -ne
+            [int]$_.keyboard_requested_samples
+    }).Count -eq 0
+    $keyboardQuantitativeComparisonValid =
+        $keyboardComparisonValid -and $keyboardResponseRateMeasured
+    "KEYBOARD_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) latency_comparison_valid=$keyboardComparisonValid response_rate_measured=$keyboardResponseRateMeasured quantitative_comparison_valid=$keyboardQuantitativeComparisonValid overall_comparison_valid=false result=$work"
     foreach ($row in $runRows) {
-        "KEYBOARD_RUN run=$($row.run) variant=$($row.variant) status=$($row.keyboard_metrics_status) analyzed_samples=$($row.keyboard_sample_count) raw_samples=$($row.keyboard_raw_sample_count) discarded_after_target=$($row.keyboard_samples_after_target_discarded) physical_input_count_verified=$($row.keyboard_physical_input_count_verified) input_to_swap_p50_ms=$($row.keyboard_input_to_swap_p50_ms) input_to_swap_p95_ms=$($row.keyboard_input_to_swap_p95_ms) visible_upload_percent=$($row.keyboard_visible_upload_percent)"
+        "KEYBOARD_RUN run=$($row.run) variant=$($row.variant) status=$($row.keyboard_metrics_status) arrivals=$($row.keyboard_arrival_count) dispatches=$($row.keyboard_dispatch_count) presentations=$($row.keyboard_sample_count) arrival_to_dispatch_percent=$($row.keyboard_arrival_to_dispatch_percent) dispatch_to_present_percent=$($row.keyboard_dispatch_to_present_percent) arrival_to_present_percent=$($row.keyboard_arrival_to_present_percent) physical_input_count_verified=$($row.keyboard_physical_input_count_verified) input_to_dispatch_p95_ms=$($row.keyboard_input_to_dispatch_p95_ms) dispatch_to_handled_p95_ms=$($row.keyboard_dispatch_to_handled_p95_ms) handled_to_scene_p95_ms=$($row.keyboard_handled_to_scene_p95_ms) scene_to_swap_p95_ms=$($row.keyboard_scene_to_swap_p95_ms) input_to_swap_p95_ms=$($row.keyboard_input_to_swap_p95_ms)"
     }
     if (-not $keyboardComparisonValid) {
         "KEYBOARD_COMPARISON_LIMIT one_or_more_variants_lack_verified_complete_metric_window=true reason=observation-unavailable-or-incomplete-window"
     }
-    "KEYBOARD_COMPARISON_LIMIT response_rate_unmeasured=true scope=completed-presentations-latency-only"
+    if (-not $keyboardResponseRateMeasured) {
+        "KEYBOARD_COMPARISON_LIMIT response_rate_unmeasured=true reason=app-native-counter-unavailable-or-incomplete"
+    }
+    "KEYBOARD_COMPARISON_LIMIT overall_comparison_valid=false reason=typed-text-and-visible-caret-correctness-remain-user-assisted"
 }
 else {
     "INTERACTION_AB_OK experiment=$effectiveExperiment order=$Order runs=$($runRows.Count) result=$work"

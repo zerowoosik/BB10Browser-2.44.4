@@ -21,12 +21,16 @@ param(
         'production-jit-off',
         'production-dom-cache',
         'production-large-image',
+        'production-fcp-image-admission',
         'production-image-priority',
         'production-cache-384',
         'production-style-cache',
         'production-style-coalesce',
         'production-dns-naver',
         'production-dns-link',
+        'production-worker-32',
+        'production-worker-64',
+        'production-worker-96',
         'production-worker-128',
         'production-worker-256',
         'production-worker-512',
@@ -315,6 +319,7 @@ function Get-ProfileSettings {
         'jsc-baseline-threshold' = '1000'
         'jsc-dfg-threshold' = 'default'
         'large-image-async-visible' = 'off'
+        'fcp-image-admission' = 'off'
         'image-decoder-priority-boost' = 'off'
         'dom-cache-preserve-hits' = 'off'
         'loading-visible-tiles-only' = 'on'
@@ -377,6 +382,10 @@ function Get-ProfileSettings {
             $values['webprocess-prewarm'] = 'on'
             $values['large-image-async-visible'] = 'on'
         }
+        'production-fcp-image-admission' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['fcp-image-admission'] = 'on'
+        }
         'production-image-priority' {
             $values['webprocess-prewarm'] = 'on'
             $values['image-decoder-priority-boost'] = 'on'
@@ -400,6 +409,18 @@ function Get-ProfileSettings {
         'production-dns-link' {
             $values['webprocess-prewarm'] = 'on'
             $values['dns-prefetch'] = 'on'
+        }
+        'production-worker-32' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '32'
+        }
+        'production-worker-64' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '64'
+        }
+        'production-worker-96' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['worker-microtask-budget'] = '96'
         }
         'production-worker-128' {
             $values['webprocess-prewarm'] = 'on'

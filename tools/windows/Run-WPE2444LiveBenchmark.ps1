@@ -17,12 +17,16 @@ param(
         'production-jit-off',
         'production-dom-cache',
         'production-large-image',
+        'production-fcp-image-admission',
         'production-image-priority',
         'production-cache-384',
         'production-style-cache',
         'production-style-coalesce',
         'production-dns-naver',
         'production-dns-link',
+        'production-worker-32',
+        'production-worker-64',
+        'production-worker-96',
         'production-worker-128',
         'production-worker-256',
         'production-worker-512',
@@ -1261,6 +1265,7 @@ $profileValues = [ordered]@{
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
+    'fcp-image-admission' = 'off'
     'image-decoder-priority-boost' = 'off'
     'dom-cache-preserve-hits' = 'off'
     'loading-visible-tiles-only' = 'on'
@@ -1322,6 +1327,10 @@ switch ($TestProfile) {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['large-image-async-visible'] = 'on'
     }
+    'production-fcp-image-admission' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['fcp-image-admission'] = 'on'
+    }
     'production-image-priority' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['image-decoder-priority-boost'] = 'on'
@@ -1345,6 +1354,18 @@ switch ($TestProfile) {
     'production-dns-link' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['dns-prefetch'] = 'on'
+    }
+    'production-worker-32' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '32'
+    }
+    'production-worker-64' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '64'
+    }
+    'production-worker-96' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['worker-microtask-budget'] = '96'
     }
     'production-worker-128' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1398,6 +1419,7 @@ $requiredSettings = [ordered]@{
     'idle-frame-ms' = '33'
     'interaction-metrics' = 'off'
     'interaction-page-animation-frame-ms' = '100'
+    'fcp-image-admission' = $profileValues['fcp-image-admission']
     'image-decoder-priority-boost' =
         $profileValues['image-decoder-priority-boost']
     'jsc-compile-report' = 'off'
