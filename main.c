@@ -5597,7 +5597,7 @@ static void configure_wpe_child_environment(void)
                 axis_decision_source ? axis_decision_source : "default-24",
                 dispatch_source ? dispatch_source : "default-16",
                 g_scroll_smooth_settle_ms,
-                settle_source ? settle_source : "default-350");
+                settle_source ? settle_source : "default-200");
         app_log("GATE9_NATIVE_KINETIC owner=webcore capture_ms=%s gain=%s friction=%s max_velocity=%s sources=%s,%s,%s,%s",
                 kinetic_capture_buf, kinetic_gain_buf, kinetic_friction_buf,
                 kinetic_max_velocity_buf,

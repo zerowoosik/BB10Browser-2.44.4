@@ -110,3 +110,32 @@
 Reddit/스크롤 복구 변경만 되돌리려면 shared settings의
 `scroll-settle-ms=350`을 적용하고 앱을 정상 종료 후 다시 실행한다. 엔진이나
 BAR를 되돌릴 필요는 없다.
+
+## 7. B163 설치 및 최종 회귀
+
+- Debug/Release 실제 설치 버전: `1.0.0.163`, installer `result::success`,
+  `progress::100`
+- 두 설치본의 E5 엔진 SHA-256:
+  `e433ac2bfdb9288610160e756ba196ce7ae8f7a5b4369557e9105267e3f0f10a`
+- Debug/Release packaged settings와 shared settings SHA-256:
+  `05400c42d8f97d41d318cfb819d2841c8146d57d136bee6148bf6edf134b1585`
+- 최종 no-touch 회귀:
+  `C:\bb10dev\BB10Browser44\.device\b163-final-regression\no-touch-r1`
+- Naver, Daum, YouTube, Telegram, Reddit 탐색 성공 5/5, scroll probe 완료
+  5/5, 각 완료 시점 process state `HEALTHY`
+- Reddit 회귀에서 FCP 2.502초, load 19.778초, 스크롤 뒤 DOM +1,781,
+  이미지 +96, 완료 이미지 +34, 문서 높이 +15,314px를 확인했다.
+
+자동 scroll probe는 DOM의 `scrollTo()`를 쓰므로 physical scroll 종료 시점의
+200ms settle 경로를 직접 A/B하지 않는다. 따라서 위 수치는 사이트 회귀와
+lazy hydration 생존 증거이며, 150ms 빠른 물리 입력 후 복구는 실기기
+트랙패드 스크롤로 최종 체감 확인한다.
+
+## 8. 리팩터링 감사
+
+- 실패한 Reddit 실험 전용 profile 분기 32줄을 제거했다.
+- Build/Audit의 B160/B162 계약은 보존하고 B163부터 새 settings identity를
+  요구하도록 조건을 분리했다.
+- compiled settle 기본값 변경 후 남아 있던 진단 fallback 문구
+  `default-350`을 `default-200`으로 맞췄다. 이 문자열 정리는 실행 정책이나
+  패키지 동작을 바꾸지 않으므로 추가 앱/엔진 빌드는 필요하지 않다.
