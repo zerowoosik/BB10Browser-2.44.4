@@ -54,8 +54,15 @@ param(
     [string]$WebfontBlock = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$RamHttpCache = 'auto',
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 16 -and $_ -le 512) })]
+    [int]$MemoryResourceCacheMB = 0,
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$PageCache = 'auto',
     [ValidateScript({ $_ -eq 0 -or ($_ -ge 100 -and $_ -le 2048) })]
     [int]$MemGuardMB = 0,
+    [switch]$CollectMemoryTimeline,
+    [ValidateRange(2, 30)]
+    [int]$MemoryPollSeconds = 5,
     [switch]$CleanPerformance,
     [switch]$DiagnosticTrace,
     [switch]$PreserveDeviceArtifacts,
@@ -99,6 +106,8 @@ $timingLog = Join-Path $work 'timing.log'
 $childLog = Join-Path $work 'child.stderr.log'
 $processLog = Join-Path $work 'processes.log'
 $processMapLog = Join-Path $work 'webprocess-map.log'
+$memoryTimelineLog = Join-Path $work 'memory-timeline.log'
+$systemLog = Join-Path $work 'system.log'
 $domDump = Join-Path $work 'dom-dump.html'
 $slackCaptchaLog = Join-Path $work 'slack-captcha.log'
 $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
@@ -540,6 +549,8 @@ $stderr = @()
 $timing = @()
 $children = @()
 $processes = @()
+$memoryTimeline = @()
+$systemLines = @()
 $launchAttempts = 0
 $launchDetectionSeconds = 0.0
 $waitOutcome = 'fixed-duration'
@@ -605,6 +616,13 @@ try {
     }
     if ($RamHttpCache -ne 'auto') {
         $testSettings['ram-http-cache'] = $RamHttpCache
+    }
+    if ($MemoryResourceCacheMB -gt 0) {
+        $testSettings['memory-resource-cache-mb'] =
+            "$MemoryResourceCacheMB"
+    }
+    if ($PageCache -ne 'auto') {
+        $testSettings['page-cache'] = $PageCache
     }
     if ($MemGuardMB -gt 0) {
         $testSettings['mem-guard'] = "$MemGuardMB"
@@ -750,6 +768,44 @@ try {
         } else {
             "SITE_TEST_CAPTCHA_WAIT_LIMIT name=$safeOutputName elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
         }
+    } elseif ($CollectMemoryTimeline) {
+        $pollCount = [Math]::Ceiling(
+            $WaitSeconds / [double]$MemoryPollSeconds)
+        # One persistent SSH session avoids launch-time contention while still
+        # preserving a 5-second UI/Web/Network data-size timeline. pidin's
+        # process code column contains shared mappings, so the independent
+        # data column is retained instead of being mislabeled as private RSS.
+        $remoteMemoryWait = (
+            'i=0; while [ "$i" -lt {0} ]; do ' +
+            'echo MEMORY_SAMPLE_BEGIN index=$i; ' +
+            'grep -E ''^(MemTotal|MemFree):'' /proc/meminfo 2>/dev/null; ' +
+            'u=$(pidin ar 2>/dev/null | awk ''$2 == "{2}" {{ print $1; exit }}''); ' +
+            'w=$(pidin ar 2>/dev/null | awk ''$2 == "/apps/{2}/native/libexec/wpe-webkit-2.0/WPEWebProcess.bin" {{ print $1; exit }}''); ' +
+            'n=$(pidin ar 2>/dev/null | awk ''$2 == "/apps/{2}/native/libexec/wpe-webkit-2.0/WPENetworkProcess.bin" {{ print $1; exit }}''); ' +
+            'echo MEMORY_ROLE role=ui pid=${u:-0}; ' +
+            'if [ -n "$u" ]; then pidin -p $u -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
+            'echo MEMORY_ROLE role=web pid=${w:-0}; ' +
+            'if [ -n "$w" ]; then pidin -p $w -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
+            'echo MEMORY_ROLE role=network pid=${n:-0}; ' +
+            'if [ -n "$n" ]; then pidin -p $n -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
+            'if [ -z "$u" ] || [ -z "$w" ] || [ -z "$n" ]; then ' +
+            'echo MEMORY_CORE_EXITED index=$i; echo MEMORY_SAMPLE_END; exit 0; fi; ' +
+            'echo MEMORY_SAMPLE_END; sleep {1}; ' +
+            'i=$(expr "$i" + 1); done; echo MEMORY_WAIT_LIMIT; exit 0'
+        ) -f $pollCount, $MemoryPollSeconds, $DName
+        $memoryTimeline = Invoke-Device $remoteMemoryWait -AllowFailure
+        if (@($memoryTimeline | Where-Object {
+                    "$($_)" -match '^MEMORY_CORE_EXITED\b'
+                }).Count -gt 0) {
+            $waitOutcome = 'process-exited'
+            "SITE_TEST_PROCESS_EXITED name=$safeOutputName elapsed_seconds=$([Math]::Round($waitWatch.Elapsed.TotalSeconds, 3))"
+        } else {
+            $waitOutcome = 'memory-wait-limit'
+        }
+        # Capture the live slog2 tail before settings restore and relaunch can
+        # overwrite the closest system-level evidence of an OS memory action.
+        $systemLines = Invoke-Device `
+            'slog2info -S -n 2>/dev/null | tail -2000' -AllowFailure
     } else {
         Start-Sleep -Seconds $WaitSeconds
     }
@@ -772,11 +828,17 @@ try {
     $timing = Protect-SensitiveLines -Lines $timing
     $children = Protect-SensitiveLines -Lines $children
     $processes = Protect-SensitiveLines -Lines $processes
+    $memoryTimeline = Protect-SensitiveLines -Lines $memoryTimeline
+    $systemLines = Protect-SensitiveLines -Lines $systemLines
     Write-Lines $debugLog $debug
     Write-Lines $stderrLog $stderr
     Write-Lines $timingLog $timing
     Write-Lines $childLog $children
     Write-Lines $processLog $processes
+    if ($CollectMemoryTimeline) {
+        Write-Lines $memoryTimelineLog $memoryTimeline
+        Write-Lines $systemLog $systemLines
+    }
     Copy-FromDevice $remoteProcessMap $processMapLog -AllowFailure | Out-Null
     $domDumpCopied =
         Copy-FromDevice $remoteDomDump $domDump -AllowFailure
@@ -894,6 +956,8 @@ foreach ($artifactPath in @(
         $childLog,
         $processLog,
         $processMapLog,
+        $memoryTimelineLog,
+        $systemLog,
         $domDump,
         $slackCaptchaLog,
         (Join-Path $work 'restore.log'))) {
@@ -1160,7 +1224,17 @@ $result = [ordered]@{
     content_filter = $effectiveContentFilter
     webfont_block = $effectiveWebfontBlock
     ram_http_cache = $RamHttpCache
+    memory_resource_cache_mb = $MemoryResourceCacheMB
+    page_cache = $PageCache
     mem_guard_mb = $MemGuardMB
+    collect_memory_timeline = [bool]$CollectMemoryTimeline
+    memory_poll_seconds = $MemoryPollSeconds
+    memory_sample_count = @($memoryTimeline | Where-Object {
+            "$($_)" -match '^MEMORY_SAMPLE_BEGIN\b'
+        }).Count
+    memory_core_exit_observed = @($memoryTimeline | Where-Object {
+            "$($_)" -match '^MEMORY_CORE_EXITED\b'
+        }).Count -gt 0
     diagnostic_trace = [bool]$DiagnosticTrace
     preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
     preserved_shared_directory = if ($PreserveDeviceArtifacts) {
