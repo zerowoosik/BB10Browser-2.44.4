@@ -94,8 +94,11 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 =
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 163) {
+    '05400c42d8f97d41d318cfb819d2841c8146d57d136bee6148bf6edf134b1585'
+} else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
+}
 $expectedHotBaselineSettingsBytes = [long]4214
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
