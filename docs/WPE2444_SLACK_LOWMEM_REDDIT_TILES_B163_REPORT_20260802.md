@@ -5,10 +5,10 @@
 - Slack 전체 워크스페이스 종료는 앱의 100MB guard나 WebProcess crash가 아니라,
   시스템 여유 메모리가 약 133~145MB까지 내려간 뒤 BB10 OS가 현재 전면 앱을
   종료한 것이다.
-- Slack은 앱 설정만으로 생존할 수 있다. 전용 조합은 `jsc-ram=512`,
-  `ram-http-cache=off`, `memory-resource-cache-mb=64`, `page-cache=off`이며,
-  454초 이상 UI/Web/Network 세 프로세스가 유지됐다.
-- 위 Slack 전용 조합을 일반 웹 기본값으로 쓰면 로딩 성능을 잃으므로, 일반
+- `jsc-ram=512`, `ram-http-cache=off`, `memory-resource-cache-mb=64`,
+  `page-cache=off` 조합은 시험용 Slack 로드에서 454초 이상 프로세스를
+  유지했지만, 로그인된 전체 워크스페이스 생존을 증명하지 못했다.
+- 위 Slack 저메모리 후보를 일반 웹 기본값으로 쓰면 로딩 성능을 잃으므로, 일반
   기본값은 `jsc-ram=768`, HTTP cache 192MB, resource cache 128MB,
   page cache on을 유지한다.
 - Reddit의 군데군데 늦게 채워지는 화면은 이미지 디코더/GL 실패보다,
@@ -59,9 +59,35 @@
 | JSC 768MB | free 약 145MB에서 OS 종료 | 제외 |
 | HTTP cache on | free 약 145MB에서 OS 종료 | 제외 |
 
-현재 WPE 2.44.4/Q20에서도 Slack의 앱 설정 경로는 끝나지 않았다. 위 전용
-프로필은 생존하지만 일반 웹 성능과 교환관계가 있으므로 사이트 전용으로만
-사용해야 한다.
+이 결과만으로 현재 WPE 2.44.4/Q20에서 전체 Slack 워크스페이스가 생존한다고
+판정해서는 안 된다. 당시 시험은 실제 로그인된 워크스페이스가 화면을 구성하는
+최대 메모리 구간과 동등하지 않았다.
+
+### 3.1 실사용 전체 워크스페이스 반증 (2026-08-02)
+
+동일한 shared 저메모리 설정을 적용한 뒤 사용자가 로그인된 워크스페이스에
+진입한 실사용 시도에서 다음 시스템 로그를 확인했다.
+
+| 시각 | BB10 여유 메모리 | 상태 |
+|---|---:|---|
+| 08:06:33 | 349MB | EarlyWarning 진입 |
+| 08:07:32 | 249MB | Warning 진입 |
+| 08:07:48 | 196MB | Warning 지속 |
+| 08:08:04 | 148MB | Severe 진입 |
+| 08:08:04 | 148MB | 백그라운드 종료 대상이 없어 현재 브라우저에 exit 요청 |
+| 08:08:06 | 265MB 이상 회복 | 브라우저 전체 프로세스 종료 확인 |
+
+crash signal이나 WebKit assertion보다 BB10 `MemoryMonitor`의 현재 앱 종료 요청이
+먼저 기록됐다. 따라서 100MB guard, JSC 512MB, HTTP cache off, resource cache
+64MB, page cache off까지 적용해도 **실제 전체 워크스페이스에서는 OS 저메모리
+종료를 막지 못한다.**
+
+기기 이벤트상 Release는 시작 후 약 5초에 사용자 닫기 이벤트로 종료됐고,
+직후 같은 shared 설정과 같은 E5 엔진의 Debug에서 전체 워크스페이스 시도가
+진행됐다. 그러므로 정확한 Release 로그인 회차의 형식적 비교는 아니지만,
+기존의 “저메모리 조합으로 Slack 전체 워크스페이스가 해결됐다”는 판정은
+철회한다. 현재 증거로는 WPE 2.44.4/Q20의 앱 설정만으로 전체 Slack
+워크스페이스를 안정적으로 사용하는 경로가 없다.
 
 ## 4. Reddit 원인과 후보 A/B
 
