@@ -2795,27 +2795,54 @@ foreach ($name in $expected.Keys) {
 }
 if ($isE1Experiment) {
     $mandatoryExperimentProperties = @(
-        'e1_runtime_defaults',
         'build_flavor',
         'diagnostic_profile'
     )
     if ($ProductionE3Profile) {
-        $mandatoryExperimentProperties += @(
-            'require_e3_pgo_use',
-            'pgo_stage',
-            'pgo_stage_complete_status',
-            'pgo_stage_staged_engine_sha256',
-            'pgo_stage_source_engine_sha256',
-            'pgo_parent_e1_artifact_volume',
-            'keyboard_state_contract',
-            'keyboard_attribution',
-            'keyboard_coverage',
-            'keyboard_priority_default',
-            'keyboard_metrics_default'
-        )
+        if ($isE5ConsolidatedProvenance) {
+            # E5 preserves the audited E3 app entry while replacing the
+            # engine artifact. Its provenance binds both bases and the E5
+            # artifact gates instead of copying the older E1/E3 contract
+            # fields. Runtime appmetrics below independently prove that the
+            # native keyboard-arrival channel is present in the installed
+            # entry before any latency result can become eligible.
+            $mandatoryExperimentProperties += @(
+                'e5_source_engine_sha256',
+                'e5_profile',
+                'e5_build_manifest_sha256',
+                'e5_artifact_gate_sha256',
+                'e5_default',
+                'product_base_bar',
+                'product_base_bar_sha256',
+                'product_base_app_commit',
+                'product_base_engine_sha256',
+                'app_base_bar',
+                'app_base_bar_sha256',
+                'app_base_entry_sha256',
+                'app_base_settings_sha256',
+                'app_base_artifact_volume'
+            )
+        }
+        else {
+            $mandatoryExperimentProperties += @(
+                'e1_runtime_defaults',
+                'require_e3_pgo_use',
+                'pgo_stage',
+                'pgo_stage_complete_status',
+                'pgo_stage_staged_engine_sha256',
+                'pgo_stage_source_engine_sha256',
+                'pgo_parent_e1_artifact_volume',
+                'keyboard_state_contract',
+                'keyboard_attribution',
+                'keyboard_coverage',
+                'keyboard_priority_default',
+                'keyboard_metrics_default'
+            )
+        }
     }
     else {
         $mandatoryExperimentProperties += @(
+            'e1_runtime_defaults',
             'require_e1_integrated',
             'e1_integrated_source_engine_sha256'
         )
@@ -2829,40 +2856,72 @@ if ($isE1Experiment) {
             "$($provenance.diagnostic_profile)" -cne 'debug-opt-in') {
         throw "Keyboard A/B requires the Debug diagnostic package because Release forces startup/keyboard metrics off: flavor=$($provenance.build_flavor) profile=$($provenance.diagnostic_profile)"
     }
-    if ("$($provenance.e1_runtime_defaults)" -cne
-            'baseline-opt-in-process-restart') {
+    if (-not $isE5ConsolidatedProvenance -and
+            "$($provenance.e1_runtime_defaults)" -cne
+                'baseline-opt-in-process-restart') {
         throw "Unexpected E1 runtime contract: $($provenance.e1_runtime_defaults)"
     }
     if ($ProductionE3Profile) {
-        if ($provenance.require_e3_pgo_use -isnot [bool] -or
-                $provenance.require_e3_pgo_use -ne $true) {
-            throw 'Production E3 A/B refuses a BAR not packaged with require_e3_pgo_use=true.'
+        if ($isE5ConsolidatedProvenance) {
+            if ("$($provenance.e5_default)" -cne 'off' -or
+                    "$($provenance.e5_profile)" -cnotmatch
+                        '^bb10browser-2444-e5-consolidated-r[1-9][0-9]*$' -or
+                    "$($provenance.e5_artifact_volume)" -cnotmatch
+                        '^bb10browser-2444-artifacts-e5-consolidated-r[1-9][0-9]*$' -or
+                    "$($provenance.app_base_artifact_volume)" -cne
+                        'bb10browser-2444-artifacts-e3-pgo-use-r4') {
+                throw 'Production E5 keyboard measurement contracts do not match the audited consolidated artifact.'
+            }
+            foreach ($hashProperty in @(
+                    'e5_build_manifest_sha256',
+                    'e5_artifact_gate_sha256',
+                    'product_base_bar_sha256',
+                    'product_base_engine_sha256',
+                    'app_base_bar_sha256')) {
+                [void](Normalize-Sha256 "$($provenance.$hashProperty)")
+            }
+            $e5AppEntryHash = Normalize-Sha256 `
+                "$($provenance.app_base_entry_sha256)"
+            $e5AppSettingsHash = Normalize-Sha256 `
+                "$($provenance.app_base_settings_sha256)"
+            if ($e5AppEntryHash -ne $expected.entry -or
+                    $e5AppSettingsHash -ne $expected.settings) {
+                throw "Production E5 app-base identity mismatch entry=$e5AppEntryHash settings=$e5AppSettingsHash"
+            }
+            $e1SourceEngineHash = Normalize-Sha256 `
+                "$($provenance.e5_source_engine_sha256)"
         }
-        if ("$($provenance.pgo_stage)" -cne 'e3-use' -or
-                "$($provenance.pgo_stage_complete_status)" -cne 'pass') {
-            throw "Production E3 PGO contract is incomplete stage=$($provenance.pgo_stage) status=$($provenance.pgo_stage_complete_status)"
+        else {
+            if ($provenance.require_e3_pgo_use -isnot [bool] -or
+                    $provenance.require_e3_pgo_use -ne $true) {
+                throw 'Production E3 A/B refuses a BAR not packaged with require_e3_pgo_use=true.'
+            }
+            if ("$($provenance.pgo_stage)" -cne 'e3-use' -or
+                    "$($provenance.pgo_stage_complete_status)" -cne 'pass') {
+                throw "Production E3 PGO contract is incomplete stage=$($provenance.pgo_stage) status=$($provenance.pgo_stage_complete_status)"
+            }
+            $e3StagedEngineHash = Normalize-Sha256 `
+                "$($provenance.pgo_stage_staged_engine_sha256)"
+            if ($e3StagedEngineHash -ne $expected.engine) {
+                throw "Production E3 staged engine hash mismatch provenance=$e3StagedEngineHash expected=$($expected.engine)"
+            }
+            if ("$($provenance.pgo_parent_e1_artifact_volume)" -cne
+                    'bb10browser-2444-artifacts-e1-integrated-r3') {
+                throw "Unexpected E3 parent E1 artifact volume: $($provenance.pgo_parent_e1_artifact_volume)"
+            }
+            if ("$($provenance.keyboard_state_contract)" -cne
+                    '384-bytes+3x128+offsets-0-128-256' -or
+                    "$($provenance.keyboard_attribution)" -cne
+                        'newest-only-32ms-match-no-input-serialization' -or
+                    "$($provenance.keyboard_coverage)" -cne
+                        'native-web-key-events-only-ime-and-js-bridge-excluded' -or
+                    "$($provenance.keyboard_priority_default)" -cne 'off' -or
+                    "$($provenance.keyboard_metrics_default)" -cne 'off') {
+                throw 'Production E3 keyboard measurement contracts do not match the audited engine.'
+            }
+            $e1SourceEngineHash = Normalize-Sha256 `
+                "$($provenance.pgo_stage_source_engine_sha256)"
         }
-        $e3StagedEngineHash = Normalize-Sha256 `
-            "$($provenance.pgo_stage_staged_engine_sha256)"
-        if ($e3StagedEngineHash -ne $expected.engine) {
-            throw "Production E3 staged engine hash mismatch provenance=$e3StagedEngineHash expected=$($expected.engine)"
-        }
-        if ("$($provenance.pgo_parent_e1_artifact_volume)" -cne
-                'bb10browser-2444-artifacts-e1-integrated-r3') {
-            throw "Unexpected E3 parent E1 artifact volume: $($provenance.pgo_parent_e1_artifact_volume)"
-        }
-        if ("$($provenance.keyboard_state_contract)" -cne
-                '384-bytes+3x128+offsets-0-128-256' -or
-                "$($provenance.keyboard_attribution)" -cne
-                    'newest-only-32ms-match-no-input-serialization' -or
-                "$($provenance.keyboard_coverage)" -cne
-                    'native-web-key-events-only-ime-and-js-bridge-excluded' -or
-                "$($provenance.keyboard_priority_default)" -cne 'off' -or
-                "$($provenance.keyboard_metrics_default)" -cne 'off') {
-            throw 'Production E3 keyboard measurement contracts do not match the audited engine.'
-        }
-        $e1SourceEngineHash = Normalize-Sha256 `
-            "$($provenance.pgo_stage_source_engine_sha256)"
     }
     else {
         if ($provenance.require_e1_integrated -isnot [bool] -or
