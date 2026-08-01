@@ -2693,15 +2693,94 @@ if ($actualBarHash -ne $expected.bar) {
 $actualProvenanceHash = (Get-FileHash -Algorithm SHA256 `
     -LiteralPath $provenancePath).Hash.ToLowerInvariant()
 $provenance = Get-Content -Raw -LiteralPath $provenancePath | ConvertFrom-Json
-foreach ($property in @('bar_file', 'bar_sha256', 'entry_sha256',
-        'engine_sha256', 'settings_sha256', 'app_commit', 'artifact_volume')) {
+$provenanceSchema = "$($provenance.schema)"
+$isE5ConsolidatedProvenance = $provenanceSchema -ceq
+    'wpe2444-e5-consolidated-bar-v1'
+$mandatoryProvenanceProperties = @(
+    'bar_sha256',
+    'entry_sha256',
+    'engine_sha256',
+    'settings_sha256',
+    'app_commit'
+)
+if ($isE5ConsolidatedProvenance) {
+    $mandatoryProvenanceProperties += @(
+        'status',
+        'build_id',
+        'build_flavor',
+        'package_profile',
+        'e5_artifact_volume',
+        'staging_dir',
+        'package_descriptor_name'
+    )
+}
+else {
+    $mandatoryProvenanceProperties += @('bar_file', 'artifact_volume')
+}
+foreach ($property in $mandatoryProvenanceProperties) {
     if (-not ($provenance.PSObject.Properties.Name -contains $property) -or
             [string]::IsNullOrWhiteSpace("$($provenance.$property)")) {
         throw "Provenance is missing mandatory property: $property"
     }
 }
-if ("$($provenance.bar_file)" -cne (Split-Path $bar -Leaf)) {
-    throw "Provenance bar_file mismatch actual=$(Split-Path $bar -Leaf) recorded=$($provenance.bar_file)"
+$actualBarLeaf = Split-Path $bar -Leaf
+$provenanceArtifactVolume = ''
+if ($isE5ConsolidatedProvenance) {
+    if ("$($provenance.status)" -cne 'pass') {
+        throw "E5 provenance status is not pass: $($provenance.status)"
+    }
+    $buildIdText = "$($provenance.build_id)"
+    if ($buildIdText -cnotmatch '^[1-9][0-9]*$') {
+        throw "E5 provenance build_id is malformed: $buildIdText"
+    }
+    $buildFlavor = "$($provenance.build_flavor)"
+    if ($buildFlavor -notin @('Debug', 'Release') -or
+            $actualBarLeaf -cnotmatch
+                "-$([regex]::Escape($buildFlavor))-Rooted[.]bar$") {
+        throw (
+            'E5 provenance flavor/BAR mismatch: ' +
+            "flavor=$buildFlavor bar=$actualBarLeaf"
+        )
+    }
+    if ("$($provenance.package_profile)" -cnotmatch
+            "^b$([regex]::Escape($buildIdText))-e5-consolidated-r[1-9][0-9]*$") {
+        throw (
+            'E5 provenance package profile/build mismatch: ' +
+            "build_id=$buildIdText profile=$($provenance.package_profile)"
+        )
+    }
+    $barStem = [IO.Path]::GetFileNameWithoutExtension($actualBarLeaf)
+    $descriptorPattern =
+        '^\.descriptor-' + [regex]::Escape($barStem) +
+        '-(?<stamp>[0-9]{8}-[0-9]{6})[.]xml$'
+    $descriptorMatch = [regex]::Match(
+        "$($provenance.package_descriptor_name)",
+        $descriptorPattern
+    )
+    if (-not $descriptorMatch.Success) {
+        throw (
+            'E5 provenance descriptor/BAR mismatch: ' +
+            "descriptor=$($provenance.package_descriptor_name) " +
+            "bar=$actualBarLeaf"
+        )
+    }
+    $expectedStagingLeaf =
+        ".staging-$barStem-$($descriptorMatch.Groups['stamp'].Value)"
+    $actualStagingLeaf = Split-Path "$($provenance.staging_dir)" -Leaf
+    if ($actualStagingLeaf -cne $expectedStagingLeaf) {
+        throw (
+            'E5 provenance staging/descriptor mismatch: ' +
+            "expected=$expectedStagingLeaf " +
+            "actual=$actualStagingLeaf"
+        )
+    }
+    $provenanceArtifactVolume = "$($provenance.e5_artifact_volume)"
+}
+else {
+    if ("$($provenance.bar_file)" -cne $actualBarLeaf) {
+        throw "Provenance bar_file mismatch actual=$actualBarLeaf recorded=$($provenance.bar_file)"
+    }
+    $provenanceArtifactVolume = "$($provenance.artifact_volume)"
 }
 $provenanceHashes = [ordered]@{
     bar = Normalize-Sha256 "$($provenance.bar_sha256)"
@@ -3337,7 +3416,7 @@ try {
         installed_engine_sha256 = $expected.engine
         installed_settings_sha256 = $expected.settings
         app_commit = "$($provenance.app_commit)"
-        artifact_volume = "$($provenance.artifact_volume)"
+        artifact_volume = $provenanceArtifactVolume
         e1_integrated_source_engine_sha256 = if ($isE1Experiment) {
             $e1SourceEngineHash
         } else {
