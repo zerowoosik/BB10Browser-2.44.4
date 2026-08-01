@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$DescriptorPath,
     [ValidateRange(1, 65535)]
-    [int]$ExpectedBuildId = 161,
+    [int]$ExpectedBuildId = 162,
     [Parameter(Mandatory = $true)]
     [ValidateSet('Debug', 'Release')]
     [string]$ExpectedFlavor,
@@ -142,6 +142,9 @@ $requiredAppMarkers = @(
     'APP_KEYBOARD_NATIVE feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1 event=arrival',
     'APP_KEYBOARD_NATIVE feature=BB10_WPE2444_KEYBOARD_PRIORITY_E1 event=dispatch'
 )
+if ($ExpectedBuildId -ge 162) {
+    $requiredAppMarkers += 'GATE7_MEM_GUARD_RANGE'
+}
 
 if (-not $contractFinalized) {
     throw (
@@ -150,9 +153,10 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -ne 161) {
-    throw 'The consolidated E5 candidate is pinned to BuildId 161.'
+if ($ExpectedBuildId -notin @(161, 162)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 or 162 only.'
 }
+$candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $bar = Join-Path $root $BarRel
@@ -525,7 +529,7 @@ Assert-ManifestRows -Text $packageInputsText `
         "app_commit=$ExpectedAppCommit",
         "build_id_override=$ExpectedBuildId",
         "build_flavor=$ExpectedFlavor",
-        'package_profile=b161-e5-consolidated-r1',
+        "package_profile=$candidatePackageProfile",
         "package_descriptor_name=$descriptorName",
         "package_descriptor_entry=$descriptorEntry",
         "product_base_bar_sha256=$ExpectedProductBaseBarSha256",

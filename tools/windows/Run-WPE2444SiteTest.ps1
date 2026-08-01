@@ -54,6 +54,8 @@ param(
     [string]$WebfontBlock = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$RamHttpCache = 'auto',
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 100 -and $_ -le 2048) })]
+    [int]$MemGuardMB = 0,
     [switch]$CleanPerformance,
     [switch]$DiagnosticTrace,
     [switch]$PreserveDeviceArtifacts,
@@ -601,6 +603,9 @@ try {
     }
     if ($RamHttpCache -ne 'auto') {
         $testSettings['ram-http-cache'] = $RamHttpCache
+    }
+    if ($MemGuardMB -gt 0) {
+        $testSettings['mem-guard'] = "$MemGuardMB"
     }
     # Preserve the operator's exact pre-test storage policy when auto is
     # requested. Explicit on/off is useful for site compatibility A/B runs,
@@ -1153,6 +1158,7 @@ $result = [ordered]@{
     content_filter = $effectiveContentFilter
     webfont_block = $effectiveWebfontBlock
     ram_http_cache = $RamHttpCache
+    mem_guard_mb = $MemGuardMB
     diagnostic_trace = [bool]$DiagnosticTrace
     preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
     preserved_shared_directory = if ($PreserveDeviceArtifacts) {

@@ -310,9 +310,10 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_GOV_CACHE_CLEAR_INTERVAL_MS 30000
 #define BROWSER_RECOVER_WINDOW_MS 60000
 #define BROWSER_RECOVER_MAX_PER_WINDOW 2
-/* The current Q20 profile has been exercised with a 300MB hard guard. Values
- * below that remain clamped; higher values stay available as safety knobs. */
-#define BROWSER_MEM_GUARD_MIN_MB 300
+/* Keep 300MB as the production default, but expose 100-2048MB as an app-side
+ * runtime knob.  This lets a rooted-device A/B lower the guard without
+ * rebuilding either the app or engine for every candidate. */
+#define BROWSER_MEM_GUARD_MIN_MB 100
 #define DEBUG_LOG_BUFFER_BYTES 32768
 #define TOUCH_LOG_BUFFER_BYTES 8192
 #define RUNTIME_LOG_FLUSH_INTERVAL_MS 5000
@@ -872,6 +873,18 @@ typedef struct {
     char last_event[32];
     port_gate_t gate;
 } app_state_t;
+
+/* Preserve the proven 300MB emergency floor at the production default.  A
+ * deliberately lower mem-guard setting lowers the immediate floor with it;
+ * otherwise the old fixed 300MB check would silently defeat the runtime
+ * knob even though the parser accepted 100-299MB. */
+static int browser_mem_guard_emergency_mb(const app_state_t *state)
+{
+    if (state && state->browser_mem_guard_mb > 0 &&
+            state->browser_mem_guard_mb < BROWSER_MEM_GUARD_EMERGENCY_MB)
+        return state->browser_mem_guard_mb;
+    return BROWSER_MEM_GUARD_EMERGENCY_MB;
+}
 
 static screen_context_t g_screen_context;
 static screen_session_t g_trackpad_joystick_session;
@@ -6508,6 +6521,11 @@ static void browser_load_config(app_state_t *state)
         app_log("GATE7_MEM_GUARD_CONFIG source=default guard_mb=%d missing=%s,%s errno=%d",
                 state->browser_mem_guard_mb, MEM_GUARD_FILE, SANDBOX_MEM_GUARD_FILE, errno);
     }
+    app_log("GATE7_MEM_GUARD_RANGE min_mb=%d default_mb=%d emergency_cap_mb=%d effective_emergency_mb=%d",
+            BROWSER_MEM_GUARD_MIN_MB,
+            BROWSER_MEM_GUARD_DEFAULT_MB,
+            BROWSER_MEM_GUARD_EMERGENCY_MB,
+            browser_mem_guard_emergency_mb(state));
 
     /* b52: default observe-only. With the GPU fence keeping GL clean and
      * crash-parking keeping the phone alive, the watchdog's remaining job is
@@ -13923,6 +13941,7 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
     int suspend_mb;
     int resume_mb;
     int cache_clear_mb;
+    int emergency_mb;
 
     if (state->browser_engine_parked) {
         return;
@@ -13937,6 +13956,7 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
     suspend_mb = browser_governor_suspend_mb();
     resume_mb = browser_governor_resume_mb();
     cache_clear_mb = browser_governor_cache_clear_mb();
+    emergency_mb = browser_mem_guard_emergency_mb(state);
     {
         static int logged_cache_clear_mb = -1;
         if (logged_cache_clear_mb != cache_clear_mb) {
@@ -13948,7 +13968,7 @@ static void browser_run_memory_governor(app_state_t *state, long long free_mb, l
     cache_clear_busy = state->browser_load_in_progress || post_load_grace ||
         editor_grace || foreground_resume_grace ||
         now < state->browser_governor_interaction_grace_until_ms;
-    if (free_mb >= BROWSER_MEM_GUARD_EMERGENCY_MB &&
+    if (free_mb >= emergency_mb &&
             free_mb < cache_clear_mb && g_webkit_context &&
             (!cache_clear_busy || free_mb < suspend_mb) &&
             (state->browser_last_cache_clear_ms <= 0 ||
@@ -15053,6 +15073,7 @@ static void browser_check_memory_guard(app_state_t *state)
     long long drop_mb = 0;
     long long log_interval_ms;
     long long guard_delay_ms;
+    int emergency_mb;
     const char *trip_reason = NULL;
     bool busy_grace;
     bool prev_set;
@@ -15080,7 +15101,9 @@ static void browser_check_memory_guard(app_state_t *state)
         return;
     }
 
-    if (interaction_priority && free_mb >= BROWSER_MEM_GUARD_EMERGENCY_MB) {
+    emergency_mb = browser_mem_guard_emergency_mb(state);
+
+    if (interaction_priority && free_mb >= emergency_mb) {
         state->browser_prev_free_mb = free_mb;
         return;
     }
@@ -15130,7 +15153,7 @@ static void browser_check_memory_guard(app_state_t *state)
     /* The hard emergency path must win without first hiding the page,
      * cancelling kinetic input, or enqueueing cache work. Those governor and
      * drain actions are useful only while enough RAM remains to recover. */
-    if (free_mb >= BROWSER_MEM_GUARD_EMERGENCY_MB) {
+    if (free_mb >= emergency_mb) {
         browser_run_memory_governor(state, free_mb, now);
         browser_run_drain_watchdog(state, free_mb, now);
     }
@@ -15141,7 +15164,7 @@ static void browser_check_memory_guard(app_state_t *state)
     guard_delay_ms = busy_grace ? BROWSER_MEM_GUARD_BUSY_DEBOUNCE_MS :
         BROWSER_MEM_GUARD_DEBOUNCE_MS;
 
-    if (free_mb < BROWSER_MEM_GUARD_EMERGENCY_MB) {
+    if (free_mb < emergency_mb) {
         trip_reason = "emergency-floor";
     } else if (free_mb < state->browser_mem_guard_mb) {
         if (state->browser_mem_guard_low_since_ms <= 0) {

@@ -3,7 +3,7 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string]$BuildFlavor,
     [ValidateRange(1, 65535)]
-    [int]$BuildId = 161,
+    [int]$BuildId = 162,
     [string]$ProductBaseBarRel = '',
     [string]$ProductBaseProvenanceRel = '',
     [string]$AppBaseBarRel = '',
@@ -14,7 +14,8 @@ param(
         'bb10browser-2444-artifacts-e5-consolidated-r2'
 )
 
-# Build B161 in two audited stages. First, the standard E3 packager rebuilds
+# Build the app-only successor to B161 in two audited stages. First, the
+# standard E3 packager rebuilds
 # the current committed app executable and packages current settings/assets.
 # Second, this tool overlays only the consolidated E5 engine and its evidence.
 # B160 remains the immutable measured-product ancestor for an explicit app
@@ -93,9 +94,10 @@ if (-not $contractFinalized) {
         'engine hashes before use.'
     )
 }
-if ($BuildId -ne 161) {
-    throw 'The consolidated E5 candidate is pinned to BuildId 161.'
+if ($BuildId -notin @(161, 162)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 or 162 only.'
 }
+$candidatePackageProfile = "b$BuildId-e5-consolidated-r1"
 if ($E5ArtifactVolume -cne $expectedE5ArtifactVolume) {
     throw "Unexpected E5 artifact volume: $E5ArtifactVolume"
 }
@@ -110,11 +112,11 @@ if ([string]::IsNullOrWhiteSpace($ProductBaseProvenanceRel)) {
 }
 if ([string]::IsNullOrWhiteSpace($AppBaseBarRel)) {
     $AppBaseBarRel =
-        "BB10Browser44-WPE2444-B161-E5Consolidated-E3AppBase-$BuildFlavor-Rooted.bar"
+        "BB10Browser44-WPE2444-B$BuildId-E5Consolidated-E3AppBase-$BuildFlavor-Rooted.bar"
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
     $OutputBar =
-        "BB10Browser44-WPE2444-B161-E5Consolidated-$BuildFlavor-Rooted.bar"
+        "BB10Browser44-WPE2444-B$BuildId-E5Consolidated-$BuildFlavor-Rooted.bar"
 }
 $safeOutput = (
     [IO.Path]::GetFileNameWithoutExtension($OutputBar) -replace
@@ -135,13 +137,13 @@ $descriptorPath = Join-Path $root $descriptorName
 $descriptorEntry = "native/$descriptorName"
 if ([string]::IsNullOrWhiteSpace($AppBaseRuntimeVolume)) {
     $AppBaseRuntimeVolume = (
-        'bb10browser44-runtime-b161-e5-appbase-' +
+        "bb10browser44-runtime-b$BuildId-e5-appbase-" +
         "$($BuildFlavor.ToLowerInvariant())-$stamp"
     )
 }
 if ([string]::IsNullOrWhiteSpace($ContainerName)) {
     $ContainerName = (
-        'bb10browser44-e5-b161-' +
+        "bb10browser44-e5-b$BuildId-" +
         "$($BuildFlavor.ToLowerInvariant())-$stamp"
     )
 }
@@ -471,7 +473,7 @@ if ($appBaseAppCommit -cne $appCommit -or
         $appBaseBarSha256 -cne (Get-LowerSha256 -Path $appBaseBar) -or
         $appBaseEngineSha256 -cne $expectedProductBaseEngineSha256 -or
         $appBaseSettingsSha256 -cne $expectedProductBaseSettingsSha256 -or
-        $appBaseProfile -cne 'b161-e3-pgo-use-r4' -or
+        $appBaseProfile -cne "b$BuildId-e3-pgo-use-r4" -or
         $appBaseBuildId -ne $BuildId -or
         $appBaseFlavor -cne $BuildFlavor -or
         $appBaseDiagnosticProfile -cne $expectedDiagnosticProfile -or
@@ -704,7 +706,7 @@ echo "E5_OVERLAY_ENGINE_OK source_sha256=`$source_sha staged_sha256=`$candidate_
     }
     Set-ExactPackageRow -Lines $packageLines `
         -Key 'package_profile' `
-        -Value 'b161-e5-consolidated-r1'
+        -Value $candidatePackageProfile
     Set-ExactPackageRow -Lines $packageLines `
         -Key 'package_descriptor_name' `
         -Value $descriptorName
@@ -861,7 +863,7 @@ echo "E5_OVERLAY_ENGINE_OK source_sha256=`$source_sha staged_sha256=`$candidate_
         } else {
             'release-off'
         }
-        package_profile = 'b161-e5-consolidated-r1'
+        package_profile = $candidatePackageProfile
         bar_sha256 = $barSha256
         entry_sha256 = $appBaseEntrySha256
         settings_sha256 = $appBaseSettingsSha256
