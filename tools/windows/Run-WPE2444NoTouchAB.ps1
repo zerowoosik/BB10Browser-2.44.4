@@ -35,6 +35,9 @@ param(
         'production-worker-256',
         'production-worker-512',
         'production-messageport',
+        'production-reddit-recovery4',
+        'production-reddit-raster',
+        'production-reddit-cull-off',
         'production-worker-128-messageport',
         'production-worker-256-messageport',
         'production-worker-512-messageport'
@@ -61,6 +64,8 @@ param(
     [int]$NamuwikiRuns = 1,
     [ValidateRange(0, 10)]
     [int]$RuliwebRuns = 1,
+    [ValidateRange(0, 10)]
+    [int]$RedditRuns = 0,
     [ValidateRange(90, 300)]
     [int]$ControllerReadyTimeoutSeconds = 90,
     [switch]$PreserveDeviceArtifacts,
@@ -335,6 +340,12 @@ function Get-ProfileSettings {
         'loading-style-frame-coalesce' = 'off'
         'worker-microtask-budget' = '0'
         'messageport-handler-coalescing' = 'off'
+        'scroll-first-raster' = 'on'
+        'cull-offscreen-tiles' = 'on'
+        'scroll-raster-idle-tiles' = '3'
+        'scroll-raster-idle-tiles-max' = '4'
+        'idle-upload-tiles' = '3'
+        'idle-upload-tiles-max' = '4'
     }
     switch ($Profile) {
         'jit-off' {
@@ -437,6 +448,19 @@ function Get-ProfileSettings {
         'production-messageport' {
             $values['webprocess-prewarm'] = 'on'
             $values['messageport-handler-coalescing'] = 'on'
+        }
+        'production-reddit-recovery4' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['scroll-raster-idle-tiles'] = '4'
+            $values['idle-upload-tiles'] = '4'
+        }
+        'production-reddit-raster' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['scroll-first-raster'] = 'off'
+        }
+        'production-reddit-cull-off' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['cull-offscreen-tiles'] = 'off'
         }
         'production-worker-128-messageport' {
             $values['webprocess-prewarm'] = 'on'
@@ -567,7 +591,8 @@ try {
             -YouTubeRuns $YouTubeRuns -TelegramRuns $TelegramRuns `
             -SlackRuns $SlackRuns -GoogleRuns $GoogleRuns `
             -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
-            -RuliwebRuns $RuliwebRuns -OutputRoot $profileRoot `
+            -RuliwebRuns $RuliwebRuns -RedditRuns $RedditRuns `
+            -OutputRoot $profileRoot `
             -ControllerReadyTimeoutSeconds $ControllerReadyTimeoutSeconds `
             -PreserveDeviceArtifacts:$PreserveDeviceArtifacts `
             -DeviceHost $DeviceHost -DeviceUser $DeviceUser `
