@@ -13368,11 +13368,18 @@ static void browser_probe_startup_timing(void)
         "for(var i=0;i<p.length;i++){if(p[i].name==='first-paint')fp=Math.round(p[i].startTime);"
         "if(p[i].name==='first-contentful-paint')fcp=Math.round(p[i].startTime);}"
         "var r=performance.getEntriesByType?performance.getEntriesByType('resource'):[],x=0;"
-        "for(i=0;i<r.length;i++)x+=(r[i].transferSize||0);"
+        /* b167: HTTP/2 usage diagnosis. nextHopProtocol is TAO-gated for
+         * cross-origin entries (reports ''), so same-origin plus the
+         * navigation entry decide whether h2 negotiates at all. */
+        "var pr={};for(i=0;i<r.length;i++){x+=(r[i].transferSize||0);"
+        "var hp=r[i].nextHopProtocol||'na';pr[hp]=(pr[hp]||0)+1;}"
+        "var nv=performance.getEntriesByType?performance.getEntriesByType('navigation'):[];"
+        "var np=(nv&&nv[0]&&nv[0].nextHopProtocol)||'na';"
         "return JSON.stringify({firstPaintMs:fp,firstContentfulPaintMs:fcp,"
         "domContentMs:t.domContentLoadedEventEnd>0?t.domContentLoadedEventEnd-nav:-1,"
         "loadEventMs:t.loadEventEnd>0?t.loadEventEnd-nav:-1,resourceCount:r.length,"
-        "transferKB:Math.round(x/1024)});}catch(e){return 'ERR:'+String(e&&e.message||e);}})()";
+        "transferKB:Math.round(x/1024),navProto:np,resProto:pr});}"
+        "catch(e){return 'ERR:'+String(e&&e.message||e);}})()";
 
     if (!g_startup_timing_enabled || !g_webkit_view ||
             !g_webkit_web_view_run_javascript_fn) {
