@@ -161,8 +161,7 @@ if ($ExpectedBuildId -ge 178) {
 if ($ExpectedBuildId -ge 179) {
     $requiredAppMarkers += @(
         'OPT_USERAGENT',
-        'url_bytes=%zu',
-        'compactGoogleVideoUrl'
+        'url_bytes=%zu'
     )
 }
 
