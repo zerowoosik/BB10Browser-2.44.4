@@ -6074,7 +6074,11 @@ if ($ExpectedBuildId -ge 176) {
         -Patterns @(
             'BB10_QNX_MEDIA_BRIDGE_V1',
             'GATE10_MEDIA_BRIDGE registered=%d connected=%d signal_id=%lu backend=qnx-mmrenderer formats=h264-aac-mp4-hls',
-            'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s error=%s'
+            $(if ($ExpectedBuildId -ge 179) {
+                'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s url_bytes=%zu error=%s'
+            } else {
+                'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s error=%s'
+            })
         )
     if ($ExpectedBuildId -ge 177) {
         Assert-FileContainsAsciiPatternsLowMemory `
@@ -6089,6 +6093,11 @@ if ($ExpectedBuildId -ge 176) {
              $integrationText -notmatch 'scrollIntoView\(true\)' -or
              $integrationText -notmatch 'autoplayPass\s*<\s*160')) {
         throw 'Packaged media bridge must size, reveal, and defer the native video smoke target'
+    }
+    if ($ExpectedBuildId -ge 179 -and
+            ($integrationText -notmatch 'function\s+compactGoogleVideoUrl\s*\(' -or
+             $integrationText -notmatch "signedLists\s*=\s*\['sparams',\s*'lsparams'\]")) {
+        throw 'Packaged YouTube bridge must retain signed parameters while compacting oversized Googlevideo URLs'
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
