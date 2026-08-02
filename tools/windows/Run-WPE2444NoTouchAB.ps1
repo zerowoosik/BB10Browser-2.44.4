@@ -18,6 +18,7 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-frame-60',
         'production-prepaint-246',
         'production-prepaint-3610',
         'production-jit-off',
@@ -322,6 +323,8 @@ function Get-ProfileSettings {
         'page-animation-frame-ms' = '16'
         'interaction-page-animation-frame-ms' = '33'
         'settling-page-animation-frame-ms' = '16'
+        'idle-frame-ms' = '33'
+        'idle-animation-frame-ms' = '100'
         'jsc-concurrent-jit' = 'off'
         'jsc-gc-telemetry' = 'off'
         'jsc-regexp-jit' = 'off'
@@ -387,6 +390,12 @@ function Get-ProfileSettings {
         }
         'production-baseline' {
             $values['webprocess-prewarm'] = 'on'
+        }
+        'production-frame-60' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['interaction-page-animation-frame-ms'] = '16'
+            $values['idle-frame-ms'] = '16'
+            $values['idle-animation-frame-ms'] = '16'
         }
         'production-prepaint-246' {
             $values['webprocess-prewarm'] = 'on'
@@ -599,6 +608,13 @@ try {
             -SlackRuns $SlackRuns -GoogleRuns $GoogleRuns `
             -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
             -RuliwebRuns $RuliwebRuns -RedditRuns $RedditRuns `
+            -IdleFrameMilliseconds `
+                ([int]$profileSettings['idle-frame-ms']) `
+            -IdleAnimationFrameMilliseconds `
+                ([int]$profileSettings['idle-animation-frame-ms']) `
+            -InteractionPageAnimationFrameMilliseconds `
+                ([int]$profileSettings[
+                    'interaction-page-animation-frame-ms']) `
             -OutputRoot $profileRoot `
             -ControllerReadyTimeoutSeconds $ControllerReadyTimeoutSeconds `
             -PreserveDeviceArtifacts:$PreserveDeviceArtifacts `

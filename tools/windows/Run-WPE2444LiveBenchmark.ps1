@@ -14,6 +14,7 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-frame-60',
         'production-prepaint-246',
         'production-prepaint-3610',
         'production-jit-off',
@@ -1371,6 +1372,9 @@ switch ($TestProfile) {
         $profileValues['webprocess-prewarm'] = 'on'
     }
     'production-baseline' {
+        $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-frame-60' {
         $profileValues['webprocess-prewarm'] = 'on'
     }
     'production-prepaint-246' {
