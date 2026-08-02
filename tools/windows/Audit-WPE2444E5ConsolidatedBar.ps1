@@ -173,6 +173,14 @@ if ($ExpectedBuildId -ge 180) {
         '/accounts/1000/shared/misc/BB10Browser44/cacert.pem'
     )
 }
+if ($ExpectedBuildId -ge 181) {
+    $requiredAppMarkers += @(
+        'renderer-default',
+        'googlevideo-parameters',
+        'googlevideo-default-fallback',
+        'transport=%s'
+    )
+}
 
 if (-not $contractFinalized) {
     throw (
@@ -181,8 +189,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 180 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 181 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

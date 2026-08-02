@@ -20,6 +20,7 @@
 
 #define BB10_MEDIA_URL_MAX 4096
 #define BB10_MEDIA_WINDOW_ID_MAX 96
+#define BB10_MEDIA_TRANSPORT_MAX 40
 
 struct bb10_media_player {
     mmr_connection_t *connection;
@@ -29,6 +30,7 @@ struct bb10_media_player {
     int audio_output_id;
     char url[BB10_MEDIA_URL_MAX];
     char window_id[BB10_MEDIA_WINDOW_ID_MAX];
+    char transport_policy[BB10_MEDIA_TRANSPORT_MAX];
 };
 
 static const char g_bb10_media_contract[] __attribute__((used)) =
@@ -93,7 +95,38 @@ static bool media_url_is_safe(const char *url)
     return true;
 }
 
-static strm_dict_t *media_http_parameters(void)
+static bool media_url_has_host_suffix(const char *url, const char *suffix)
+{
+    const char *host;
+    const char *host_end;
+    size_t host_length;
+    size_t suffix_length;
+
+    if (!url || !suffix)
+        return false;
+    host = strstr(url, "://");
+    if (!host)
+        return false;
+    host += 3;
+    host_end = strchr(host, '/');
+    if (!host_end)
+        host_end = host + strlen(host);
+    host_length = (size_t)(host_end - host);
+    suffix_length = strlen(suffix);
+    if (host_length < suffix_length ||
+            strncmp(host + host_length - suffix_length,
+                suffix, suffix_length) != 0)
+        return false;
+    return host_length == suffix_length ||
+        host[host_length - suffix_length - 1] == '.';
+}
+
+static bool media_url_needs_youtube_parameters(const char *url)
+{
+    return media_url_has_host_suffix(url, "googlevideo.com");
+}
+
+static strm_dict_t *media_youtube_http_parameters(void)
 {
     static const char user_agent[] =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
@@ -141,6 +174,7 @@ static void media_close_context(bb10_media_player_t *player)
     player->audio_output_id = -1;
     player->url[0] = '\0';
     player->window_id[0] = '\0';
+    player->transport_policy[0] = '\0';
 }
 
 bb10_media_player_t *bb10_media_player_create(void)
@@ -168,26 +202,15 @@ void bb10_media_player_destroy(bb10_media_player_t *player)
     free(player);
 }
 
-bool bb10_media_player_load(bb10_media_player_t *player,
+static bool media_player_load_once(bb10_media_player_t *player,
         const char *window_group, const char *url,
+        bool use_youtube_parameters,
         char *error, size_t error_size)
 {
     char context_name[96];
     char video_output[512];
     strm_dict_t *http_parameters;
 
-    if (error && error_size)
-        error[0] = '\0';
-    if (!player || !media_group_is_safe(window_group) ||
-            !media_url_is_safe(url)) {
-        errno = EINVAL;
-        media_set_error(error, error_size, "arguments", NULL);
-        return false;
-    }
-    if (bb10_media_player_has_url(player, url))
-        return true;
-
-    media_close_context(player);
     if (!player->connection) {
         player->connection = mmr_connect(NULL);
         if (!player->connection) {
@@ -234,18 +257,21 @@ bool bb10_media_player_load(bb10_media_player_t *player,
         media_close_context(player);
         return false;
     }
-    http_parameters = media_http_parameters();
-    if (!http_parameters) {
-        media_set_error(error, error_size, "http-parameters-create", NULL);
-        media_close_context(player);
-        return false;
-    }
-    /* mmr_input_parameters() consumes the dictionary handle even on error. */
-    if (mmr_input_parameters(player->context, http_parameters) != 0) {
-        media_set_error(error, error_size, "http-parameters",
-                player->context);
-        media_close_context(player);
-        return false;
+    if (use_youtube_parameters) {
+        http_parameters = media_youtube_http_parameters();
+        if (!http_parameters) {
+            media_set_error(error, error_size,
+                    "http-parameters-create", NULL);
+            media_close_context(player);
+            return false;
+        }
+        /* mmr_input_parameters() consumes the dictionary even on error. */
+        if (mmr_input_parameters(player->context, http_parameters) != 0) {
+            media_set_error(error, error_size, "http-parameters",
+                    player->context);
+            media_close_context(player);
+            return false;
+        }
     }
     if (mmr_input_attach(player->context, url, "track") != 0) {
         media_set_error(error, error_size, "input-attach", player->context);
@@ -253,7 +279,57 @@ bool bb10_media_player_load(bb10_media_player_t *player,
         return false;
     }
     snprintf(player->url, sizeof(player->url), "%s", url);
+    snprintf(player->transport_policy, sizeof(player->transport_policy),
+            "%s", use_youtube_parameters ?
+            "googlevideo-parameters" : "renderer-default");
     return true;
+}
+
+bool bb10_media_player_load(bb10_media_player_t *player,
+        const char *window_group, const char *url,
+        char *error, size_t error_size)
+{
+    char parameter_error[192];
+
+    if (error && error_size)
+        error[0] = '\0';
+    if (!player || !media_group_is_safe(window_group) ||
+            !media_url_is_safe(url)) {
+        errno = EINVAL;
+        media_set_error(error, error_size, "arguments", NULL);
+        return false;
+    }
+    if (bb10_media_player_has_url(player, url))
+        return true;
+
+    media_close_context(player);
+    if (!media_url_needs_youtube_parameters(url))
+        return media_player_load_once(player, window_group, url, false,
+                error, error_size);
+
+    parameter_error[0] = '\0';
+    if (media_player_load_once(player, window_group, url, true,
+                parameter_error, sizeof(parameter_error)))
+        return true;
+
+    /* QNX's older curl input plug-in does not accept every modern option on
+     * every device image. Recreate the context and retry the signed URL with
+     * the renderer defaults; generic MP4 never pays for this path. */
+    if (media_player_load_once(player, window_group, url, false,
+                error, error_size)) {
+        snprintf(player->transport_policy,
+                sizeof(player->transport_policy),
+                "googlevideo-default-fallback");
+        return true;
+    }
+    if (error && error_size && parameter_error[0]) {
+        char fallback_error[192];
+
+        snprintf(fallback_error, sizeof(fallback_error), "%s", error);
+        snprintf(error, error_size, "params=%.70s;fallback=%.70s",
+                parameter_error, fallback_error);
+    }
+    return false;
 }
 
 bool bb10_media_player_play(bb10_media_player_t *player,
@@ -351,4 +427,11 @@ bool bb10_media_player_has_url(const bb10_media_player_t *player,
 const char *bb10_media_player_window_id(const bb10_media_player_t *player)
 {
     return player && player->window_id[0] ? player->window_id : NULL;
+}
+
+const char *bb10_media_player_transport_policy(
+        const bb10_media_player_t *player)
+{
+    return player && player->transport_policy[0] ?
+        player->transport_policy : "none";
 }

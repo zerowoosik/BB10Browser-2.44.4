@@ -22,7 +22,7 @@ param(
     [string]$ExpectedEntrySha256
 )
 
-# This audit is intentionally a delta audit over an already-passed B180 E5 BAR.
+# This audit is intentionally a delta audit over an already-passed E5 BAR.
 # The experiment may replace one engine DSO, update two provenance files, and
 # add the exact E6 manifest/checksum evidence. Every other packaged byte must
 # remain equal.
@@ -58,6 +58,10 @@ if (-not $contractFinalized) {
         'engine SHA-256 values before use.'
     )
 }
+if ($ExpectedBuildId -notin @(180, 181)) {
+    throw 'The E6 qnx-media audit supports BuildId 180 and 181.'
+}
+$candidatePackageProfile = "b$ExpectedBuildId-e6-qnx-media-r1"
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $bar = Join-Path $root $BarRel
@@ -351,7 +355,7 @@ Assert-ManifestRows -Text $packageInputsText `
         "app_commit=$ExpectedAppCommit",
         "build_id_override=$ExpectedBuildId",
         "build_flavor=$ExpectedFlavor",
-        'package_profile=b180-e6-qnx-media-r1',
+        "package_profile=$candidatePackageProfile",
         "package_descriptor_name=$descriptorName",
         "package_descriptor_entry=$descriptorEntry",
         "base_bar_sha256=$ExpectedBaseBarSha256",

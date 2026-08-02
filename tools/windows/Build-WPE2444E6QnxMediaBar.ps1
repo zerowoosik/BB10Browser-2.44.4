@@ -11,7 +11,7 @@ param(
         'bb10browser-2444-artifacts-e6-qnx-media-r1'
 )
 
-# Build a controlled E6 media overlay over an already-audited B180 E5 package.
+# Build a controlled E6 media overlay over an already-audited E5 package.
 # No app/runtime file is rebuilt here. The exact stripped engine is replaced,
 # two E6 evidence files are added, and a delta audit proves all other bytes
 # are unchanged.
@@ -49,9 +49,11 @@ if (-not $contractFinalized) {
     )
 }
 
-if ($BuildId -ne 180) {
-    throw 'The isolated E6 qnx-media experiment is pinned to BuildId 180.'
+if ($BuildId -notin @(180, 181)) {
+    throw 'The isolated E6 qnx-media experiment supports BuildId 180 and 181.'
 }
+$candidatePackageProfile = "b$BuildId-e6-qnx-media-r1"
+$expectedBasePackageProfile = "b$BuildId-e5-consolidated-r1"
 if ($E6ArtifactVolume -cne $expectedE6ArtifactVolume) {
     throw "Unexpected E6 artifact volume: $E6ArtifactVolume"
 }
@@ -59,14 +61,14 @@ if ($E6ArtifactVolume -cne $expectedE6ArtifactVolume) {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($BaseBarRel)) {
     $BaseBarRel =
-        "BB10Browser44-WPE2444-B180-E5Consolidated-$BuildFlavor-Rooted.bar"
+        "BB10Browser44-WPE2444-B$BuildId-E5Consolidated-$BuildFlavor-Rooted.bar"
 }
 if ([string]::IsNullOrWhiteSpace($BaseProvenanceRel)) {
     $BaseProvenanceRel = "$BaseBarRel.provenance.json"
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
     $OutputBar =
-        "BB10Browser44-WPE2444-B180-E6QnxMedia-$BuildFlavor-Rooted.bar"
+        "BB10Browser44-WPE2444-B$BuildId-E6QnxMedia-$BuildFlavor-Rooted.bar"
 }
 $safeOutput = (
     [IO.Path]::GetFileNameWithoutExtension($OutputBar) -replace
@@ -84,7 +86,7 @@ $descriptorPath = Join-Path $root $descriptorName
 $descriptorEntry = "native/$descriptorName"
 if ([string]::IsNullOrWhiteSpace($ContainerName)) {
     $ContainerName =
-        "bb10browser44-e6-b180-$($BuildFlavor.ToLowerInvariant())-$stamp"
+        "bb10browser44-e6-b$BuildId-$($BuildFlavor.ToLowerInvariant())-$stamp"
 }
 if ($ContainerName -cnotmatch
         '^[a-z0-9][a-z0-9_.-]{0,62}$') {
@@ -242,12 +244,12 @@ if ($baseAppCommit -cne $expectedAppCommit -or
         $baseE5Profile -cne 'bb10browser-2444-e5-consolidated-r1' -or
         $baseBuildId -ne $BuildId -or
         $baseBuildFlavor -cne $BuildFlavor -or
-        $basePackageProfile -cne 'b180-e5-consolidated-r1' -or
+        $basePackageProfile -cne $expectedBasePackageProfile -or
         $baseArtifactVolume -cne $expectedBaseArtifactVolume -or
         $baseDepsVolume -cne $expectedDepsVolume -or
         $baseImageId -cne $expectedImageId -or
         $baseDescriptorEntry -cne "native/$baseDescriptorName") {
-    throw 'Base E5 BAR provenance does not match the pinned B180 contract'
+    throw "Base E5 BAR provenance does not match the pinned B$BuildId contract"
 }
 foreach ($baseFileContract in @(
     [pscustomobject]@{
@@ -459,7 +461,7 @@ echo "E6_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
     }
     Set-ExactPackageRow -Lines $packageLines `
         -Key 'package_profile' `
-        -Value 'b180-e6-qnx-media-r1'
+        -Value $candidatePackageProfile
     Set-ExactPackageRow -Lines $packageLines `
         -Key 'package_descriptor_name' `
         -Value $descriptorName
@@ -585,7 +587,7 @@ echo "E6_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
         } else {
             'release-off'
         }
-        package_profile = 'b180-e6-qnx-media-r1'
+        package_profile = $candidatePackageProfile
         bar_sha256 = $barSha256
         entry_sha256 = $baseEntrySha256
         settings_sha256 = $expectedSettingsSha256

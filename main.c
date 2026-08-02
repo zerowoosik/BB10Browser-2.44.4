@@ -14093,12 +14093,13 @@ static void browser_media_message_cb(void *manager, void *message_value,
         played = loaded && bb10_media_player_play(g_media_player,
                 error, sizeof(error));
         browser_uri_for_log(url, log_uri, sizeof(log_uri));
-        app_log("GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s url_bytes=%zu error=%s",
+        app_log("GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d transport=%s url=%s url_bytes=%zu error=%s",
                 loaded ? 1 : 0, played ? 1 : 0,
                 g_media_screen_visible ? 1 : 0,
                 g_media_screen_fullscreen ? 1 : 0,
                 g_media_screen_x, g_media_screen_y,
                 g_media_screen_width, g_media_screen_height,
+                bb10_media_player_transport_policy(g_media_player),
                 log_uri, strlen(url), error[0] ? error : "none");
         if (!played) {
             g_media_screen_visible = false;

@@ -6078,7 +6078,9 @@ if ($ExpectedBuildId -ge 176) {
         -Patterns @(
             'BB10_QNX_MEDIA_BRIDGE_V1',
             'GATE10_MEDIA_BRIDGE registered=%d connected=%d signal_id=%lu backend=qnx-mmrenderer formats=h264-aac-mp4-hls',
-            $(if ($ExpectedBuildId -ge 179) {
+            $(if ($ExpectedBuildId -ge 181) {
+                'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d transport=%s url=%s url_bytes=%zu error=%s'
+            } elseif ($ExpectedBuildId -ge 179) {
                 'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s url_bytes=%zu error=%s'
             } else {
                 'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s error=%s'
@@ -6116,6 +6118,15 @@ if ($ExpectedBuildId -ge 176) {
         if ($settingsText -notmatch '(?m)^media-playback=on\s*$') {
             throw 'Packaged B180 settings must enable the audited QNX media runtime'
         }
+    }
+    if ($ExpectedBuildId -ge 181) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'renderer-default',
+                'googlevideo-parameters',
+                'googlevideo-default-fallback'
+            )
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or

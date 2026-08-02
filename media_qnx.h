@@ -41,5 +41,7 @@ bool bb10_media_player_is_loaded(const bb10_media_player_t *player);
 bool bb10_media_player_has_url(const bb10_media_player_t *player,
         const char *url);
 const char *bb10_media_player_window_id(const bb10_media_player_t *player);
+const char *bb10_media_player_transport_policy(
+        const bb10_media_player_t *player);
 
 #endif
