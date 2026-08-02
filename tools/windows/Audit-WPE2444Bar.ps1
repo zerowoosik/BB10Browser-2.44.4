@@ -6078,7 +6078,9 @@ if ($ExpectedBuildId -ge 176) {
         -Patterns @(
             'BB10_QNX_MEDIA_BRIDGE_V1',
             'GATE10_MEDIA_BRIDGE registered=%d connected=%d signal_id=%lu backend=qnx-mmrenderer formats=h264-aac-mp4-hls',
-            $(if ($ExpectedBuildId -ge 181) {
+            $(if ($ExpectedBuildId -ge 182) {
+                'GATE10_MEDIA_PLAY loaded=%d played=%d pending=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d transport=%s download_bytes=%llu url=%s url_bytes=%zu error=%s'
+            } elseif ($ExpectedBuildId -ge 181) {
                 'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d transport=%s url=%s url_bytes=%zu error=%s'
             } elseif ($ExpectedBuildId -ge 179) {
                 'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s url_bytes=%zu error=%s'
@@ -6126,6 +6128,16 @@ if ($ExpectedBuildId -ge 176) {
                 'renderer-default',
                 'googlevideo-parameters',
                 'googlevideo-default-fallback'
+            )
+    }
+    if ($ExpectedBuildId -ge 182) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'BB10_QNX_MEDIA_DOWNLOAD_V1',
+                'googlevideo-download-pending',
+                'googlevideo-libsoup-local',
+                'download_bytes=%llu'
             )
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or

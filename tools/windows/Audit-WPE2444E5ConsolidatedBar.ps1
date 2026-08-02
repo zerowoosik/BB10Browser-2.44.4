@@ -181,6 +181,14 @@ if ($ExpectedBuildId -ge 181) {
         'transport=%s'
     )
 }
+if ($ExpectedBuildId -ge 182) {
+    $requiredAppMarkers += @(
+        'BB10_QNX_MEDIA_DOWNLOAD_V1',
+        'googlevideo-download-pending',
+        'googlevideo-libsoup-local',
+        'download_bytes=%llu'
+    )
+}
 
 if (-not $contractFinalized) {
     throw (
@@ -189,8 +197,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 181 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 182 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

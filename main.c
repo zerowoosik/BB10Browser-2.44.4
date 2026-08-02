@@ -14093,13 +14093,16 @@ static void browser_media_message_cb(void *manager, void *message_value,
         played = loaded && bb10_media_player_play(g_media_player,
                 error, sizeof(error));
         browser_uri_for_log(url, log_uri, sizeof(log_uri));
-        app_log("GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d transport=%s url=%s url_bytes=%zu error=%s",
+        app_log("GATE10_MEDIA_PLAY loaded=%d played=%d pending=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d transport=%s download_bytes=%llu url=%s url_bytes=%zu error=%s",
                 loaded ? 1 : 0, played ? 1 : 0,
+                bb10_media_player_is_pending(g_media_player) ? 1 : 0,
                 g_media_screen_visible ? 1 : 0,
                 g_media_screen_fullscreen ? 1 : 0,
                 g_media_screen_x, g_media_screen_y,
                 g_media_screen_width, g_media_screen_height,
                 bb10_media_player_transport_policy(g_media_player),
+                (unsigned long long)
+                    bb10_media_player_download_bytes(g_media_player),
                 log_uri, strlen(url), error[0] ? error : "none");
         if (!played) {
             g_media_screen_visible = false;
@@ -14156,9 +14159,12 @@ static void browser_media_poll(void)
         if (result == 0)
             break;
         if (result < 0 || event.kind == BB10_MEDIA_EVENT_ERROR) {
-            app_log("GATE10_MEDIA_EVENT kind=error type=%d state=%d speed=%d code=%u error=%s",
+            app_log("GATE10_MEDIA_EVENT kind=error type=%d state=%d speed=%d code=%u transport=%s download_bytes=%llu error=%s",
                     event.renderer_event_type, event.renderer_state,
                     event.speed, event.error_code,
+                    bb10_media_player_transport_policy(g_media_player),
+                    (unsigned long long)
+                        bb10_media_player_download_bytes(g_media_player),
                     error[0] ? error : "renderer");
             g_media_screen_visible = false;
             if (g_media_screen_window)
@@ -14174,9 +14180,12 @@ static void browser_media_poll(void)
         }
         if (event.kind == BB10_MEDIA_EVENT_STATE) {
             const char *page_event = event.speed == 0 ? "paused" : "playing";
-            app_log("GATE10_MEDIA_EVENT kind=state type=%d state=%d speed=%d position=%s",
+            app_log("GATE10_MEDIA_EVENT kind=state type=%d state=%d speed=%d position=%s transport=%s download_bytes=%llu",
                     event.renderer_event_type, event.renderer_state,
-                    event.speed, event.position[0] ? event.position : "-");
+                    event.speed, event.position[0] ? event.position : "-",
+                    bb10_media_player_transport_policy(g_media_player),
+                    (unsigned long long)
+                        bb10_media_player_download_bytes(g_media_player));
             if (event.speed != 0 && g_media_screen_window)
                 (void)browser_media_apply_screen_window("playing");
             browser_media_publish_event(page_event, 0);

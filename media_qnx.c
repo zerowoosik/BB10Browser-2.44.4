@@ -7,6 +7,7 @@
  * media lifetime auditable: one connection, at most one context and one input.
  */
 #include "media_qnx.h"
+#include "media_download_qnx.h"
 
 #include <errno.h>
 #include <mm/renderer.h>
@@ -21,16 +22,22 @@
 #define BB10_MEDIA_URL_MAX 4096
 #define BB10_MEDIA_WINDOW_ID_MAX 96
 #define BB10_MEDIA_TRANSPORT_MAX 40
+#define BB10_MEDIA_LOCAL_PATH_MAX 192
 
 struct bb10_media_player {
     mmr_connection_t *connection;
     mmr_context_t *context;
+    bb10_media_download_t *download;
     unsigned int sequence;
     int video_output_id;
     int audio_output_id;
     char url[BB10_MEDIA_URL_MAX];
     char window_id[BB10_MEDIA_WINDOW_ID_MAX];
     char transport_policy[BB10_MEDIA_TRANSPORT_MAX];
+    char pending_window_group[80];
+    char local_media_path[BB10_MEDIA_LOCAL_PATH_MAX];
+    uint64_t download_bytes;
+    bool play_when_ready;
 };
 
 static const char g_bb10_media_contract[] __attribute__((used)) =
@@ -161,7 +168,7 @@ static strm_dict_t *media_youtube_http_parameters(void)
     return parameters;
 }
 
-static void media_close_context(bb10_media_player_t *player)
+static void media_close_renderer(bb10_media_player_t *player)
 {
     if (!player)
         return;
@@ -172,9 +179,23 @@ static void media_close_context(bb10_media_player_t *player)
     }
     player->video_output_id = -1;
     player->audio_output_id = -1;
-    player->url[0] = '\0';
     player->window_id[0] = '\0';
+}
+
+static void media_close_context(bb10_media_player_t *player)
+{
+    if (!player)
+        return;
+    media_close_renderer(player);
+    bb10_media_download_cancel(player->download);
+    if (player->local_media_path[0])
+        (void)unlink(player->local_media_path);
+    player->url[0] = '\0';
     player->transport_policy[0] = '\0';
+    player->pending_window_group[0] = '\0';
+    player->local_media_path[0] = '\0';
+    player->download_bytes = 0;
+    player->play_when_ready = false;
 }
 
 bb10_media_player_t *bb10_media_player_create(void)
@@ -183,6 +204,11 @@ bb10_media_player_t *bb10_media_player_create(void)
 
     if (!player)
         return NULL;
+    player->download = bb10_media_download_create();
+    if (!player->download) {
+        free(player);
+        return NULL;
+    }
     player->video_output_id = -1;
     player->audio_output_id = -1;
     /* Keep an inspectable product marker even under whole-program stripping. */
@@ -196,6 +222,8 @@ void bb10_media_player_destroy(bb10_media_player_t *player)
     if (!player)
         return;
     media_close_context(player);
+    bb10_media_download_destroy(player->download);
+    player->download = NULL;
     if (player->connection)
         mmr_disconnect(player->connection);
     memset(player, 0, sizeof(*player));
@@ -232,7 +260,7 @@ static bool media_player_load_once(bb10_media_player_t *player,
                 window_group, player->window_id) >= (int)sizeof(video_output)) {
         errno = ENAMETOOLONG;
         media_set_error(error, error_size, "output-url", NULL);
-        media_close_context(player);
+        media_close_renderer(player);
         return false;
     }
 
@@ -240,21 +268,21 @@ static bool media_player_load_once(bb10_media_player_t *player,
             S_IRUSR | S_IWUSR | S_IXUSR);
     if (!player->context) {
         media_set_error(error, error_size, "context-create", NULL);
-        media_close_context(player);
+        media_close_renderer(player);
         return false;
     }
     player->video_output_id = mmr_output_attach(player->context,
             video_output, "video");
     if (player->video_output_id < 0) {
         media_set_error(error, error_size, "video-output", player->context);
-        media_close_context(player);
+        media_close_renderer(player);
         return false;
     }
     player->audio_output_id = mmr_output_attach(player->context,
             "audio:default", "audio");
     if (player->audio_output_id < 0) {
         media_set_error(error, error_size, "audio-output", player->context);
-        media_close_context(player);
+        media_close_renderer(player);
         return false;
     }
     if (use_youtube_parameters) {
@@ -262,20 +290,20 @@ static bool media_player_load_once(bb10_media_player_t *player,
         if (!http_parameters) {
             media_set_error(error, error_size,
                     "http-parameters-create", NULL);
-            media_close_context(player);
+            media_close_renderer(player);
             return false;
         }
         /* mmr_input_parameters() consumes the dictionary even on error. */
         if (mmr_input_parameters(player->context, http_parameters) != 0) {
             media_set_error(error, error_size, "http-parameters",
                     player->context);
-            media_close_context(player);
+            media_close_renderer(player);
             return false;
         }
     }
     if (mmr_input_attach(player->context, url, "track") != 0) {
         media_set_error(error, error_size, "input-attach", player->context);
-        media_close_context(player);
+        media_close_renderer(player);
         return false;
     }
     snprintf(player->url, sizeof(player->url), "%s", url);
@@ -290,6 +318,8 @@ bool bb10_media_player_load(bb10_media_player_t *player,
         char *error, size_t error_size)
 {
     char parameter_error[192];
+    char fallback_error[192];
+    char download_error[192];
 
     if (error && error_size)
         error[0] = '\0';
@@ -322,12 +352,28 @@ bool bb10_media_player_load(bb10_media_player_t *player,
                 "googlevideo-default-fallback");
         return true;
     }
-    if (error && error_size && parameter_error[0]) {
-        char fallback_error[192];
-
-        snprintf(fallback_error, sizeof(fallback_error), "%s", error);
-        snprintf(error, error_size, "params=%.70s;fallback=%.70s",
-                parameter_error, fallback_error);
+    snprintf(fallback_error, sizeof(fallback_error), "%s",
+            error && error[0] ? error : "unknown");
+    download_error[0] = '\0';
+    if (bb10_media_download_start(player->download, url,
+                download_error, sizeof(download_error))) {
+        snprintf(player->url, sizeof(player->url), "%s", url);
+        snprintf(player->pending_window_group,
+                sizeof(player->pending_window_group), "%s", window_group);
+        snprintf(player->transport_policy,
+                sizeof(player->transport_policy),
+                "googlevideo-download-pending");
+        player->download_bytes = 0;
+        player->play_when_ready = false;
+        if (error && error_size)
+            error[0] = '\0';
+        return true;
+    }
+    if (error && error_size) {
+        snprintf(error, error_size,
+                "params=%.48s;fallback=%.48s;download=%.48s",
+                parameter_error, fallback_error,
+                download_error[0] ? download_error : "unavailable");
     }
     return false;
 }
@@ -335,9 +381,22 @@ bool bb10_media_player_load(bb10_media_player_t *player,
 bool bb10_media_player_play(bb10_media_player_t *player,
         char *error, size_t error_size)
 {
+    bb10_media_download_state_t download_state;
+
     if (error && error_size)
         error[0] = '\0';
-    if (!player || !player->context) {
+    if (!player) {
+        errno = EINVAL;
+        media_set_error(error, error_size, "play-state", NULL);
+        return false;
+    }
+    download_state = bb10_media_download_state(player->download);
+    if (download_state == BB10_MEDIA_DOWNLOAD_ACTIVE ||
+            download_state == BB10_MEDIA_DOWNLOAD_READY) {
+        player->play_when_ready = true;
+        return true;
+    }
+    if (!player->context) {
         errno = EINVAL;
         media_set_error(error, error_size, "play-state", NULL);
         return false;
@@ -352,9 +411,22 @@ bool bb10_media_player_play(bb10_media_player_t *player,
 bool bb10_media_player_pause(bb10_media_player_t *player,
         char *error, size_t error_size)
 {
+    bb10_media_download_state_t download_state;
+
     if (error && error_size)
         error[0] = '\0';
-    if (!player || !player->context) {
+    if (!player) {
+        errno = EINVAL;
+        media_set_error(error, error_size, "pause-state", NULL);
+        return false;
+    }
+    download_state = bb10_media_download_state(player->download);
+    if (download_state == BB10_MEDIA_DOWNLOAD_ACTIVE ||
+            download_state == BB10_MEDIA_DOWNLOAD_READY) {
+        player->play_when_ready = false;
+        return true;
+    }
+    if (!player->context) {
         errno = EINVAL;
         media_set_error(error, error_size, "pause-state", NULL);
         return false;
@@ -371,6 +443,80 @@ void bb10_media_player_stop(bb10_media_player_t *player)
     media_close_context(player);
 }
 
+static int media_finish_download(bb10_media_player_t *player,
+        bb10_media_event_t *event, char *error, size_t error_size)
+{
+    bb10_media_download_state_t state =
+        bb10_media_download_state(player->download);
+    char path[BB10_MEDIA_LOCAL_PATH_MAX];
+    char download_error[192];
+    char remote_url[BB10_MEDIA_URL_MAX];
+    char window_group[80];
+    char input_uri[BB10_MEDIA_LOCAL_PATH_MAX + 16];
+    uint64_t bytes = 0;
+
+    if (state == BB10_MEDIA_DOWNLOAD_ACTIVE) {
+        player->download_bytes =
+            bb10_media_download_bytes(player->download);
+        return 0;
+    }
+    if (state != BB10_MEDIA_DOWNLOAD_READY &&
+            state != BB10_MEDIA_DOWNLOAD_FAILED)
+        return player->context ? 1 : 0;
+
+    path[0] = '\0';
+    download_error[0] = '\0';
+    if (!bb10_media_download_take(player->download,
+                path, sizeof(path), &bytes,
+                download_error, sizeof(download_error))) {
+        snprintf(player->transport_policy,
+                sizeof(player->transport_policy),
+                "googlevideo-download-failed");
+        snprintf(error, error_size, "download:%s",
+                download_error[0] ? download_error : "unknown");
+        event->kind = BB10_MEDIA_EVENT_ERROR;
+        event->error_code = MMR_ERROR_MEDIA_UNAVAILABLE;
+        return -1;
+    }
+    snprintf(remote_url, sizeof(remote_url), "%s", player->url);
+    snprintf(window_group, sizeof(window_group), "%s",
+            player->pending_window_group);
+    if (snprintf(input_uri, sizeof(input_uri), "file://%s", path) >=
+            (int)sizeof(input_uri)) {
+        (void)unlink(path);
+        snprintf(error, error_size, "download:path-too-long");
+        event->kind = BB10_MEDIA_EVENT_ERROR;
+        event->error_code = MMR_ERROR_MEDIA_UNAVAILABLE;
+        return -1;
+    }
+    if (!media_player_load_once(player, window_group, input_uri, false,
+                error, error_size)) {
+        (void)unlink(path);
+        snprintf(player->transport_policy,
+                sizeof(player->transport_policy),
+                "googlevideo-local-attach-failed");
+        event->kind = BB10_MEDIA_EVENT_ERROR;
+        event->error_code = MMR_ERROR_MEDIA_UNAVAILABLE;
+        return -1;
+    }
+    snprintf(player->url, sizeof(player->url), "%s", remote_url);
+    snprintf(player->local_media_path, sizeof(player->local_media_path),
+            "%s", path);
+    snprintf(player->transport_policy,
+            sizeof(player->transport_policy),
+            "googlevideo-libsoup-local");
+    player->download_bytes = bytes;
+    player->pending_window_group[0] = '\0';
+    if (player->play_when_ready && mmr_play(player->context) != 0) {
+        media_set_error(error, error_size,
+                "downloaded-play", player->context);
+        event->kind = BB10_MEDIA_EVENT_ERROR;
+        event->error_code = MMR_ERROR_MEDIA_UNAVAILABLE;
+        return -1;
+    }
+    return 1;
+}
+
 int bb10_media_player_poll(bb10_media_player_t *player,
         bb10_media_event_t *event, char *error, size_t error_size)
 {
@@ -380,8 +526,17 @@ int bb10_media_player_poll(bb10_media_player_t *player,
         memset(event, 0, sizeof(*event));
     if (error && error_size)
         error[0] = '\0';
-    if (!player || !player->context || !event)
+    if (!player || !event)
         return 0;
+    {
+        int download_result = media_finish_download(player, event,
+                error, error_size);
+
+        if (download_result < 0)
+            return -1;
+        if (!player->context)
+            return 0;
+    }
     renderer_event = mmr_event_get(player->context);
     if (!renderer_event) {
         media_set_error(error, error_size, "event-get", player->context);
@@ -414,7 +569,14 @@ int bb10_media_player_poll(bb10_media_player_t *player,
 
 bool bb10_media_player_is_loaded(const bb10_media_player_t *player)
 {
-    return player && player->context && player->url[0];
+    bb10_media_download_state_t state;
+
+    if (!player || !player->url[0])
+        return false;
+    state = bb10_media_download_state(player->download);
+    return player->context || state == BB10_MEDIA_DOWNLOAD_ACTIVE ||
+        state == BB10_MEDIA_DOWNLOAD_READY ||
+        state == BB10_MEDIA_DOWNLOAD_FAILED;
 }
 
 bool bb10_media_player_has_url(const bb10_media_player_t *player,
@@ -434,4 +596,25 @@ const char *bb10_media_player_transport_policy(
 {
     return player && player->transport_policy[0] ?
         player->transport_policy : "none";
+}
+
+bool bb10_media_player_is_pending(const bb10_media_player_t *player)
+{
+    bb10_media_download_state_t state;
+
+    if (!player)
+        return false;
+    state = bb10_media_download_state(player->download);
+    return state == BB10_MEDIA_DOWNLOAD_ACTIVE ||
+        state == BB10_MEDIA_DOWNLOAD_READY;
+}
+
+uint64_t bb10_media_player_download_bytes(
+        const bb10_media_player_t *player)
+{
+    if (!player)
+        return 0;
+    if (bb10_media_player_is_pending(player))
+        return bb10_media_download_bytes(player->download);
+    return player->download_bytes;
 }

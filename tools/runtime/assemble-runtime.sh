@@ -3043,15 +3043,18 @@ grep -aFq 'BB10_WPE_ASYNC_SCROLL_OVERLAY' \
     -I"$deps/include" \
     -I"$deps/include/glib-2.0" \
     -I"$deps/lib/glib-2.0/include" \
+    -I"$deps/include/libsoup-3.0" \
     -I"$deps/include/freetype2" \
     -I"$toolchain/include" \
     /project/main.c /project/bbutil.c /project/hangul.c \
-    /project/media_qnx.c \
+    /project/media_qnx.c /project/media_download_qnx.c \
     -o "$runtime/BB10Browser44" \
     "${link_paths[@]}" \
     -Wl,-z,now \
     -lbps -lscreen -lEGL -lGLESv2 \
     -lmmrndclient -lstrm \
+    "$deps/lib/libsoup-3.0.so" \
+    "$deps/lib/libgio-2.0.so" \
     "$deps/lib/libfreetype.so" \
     "$deps/lib/libpng16.so" \
     "$deps/lib/libgobject-2.0.so" \
