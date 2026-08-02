@@ -140,6 +140,13 @@
 #define SLACK_CAPTCHA_PROBE_REARM_THROTTLE_MS 1000
 #define CONTENT_FILTER_RULES_FILE "assets/content-blocker.json"
 #define CONTENT_FILTER_IDENTIFIER "bb10browser-general-20260713-83dea671"
+/* b170: strong level adds first-party analytics/telemetry blocking on top of
+ * the AdGuard set. Separate store identifier so each level compiles once and
+ * loads from cache afterwards; the identifier carries the rules hash so a
+ * rules update forces exactly one recompile. */
+#define CONTENT_FILTER_STRONG_RULES_FILE "assets/content-blocker-firstparty.json"
+#define CONTENT_FILTER_STRONG_IDENTIFIER "bb10browser-firstparty-20260802-v1"
+#define CONTENT_FILTER_LEVEL_FILE LOG_DIR "/content-filter-level.txt"
 #define CONTENT_FILTER_USER_FILE LOG_DIR "/content-filter-user.txt"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
@@ -5674,9 +5681,14 @@ static void configure_wpe_child_environment(void)
         const char *interaction_animation_source = NULL;
         const char *settling_animation_source = NULL;
         long animation_frame_ms = 100;
-        long page_animation_frame_ms = 33;
-        long interaction_animation_frame_ms = 100;
-        long settling_animation_frame_ms = 66;
+        /* b170: page animations (GIF, CSS, rAF) ran at a 30fps ceiling and
+         * were throttled to 10fps during touch and 15fps while settling.
+         * The scroll pipeline now has its own raster/tile budgets, so the
+         * animation clock is raised to the 60fps frame budget; the knobs
+         * remain for rollback. */
+        long page_animation_frame_ms = 16;
+        long interaction_animation_frame_ms = 33;
+        long settling_animation_frame_ms = 16;
         static char animation_env[16];
         static char page_animation_env[16];
         static char interaction_animation_env[16];
@@ -5746,11 +5758,11 @@ static void configure_wpe_child_environment(void)
                 settling_animation_frame_ms,
                 animation_source ? animation_source : "default-100",
                 page_animation_source ? page_animation_source :
-                    "default-33",
+                    "default-16",
                 interaction_animation_source ? interaction_animation_source :
                     "default-100",
                 settling_animation_source ? settling_animation_source :
-                    "default-66");
+                    "default-16");
     }
     /* GPU completion fence (glFinish before selected frame-complete acks).
      * gpu-fence.txt=0 disables; N waits every Nth frame. */
@@ -11569,7 +11581,7 @@ typedef struct {
     char rules_path[768];
 } content_filter_install_t;
 
-static content_filter_install_t g_content_filter_installs[2];
+static content_filter_install_t g_content_filter_installs[3];
 static void *g_content_filter_manager;
 static bool g_content_filter_requested_enabled = true;
 static bool g_content_filter_active;
@@ -11584,6 +11596,13 @@ static size_t g_content_filter_site_off_count;
 static bool g_content_filter_site_list_loaded;
 static bool g_content_filter_site_bypassed;
 static char g_content_filter_current_site[CONTENT_FILTER_SITE_LEN];
+/* b170: 0=off, 1=standard (AdGuard), 2=strong (AdGuard + first-party). */
+static int g_content_filter_level = 1;
+static bool g_content_filter_strong_active;
+/* b170: AD press timestamp; release under/over the long-press threshold
+ * selects level cycling versus the per-site exception. */
+static long long g_content_filter_press_ms;
+#define CONTENT_FILTER_LONG_PRESS_MS 550
 static bool g_content_filter_toggle_pending;
 static bool g_content_filter_failed;
 
@@ -11788,46 +11807,6 @@ static void browser_cancel_content_filter_installs_for_shutdown(void)
     }
 }
 
-static bool content_filter_write_user_choice(bool enabled)
-{
-    char temporary_path[sizeof(CONTENT_FILTER_USER_FILE) + 48];
-    const char *value = enabled ? "on\n" : "off\n";
-    size_t length = strlen(value);
-    size_t written = 0;
-    int sync_result;
-    int close_result;
-    int fd;
-
-    mkdir_if_needed("/accounts/1000/shared/misc");
-    if (mkdir_if_needed(LOG_DIR) != 0 ||
-            !format_buffer(temporary_path, sizeof(temporary_path),
-                "%s.tmp-%ld", CONTENT_FILTER_USER_FILE, (long)getpid())) {
-        return false;
-    }
-    fd = open(temporary_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0) {
-        return false;
-    }
-    while (written < length) {
-        ssize_t result = write(fd, value + written, length - written);
-
-        if (result < 0 && errno == EINTR) {
-            continue;
-        }
-        if (result <= 0) {
-            close(fd);
-            return false;
-        }
-        written += (size_t)result;
-    }
-    sync_result = fsync(fd);
-    close_result = close(fd);
-    if (sync_result != 0 || close_result != 0) {
-        return false;
-    }
-    return rename(temporary_path, CONTENT_FILTER_USER_FILE) == 0;
-}
-
 static void browser_start_content_filter(void *manager,
         content_filter_install_t *install, const char *profile,
         const char *identifier, const char *rules_file,
@@ -11951,16 +11930,89 @@ static void browser_install_content_filters(void *manager)
             webfont_source ? webfont_source : "default-on");
     startup_timing_log("event=CONTENT_FILTER_CONFIG content=%d webfont=%d",
             content_enabled ? 1 : 0, webfont_enabled ? 1 : 0);
+    g_content_filter_level = content_enabled ? content_filter_read_level() : 0;
+    if (g_content_filter_level == 0)
+        content_enabled = false;
+    g_content_filter_requested_enabled = content_enabled;
+    g_content_filter_toggle_pending = content_enabled;
     if (content_enabled) {
         browser_start_content_filter(manager, &g_content_filter_installs[0],
                 "general-third-party", CONTENT_FILTER_IDENTIFIER,
                 CONTENT_FILTER_RULES_FILE, false);
+        if (g_content_filter_level >= 2)
+            content_filter_apply_strong_layer(true, false);
     }
+    app_log("GATE6_CONTENT_FILTER_LEVEL level=%d", g_content_filter_level);
     if (webfont_enabled) {
         browser_start_content_filter(manager, &g_content_filter_installs[1],
                 "webfont", WEBFONT_FILTER_IDENTIFIER,
                 WEBFONT_FILTER_RULES_FILE, false);
     }
+}
+
+static int content_filter_read_level(void)
+{
+    char buffer[16];
+
+    if (read_text_file_trimmed(CONTENT_FILTER_LEVEL_FILE, buffer,
+                sizeof(buffer))) {
+        if (strcmp(buffer, "0") == 0 || !strcasecmp(buffer, "off"))
+            return 0;
+        if (strcmp(buffer, "2") == 0 || !strcasecmp(buffer, "strong"))
+            return 2;
+        return 1;
+    }
+    return 1;
+}
+
+static bool content_filter_write_level(int level)
+{
+    char temporary_path[sizeof(CONTENT_FILTER_LEVEL_FILE) + 48];
+    const char *value = level == 0 ? "0\n" : (level == 2 ? "2\n" : "1\n");
+    int fd;
+    bool ok;
+
+    if (!format_buffer(temporary_path, sizeof(temporary_path), "%s.tmp-%ld",
+                CONTENT_FILTER_LEVEL_FILE, (long)getpid()))
+        return false;
+    fd = open(temporary_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return false;
+    ok = write(fd, value, strlen(value)) == (ssize_t)strlen(value);
+    if (fsync(fd) != 0)
+        ok = false;
+    if (close(fd) != 0)
+        ok = false;
+    if (ok && rename(temporary_path, CONTENT_FILTER_LEVEL_FILE) != 0)
+        ok = false;
+    if (!ok)
+        unlink(temporary_path);
+    return ok;
+}
+
+/* b170: the strong layer is a second compiled filter installed alongside the
+ * AdGuard one, so switching levels never recompiles the big rule set. */
+static void content_filter_apply_strong_layer(bool wanted, bool reload)
+{
+    if (!g_content_filter_manager)
+        return;
+    if (wanted == g_content_filter_strong_active)
+        return;
+    if (wanted) {
+        if (g_content_filter_installs[2].active)
+            return;
+        g_content_filter_strong_active = true;
+        browser_start_content_filter(g_content_filter_manager,
+                &g_content_filter_installs[2], "first-party-analytics",
+                CONTENT_FILTER_STRONG_IDENTIFIER,
+                CONTENT_FILTER_STRONG_RULES_FILE, reload);
+        return;
+    }
+    if (g_webkit_user_content_manager_remove_filter_by_id_fn)
+        g_webkit_user_content_manager_remove_filter_by_id_fn(
+                g_content_filter_manager, CONTENT_FILTER_STRONG_IDENTIFIER);
+    g_content_filter_strong_active = false;
+    g_native_overlay_dirty = true;
 }
 
 static bool content_filter_site_from_url(const char *url, char *out,
@@ -12173,150 +12225,156 @@ static void browser_apply_site_filter_policy(app_state_t *state,
     }
 }
 
-static void browser_toggle_content_filter(app_state_t *state)
+/* b170: the AD control cycles three levels - off, standard (AdGuard), and
+ * strong (AdGuard + first-party analytics). Per-site exceptions from b169
+ * still apply on top: a site on the allow list stays unfiltered at every
+ * level until it is toggled back with a long press. */
+static void browser_cycle_content_filter(app_state_t *state)
 {
     content_filter_install_t *general_install =
         &g_content_filter_installs[0];
-    bool enable;
+    int level;
 
-    if (!state || !state->browser_ready || !g_content_filter_manager) {
+    if (!state || !state->browser_ready || !g_content_filter_manager)
         return;
-    }
-    /* b169: with the global filter on, the AD control is a per-site toggle.
-     * The stored key is the registrable domain, so www.dogdrip.net covers
-     * *.dogdrip.net on every future visit. The legacy global flow below only
-     * remains for the global-off state (settings content-filter=off). */
-    if (g_content_filter_requested_enabled) {
-        char site[CONTENT_FILTER_SITE_LEN];
-        int existing;
-
-        if (general_install->active) {
-            set_browser_status(state, "Ad filter is still changing");
-            app_log("GATE6_CONTENT_FILTER_TOGGLE requested=site rejected=busy");
-            return;
-        }
-        if (!content_filter_site_from_url(state->browser_committed_url,
-                    site, sizeof(site))) {
-            set_browser_status(state, "No site to switch ads for");
-            app_log("GATE6_SITE_FILTER_TOGGLE rejected=no-site url=%s",
-                    BROWSER_LOG_URI(state->browser_committed_url));
-            return;
-        }
-        existing = content_filter_site_index(site);
-        if (existing < 0 &&
-                !g_webkit_user_content_manager_remove_filter_by_id_fn) {
-            set_browser_status(state, "Ad filter switch unavailable");
-            app_log("GATE6_SITE_FILTER_TOGGLE rejected=remove-api");
-            return;
-        }
-        if (existing >= 0) {
-            g_content_filter_site_off_count--;
-            memmove(g_content_filter_site_off[existing],
-                    g_content_filter_site_off[existing + 1],
-                    (g_content_filter_site_off_count - (size_t)existing) *
-                        CONTENT_FILTER_SITE_LEN);
-        } else if (g_content_filter_site_off_count <
-                CONTENT_FILTER_SITE_MAX) {
-            snprintf(g_content_filter_site_off[
-                        g_content_filter_site_off_count],
-                    CONTENT_FILTER_SITE_LEN, "%s", site);
-            g_content_filter_site_off_count++;
-        } else {
-            set_browser_status(state, "Site list is full");
-            app_log("GATE6_SITE_FILTER_TOGGLE rejected=list-full");
-            return;
-        }
-        if (!content_filter_site_list_save()) {
-            set_browser_status(state, "Could not save site setting");
-            app_log("GATE6_SITE_FILTER_TOGGLE rejected=persist errno=%d",
-                    errno);
-            g_content_filter_site_list_loaded = false;
-            content_filter_site_list_load();
-        }
-        g_content_filter_failed = false;
-        g_native_overlay_dirty = true;
-        if (existing >= 0) {
-            g_content_filter_site_bypassed = false;
-            set_browser_status(state, "Ads blocked on %s - reloading", site);
-            app_log("GATE6_SITE_FILTER_TOGGLE state=on site=%s", site);
-            browser_start_content_filter(g_content_filter_manager,
-                    general_install, "general-third-party",
-                    CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE,
-                    true);
-        } else {
-            if (g_content_filter_active) {
-                g_webkit_user_content_manager_remove_filter_by_id_fn(
-                        g_content_filter_manager,
-                        CONTENT_FILTER_IDENTIFIER);
-                g_content_filter_active = false;
-            }
-            g_content_filter_site_bypassed = true;
-            set_browser_status(state, "Ads allowed on %s - reloading", site);
-            app_log("GATE6_SITE_FILTER_TOGGLE state=off site=%s", site);
-            browser_reload(state);
-        }
-        return;
-    }
-    enable = !g_content_filter_requested_enabled;
-    if (enable && general_install->active) {
+    if (general_install->active || g_content_filter_installs[2].active) {
         set_browser_status(state, "Ad filter is still changing");
-        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on rejected=busy");
+        app_log("GATE6_CONTENT_FILTER_CYCLE rejected=busy");
         return;
     }
-    if (!enable && g_content_filter_active &&
-            !g_webkit_user_content_manager_remove_filter_by_id_fn) {
+    if (!g_webkit_user_content_manager_remove_filter_by_id_fn) {
         set_browser_status(state, "Ad filter switch unavailable");
-        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=off rejected=remove-api");
+        app_log("GATE6_CONTENT_FILTER_CYCLE rejected=remove-api");
         return;
     }
-    if (!content_filter_write_user_choice(enable)) {
+    level = (g_content_filter_level + 1) % 3;
+    if (!content_filter_write_level(level)) {
         set_browser_status(state, "Could not save ad filter setting");
-        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=%s rejected=persist errno=%d",
-                enable ? "on" : "off", errno);
+        app_log("GATE6_CONTENT_FILTER_CYCLE rejected=persist errno=%d", errno);
         return;
     }
-
-    g_content_filter_requested_enabled = enable;
+    g_content_filter_level = level;
+    g_content_filter_requested_enabled = level > 0;
     g_content_filter_failed = false;
     g_native_overlay_dirty = true;
-    if (!enable) {
-        if (general_install->active) {
-            general_install->cancelled = true;
-            general_install->manager = NULL;
-            general_install->reload_after_install = false;
-        }
+
+    if (level == 0) {
+        content_filter_apply_strong_layer(false, false);
         if (g_content_filter_active) {
             g_webkit_user_content_manager_remove_filter_by_id_fn(
                     g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
+            g_content_filter_active = false;
         }
-        g_content_filter_active = false;
         g_content_filter_toggle_pending = false;
         set_browser_status(state, "Ad blocking off - reloading");
-        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=off active=0 action=reload");
+        app_log("GATE6_CONTENT_FILTER_CYCLE level=0 action=reload");
         browser_reload(state);
         return;
     }
-
-    if (!g_webkit_user_content_filter_store_new_fn ||
-            !g_webkit_user_content_filter_store_load_fn ||
-            !g_webkit_user_content_filter_store_load_finish_fn ||
-            !g_webkit_user_content_filter_store_save_from_file_fn ||
-            !g_webkit_user_content_filter_store_save_from_file_finish_fn ||
-            !g_webkit_user_content_manager_add_filter_fn ||
-            !g_webkit_user_content_filter_unref_fn ||
-            !g_file_new_for_path_fn) {
-        g_content_filter_toggle_pending = false;
-        g_content_filter_failed = true;
-        set_browser_status(state, "Ad filter switch unavailable");
-        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on rejected=add-api");
+    if (level == 1) {
+        content_filter_apply_strong_layer(false, false);
+        if (g_content_filter_active || g_content_filter_site_bypassed) {
+            set_browser_status(state, "Ad blocking standard - reloading");
+            app_log("GATE6_CONTENT_FILTER_CYCLE level=1 action=reload");
+            browser_reload(state);
+            return;
+        }
+        g_content_filter_toggle_pending = true;
+        set_browser_status(state, "Ad blocking standard");
+        app_log("GATE6_CONTENT_FILTER_CYCLE level=1 action=load");
+        browser_start_content_filter(g_content_filter_manager,
+                general_install, "general-third-party",
+                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE, true);
         return;
     }
-    g_content_filter_toggle_pending = true;
-    set_browser_status(state, "Enabling ad blocking");
-    browser_start_content_filter(g_content_filter_manager, general_install,
-            "general-third-party", CONTENT_FILTER_IDENTIFIER,
-            CONTENT_FILTER_RULES_FILE, true);
-    app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on active=0 action=load");
+    if (!g_content_filter_active && !g_content_filter_site_bypassed) {
+        g_content_filter_toggle_pending = true;
+        browser_start_content_filter(g_content_filter_manager,
+                general_install, "general-third-party",
+                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE, false);
+    }
+    set_browser_status(state, "Ad blocking strong - reloading");
+    app_log("GATE6_CONTENT_FILTER_CYCLE level=2 action=strong");
+    content_filter_apply_strong_layer(true, true);
+}
+
+/* Per-site allow list (b169), reached by a long press so the short tap can
+ * cycle levels. */
+static void browser_toggle_site_content_filter(app_state_t *state)
+{
+    content_filter_install_t *general_install =
+        &g_content_filter_installs[0];
+    char site[CONTENT_FILTER_SITE_LEN];
+    int existing;
+
+    if (!state || !state->browser_ready || !g_content_filter_manager)
+        return;
+    if (g_content_filter_level == 0) {
+        set_browser_status(state, "Ad blocking is off");
+        return;
+    }
+    if (general_install->active || g_content_filter_installs[2].active) {
+        set_browser_status(state, "Ad filter is still changing");
+        app_log("GATE6_SITE_FILTER_TOGGLE rejected=busy");
+        return;
+    }
+    if (!content_filter_site_from_url(state->browser_committed_url, site,
+                sizeof(site))) {
+        set_browser_status(state, "No site to switch ads for");
+        app_log("GATE6_SITE_FILTER_TOGGLE rejected=no-site");
+        return;
+    }
+    if (!g_webkit_user_content_manager_remove_filter_by_id_fn) {
+        set_browser_status(state, "Ad filter switch unavailable");
+        app_log("GATE6_SITE_FILTER_TOGGLE rejected=remove-api");
+        return;
+    }
+    existing = content_filter_site_index(site);
+    if (existing >= 0) {
+        g_content_filter_site_off_count--;
+        memmove(g_content_filter_site_off[existing],
+                g_content_filter_site_off[existing + 1],
+                (g_content_filter_site_off_count - (size_t)existing) *
+                    CONTENT_FILTER_SITE_LEN);
+    } else if (g_content_filter_site_off_count < CONTENT_FILTER_SITE_MAX) {
+        snprintf(g_content_filter_site_off[g_content_filter_site_off_count],
+                CONTENT_FILTER_SITE_LEN, "%s", site);
+        g_content_filter_site_off_count++;
+    } else {
+        set_browser_status(state, "Site list is full");
+        app_log("GATE6_SITE_FILTER_TOGGLE rejected=list-full");
+        return;
+    }
+    if (!content_filter_site_list_save()) {
+        set_browser_status(state, "Could not save site setting");
+        app_log("GATE6_SITE_FILTER_TOGGLE rejected=persist errno=%d", errno);
+        g_content_filter_site_list_loaded = false;
+        content_filter_site_list_load();
+        return;
+    }
+    g_content_filter_failed = false;
+    g_native_overlay_dirty = true;
+    if (existing >= 0) {
+        g_content_filter_site_bypassed = false;
+        set_browser_status(state, "Ads blocked on %s - reloading", site);
+        app_log("GATE6_SITE_FILTER_TOGGLE state=on site=%s", site);
+        if (g_content_filter_level >= 2)
+            content_filter_apply_strong_layer(true, false);
+        browser_start_content_filter(g_content_filter_manager,
+                general_install, "general-third-party",
+                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE, true);
+        return;
+    }
+    content_filter_apply_strong_layer(false, false);
+    if (g_content_filter_active) {
+        g_webkit_user_content_manager_remove_filter_by_id_fn(
+                g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
+        g_content_filter_active = false;
+    }
+    g_content_filter_site_bypassed = true;
+    set_browser_status(state, "Ads allowed on %s - reloading", site);
+    app_log("GATE6_SITE_FILTER_TOGGLE state=off site=%s", site);
+    browser_reload(state);
 }
 
 static void browser_install_document_start_policy(void)
@@ -18536,6 +18594,15 @@ static void draw_browser_top_tab(const app_state_t *state)
             filter_text_r = 1.0f;
             filter_text_g = 0.70f;
             filter_text_b = 0.58f;
+        } else if (g_content_filter_active &&
+                g_content_filter_level >= 2) {
+            /* b170: strong level (AdGuard + first-party analytics). */
+            filter_fill_r = 0.05f;
+            filter_fill_g = 0.24f;
+            filter_fill_b = 0.42f;
+            filter_text_r = 0.55f;
+            filter_text_g = 0.85f;
+            filter_text_b = 1.0f;
         } else if (g_content_filter_active) {
             filter_fill_r = 0.025f;
             filter_fill_g = 0.30f;
@@ -22101,6 +22168,27 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
 {
     int top_height;
 
+    /* b170: the AD control fires on release so press duration can choose
+     * between cycling the filter level and toggling this site's exception. */
+    if (type == SCREEN_EVENT_MTOUCH_RELEASE && g_content_filter_press_ms > 0) {
+        long long held = now_ms() - g_content_filter_press_ms;
+
+        g_content_filter_press_ms = 0;
+        if (state && state->browser_ready && state->url_editing &&
+                x >= BROWSER_CHROME_URL_RIGHT) {
+            if (held >= CONTENT_FILTER_LONG_PRESS_MS) {
+                app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-site held_ms=%lld",
+                        held);
+                browser_toggle_site_content_filter(state);
+            } else {
+                app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-cycle held_ms=%lld",
+                        held);
+                browser_cycle_content_filter(state);
+            }
+            return true;
+        }
+    }
+
     if (type != SCREEN_EVENT_MTOUCH_TOUCH) {
         return false;
     }
@@ -22136,15 +22224,15 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                                 x, y);
                         browser_go_forward(state);
                     } else if (x >= BROWSER_CHROME_URL_RIGHT) {
-                        /* b168: the AD toggle is a screen-edge target. The
-                         * old 668..715 hit box left a 4px dead strip at the
-                         * physical edge (716..719) exactly where an edge
-                         * press lands, plus a 664..667 gap — both read as
-                         * "button ignored the tap". Everything right of the
-                         * URL field now toggles the filter. */
-                        app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter point=%d,%d",
+                        /* b168: the AD control is a screen-edge target, so
+                         * its hit box runs to the physical edge (the old
+                         * 668..715 box left a 4px dead strip exactly where an
+                         * edge press lands). b170: the action itself is
+                         * decided on release — a short tap cycles the filter
+                         * level, a long press toggles this site's exception. */
+                        g_content_filter_press_ms = now_ms();
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter-press point=%d,%d",
                                 x, y);
-                        browser_toggle_content_filter(state);
                     } else if (x >= BROWSER_CHROME_URL_X &&
                             x < BROWSER_CHROME_URL_RIGHT) {
                         if (state->browser_url_caret_active &&

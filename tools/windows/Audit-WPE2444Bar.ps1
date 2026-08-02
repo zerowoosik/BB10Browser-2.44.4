@@ -5901,9 +5901,15 @@ if ($settingsText -notmatch '(?m)^idle-frame-ms=33\s*$') {
     throw 'Packaged settings must pace input-idle visible pages at 33ms'
 }
 if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=100\s*$' -or
-        $settingsText -notmatch '(?m)^page-animation-frame-ms=33\s*$' -or
-        $settingsText -notmatch '(?m)^interaction-page-animation-frame-ms=100\s*$' -or
-        $settingsText -notmatch '(?m)^settling-page-animation-frame-ms=66\s*$') {
+        $settingsText -notmatch (
+            if ($ExpectedBuildId -ge 170) { '(?m)^page-animation-frame-ms=16\s*$' }
+            else { '(?m)^page-animation-frame-ms=33\s*$' }) -or
+        $settingsText -notmatch (
+            if ($ExpectedBuildId -ge 170) { '(?m)^interaction-page-animation-frame-ms=33\s*$' }
+            else { '(?m)^interaction-page-animation-frame-ms=100\s*$' }) -or
+        $settingsText -notmatch (
+            if ($ExpectedBuildId -ge 170) { '(?m)^settling-page-animation-frame-ms=16\s*$' }
+            else { '(?m)^settling-page-animation-frame-ms=66\s*$' })) {
     throw 'Packaged settings must pace page animation by idle/loading/interaction/settling state while input compositor remains 16ms'
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
