@@ -153,8 +153,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 168 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 169 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

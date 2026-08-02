@@ -11573,6 +11573,17 @@ static content_filter_install_t g_content_filter_installs[2];
 static void *g_content_filter_manager;
 static bool g_content_filter_requested_enabled = true;
 static bool g_content_filter_active;
+/* b169: per-site filter opt-out. Turning AD off on a page stores its
+ * registrable domain (dogdrip.net covers *.dogdrip.net); revisits keep the
+ * filter off there until AD is pressed again on that site. */
+#define CONTENT_FILTER_SITE_FILE LOG_DIR "/content-filter-site-off.txt"
+#define CONTENT_FILTER_SITE_MAX 64
+#define CONTENT_FILTER_SITE_LEN 96
+static char g_content_filter_site_off[CONTENT_FILTER_SITE_MAX][CONTENT_FILTER_SITE_LEN];
+static size_t g_content_filter_site_off_count;
+static bool g_content_filter_site_list_loaded;
+static bool g_content_filter_site_bypassed;
+static char g_content_filter_current_site[CONTENT_FILTER_SITE_LEN];
 static bool g_content_filter_toggle_pending;
 static bool g_content_filter_failed;
 
@@ -11952,6 +11963,216 @@ static void browser_install_content_filters(void *manager)
     }
 }
 
+static bool content_filter_site_from_url(const char *url, char *out,
+        size_t out_size)
+{
+    /* Registrable-domain heuristic: last two labels, or three when the
+     * suffix is a known two-label country registry (covers the Korean and
+     * common ccTLD cases this browser actually visits). */
+    static const char *const two_label_suffixes[] = {
+        "co.kr", "ne.kr", "or.kr", "go.kr", "ac.kr", "pe.kr", "re.kr",
+        "co.jp", "ne.jp", "or.jp", "co.uk", "org.uk", "ac.uk",
+        "com.au", "net.au", "org.au", "com.tw", "com.cn", "com.br",
+        "com.mx"
+    };
+    char host[CONTENT_FILTER_SITE_LEN];
+    const char *start;
+    const char *end;
+    size_t length;
+    size_t index;
+    int dots = 0;
+    const char *labels[16];
+    int label_count = 0;
+
+    if (!url || !out || out_size == 0)
+        return false;
+    out[0] = '\0';
+    start = strstr(url, "://");
+    start = start ? start + 3 : url;
+    end = start;
+    while (*end && *end != '/' && *end != '?' && *end != '#' &&
+            *end != ':')
+        end++;
+    length = (size_t)(end - start);
+    if (length == 0 || length >= sizeof(host))
+        return false;
+    for (index = 0; index < length; ++index)
+        host[index] = (char)tolower((unsigned char)start[index]);
+    host[length] = '\0';
+    if (host[0] == '[')
+        return false;
+    for (index = 0; index < length; ++index) {
+        if (host[index] == '.')
+            dots++;
+        else if (!isalnum((unsigned char)host[index]) &&
+                host[index] != '-')
+            return false;
+    }
+    if (dots == 0)
+        return false;
+    labels[label_count++] = host;
+    for (index = 0; index < length && label_count < 16; ++index) {
+        if (host[index] == '.')
+            labels[label_count++] = host + index + 1;
+    }
+    {
+        int keep = 2;
+        const char *tail = labels[label_count - 2];
+
+        for (index = 0;
+                index < sizeof(two_label_suffixes) /
+                    sizeof(two_label_suffixes[0]);
+                ++index) {
+            if (strcmp(tail, two_label_suffixes[index]) == 0) {
+                keep = 3;
+                break;
+            }
+        }
+        if (label_count < keep)
+            keep = label_count;
+        snprintf(out, out_size, "%s", labels[label_count - keep]);
+    }
+    return out[0] != '\0';
+}
+
+static void content_filter_site_list_load(void)
+{
+    char contents[CONTENT_FILTER_SITE_MAX * CONTENT_FILTER_SITE_LEN];
+    char *cursor;
+
+    if (g_content_filter_site_list_loaded)
+        return;
+    g_content_filter_site_list_loaded = true;
+    g_content_filter_site_off_count = 0;
+    if (!read_text_file_trimmed(CONTENT_FILTER_SITE_FILE, contents,
+                sizeof(contents)))
+        return;
+    cursor = contents;
+    while (cursor && *cursor &&
+            g_content_filter_site_off_count < CONTENT_FILTER_SITE_MAX) {
+        char *line_end = strchr(cursor, '\n');
+        size_t line_length = line_end ? (size_t)(line_end - cursor) :
+            strlen(cursor);
+
+        while (line_length &&
+                (cursor[line_length - 1] == '\r' ||
+                 cursor[line_length - 1] == ' '))
+            line_length--;
+        if (line_length && line_length < CONTENT_FILTER_SITE_LEN) {
+            memcpy(g_content_filter_site_off[
+                    g_content_filter_site_off_count], cursor, line_length);
+            g_content_filter_site_off[g_content_filter_site_off_count]
+                [line_length] = '\0';
+            g_content_filter_site_off_count++;
+        }
+        cursor = line_end ? line_end + 1 : NULL;
+    }
+    app_log("GATE6_SITE_FILTER_LIST loaded=%u",
+            (unsigned int)g_content_filter_site_off_count);
+}
+
+static bool content_filter_site_list_save(void)
+{
+    char temporary_path[sizeof(CONTENT_FILTER_SITE_FILE) + 48];
+    int fd;
+    size_t index;
+    bool ok = true;
+
+    if (!format_buffer(temporary_path, sizeof(temporary_path),
+                "%s.tmp-%ld", CONTENT_FILTER_SITE_FILE, (long)getpid()))
+        return false;
+    fd = open(temporary_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return false;
+    for (index = 0; index < g_content_filter_site_off_count && ok;
+            ++index) {
+        const char *site = g_content_filter_site_off[index];
+        size_t remaining = strlen(site);
+
+        while (remaining && ok) {
+            ssize_t written = write(fd, site + strlen(site) - remaining,
+                    remaining);
+            if (written <= 0)
+                ok = false;
+            else
+                remaining -= (size_t)written;
+        }
+        if (ok && write(fd, "\n", 1) != 1)
+            ok = false;
+    }
+    if (fsync(fd) != 0)
+        ok = false;
+    if (close(fd) != 0)
+        ok = false;
+    if (ok && rename(temporary_path, CONTENT_FILTER_SITE_FILE) != 0)
+        ok = false;
+    if (!ok)
+        unlink(temporary_path);
+    return ok;
+}
+
+static int content_filter_site_index(const char *site)
+{
+    size_t index;
+
+    content_filter_site_list_load();
+    if (!site || !site[0])
+        return -1;
+    for (index = 0; index < g_content_filter_site_off_count; ++index) {
+        if (strcmp(g_content_filter_site_off[index], site) == 0)
+            return (int)index;
+    }
+    return -1;
+}
+
+/* Applies the per-site exception on navigation: drops the compiled filter
+ * before an excepted site loads its subresources and restores it (cached
+ * store load) when leaving. Reload is never forced here — this runs at
+ * navigation start, so the new document simply loads under the new state. */
+static void browser_apply_site_filter_policy(app_state_t *state,
+        const char *reason)
+{
+    char site[CONTENT_FILTER_SITE_LEN];
+    bool excepted;
+
+    if (!state || !g_content_filter_manager ||
+            !g_content_filter_requested_enabled)
+        return;
+    if (!content_filter_site_from_url(state->browser_committed_url, site,
+                sizeof(site)))
+        return;
+    if (strcmp(site, g_content_filter_current_site) == 0)
+        return;
+    snprintf(g_content_filter_current_site,
+            sizeof(g_content_filter_current_site), "%s", site);
+    excepted = content_filter_site_index(site) >= 0;
+    if (excepted == g_content_filter_site_bypassed)
+        return;
+    if (excepted) {
+        if (g_content_filter_active &&
+                g_webkit_user_content_manager_remove_filter_by_id_fn) {
+            g_webkit_user_content_manager_remove_filter_by_id_fn(
+                    g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
+            g_content_filter_active = false;
+        }
+        g_content_filter_site_bypassed = true;
+        g_native_overlay_dirty = true;
+        app_log("GATE6_SITE_FILTER state=off site=%s reason=%s", site,
+                reason ? reason : "navigation");
+    } else {
+        g_content_filter_site_bypassed = false;
+        g_native_overlay_dirty = true;
+        if (!g_content_filter_active &&
+                !g_content_filter_installs[0].active)
+            browser_start_content_filter(g_content_filter_manager,
+                    &g_content_filter_installs[0], "general-third-party",
+                    CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE,
+                    false);
+        app_log("GATE6_SITE_FILTER state=on site=%s reason=%s", site,
+                reason ? reason : "navigation");
+    }
+}
+
 static void browser_toggle_content_filter(app_state_t *state)
 {
     content_filter_install_t *general_install =
@@ -11959,6 +12180,81 @@ static void browser_toggle_content_filter(app_state_t *state)
     bool enable;
 
     if (!state || !state->browser_ready || !g_content_filter_manager) {
+        return;
+    }
+    /* b169: with the global filter on, the AD control is a per-site toggle.
+     * The stored key is the registrable domain, so www.dogdrip.net covers
+     * *.dogdrip.net on every future visit. The legacy global flow below only
+     * remains for the global-off state (settings content-filter=off). */
+    if (g_content_filter_requested_enabled) {
+        char site[CONTENT_FILTER_SITE_LEN];
+        int existing;
+
+        if (general_install->active) {
+            set_browser_status(state, "Ad filter is still changing");
+            app_log("GATE6_CONTENT_FILTER_TOGGLE requested=site rejected=busy");
+            return;
+        }
+        if (!content_filter_site_from_url(state->browser_committed_url,
+                    site, sizeof(site))) {
+            set_browser_status(state, "No site to switch ads for");
+            app_log("GATE6_SITE_FILTER_TOGGLE rejected=no-site url=%s",
+                    BROWSER_LOG_URI(state->browser_committed_url));
+            return;
+        }
+        existing = content_filter_site_index(site);
+        if (existing < 0 &&
+                !g_webkit_user_content_manager_remove_filter_by_id_fn) {
+            set_browser_status(state, "Ad filter switch unavailable");
+            app_log("GATE6_SITE_FILTER_TOGGLE rejected=remove-api");
+            return;
+        }
+        if (existing >= 0) {
+            g_content_filter_site_off_count--;
+            memmove(g_content_filter_site_off[existing],
+                    g_content_filter_site_off[existing + 1],
+                    (g_content_filter_site_off_count - (size_t)existing) *
+                        CONTENT_FILTER_SITE_LEN);
+        } else if (g_content_filter_site_off_count <
+                CONTENT_FILTER_SITE_MAX) {
+            snprintf(g_content_filter_site_off[
+                        g_content_filter_site_off_count],
+                    CONTENT_FILTER_SITE_LEN, "%s", site);
+            g_content_filter_site_off_count++;
+        } else {
+            set_browser_status(state, "Site list is full");
+            app_log("GATE6_SITE_FILTER_TOGGLE rejected=list-full");
+            return;
+        }
+        if (!content_filter_site_list_save()) {
+            set_browser_status(state, "Could not save site setting");
+            app_log("GATE6_SITE_FILTER_TOGGLE rejected=persist errno=%d",
+                    errno);
+            g_content_filter_site_list_loaded = false;
+            content_filter_site_list_load();
+        }
+        g_content_filter_failed = false;
+        g_native_overlay_dirty = true;
+        if (existing >= 0) {
+            g_content_filter_site_bypassed = false;
+            set_browser_status(state, "Ads blocked on %s - reloading", site);
+            app_log("GATE6_SITE_FILTER_TOGGLE state=on site=%s", site);
+            browser_start_content_filter(g_content_filter_manager,
+                    general_install, "general-third-party",
+                    CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE,
+                    true);
+        } else {
+            if (g_content_filter_active) {
+                g_webkit_user_content_manager_remove_filter_by_id_fn(
+                        g_content_filter_manager,
+                        CONTENT_FILTER_IDENTIFIER);
+                g_content_filter_active = false;
+            }
+            g_content_filter_site_bypassed = true;
+            set_browser_status(state, "Ads allowed on %s - reloading", site);
+            app_log("GATE6_SITE_FILTER_TOGGLE state=off site=%s", site);
+            browser_reload(state);
+        }
         return;
     }
     enable = !g_content_filter_requested_enabled;
@@ -13415,6 +13711,8 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_refresh_title(&g_state);
         browser_uri_for_log(g_state.browser_committed_url,
                 log_uri, sizeof(log_uri));
+        browser_apply_site_filter_policy(&g_state,
+                load_event == 0 ? "load-started" : "load-changed");
         if (load_event == 0) {
             browser_end_input_streams(&g_state, false, "navigation-start");
             /* A stale Screen source crop from pinch zoom must never survive
@@ -18229,6 +18527,15 @@ static void draw_browser_top_tab(const app_state_t *state)
             filter_text_r = 1.0f;
             filter_text_g = 0.90f;
             filter_text_b = 0.48f;
+        } else if (g_content_filter_site_bypassed &&
+                g_content_filter_requested_enabled) {
+            /* b169: this site is on the ads-allowed list. */
+            filter_fill_r = 0.34f;
+            filter_fill_g = 0.13f;
+            filter_fill_b = 0.10f;
+            filter_text_r = 1.0f;
+            filter_text_g = 0.70f;
+            filter_text_b = 0.58f;
         } else if (g_content_filter_active) {
             filter_fill_r = 0.025f;
             filter_fill_g = 0.30f;
