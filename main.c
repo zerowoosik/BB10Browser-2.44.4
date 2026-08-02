@@ -17713,10 +17713,70 @@ static bool text_has_non_ascii(const char *text)
     return false;
 }
 
+static bool utf8_is_continuation_byte(unsigned char value)
+{
+    return (value & 0xc0) == 0x80;
+}
+
+/* Native editor cursors are byte offsets because the backing stores are C
+ * strings. Keep every edit on a UTF-8 code-point boundary so Left/Right and
+ * Backspace can never leave a truncated Hangul sequence behind. */
+static size_t utf8_clamp_boundary(const char *text, size_t offset)
+{
+    size_t length = text ? strlen(text) : 0;
+
+    if (offset > length)
+        offset = length;
+    while (offset > 0 && offset < length &&
+            utf8_is_continuation_byte((unsigned char)text[offset]))
+        offset--;
+    return offset;
+}
+
+static size_t utf8_previous_boundary(const char *text, size_t offset)
+{
+    offset = utf8_clamp_boundary(text, offset);
+    if (!offset)
+        return 0;
+    offset--;
+    while (offset > 0 &&
+            utf8_is_continuation_byte((unsigned char)text[offset]))
+        offset--;
+    return offset;
+}
+
+static size_t utf8_next_boundary(const char *text, size_t offset)
+{
+    size_t length = text ? strlen(text) : 0;
+
+    offset = utf8_clamp_boundary(text, offset);
+    if (offset >= length)
+        return length;
+    offset++;
+    while (offset < length &&
+            utf8_is_continuation_byte((unsigned char)text[offset]))
+        offset++;
+    return offset;
+}
+
+static size_t utf8_safe_suffix_start(const char *text, size_t max_bytes)
+{
+    size_t length = text ? strlen(text) : 0;
+    size_t start;
+
+    if (length <= max_bytes)
+        return 0;
+    start = length - max_bytes;
+    while (start < length &&
+            utf8_is_continuation_byte((unsigned char)text[start]))
+        start++;
+    return start;
+}
+
 static void draw_line(const char *text, int x, int y, float r, float g, float b)
 {
-    /* b174: the ASCII atlas draws Korean as replacement marks, so any string
-     * with multibyte content goes through the FreeType path instead. */
+    /* b176: a mixed string goes through the FreeType path, which now selects
+     * Malgun or Arial per glyph instead of rendering Latin as Malgun .notdef. */
     if (text_has_non_ascii(text) &&
             bbutil_render_utf8_text(text, (float)x, (float)y, r, g, b, 1.0f)
                 == EXIT_SUCCESS) {
@@ -18223,8 +18283,10 @@ static void draw_native_home(const app_state_t *state)
     if (state->browser_home_query[0]) {
         size_t length = strlen(state->browser_home_query);
         if (length > 49) {
+            size_t start = utf8_safe_suffix_start(
+                    state->browser_home_query, 49);
             snprintf(query_line, sizeof(query_line), "...%.*s", 49,
-                    state->browser_home_query + length - 49);
+                    state->browser_home_query + start);
         } else {
             snprintf(query_line, sizeof(query_line), "%.*s", (int)length,
                     state->browser_home_query);
@@ -18403,6 +18465,7 @@ static void format_native_url_summary(char *output, size_t output_size,
         const char *url, size_t max_chars)
 {
     size_t length;
+    size_t prefix_bytes;
 
     if (!output || output_size == 0)
         return;
@@ -18413,7 +18476,11 @@ static void format_native_url_summary(char *output, size_t output_size,
         snprintf(output, output_size, "%.*s", (int)max_chars, url);
         return;
     }
-    snprintf(output, output_size, "%.*s...", (int)(max_chars - 3), url);
+    prefix_bytes = max_chars - 3;
+    while (prefix_bytes > 0 && prefix_bytes < length &&
+            utf8_is_continuation_byte((unsigned char)url[prefix_bytes]))
+        prefix_bytes--;
+    snprintf(output, output_size, "%.*s...", (int)prefix_bytes, url);
 }
 
 /* b165: the caret is no longer embedded as a '|' character (it was
@@ -18459,10 +18526,14 @@ static void format_native_url_editor(const app_state_t *state, char *output,
     cursor = state->browser_url_cursor;
     if (cursor > length)
         cursor = length;
+    cursor = utf8_clamp_boundary(url, cursor);
     /* Keep the beginning visible until the caret itself reaches the field's
      * real display limit. Only then horizontally scroll the text. */
     start = cursor > content_chars ?
         cursor - (content_chars - 3) : 0;
+    while (start < cursor &&
+            utf8_is_continuation_byte((unsigned char)url[start]))
+        start++;
     left = cursor - start;
     prefix = start ? 3 : 0;
     available = content_chars - prefix - left;
@@ -18472,6 +18543,10 @@ static void format_native_url_editor(const app_state_t *state, char *output,
         available -= 3;
     else if (tail)
         available = 0;
+    while (available > 0 && cursor + available < length &&
+            utf8_is_continuation_byte(
+                (unsigned char)url[cursor + available]))
+        available--;
     snprintf(output, output_size, "%s%.*s%.*s%s",
             start ? "..." : "", (int)left, url + start,
             (int)(right < available ? right : available), url + cursor,
@@ -19357,6 +19432,7 @@ static void browser_insert_composed_utf8(char *buffer, size_t buffer_size,
         }
         if (*cursor > length)
             *cursor = length;
+        *cursor = utf8_clamp_boundary(buffer, *cursor);
         if (length + encoded_length + 1 > buffer_size)
             return;
         memmove(buffer + *cursor + encoded_length, buffer + *cursor,
@@ -19774,15 +19850,14 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             return;
         }
         if (sym == KEYCODE_LEFT || cap == KEYCODE_LEFT) {
-            if (state->browser_url_cursor > 0)
-                state->browser_url_cursor--;
+            state->browser_url_cursor = utf8_previous_boundary(
+                    state->browser_url, state->browser_url_cursor);
             set_browser_status(state, "Editing URL");
             return;
         }
         if (sym == KEYCODE_RIGHT || cap == KEYCODE_RIGHT) {
-            length = strlen(state->browser_url);
-            if (state->browser_url_cursor < length)
-                state->browser_url_cursor++;
+            state->browser_url_cursor = utf8_next_boundary(
+                    state->browser_url, state->browser_url_cursor);
             set_browser_status(state, "Editing URL");
             return;
         }
@@ -19790,11 +19865,15 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             length = strlen(state->browser_url);
             if (state->browser_url_cursor > length)
                 state->browser_url_cursor = length;
+            state->browser_url_cursor = utf8_clamp_boundary(
+                    state->browser_url, state->browser_url_cursor);
             if (state->browser_url_cursor > 0) {
-                memmove(state->browser_url + state->browser_url_cursor - 1,
+                size_t previous = utf8_previous_boundary(state->browser_url,
+                        state->browser_url_cursor);
+                memmove(state->browser_url + previous,
                         state->browser_url + state->browser_url_cursor,
                         length - state->browser_url_cursor + 1);
-                state->browser_url_cursor--;
+                state->browser_url_cursor = previous;
             }
             app_log("GATE9_NATIVE_URL_EDIT action=backspace length=%u cursor=%u",
                     (unsigned int)strlen(state->browser_url),
@@ -19806,6 +19885,8 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             length = strlen(state->browser_url);
             if (state->browser_url_cursor > length)
                 state->browser_url_cursor = length;
+            state->browser_url_cursor = utf8_clamp_boundary(
+                    state->browser_url, state->browser_url_cursor);
             if (length + 1 < sizeof(state->browser_url)) {
                 memmove(state->browser_url + state->browser_url_cursor + 1,
                         state->browser_url + state->browser_url_cursor,
@@ -19860,13 +19941,19 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             length = strlen(state->browser_home_query);
             if (state->browser_home_query_cursor > length)
                 state->browser_home_query_cursor = length;
+            state->browser_home_query_cursor = utf8_clamp_boundary(
+                    state->browser_home_query,
+                    state->browser_home_query_cursor);
             if (state->browser_home_query_cursor > 0) {
+                size_t previous = utf8_previous_boundary(
+                        state->browser_home_query,
+                        state->browser_home_query_cursor);
                 memmove(state->browser_home_query +
-                            state->browser_home_query_cursor - 1,
+                            previous,
                         state->browser_home_query +
                             state->browser_home_query_cursor,
                         length - state->browser_home_query_cursor + 1);
-                state->browser_home_query_cursor--;
+                state->browser_home_query_cursor = previous;
             }
             g_native_overlay_dirty = true;
             return;
@@ -19875,6 +19962,9 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             length = strlen(state->browser_home_query);
             if (state->browser_home_query_cursor > length)
                 state->browser_home_query_cursor = length;
+            state->browser_home_query_cursor = utf8_clamp_boundary(
+                    state->browser_home_query,
+                    state->browser_home_query_cursor);
             if (length + 1 < sizeof(state->browser_home_query)) {
                 memmove(state->browser_home_query +
                             state->browser_home_query_cursor + 1,
@@ -22886,8 +22976,9 @@ static int initialize_native_shell(app_state_t *state)
             18, 72, 0xd55c);
     app_log("GATE9_IME_INDICATOR_FONT loaded=%d path=%s glyph=U+D55C cell=24",
             g_indicator_font ? 1 : 0, BB10_UI_FONT);
-    app_log("GATE9_UTF8_TEXT ready=%d path=%s",
-            bbutil_init_utf8_text(BB10_UI_FONT, 18, 72), BB10_UI_FONT);
+    app_log("GATE9_UTF8_TEXT ready=%d primary=%s fallback=%s policy=glyph-index",
+            bbutil_init_utf8_text(BB10_UI_FONT, BBUTIL_DEFAULT_FONT, 18, 72),
+            BB10_UI_FONT, BBUTIL_DEFAULT_FONT);
     g_shift_indicator_font = bbutil_load_font_with_extra_glyph(
             BBUTIL_DEFAULT_FONT, 18, 72, 0x2191);
     app_log("GATE9_SHIFT_INDICATOR_FONT loaded=%d path=%s glyph=U+2191 cell=24",

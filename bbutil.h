@@ -136,7 +136,8 @@ void bbutil_measure_text(font_t* font, const  char* msg, float* width, float* he
  * the 128-cell ASCII glyph atlas. Returns EXIT_FAILURE when unavailable so
  * callers can fall back to bbutil_render_text.
  */
-int bbutil_init_utf8_text(const char* path, int point_size, int dpi);
+int bbutil_init_utf8_text(const char* path, const char* fallback_path,
+        int point_size, int dpi);
 int bbutil_utf8_text_available(void);
 void bbutil_shutdown_utf8_text(void);
 int bbutil_render_utf8_text(const char* msg, float x, float y,

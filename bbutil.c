@@ -817,6 +817,7 @@ typedef struct {
 static bbutil_utf8_entry_t bbutil_utf8_cache[BBUTIL_UTF8_CACHE];
 static FT_Library bbutil_utf8_library;
 static FT_Face bbutil_utf8_face;
+static FT_Face bbutil_utf8_fallback_face;
 static int bbutil_utf8_state;          /* 0 unknown, 1 ready, -1 unavailable */
 static int bbutil_utf8_ascent;
 static int bbutil_utf8_line_height;
@@ -885,8 +886,24 @@ int bbutil_utf8_text_available(void)
     return bbutil_utf8_state == 1;
 }
 
-int bbutil_init_utf8_text(const char *path, int point_size, int dpi)
+static FT_Face bbutil_utf8_face_for_codepoint(unsigned long codepoint)
 {
+    if (bbutil_utf8_face && FT_Get_Char_Index(bbutil_utf8_face, codepoint))
+        return bbutil_utf8_face;
+    if (bbutil_utf8_fallback_face &&
+            FT_Get_Char_Index(bbutil_utf8_fallback_face, codepoint))
+        return bbutil_utf8_fallback_face;
+    /* Preserve FreeType's .notdef rendering only when neither face owns the
+     * character. This is preferable to silently collapsing its advance. */
+    return bbutil_utf8_fallback_face ? bbutil_utf8_fallback_face :
+        bbutil_utf8_face;
+}
+
+int bbutil_init_utf8_text(const char *path, const char *fallback_path,
+        int point_size, int dpi)
+{
+    int fallback_ready = 0;
+
     if (bbutil_utf8_state)
         return bbutil_utf8_state == 1;
     bbutil_utf8_state = -1;
@@ -905,9 +922,32 @@ int bbutil_init_utf8_text(const char *path, int point_size, int dpi)
         bbutil_utf8_library = NULL;
         return 0;
     }
+    if (fallback_path && fallback_path[0] &&
+            strcmp(path, fallback_path) != 0 &&
+            !FT_New_Face(bbutil_utf8_library, fallback_path, 0,
+                &bbutil_utf8_fallback_face)) {
+        if (!FT_Set_Char_Size(bbutil_utf8_fallback_face, point_size * 64,
+                    point_size * 64, (FT_UInt)dpi, (FT_UInt)dpi)) {
+            fallback_ready = 1;
+        } else {
+            FT_Done_Face(bbutil_utf8_fallback_face);
+            bbutil_utf8_fallback_face = NULL;
+        }
+    }
     bbutil_utf8_ascent = (int)(bbutil_utf8_face->size->metrics.ascender >> 6);
     bbutil_utf8_line_height =
         (int)(bbutil_utf8_face->size->metrics.height >> 6);
+    if (fallback_ready) {
+        int fallback_ascent = (int)(
+                bbutil_utf8_fallback_face->size->metrics.ascender >> 6);
+        int fallback_height = (int)(
+                bbutil_utf8_fallback_face->size->metrics.height >> 6);
+
+        if (fallback_ascent > bbutil_utf8_ascent)
+            bbutil_utf8_ascent = fallback_ascent;
+        if (fallback_height > bbutil_utf8_line_height)
+            bbutil_utf8_line_height = fallback_height;
+    }
     if (bbutil_utf8_line_height < 4)
         bbutil_utf8_line_height = point_size * 2;
     bbutil_utf8_state = 1;
@@ -923,6 +963,10 @@ void bbutil_shutdown_utf8_text(void)
             glDeleteTextures(1, &bbutil_utf8_cache[index].texture);
     }
     memset(bbutil_utf8_cache, 0, sizeof(bbutil_utf8_cache));
+    if (bbutil_utf8_fallback_face) {
+        FT_Done_Face(bbutil_utf8_fallback_face);
+        bbutil_utf8_fallback_face = NULL;
+    }
     if (bbutil_utf8_face) {
         FT_Done_Face(bbutil_utf8_face);
         bbutil_utf8_face = NULL;
@@ -974,9 +1018,11 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
 
     /* Measure. */
     while (bbutil_utf8_decode(text, text_length, &offset, &codepoint)) {
-        if (FT_Load_Char(bbutil_utf8_face, codepoint, FT_LOAD_RENDER))
+        FT_Face face = bbutil_utf8_face_for_codepoint(codepoint);
+
+        if (!face || FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
             continue;
-        pen += (int)(bbutil_utf8_face->glyph->advance.x >> 6);
+        pen += (int)(face->glyph->advance.x >> 6);
     }
     if (pen <= 0)
         return NULL;
@@ -995,13 +1041,14 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
         offset = 0;
         pen = 0;
         while (bbutil_utf8_decode(text, text_length, &offset, &codepoint)) {
+            FT_Face face = bbutil_utf8_face_for_codepoint(codepoint);
             FT_GlyphSlot slot;
             int row;
             int column;
 
-            if (FT_Load_Char(bbutil_utf8_face, codepoint, FT_LOAD_RENDER))
+            if (!face || FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
                 continue;
-            slot = bbutil_utf8_face->glyph;
+            slot = face->glyph;
             for (row = 0; row < (int)slot->bitmap.rows; ++row) {
                 int y = bbutil_utf8_ascent - slot->bitmap_top + row;
                 int sink_y;
