@@ -2157,6 +2157,8 @@
             bridge.autoplaySmoke = true;
             autoplayTimer = setInterval(function () {
                 autoplayPass++;
+                if (documentRef.readyState !== 'complete' && autoplayPass < 60)
+                    return;
                 scan(documentRef);
                 updateYouTubeSource();
                 for (var i = 0; i < states.length; i++) {

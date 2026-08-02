@@ -13811,6 +13811,8 @@ static bool browser_media_decode_url(const char *encoded, char *decoded,
     while (encoded[input_index]) {
         unsigned char value = (unsigned char)encoded[input_index++];
         if (value == '%') {
+            if (!encoded[input_index] || !encoded[input_index + 1])
+                return false;
             int high = browser_media_hex_value(encoded[input_index]);
             int low = browser_media_hex_value(encoded[input_index + 1]);
             if (high < 0 || low < 0)
