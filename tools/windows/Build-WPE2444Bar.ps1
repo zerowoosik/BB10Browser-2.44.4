@@ -84,7 +84,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 171) {
+$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 175) {
+    '70141bfde095ae4429ad07a6c44ebf5f1240502d49bd52c778689e305bb22227'
+} elseif ($BuildId -ge 171) {
     '2ef3a37ab25cb15c301c8d0da46a9dca3ea35ebb4c65e90960df34449ab80cd7'
 } elseif ($BuildId -ge 170) {
     'eadcf7fe2443e2cc058747e5ff484f187341abbb0d741895507e7561413d450d'
@@ -95,7 +97,9 @@ $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 171) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($BuildId -ge 170) {
+$expectedHotBaselineSettingsBytes = if ($BuildId -ge 175) {
+    [long]4243
+} elseif ($BuildId -ge 170) {
     [long]4214
 } elseif ($BuildId -ge 164) {
     [long]4215

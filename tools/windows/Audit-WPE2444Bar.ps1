@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 171) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 175) {
+    '70141bfde095ae4429ad07a6c44ebf5f1240502d49bd52c778689e305bb22227'
+} elseif ($ExpectedBuildId -ge 171) {
     '2ef3a37ab25cb15c301c8d0da46a9dca3ea35ebb4c65e90960df34449ab80cd7'
 } elseif ($ExpectedBuildId -ge 170) {
     'eadcf7fe2443e2cc058747e5ff484f187341abbb0d741895507e7561413d450d'
@@ -105,7 +107,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 171) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 170) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 175) {
+    [long]4243
+} elseif ($ExpectedBuildId -ge 170) {
     [long]4214
 } elseif ($ExpectedBuildId -ge 164) {
     [long]4215
@@ -5912,6 +5916,10 @@ if ($settingsText -notmatch '(?m)^recaptcha-handshake-timeout-ms=60000\s*$') {
 }
 if ($settingsText -notmatch '(?m)^progressive-white-loading=on\s*$') {
     throw 'Packaged settings must expose committed documents on a white progressive surface'
+}
+if ($ExpectedBuildId -ge 175 -and
+        $settingsText -notmatch '(?m)^naver-static-decorations=on\s*$') {
+    throw 'B175+ settings must quiesce Naver decorative animations without disabling interactive transitions'
 }
 if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
         $settingsText -notmatch '(?m)^qnx-interactive-priority=11\s*$' -or

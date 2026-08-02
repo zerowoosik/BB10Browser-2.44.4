@@ -316,6 +316,12 @@ function Get-ProfileSettings {
         'app-diagnostics' = 'off'
         'content-filter' = 'on'
         'keep-awake' = 'on'
+        # B170 production page-animation cadence. Pin these in every profile
+        # so an older shared settings snapshot cannot cap a new run at the
+        # former 30/10/15fps values.
+        'page-animation-frame-ms' = '16'
+        'interaction-page-animation-frame-ms' = '33'
+        'settling-page-animation-frame-ms' = '16'
         'jsc-concurrent-jit' = 'off'
         'jsc-gc-telemetry' = 'off'
         'jsc-regexp-jit' = 'off'

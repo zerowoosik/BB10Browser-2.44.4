@@ -168,7 +168,9 @@
     (WEBKIT_WEBSITE_DATA_DISK_CACHE_API2 | WEBKIT_WEBSITE_DATA_DOM_CACHE_API2)
 /* BB10 exposes the real font repository below /base. The old /usr path made
  * the dedicated Hangul atlas fail and then rendered the DEL fallback glyph. */
-#define BB10_INDICATOR_FONT "/base/usr/fonts/font_repository/monotype/malgun.ttf"
+#define BB10_UI_FONT \
+    "/base/usr/fonts/font_repository/monotype/malgun.ttf"
+#define BB10_UI_FONT_FAMILY "Malgun Gothic"
 /* b164: top-right status badges (Han/A, shift, alt) render translucent so
  * the AD toggle they overlap stays legible and obviously tappable. */
 #define BADGE_FILL_ALPHA 0.55f
@@ -467,6 +469,7 @@ typedef void (*WebKitUserContentManagerRemoveFilterByIdFn)(
 typedef void (*WebKitUserContentFilterUnrefFn)(void *filter);
 typedef void *(*GFileNewForPathFn)(const char *path);
 typedef void (*WebKitSettingsSetUserAgentFn)(void *settings, const char *user_agent);
+typedef void (*WebKitSettingsSetStringFn)(void *settings, const char *value);
 typedef void (*WebKitSettingsSetBoolFn)(void *settings, int enabled);
 typedef void (*WebKitWebContextSetCacheModelFn)(void *context, int cache_model);
 typedef void (*WebKitWebContextSetPreferredLanguagesFn)(void *context,
@@ -1157,6 +1160,8 @@ static WebKitUserContentManagerRemoveFilterByIdFn
 static WebKitUserContentFilterUnrefFn g_webkit_user_content_filter_unref_fn;
 static GFileNewForPathFn g_file_new_for_path_fn;
 static WebKitSettingsSetUserAgentFn g_webkit_settings_set_user_agent_fn;
+static WebKitSettingsSetStringFn g_webkit_settings_set_default_font_family_fn;
+static WebKitSettingsSetStringFn g_webkit_settings_set_sans_serif_font_family_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_javascript_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_javascript_can_open_windows_automatically_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_dns_prefetching_fn;
@@ -7544,6 +7549,17 @@ static void browser_apply_mobile_user_agent(void)
 
     browser_set_bool_setting(settings, g_webkit_settings_set_enable_javascript_fn,
             "enable-javascript", javascript_enabled);
+    if (g_webkit_settings_set_default_font_family_fn)
+        g_webkit_settings_set_default_font_family_fn(settings,
+                BB10_UI_FONT_FAMILY);
+    if (g_webkit_settings_set_sans_serif_font_family_fn)
+        g_webkit_settings_set_sans_serif_font_family_fn(settings,
+                BB10_UI_FONT_FAMILY);
+    app_log("GATE9_DEFAULT_FONTS family=%s default=%d sans=%d path=%s",
+            BB10_UI_FONT_FAMILY,
+            g_webkit_settings_set_default_font_family_fn ? 1 : 0,
+            g_webkit_settings_set_sans_serif_font_family_fn ? 1 : 0,
+            BB10_UI_FONT);
     browser_set_bool_setting(settings,
             g_webkit_settings_set_javascript_can_open_windows_automatically_fn,
             "javascript-can-open-windows-automatically", 0);
@@ -8117,7 +8133,10 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "idle-animation-frame-ms", "100" },
         { "idle-frame-ms", "33" },
         { "interaction-metrics", "off" },
-        { "interaction-page-animation-frame-ms", "100" },
+        /* b175: b170 promoted 60fps page animations. Keep the diagnostic
+         * controller gate aligned so a benchmark profile cannot silently
+         * restore the pre-b170 30/10/15fps values into shared settings. */
+        { "interaction-page-animation-frame-ms", "33" },
         { "jsc-compile-report", "off" },
         { "jsc-concurrent-gc", "auto" },
         { "jsc-gc-markers", "auto" },
@@ -8134,7 +8153,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "mimalloc-collect", "off" },
         { "network-trace", "off" },
         { "nicosia-painting-threads", "2" },
-        { "page-animation-frame-ms", "33" },
+        { "page-animation-frame-ms", "16" },
         { "page-cache", "on" },
         { "painting-outstanding-cap", "2" },
         { "performance-probe", "off" },
@@ -8148,7 +8167,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "ram-http-cache-model", "web-browser" },
         { "ram-http-cache-persist", "off" },
         { "sampling-profiler", "off" },
-        { "settling-page-animation-frame-ms", "66" },
+        { "settling-page-animation-frame-ms", "16" },
         { "slack-captcha-probe", "off" },
         { "slack-ua", "supported-safari" },
         { "startup-timing", "on" },
@@ -8218,6 +8237,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
                     sizeof(dns_prefetch_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "loading-style-frame-coalesce", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "naver-static-decorations", boolean_values,
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "style-dedup-cache-entries", style_cache_values,
@@ -12413,6 +12435,30 @@ static void browser_install_document_start_policy(void)
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
         "if(!add()){new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}})();";
+    /* Naver's mobile home keeps decorative weather, LIVE badges and an
+     * offscreen panel loader animated after the DOM has otherwise settled.
+     * On the Q20 those few infinite animations repeatedly invalidate the
+     * large page's style/compositing state. Keep interactive transitions and
+     * the active flick panel intact; quiesce only perpetual decoration and
+     * drop compositor hints from panels that explicitly report themselves
+     * inactive. The setting is independently reversible for same-engine A/B. */
+    static const char *naver_static_decorations_script =
+        "(function(){'use strict';if(window.top!==window||"
+        "window.__bb10NaverStaticDecorations||"
+        "!/(^|\\.)naver\\.com$/i.test(location.hostname))return;"
+        "window.__bb10NaverStaticDecorations={version:1,mode:'static'};"
+        "function add(){var h=document.head||document.documentElement;if(!h)return false;"
+        "if(document.getElementById('__bb10_naver_static_decorations'))return true;"
+        "var s=document.createElement('style');s.id='__bb10_naver_static_decorations';"
+        "s.textContent=\".comp_weather *,.comp_badge_live *,"
+        ".mfcui_ElemBadgeMark_type_live *,"
+        ".flick-panel[data-flicking-now='false'] .layer_loading *{"
+        "-webkit-animation:none!important;animation:none!important;}"
+        ".flick-panel[data-flicking-now='false']{will-change:auto!important;}\";"
+        "h.appendChild(s);return true;}"
+        "if(!add()){var o=new MutationObserver(function(){if(add())o.disconnect();});"
+        "o.observe(document,{childList:true,subtree:true});"
+        "setTimeout(function(){try{o.disconnect();}catch(e){}},3000);}})();";
     /* Debug keeps the event-loop probe enabled, but starts it after load and
      * samples once per second. The old four callbacks per second competed with
      * hydration/layout during the exact window being measured. */
@@ -12877,6 +12923,7 @@ static void browser_install_document_start_policy(void)
     char recaptcha_handshake_timeout_script[2600];
     char policy_buf[24];
     char preconnect_buf[24];
+    char naver_static_buf[24];
     char hangul_buf[24];
     char touch_buf[24];
     char pinch_buf[24];
@@ -12891,6 +12938,7 @@ static void browser_install_document_start_policy(void)
     char slack_probe_buf[24];
     const char *policy_source = NULL;
     const char *preconnect_source = NULL;
+    const char *naver_static_source = NULL;
     const char *hangul_source = NULL;
     const char *touch_source = NULL;
     const char *pinch_source = NULL;
@@ -12905,6 +12953,7 @@ static void browser_install_document_start_policy(void)
     const char *slack_probe_source = NULL;
     bool policy_enabled = true;
     bool preconnect_naver = false;
+    bool naver_static_enabled = true;
     bool performance_probe_enabled = false;
     bool capability_probe_enabled = true;
     bool telegram_storage_probe_enabled = true;
@@ -12937,6 +12986,11 @@ static void browser_install_document_start_policy(void)
                 preconnect_buf, sizeof(preconnect_buf), &preconnect_source)) {
         preconnect_naver = strcasecmp(preconnect_buf, "naver") == 0 ||
             browser_text_is_true(preconnect_buf);
+    }
+    if (read_config_text(LOG_DIR "/naver-static-decorations.txt",
+                "data/naver-static-decorations.txt", naver_static_buf,
+                sizeof(naver_static_buf), &naver_static_source)) {
+        naver_static_enabled = browser_text_is_true(naver_static_buf);
     }
     if (read_config_text(LOG_DIR "/hangul-input.txt", "data/hangul-input.txt",
                 hangul_buf, sizeof(hangul_buf), &hangul_source)) {
@@ -13520,6 +13574,22 @@ static void browser_install_document_start_policy(void)
                 preconnect_source ? preconnect_source : "default-off");
         startup_timing_log("event=PRECONNECT_CONFIG profile=off installed=0 source=%s",
                 preconnect_source ? preconnect_source : "default-off");
+    }
+
+    if (naver_static_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(
+                naver_static_decorations_script, 1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE5_NAVER_STATIC_DECORATIONS enabled=1 installed=%d scope=naver.com motion=weather-live-offscreen-loader inactive_will_change=auto source=%s",
+                content ? 1 : 0,
+                naver_static_source ? naver_static_source : "default-on");
+    } else {
+        app_log("GATE5_NAVER_STATIC_DECORATIONS enabled=0 source=%s",
+                naver_static_source ? naver_static_source : "config-off");
     }
 
     if (g_touch_highlight_enabled && g_webkit_user_script_new_fn &&
@@ -16490,6 +16560,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_user_agent_fn,
             WebKitSettingsSetUserAgentFn,
             "webkit_settings_set_user_agent");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_default_font_family_fn,
+            WebKitSettingsSetStringFn,
+            "webkit_settings_set_default_font_family");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_sans_serif_font_family_fn,
+            WebKitSettingsSetStringFn,
+            "webkit_settings_set_sans_serif_font_family");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_enable_javascript_fn,
             WebKitSettingsSetBoolFn,
             "webkit_settings_set_enable_javascript");
@@ -22797,19 +22873,21 @@ static int initialize_native_shell(app_state_t *state)
         app_log("GATE9_NATIVE_CHROME_CREATE ok=0 fallback=parent-overlay");
     }
 
+    /* malgun.ttf is BB10's Hangul linked-font component and does not contain
+     * the full Latin atlas. Keep ASCII chrome on Arial; UTF-8/Korean uses the
+     * dedicated Malgun path below. */
     g_font = bbutil_load_font(BBUTIL_DEFAULT_FONT, 18, 72);
     if (!g_font) {
         app_log("bbutil_load_font failed; continuing without text");
     } else {
         app_log("font loaded");
     }
-    g_indicator_font = bbutil_load_font_with_extra_glyph(BB10_INDICATOR_FONT,
+    g_indicator_font = bbutil_load_font_with_extra_glyph(BB10_UI_FONT,
             18, 72, 0xd55c);
     app_log("GATE9_IME_INDICATOR_FONT loaded=%d path=%s glyph=U+D55C cell=24",
-            g_indicator_font ? 1 : 0, BB10_INDICATOR_FONT);
+            g_indicator_font ? 1 : 0, BB10_UI_FONT);
     app_log("GATE9_UTF8_TEXT ready=%d path=%s",
-            bbutil_init_utf8_text(BB10_INDICATOR_FONT, 18, 72),
-            BB10_INDICATOR_FONT);
+            bbutil_init_utf8_text(BB10_UI_FONT, 18, 72), BB10_UI_FONT);
     g_shift_indicator_font = bbutil_load_font_with_extra_glyph(
             BBUTIL_DEFAULT_FONT, 18, 72, 0x2191);
     app_log("GATE9_SHIFT_INDICATOR_FONT loaded=%d path=%s glyph=U+2191 cell=24",
@@ -22944,6 +23022,7 @@ static void shutdown_native_shell(void)
         g_badge_fill_texture = 0;
     }
 
+    bbutil_shutdown_utf8_text();
     if (g_font) {
         bbutil_destroy_font(g_font);
         g_font = NULL;

@@ -1300,6 +1300,9 @@ $runErrorMessage = ''
 $completed = $false
 $slackFinalVerified = $false
 $profileValues = [ordered]@{
+    'page-animation-frame-ms' = '16'
+    'interaction-page-animation-frame-ms' = '33'
+    'settling-page-animation-frame-ms' = '16'
     'jsc-jit' = 'baseline'
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
@@ -1477,7 +1480,8 @@ $requiredSettings = [ordered]@{
     'idle-animation-frame-ms' = '100'
     'idle-frame-ms' = '33'
     'interaction-metrics' = 'off'
-    'interaction-page-animation-frame-ms' = '100'
+    'interaction-page-animation-frame-ms' =
+        $profileValues['interaction-page-animation-frame-ms']
     'fcp-image-admission' = $profileValues['fcp-image-admission']
     'image-decoder-priority-boost' =
         $profileValues['image-decoder-priority-boost']
@@ -1517,7 +1521,7 @@ $requiredSettings = [ordered]@{
     'mimalloc-collect' = 'off'
     'network-trace' = 'off'
     'nicosia-painting-threads' = '2'
-    'page-animation-frame-ms' = '33'
+    'page-animation-frame-ms' = $profileValues['page-animation-frame-ms']
     'page-cache' = 'on'
     'painting-outstanding-cap' = '2'
     'performance-probe' = 'off'
@@ -1534,7 +1538,8 @@ $requiredSettings = [ordered]@{
     'sampling-profiler' = 'off'
     'selector-query-cache-entries' =
         $profileValues['selector-query-cache-entries']
-    'settling-page-animation-frame-ms' = '66'
+    'settling-page-animation-frame-ms' =
+        $profileValues['settling-page-animation-frame-ms']
     'slack-captcha-probe' = 'off'
     'slack-ua' = 'supported-safari'
     'style-dedup-cache-entries' =

@@ -31,7 +31,9 @@ $expectedProductBaseEngineSha256 =
     'ec1759fc538eef44d260fe364df6e7dbc7543f28ee676ff21abc3d9493c83ea5'
 $expectedProductBaseSettingsSha256 =
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
-$expectedAppSettingsSha256 = if ($BuildId -ge 171) {
+$expectedAppSettingsSha256 = if ($BuildId -ge 175) {
+    '70141bfde095ae4429ad07a6c44ebf5f1240502d49bd52c778689e305bb22227'
+} elseif ($BuildId -ge 171) {
     '2ef3a37ab25cb15c301c8d0da46a9dca3ea35ebb4c65e90960df34449ab80cd7'
 } elseif ($BuildId -ge 170) {
     'eadcf7fe2443e2cc058747e5ff484f187341abbb0d741895507e7561413d450d'
@@ -105,8 +107,8 @@ if (-not $contractFinalized) {
         'engine hashes before use.'
     )
 }
-if ($BuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 174 only.'
+if ($BuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 175 only.'
 }
 $candidatePackageProfile = "b$BuildId-e5-consolidated-r1"
 if ($E5ArtifactVolume -cne $expectedE5ArtifactVolume) {

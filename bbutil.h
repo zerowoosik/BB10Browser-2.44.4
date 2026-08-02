@@ -138,6 +138,7 @@ void bbutil_measure_text(font_t* font, const  char* msg, float* width, float* he
  */
 int bbutil_init_utf8_text(const char* path, int point_size, int dpi);
 int bbutil_utf8_text_available(void);
+void bbutil_shutdown_utf8_text(void);
 int bbutil_render_utf8_text(const char* msg, float x, float y,
         float r, float g, float b, float a);
 int bbutil_measure_utf8_text(const char* msg, float* width);

@@ -822,26 +822,46 @@ static int bbutil_utf8_ascent;
 static int bbutil_utf8_line_height;
 static unsigned long long bbutil_utf8_clock;
 
-static int bbutil_utf8_decode(const char *text, size_t *offset,
+static int bbutil_utf8_decode(const char *text, size_t length, size_t *offset,
         unsigned long *codepoint)
 {
     const unsigned char *bytes = (const unsigned char *)text;
-    unsigned char lead = bytes[*offset];
+    unsigned char lead;
     unsigned long value;
+    unsigned long minimum;
     int extra;
     int index;
 
-    if (!lead)
+    if (*offset >= length)
         return 0;
+    lead = bytes[*offset];
     if (lead < 0x80) {
         *codepoint = lead;
         *offset += 1;
         return 1;
     }
-    if ((lead & 0xe0) == 0xc0) { value = lead & 0x1f; extra = 1; }
-    else if ((lead & 0xf0) == 0xe0) { value = lead & 0x0f; extra = 2; }
-    else if ((lead & 0xf8) == 0xf0) { value = lead & 0x07; extra = 3; }
-    else { *codepoint = 0xfffd; *offset += 1; return 1; }
+    if ((lead & 0xe0) == 0xc0) {
+        value = lead & 0x1f;
+        minimum = 0x80;
+        extra = 1;
+    } else if ((lead & 0xf0) == 0xe0) {
+        value = lead & 0x0f;
+        minimum = 0x800;
+        extra = 2;
+    } else if ((lead & 0xf8) == 0xf0) {
+        value = lead & 0x07;
+        minimum = 0x10000;
+        extra = 3;
+    } else {
+        *codepoint = 0xfffd;
+        *offset += 1;
+        return 1;
+    }
+    if (*offset + (size_t)extra >= length) {
+        *codepoint = 0xfffd;
+        *offset += 1;
+        return 1;
+    }
     for (index = 1; index <= extra; ++index) {
         unsigned char next = bytes[*offset + (size_t)index];
 
@@ -852,6 +872,9 @@ static int bbutil_utf8_decode(const char *text, size_t *offset,
         }
         value = (value << 6) | (next & 0x3f);
     }
+    if (value < minimum || value > 0x10ffff ||
+            (value >= 0xd800 && value <= 0xdfff))
+        value = 0xfffd;
     *codepoint = value;
     *offset += (size_t)extra + 1;
     return 1;
@@ -891,6 +914,29 @@ int bbutil_init_utf8_text(const char *path, int point_size, int dpi)
     return 1;
 }
 
+void bbutil_shutdown_utf8_text(void)
+{
+    int index;
+
+    for (index = 0; index < BBUTIL_UTF8_CACHE; ++index) {
+        if (bbutil_utf8_cache[index].texture)
+            glDeleteTextures(1, &bbutil_utf8_cache[index].texture);
+    }
+    memset(bbutil_utf8_cache, 0, sizeof(bbutil_utf8_cache));
+    if (bbutil_utf8_face) {
+        FT_Done_Face(bbutil_utf8_face);
+        bbutil_utf8_face = NULL;
+    }
+    if (bbutil_utf8_library) {
+        FT_Done_FreeType(bbutil_utf8_library);
+        bbutil_utf8_library = NULL;
+    }
+    bbutil_utf8_state = 0;
+    bbutil_utf8_ascent = 0;
+    bbutil_utf8_line_height = 0;
+    bbutil_utf8_clock = 0;
+}
+
 static int bbutil_utf8_pot(int value)
 {
     int result = 1;
@@ -909,7 +955,10 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
     int pen = 0;
     int width;
     int height;
+    size_t text_length;
     GLubyte *pixels;
+
+    text_length = strlen(text);
 
     for (index = 0; index < BBUTIL_UTF8_CACHE; ++index) {
         if (bbutil_utf8_cache[index].texture &&
@@ -924,7 +973,7 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
     }
 
     /* Measure. */
-    while (bbutil_utf8_decode(text, &offset, &codepoint)) {
+    while (bbutil_utf8_decode(text, text_length, &offset, &codepoint)) {
         if (FT_Load_Char(bbutil_utf8_face, codepoint, FT_LOAD_RENDER))
             continue;
         pen += (int)(bbutil_utf8_face->glyph->advance.x >> 6);
@@ -945,7 +994,7 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
 
         offset = 0;
         pen = 0;
-        while (bbutil_utf8_decode(text, &offset, &codepoint)) {
+        while (bbutil_utf8_decode(text, text_length, &offset, &codepoint)) {
             FT_GlyphSlot slot;
             int row;
             int column;
@@ -955,9 +1004,14 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
             slot = bbutil_utf8_face->glyph;
             for (row = 0; row < (int)slot->bitmap.rows; ++row) {
                 int y = bbutil_utf8_ascent - slot->bitmap_top + row;
+                int sink_y;
 
-                if (y < 0 || y >= pot_height)
+                if (y < 0 || y >= height)
                     continue;
+                /* FreeType's first bitmap row is the visual top, while the
+                 * generic texture quad maps v=0 to its visual bottom. Store
+                 * logical rows bottom-up so Korean is not vertically flipped. */
+                sink_y = height - 1 - y;
                 for (column = 0; column < (int)slot->bitmap.width; ++column) {
                     int x = pen + slot->bitmap_left + column;
                     GLubyte coverage;
@@ -969,7 +1023,8 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
                         column];
                     if (!coverage)
                         continue;
-                    sink = ((size_t)y * (size_t)pot_width + (size_t)x) * 4;
+                    sink = ((size_t)sink_y * (size_t)pot_width +
+                            (size_t)x) * 4;
                     pixels[sink + 0] = 255;
                     pixels[sink + 1] = 255;
                     pixels[sink + 2] = 255;
@@ -983,6 +1038,9 @@ static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
             glDeleteTextures(1, &bbutil_utf8_cache[victim].texture);
             bbutil_utf8_cache[victim].texture = 0;
         }
+        /* A stale error from unrelated overlay drawing must not make this
+         * successful upload look like a missing glyph and fall back to boxes. */
+        (void)glGetError();
         glGenTextures(1, &bbutil_utf8_cache[victim].texture);
         if (!bbutil_utf8_cache[victim].texture) {
             free(pixels);
