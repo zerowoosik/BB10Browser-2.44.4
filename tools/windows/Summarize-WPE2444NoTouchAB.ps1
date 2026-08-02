@@ -82,6 +82,11 @@ $comparisonPairs = @(
         candidate = 'production-jit-off'
     }
     [pscustomobject]@{
+        name = 'production-prepaint-3610-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-prepaint-3610'
+    }
+    [pscustomobject]@{
         name = 'production-dom-cache-vs-production-baseline'
         control = 'production-baseline'
         candidate = 'production-dom-cache'

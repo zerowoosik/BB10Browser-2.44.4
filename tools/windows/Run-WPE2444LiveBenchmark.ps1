@@ -14,6 +14,7 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-prepaint-3610',
         'production-jit-off',
         'production-dom-cache',
         'production-large-image',
@@ -1330,6 +1331,12 @@ switch ($TestProfile) {
     }
     'production-baseline' {
         $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-prepaint-3610' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['idle-prepaint-viewports'] = '3'
+        $profileValues['idle-prepaint-viewports-mid'] = '6'
+        $profileValues['idle-prepaint-viewports-max'] = '10'
     }
     'production-jit-off' {
         $profileValues['webprocess-prewarm'] = 'on'
