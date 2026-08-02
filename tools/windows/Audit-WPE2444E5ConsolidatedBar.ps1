@@ -145,6 +145,12 @@ $requiredAppMarkers = @(
 if ($ExpectedBuildId -ge 162) {
     $requiredAppMarkers += 'GATE7_MEM_GUARD_RANGE'
 }
+if ($ExpectedBuildId -ge 176) {
+    $requiredAppMarkers += @(
+        'BB10_QNX_MEDIA_BRIDGE_V1',
+        'GATE10_MEDIA_BRIDGE registered=%d connected=%d signal_id=%lu backend=qnx-mmrenderer formats=h264-aac-mp4-hls'
+    )
+}
 
 if (-not $contractFinalized) {
     throw (
@@ -153,8 +159,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 175 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 176 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 
