@@ -508,6 +508,32 @@ function Get-DeviceSnapshot {
     }
 }
 
+function Wait-StartupReadySnapshot {
+    param([ValidateRange(1, 300)][int]$TimeoutSeconds)
+
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $lastSnapshot = $null
+    do {
+        $lastSnapshot = Get-DeviceSnapshot
+        if ($lastSnapshot.StartupReady) {
+            $watch.Stop()
+            return $lastSnapshot
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $watch.Stop()
+    $details = if ($null -eq $lastSnapshot) {
+        'snapshot=missing'
+    }
+    else {
+        "state=$($lastSnapshot.State) ui=$($lastSnapshot.UiPids.Count) " +
+        "web=$($lastSnapshot.WebPids.Count) " +
+        "network=$($lastSnapshot.NetworkPids.Count) " +
+        "brightness=$($lastSnapshot.Brightness)"
+    }
+    throw "Debug browser did not become startup-ready in $TimeoutSeconds seconds: $details"
+}
+
 function ConvertFrom-KeyValueRecord {
     param([Parameter(Mandatory = $true)][string]$Text)
 
@@ -1520,12 +1546,10 @@ $requiredSettings = [ordered]@{
 
 try {
     $script:CurrentStage = 'initial-health'
-    $initial = Get-DeviceSnapshot
+    $initial = Wait-StartupReadySnapshot `
+        -TimeoutSeconds $ControllerReadyTimeoutSeconds
     Write-Utf8Text -Path (Join-Path $resultRoot 'initial-device.txt') `
         -Text $initial.Raw
-    if (-not $initial.StartupReady) {
-        throw "Debug browser is not startup-ready before live benchmark: $($initial.State)"
-    }
     $remoteControl = "$remoteControlPrefix-$($initial.UiPid)"
     $remoteAck = "$remoteAckPrefix-$($initial.UiPid)"
 
