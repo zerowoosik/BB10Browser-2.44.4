@@ -372,7 +372,22 @@ $allowedAppDelta = @(
 if ($ExpectedBuildId -ge 163) {
     $allowedAppDelta += $settingsRelative
 }
-if ($productFiles.Count -ne $appBaseFiles.Count) {
+# b170 adds the first-party analytics rule set as a new packaged asset, so
+# the app base legitimately carries one file the B160 product never had.
+# Additions are audited by name below; removals stay forbidden.
+$allowedAppAdditions = @()
+if ($ExpectedBuildId -ge 170) {
+    $allowedAppAdditions +=
+        'native/assets/content-blocker-firstparty.json'
+}
+foreach ($relative in $appBaseFiles.Keys) {
+    if ($productFiles.ContainsKey($relative)) { continue }
+    if ($relative -notin $allowedAppAdditions) {
+        throw "B161 app-base staging added an unexpected file: $relative"
+    }
+}
+if ($productFiles.Count -ne
+        ($appBaseFiles.Count - $allowedAppAdditions.Count)) {
     throw 'B161 app-base staging changed the B160 product file count'
 }
 foreach ($relative in $productFiles.Keys) {
