@@ -163,6 +163,10 @@
 /* BB10 exposes the real font repository below /base. The old /usr path made
  * the dedicated Hangul atlas fail and then rendered the DEL fallback glyph. */
 #define BB10_INDICATOR_FONT "/base/usr/fonts/font_repository/monotype/malgun.ttf"
+/* b164: top-right status badges (Han/A, shift, alt) render translucent so
+ * the AD toggle they overlap stays legible and obviously tappable. */
+#define BADGE_FILL_ALPHA 0.55f
+#define BADGE_INK_ALPHA 0.85f
 
 /* b78: where child (WebProcess/NetworkProcess) stdio logs live. Default RAM
  * (/dev/shmem) - flash-backed child logs kept feeding the devb-sdmmc
@@ -290,8 +294,13 @@ static unsigned int g_browser_navigation_generation;
 #define BROWSER_CHROME_URL_X 160
 /* Keep the filter switch inside the address row, then leave the final 70px
  * for the Shift/Alt and A/Han status badges. */
-#define BROWSER_CHROME_URL_RIGHT 598
-#define BROWSER_CHROME_FILTER_X 602
+/* b164: AD filter toggle hugs the right screen edge (mirrors the 4px left
+ * margin of the back button) and the URL field absorbs the freed span. The
+ * top-right status badges (Han/A, shift, alt) overlap this control; they are
+ * drawn translucent and have no touch region, so taps there reach the AD
+ * x-range in browser_handle_touch_command. */
+#define BROWSER_CHROME_URL_RIGHT 664
+#define BROWSER_CHROME_FILTER_X 668
 #define BROWSER_CHROME_FILTER_WIDTH 48
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
@@ -891,6 +900,9 @@ static screen_context_t g_screen_context;
 static screen_session_t g_trackpad_joystick_session;
 static font_t *g_font;
 static font_t *g_indicator_font;
+/* b164: Arial atlas whose extra cell carries U+2191, the same thin upwards
+ * arrow Term49 renders for its shift indicator. */
+static font_t *g_shift_indicator_font;
 static app_state_t g_state;
 /* SIGTERM is the normal shutdown mechanism used by the rooted test tools.
  * The BB10 KGSL driver does not reliably reclaim abruptly orphaned EGL
@@ -1004,6 +1016,10 @@ static int g_startup_progress_pct = 8;
 static GLuint g_progress_circle_texture;
 static GLuint g_app_icon_texture;
 static GLuint g_chrome_icon_textures[3];
+/* b164: plain white texture so status badges can alpha-blend over controls
+ * drawn earlier in the same chrome pass; draw_solid_rect scissor-clears and
+ * would punch an opaque hole through the relocated AD button instead. */
+static GLuint g_badge_fill_texture;
 static int g_app_icon_width;
 static int g_app_icon_height;
 static float g_app_icon_tex_x;
@@ -17317,11 +17333,11 @@ static void draw_line(const char *text, int x, int y, float r, float g, float b)
 }
 
 static void draw_indicator_text(font_t *font, const char *text, int x, int y,
-        float r, float g, float b)
+        float r, float g, float b, float a)
 {
     if (font)
         bbutil_render_text_centered(font, text, (float)x, (float)y,
-                24.0f, 24.0f, r, g, b, 1.0f);
+                24.0f, 24.0f, r, g, b, a);
 }
 
 static void draw_solid_rect(int x, int y, int width, int height,
@@ -17335,6 +17351,23 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glClearColor(r, g, b, a);
     glClear(GL_COLOR_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
+}
+
+/* b164: alpha-blended fill for the status badges. Unlike draw_solid_rect
+ * (scissor clear = pixel replacement) this composites over whatever the
+ * chrome pass already drew, so the relocated AD button stays visible under
+ * a translucent badge. Falls back to the opaque clear if the texture path
+ * is unavailable. */
+static void draw_badge_rect(int x, int y, int width, int height,
+        float r, float g, float b, float a)
+{
+    if (g_badge_fill_texture &&
+            bbutil_render_texture(g_badge_fill_texture, 1.0f, 1.0f,
+                (float)x, (float)y, (float)width, (float)height,
+                r, g, b, a, 0) == EXIT_SUCCESS) {
+        return;
+    }
+    draw_solid_rect(x, y, width, height, r, g, b, a);
 }
 
 /* Native chrome is independent from page zoom. Keep the compact radius used
@@ -17384,6 +17417,18 @@ static float point_segment_distance_squared(float px, float py,
     return dx * dx + dy * dy;
 }
 
+static bool chrome_icon_point_in_triangle(float px, float py,
+        float ax, float ay, float bx, float by, float cx, float cy)
+{
+    float d1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+    float d2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+    float d3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+    bool has_negative = d1 < 0.0f || d2 < 0.0f || d3 < 0.0f;
+    bool has_positive = d1 > 0.0f || d2 > 0.0f || d3 > 0.0f;
+
+    return !(has_negative && has_positive);
+}
+
 static bool chrome_icon_sample_covered(int icon, float px, float py)
 {
     const float stroke_radius_squared = 7.0f;
@@ -17405,19 +17450,18 @@ static bool chrome_icon_sample_covered(int icon, float px, float py)
                 stroke_radius_squared;
     }
     {
+        /* b164: the reload glyph shares the chevrons' sqrt(7) stroke and ends
+         * in a filled arrowhead set tangent to the arc at its gap end, in
+         * place of the old two-segment V that read as a smudge at 48px. */
         float dx = px - 32.0f;
         float dy = py - 32.0f;
         float radius = sqrtf(dx * dx + dy * dy);
         float angle = atan2f(dy, dx);
-        bool arc = fabsf(radius - 18.0f) <= 2.8f &&
+        bool arc = fabsf(radius - 18.0f) <= 2.65f &&
             !(angle > -0.72f && angle < 0.18f);
-        bool arrow = point_segment_distance_squared(px, py,
-                    45.0f, 19.5f, 50.5f, 34.0f) <=
-                stroke_radius_squared ||
-            point_segment_distance_squared(px, py,
-                    50.5f, 34.0f, 38.5f, 30.5f) <=
-                stroke_radius_squared;
-        return arc || arrow;
+        bool head = chrome_icon_point_in_triangle(px, py,
+                50.48f, 25.77f, 41.40f, 23.76f, 49.67f, 16.50f);
+        return arc || head;
     }
 }
 
@@ -17479,6 +17523,38 @@ static bool initialize_chrome_icon_texture(int icon)
     if (glGetError() != GL_NO_ERROR) {
         glDeleteTextures(1, &g_chrome_icon_textures[icon]);
         g_chrome_icon_textures[icon] = 0;
+        return false;
+    }
+    return true;
+}
+
+static bool initialize_badge_fill_texture(void)
+{
+    enum { TEXTURE_SIZE = 8 };
+    unsigned char pixels[TEXTURE_SIZE * TEXTURE_SIZE * 4];
+
+    if (g_badge_fill_texture)
+        return true;
+    {
+        int stale_error_count = 0;
+        while (stale_error_count < 8 && glGetError() != GL_NO_ERROR)
+            stale_error_count++;
+    }
+    memset(pixels, 0xff, sizeof(pixels));
+    glGenTextures(1, &g_badge_fill_texture);
+    if (!g_badge_fill_texture)
+        return false;
+    glBindTexture(GL_TEXTURE_2D, g_badge_fill_texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, TEXTURE_SIZE, TEXTURE_SIZE, 0,
+            GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (glGetError() != GL_NO_ERROR) {
+        glDeleteTextures(1, &g_badge_fill_texture);
+        g_badge_fill_texture = 0;
         return false;
     }
     return true;
@@ -17583,6 +17659,7 @@ static void initialize_native_ui_textures(void)
         if (initialize_chrome_icon_texture(icon))
             chrome_icons_ok++;
     }
+    initialize_badge_fill_texture();
 
     if (bbutil_load_texture(icon_name, &g_app_icon_width,
                 &g_app_icon_height, &g_app_icon_tex_x, &g_app_icon_tex_y,
@@ -17857,15 +17934,20 @@ static void draw_hangul_input_indicator(const app_state_t *state)
     }
     x = state->screen_width - 30;
     y = state->screen_height - 30;
-    draw_solid_rect(x, y, 24, 24, 0.31f, 0.75f, 0.86f, 1.0f);
+    /* b164: translucent so the AD control underneath stays readable; the
+     * badge has no touch region, so taps here fall through to the AD
+     * x-range in browser_handle_touch_command. */
+    draw_badge_rect(x, y, 24, 24, 0.31f, 0.75f, 0.86f, BADGE_FILL_ALPHA);
 
     if (!hangul_enabled()) {
         /* The BB10 malgun.ttf is a Hangul-only linked-font component and has
          * no U+0041. Render Latin status text with the normal Arial atlas. */
-        draw_indicator_text(g_font, "A", x, y, ink, ink, ink);
+        draw_indicator_text(g_font, "A", x, y, ink, ink, ink,
+                BADGE_INK_ALPHA);
         return;
     }
-    draw_indicator_text(g_indicator_font, "\x7f", x, y, ink, ink, ink);
+    draw_indicator_text(g_indicator_font, "\x7f", x, y, ink, ink, ink,
+            BADGE_INK_ALPHA);
 }
 
 /* Restore the one-shot Shift/Alt badge that was previously drawn into the
@@ -17885,14 +17967,20 @@ static void draw_keyboard_modifier_indicators(const app_state_t *state)
     y = state->screen_height - 30;
 
     if (g_keyboard_shift_active) {
-        draw_solid_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, 1.0f);
-        draw_solid_rect(x + 10, y + 4, 4, 10, ink, ink, ink, 1.0f);
-        draw_solid_rect(x + 5, y + 13, 14, 3, ink, ink, ink, 1.0f);
-        draw_solid_rect(x + 7, y + 16, 10, 3, ink, ink, ink, 1.0f);
-        draw_solid_rect(x + 9, y + 19, 6, 3, ink, ink, ink, 1.0f);
+        draw_badge_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, BADGE_FILL_ALPHA);
+        /* b164: Term49 parity — the shift badge is the thin font arrow
+         * U+2191 (same glyph Term49 renders from its terminal font), not
+         * the old stacked-rect block arrow. */
+        if (g_shift_indicator_font)
+            draw_indicator_text(g_shift_indicator_font, "\x7f", x, y,
+                    ink, ink, ink, BADGE_INK_ALPHA);
+        else
+            draw_indicator_text(g_font, "^", x, y, ink, ink, ink,
+                    BADGE_INK_ALPHA);
     } else if (g_keyboard_alt_active) {
-        draw_solid_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, 1.0f);
-        draw_indicator_text(g_font, "a", x, y, ink, ink, ink);
+        draw_badge_rect(x, y, 24, 24, 0.12f, 0.84f, 0.31f, BADGE_FILL_ALPHA);
+        draw_indicator_text(g_font, "a", x, y, ink, ink, ink,
+                BADGE_INK_ALPHA);
     }
 }
 
@@ -22134,6 +22222,10 @@ static int initialize_native_shell(app_state_t *state)
             18, 72, 0xd55c);
     app_log("GATE9_IME_INDICATOR_FONT loaded=%d path=%s glyph=U+D55C cell=24",
             g_indicator_font ? 1 : 0, BB10_INDICATOR_FONT);
+    g_shift_indicator_font = bbutil_load_font_with_extra_glyph(
+            BBUTIL_DEFAULT_FONT, 18, 72, 0x2191);
+    app_log("GATE9_SHIFT_INDICATOR_FONT loaded=%d path=%s glyph=U+2191 cell=24",
+            g_shift_indicator_font ? 1 : 0, BBUTIL_DEFAULT_FONT);
     initialize_native_ui_textures();
     if (screen_request_events(g_screen_context) != BPS_SUCCESS) {
         app_log("screen_request_events failed");
@@ -22254,6 +22346,10 @@ static void shutdown_native_shell(void)
     if (g_indicator_font) {
         bbutil_destroy_font(g_indicator_font);
         g_indicator_font = NULL;
+    }
+    if (g_shift_indicator_font) {
+        bbutil_destroy_font(g_shift_indicator_font);
+        g_shift_indicator_font = NULL;
     }
     if (g_native_input_context) {
         g_object_unref(g_native_input_context);
