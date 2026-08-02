@@ -117,7 +117,7 @@
 #define MEDIA_WINDOW_ID_PREFIX "BB10Browser44-Media-"
 #define MEDIA_WINDOW_ZORDER 100
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
-#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 98304
+#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 131072
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
 #define CHROME_VIEW_HTML_MAX_BYTES 16384
 #define CHROME_VIEW_WIDTH 720
@@ -11380,6 +11380,7 @@ static void browser_probe_dom(const char *reason)
         "telegramWorkerStorage:window.__bb10TelegramWorkerStorageProbe||null,"
         "telegramStartupRaf:window.__bb10TelegramStartupRaf||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
+        "nativeMedia:window.__bb10NativeMediaBridge||null,"
         "htmlLength:html.length,"
         "preview:preview,"
         "htmlPreview:htmlPreview"
@@ -13509,7 +13510,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,youtube-list",
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media",
                 content ? 1 : 0,
                 injected_frames == 0 ? "all-diagnostic" : "top",
                 (unsigned int)integration_script_length,
@@ -14023,7 +14024,25 @@ static void browser_media_message_cb(void *manager, void *message_value,
         goto done;
     }
 
-    if (strcmp(fields[1], "play") == 0) {
+    if (strcmp(fields[1], "probe") == 0) {
+        int videos;
+        int autoplay;
+        bool ready_state_ok;
+
+        ready_state_ok = count == 5 &&
+            (strcmp(fields[4], "loading") == 0 ||
+             strcmp(fields[4], "interactive") == 0 ||
+             strcmp(fields[4], "complete") == 0);
+        if (!ready_state_ok ||
+                !browser_media_parse_int(fields[2], 0, 4096, &videos) ||
+                !browser_media_parse_int(fields[3], 0, 1, &autoplay)) {
+            app_log("GATE10_MEDIA_MESSAGE rejected=invalid-probe fields=%d",
+                    count);
+            goto done;
+        }
+        app_log("GATE10_MEDIA_PROBE videos=%d autoplay=%d ready=%s",
+                videos, autoplay, fields[4]);
+    } else if (strcmp(fields[1], "play") == 0) {
         char url[MEDIA_URL_MAX_BYTES];
         char log_uri[BROWSER_URL_LEN];
         const char *window_group = getenv("BB10_WPE_WINDOW_GROUP");

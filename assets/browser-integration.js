@@ -2123,6 +2123,8 @@
         installStyle();
         installConstructorSurfaces();
         scan(documentRef);
+        post(['v1', 'probe', states.length, autoplaySmoke ? 1 : 0,
+            documentRef.readyState]);
         if (window.MutationObserver && documentRef.documentElement) {
             new MutationObserver(function (records) {
                 for (var i = 0; i < records.length; i++) {
@@ -2161,6 +2163,9 @@
                     return;
                 scan(documentRef);
                 updateYouTubeSource();
+                if (autoplayPass === 60 || autoplayPass === 80)
+                    post(['v1', 'probe', states.length, 1,
+                        documentRef.readyState]);
                 for (var i = 0; i < states.length; i++) {
                     if (resolveUrl(states[i].video)) {
                         clearInterval(autoplayTimer);
