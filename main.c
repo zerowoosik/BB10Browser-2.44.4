@@ -7541,6 +7541,7 @@ static void browser_apply_mobile_user_agent(void)
     void *settings = NULL;
     int javascript_enabled;
     int trim_heavy_features;
+    int media_playback_enabled = 1;
     const char *policy_url;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn) {
@@ -7587,15 +7588,28 @@ static void browser_apply_mobile_user_agent(void)
             g_webkit_settings_set_enable_write_console_messages_to_stdout_fn,
             "enable-write-console-messages-to-stdout", 0);
 
+    {
+        char media_buf[16];
+        const char *media_source = NULL;
+
+        if (read_config_text(LOG_DIR "/media-playback.txt",
+                    "data/media-playback.txt", media_buf,
+                    sizeof(media_buf), &media_source))
+            media_playback_enabled = browser_text_is_true(media_buf) ? 1 : 0;
+        app_log("GATE10_MEDIA_SETTINGS enabled=%d source=%s",
+                media_playback_enabled,
+                media_source ? media_source : "default-on");
+    }
+
     if (trim_heavy_features) {
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_webgl_fn,
                 "enable-webgl", 0);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_webaudio_fn,
-                "enable-webaudio", 0);
+                "enable-webaudio", media_playback_enabled);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_media_stream_fn,
                 "enable-media-stream", 0);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_mediasource_fn,
-                "enable-mediasource", 0);
+                "enable-mediasource", media_playback_enabled);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_accelerated_2d_canvas_fn,
                 "enable-accelerated-2d-canvas", 0);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_offline_web_application_cache_fn,
@@ -8163,6 +8177,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "keyboard-metrics", "off" },
         { "keep-awake", "on" },
         { "loading-frame-ms", "16" },
+        { "media-playback", "on" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },
