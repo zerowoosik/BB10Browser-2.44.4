@@ -31,7 +31,9 @@ $expectedProductBaseEngineSha256 =
     'ec1759fc538eef44d260fe364df6e7dbc7543f28ee676ff21abc3d9493c83ea5'
 $expectedProductBaseSettingsSha256 =
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
-$expectedAppSettingsSha256 = if ($BuildId -ge 164) {
+$expectedAppSettingsSha256 = if ($BuildId -ge 170) {
+    'b2cb81b029e4e6b3fe45da814679ae523498f46e24167b865aade8bd6d04480c'
+} elseif ($BuildId -ge 164) {
     'd86680818ffa62be90351d1cb16a7bd2bf77f02fb38c5e85fdcd8916fbe8f91f'
 } elseif ($BuildId -ge 163) {
     '05400c42d8f97d41d318cfb819d2841c8146d57d136bee6148bf6edf134b1585'
