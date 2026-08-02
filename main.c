@@ -12175,6 +12175,18 @@ static void content_filter_reconcile(int level, bool reload_after)
 
     if (!g_content_filter_manager)
         return;
+    /* b172: an install started before the level dropped would re-add its
+     * filter from the completion callback, so cancel it here. Without this
+     * the ad filter could reappear moments after the user turned it off. */
+    if (!want_general && general_install->active) {
+        general_install->cancelled = true;
+        general_install->manager = NULL;
+        g_content_filter_toggle_pending = false;
+    }
+    if (!want_strong && g_content_filter_installs[2].active) {
+        g_content_filter_installs[2].cancelled = true;
+        g_content_filter_installs[2].manager = NULL;
+    }
     if (!want_strong)
         content_filter_apply_strong_layer(false, false);
     if (!want_general && g_content_filter_active &&
@@ -13665,15 +13677,6 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                 log_uri, sizeof(log_uri));
         browser_apply_site_filter_policy(&g_state,
                 load_event == 0 ? "load-started" : "load-changed");
-        if (g_webkit_view) {
-            if (g_webkit_web_view_can_go_back_fn)
-                g_nav_can_go_back =
-                    g_webkit_web_view_can_go_back_fn(g_webkit_view) != 0;
-            if (g_webkit_web_view_can_go_forward_fn)
-                g_nav_can_go_forward =
-                    g_webkit_web_view_can_go_forward_fn(g_webkit_view) != 0;
-            g_native_overlay_dirty = true;
-        }
         if (load_event == 0) {
             browser_end_input_streams(&g_state, false, "navigation-start");
             /* A stale Screen source crop from pinch zoom must never survive
@@ -18420,6 +18423,19 @@ static void draw_browser_top_tab(const app_state_t *state)
              * stop (X) control while the page is loading. */
             long long draw_now = now_ms();
             bool pressed_live = g_chrome_pressed_until_ms > draw_now;
+
+            /* b172: ask WebKit for the history state while drawing. The
+             * load-event mirror missed same-document and restored
+             * navigations, so both arrows stayed lit forever. */
+            if (g_webkit_view) {
+                if (g_webkit_web_view_can_go_back_fn)
+                    g_nav_can_go_back =
+                        g_webkit_web_view_can_go_back_fn(g_webkit_view) != 0;
+                if (g_webkit_web_view_can_go_forward_fn)
+                    g_nav_can_go_forward =
+                        g_webkit_web_view_can_go_forward_fn(g_webkit_view)
+                            != 0;
+            }
             int reload_icon = state->browser_load_in_progress ? 3 : 2;
             struct { int x; int control; bool enabled; } buttons[3] = {
                 { BROWSER_CHROME_BACK_X, 1, g_nav_can_go_back },
@@ -22140,6 +22156,13 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                             app_log("GATE9_NATIVE_CHROME_COMMAND action=stop point=%d,%d",
                                     x, y);
                             g_webkit_web_view_stop_loading_fn(g_webkit_view);
+                            /* b172: the cancelled load-failed path returns
+                             * before clearing this, so the button stayed an
+                             * X and kept stopping an already-stopped load.
+                             * Clear it here and let the icon flip back. */
+                            state->browser_load_in_progress = false;
+                            state->browser_load_progress_pct = 0;
+                            g_native_overlay_dirty = true;
                             set_browser_status(state, "Loading stopped");
                         } else {
                             app_log("GATE9_NATIVE_CHROME_COMMAND action=reload point=%d,%d",
