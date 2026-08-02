@@ -5900,16 +5900,27 @@ if ($settingsText -notmatch '(?m)^qnx-interactive-qos=on\s*$' -or
 if ($settingsText -notmatch '(?m)^idle-frame-ms=33\s*$') {
     throw 'Packaged settings must pace input-idle visible pages at 33ms'
 }
+# b170: page animation ceilings were raised to the 60fps budget. Older BARs
+# keep the pre-170 values so their re-audits still pass.
+$expectedPageAnimationPattern = if ($ExpectedBuildId -ge 170) {
+    '(?m)^page-animation-frame-ms=16\s*$'
+} else {
+    '(?m)^page-animation-frame-ms=33\s*$'
+}
+$expectedInteractionAnimationPattern = if ($ExpectedBuildId -ge 170) {
+    '(?m)^interaction-page-animation-frame-ms=33\s*$'
+} else {
+    '(?m)^interaction-page-animation-frame-ms=100\s*$'
+}
+$expectedSettlingAnimationPattern = if ($ExpectedBuildId -ge 170) {
+    '(?m)^settling-page-animation-frame-ms=16\s*$'
+} else {
+    '(?m)^settling-page-animation-frame-ms=66\s*$'
+}
 if ($settingsText -notmatch '(?m)^idle-animation-frame-ms=100\s*$' -or
-        $settingsText -notmatch (
-            if ($ExpectedBuildId -ge 170) { '(?m)^page-animation-frame-ms=16\s*$' }
-            else { '(?m)^page-animation-frame-ms=33\s*$' }) -or
-        $settingsText -notmatch (
-            if ($ExpectedBuildId -ge 170) { '(?m)^interaction-page-animation-frame-ms=33\s*$' }
-            else { '(?m)^interaction-page-animation-frame-ms=100\s*$' }) -or
-        $settingsText -notmatch (
-            if ($ExpectedBuildId -ge 170) { '(?m)^settling-page-animation-frame-ms=16\s*$' }
-            else { '(?m)^settling-page-animation-frame-ms=66\s*$' })) {
+        $settingsText -notmatch $expectedPageAnimationPattern -or
+        $settingsText -notmatch $expectedInteractionAnimationPattern -or
+        $settingsText -notmatch $expectedSettlingAnimationPattern) {
     throw 'Packaged settings must pace page animation by idle/loading/interaction/settling state while input compositor remains 16ms'
 }
 if ($settingsText -notmatch '(?m)^async-scroll-overlay=on\s*$') {
