@@ -11876,6 +11876,9 @@ static void browser_start_content_filter(void *manager,
             profile, install->store_path);
 }
 
+static int content_filter_read_level(void);
+static void content_filter_apply_strong_layer(bool wanted, bool reload);
+
 static void browser_install_content_filters(void *manager)
 {
     char content_buf[24];
