@@ -18879,11 +18879,6 @@ static bool is_shift_key(int sym, int cap)
         cap == KEYCODE_LEFT_SHIFT || cap == KEYCODE_RIGHT_SHIFT;
 }
 
-static bool is_space_key(int sym, int cap)
-{
-    return sym == KEYCODE_SPACE || cap == KEYCODE_SPACE || sym == ' ' || cap == ' ';
-}
-
 static bool is_alt_key(int sym, int cap)
 {
     return sym == KEYCODE_BB_ALT_KEY || cap == KEYCODE_BB_ALT_KEY ||
