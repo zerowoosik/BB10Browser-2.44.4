@@ -61,6 +61,12 @@ param(
     [int]$RedditRuns = 0,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
+    [ValidateSet(16, 33)]
+    [int]$IdleFrameMilliseconds = 33,
+    [ValidateSet(16, 33, 100)]
+    [int]$IdleAnimationFrameMilliseconds = 100,
+    [ValidateSet(16, 33)]
+    [int]$InteractionPageAnimationFrameMilliseconds = 33,
     [ValidateRange(90, 300)]
     [int]$ControllerReadyTimeoutSeconds = 90,
     [ValidateRange(305, 360)]
@@ -1301,8 +1307,11 @@ $completed = $false
 $slackFinalVerified = $false
 $profileValues = [ordered]@{
     'page-animation-frame-ms' = '16'
-    'interaction-page-animation-frame-ms' = '33'
+    'interaction-page-animation-frame-ms' =
+        "$InteractionPageAnimationFrameMilliseconds"
     'settling-page-animation-frame-ms' = '16'
+    'idle-frame-ms' = "$IdleFrameMilliseconds"
+    'idle-animation-frame-ms' = "$IdleAnimationFrameMilliseconds"
     'jsc-jit' = 'baseline'
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
@@ -1477,8 +1486,8 @@ $requiredSettings = [ordered]@{
     'dom-probe' = 'off'
     'dom-cache-preserve-hits' =
         $profileValues['dom-cache-preserve-hits']
-    'idle-animation-frame-ms' = '100'
-    'idle-frame-ms' = '33'
+    'idle-animation-frame-ms' = $profileValues['idle-animation-frame-ms']
+    'idle-frame-ms' = $profileValues['idle-frame-ms']
     'interaction-metrics' = 'off'
     'interaction-page-animation-frame-ms' =
         $profileValues['interaction-page-animation-frame-ms']
