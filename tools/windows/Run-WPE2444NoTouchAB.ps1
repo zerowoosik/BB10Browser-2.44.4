@@ -314,6 +314,7 @@ function Get-ProfileSettings {
     $values = [ordered]@{
         'live-benchmark-control' = 'on'
         'active-frame-ms' = '16'
+        'start-url' = 'https://m.naver.com/'
         'startup-timing' = 'on'
         'app-diagnostics' = 'off'
         'dom-probe' = 'off'
