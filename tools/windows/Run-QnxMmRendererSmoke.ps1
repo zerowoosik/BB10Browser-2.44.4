@@ -57,7 +57,7 @@ arm-blackberry-qnx8eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Werror \
   /project/tools/media/qnx-mmrenderer-smoke.c \
   -o /tmp/qnx-mmrenderer-smoke \
   -L"$qnx_target/lib" -L"$qnx_target/usr/lib" -Wl,-z,now \
-  -lmmrndclient
+  -lmmrndclient -lstrm
 arm-blackberry-qnx8eabi-readelf -h /tmp/qnx-mmrenderer-smoke \
   | grep -E 'Class:|Machine:|Type:'
 arm-blackberry-qnx8eabi-readelf -d /tmp/qnx-mmrenderer-smoke \
