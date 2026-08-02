@@ -5800,11 +5800,22 @@ foreach ($noTouchSourceContract in @(
     'GATE5_WEBPROCESS_PREWARM enabled=1 started=1 workload=dom-minimal calls=0',
     'distance_viewports=3 steps=36 touch_input=0',
     'g_webkit_user_content_manager_remove_filter_by_id_fn(',
-    'GATE6_CONTENT_FILTER_TOGGLE requested=off active=0 action=reload',
-    'GATE6_CONTENT_FILTER_TOGGLE requested=on active=0 action=load'
+    'GATE6_CONTENT_FILTER_CYCLE level=0 action=reload',
+    'GATE6_CONTENT_FILTER_CYCLE level=1 action=load'
 )) {
-    if (-not $mainSourceText.Contains($noTouchSourceContract)) {
-        throw "No-touch A/B or ad-filter source contract is missing: $noTouchSourceContract"
+    $contract = $noTouchSourceContract
+    if ($ExpectedBuildId -lt 170 -and $contract -like 'GATE6_CONTENT_FILTER_CYCLE*') {
+        # Pre-170 packages carry the two-state toggle instead of the
+        # three-level cycle introduced with the strong filter.
+        $contract = $contract -replace
+            'GATE6_CONTENT_FILTER_CYCLE level=0 action=reload',
+            'GATE6_CONTENT_FILTER_TOGGLE requested=off active=0 action=reload'
+        $contract = $contract -replace
+            'GATE6_CONTENT_FILTER_CYCLE level=1 action=load',
+            'GATE6_CONTENT_FILTER_TOGGLE requested=on active=0 action=load'
+    }
+    if (-not $mainSourceText.Contains($contract)) {
+        throw "No-touch A/B or ad-filter source contract is missing: $contract"
     }
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
