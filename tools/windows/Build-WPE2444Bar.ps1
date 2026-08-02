@@ -939,6 +939,19 @@ try {
             -Key 'jsc-jit-scale' -Value '100' -AllowInsert
         Set-ExactSettingsValue -Path $stagedSettings `
             -Key 'jsc-ram' -Value '768'
+        if ($BuildId -ge 180) {
+            # B180 pins the repository LF bytes exactly. WriteAllLines above
+            # intentionally retains the historical Windows CRLF behavior for
+            # older BuildIds, then normalize only the new contract generation.
+            $normalizedSettings =
+                [IO.File]::ReadAllText($stagedSettings)
+            $normalizedSettings = $normalizedSettings.Replace(
+                "`r`n", "`n").Replace("`r", "`n")
+            [IO.File]::WriteAllText(
+                $stagedSettings,
+                $normalizedSettings,
+                [Text.UTF8Encoding]::new($false))
+        }
         $hotBaselineSettingsSha256 = (
             Get-FileHash -Algorithm SHA256 -LiteralPath $stagedSettings
         ).Hash.ToLowerInvariant()
