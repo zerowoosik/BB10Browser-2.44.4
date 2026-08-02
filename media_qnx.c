@@ -99,6 +99,7 @@ static strm_dict_t *media_http_parameters(void)
         "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
         "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 "
         "Mobile/15E148 Safari/604.1";
+    const char *ca_info = getenv("BB10_MEDIA_CAINFO");
     strm_dict_t *parameters = strm_dict_new();
 
     if (!parameters)
@@ -118,8 +119,9 @@ static strm_dict_t *media_http_parameters(void)
     /* mm-renderer's private curl stack does not inherit GIO's packaged CA
      * file. Use the same audited Mozilla bundle as WebKit so current Google
      * media certificates are verified instead of looking unavailable. */
-    BB10_MEDIA_SET_PARAMETER("OPT_CAINFO",
-            "/accounts/1000/shared/misc/BB10Browser44/cacert.pem");
+    if (!ca_info || !ca_info[0])
+        ca_info = "/accounts/1000/shared/misc/BB10Browser44/cacert.pem";
+    BB10_MEDIA_SET_PARAMETER("OPT_CAINFO", ca_info);
     BB10_MEDIA_SET_PARAMETER("OPT_HTTPHEADER",
             "Referer: https://www.youtube.com/");
 #undef BB10_MEDIA_SET_PARAMETER

@@ -168,6 +168,8 @@ if ($ExpectedBuildId -ge 180) {
     $requiredAppMarkers += @(
         'GATE10_MEDIA_SETTINGS enabled=%d source=%s',
         'OPT_CAINFO',
+        'BB10_MEDIA_CAINFO',
+        '/accounts/1000/shared/misc/BB10Browser44/cacert-',
         '/accounts/1000/shared/misc/BB10Browser44/cacert.pem'
     )
 }

@@ -96,7 +96,7 @@
 #define SANDBOX_MEM_GUARD_FILE "data/mem-guard.txt"
 #define TEST_AUTO_START_URL_FILE LOG_DIR "/test-auto-start-url.txt"
 #define SANDBOX_TEST_AUTO_START_URL_FILE "data/test-auto-start-url.txt"
-#define SHARED_CA_CERT_FILE LOG_DIR "/cacert.pem"
+#define SHARED_CA_CERT_PREFIX LOG_DIR "/cacert-"
 #define SANDBOX_LOG_DIR "data/logs"
 #define SANDBOX_DEBUG_LOG_FILE SANDBOX_LOG_DIR "/debug.log"
 #define STARTUP_TIMING_LOG_FILE "/dev/shmem/bb10browser44-timing.log"
@@ -4138,7 +4138,11 @@ static void configure_wpe_child_environment(void)
     snprintf(exec_dir, sizeof(exec_dir), "%s/libexec/wpe-webkit-2.0", native_dir);
     snprintf(gio_modules_dir, sizeof(gio_modules_dir), "%s/gio/modules", lib_dir);
     snprintf(ca_cert_file, sizeof(ca_cert_file), "%s/cacert.pem", lib_dir);
-    snprintf(shared_ca_cert_file, sizeof(shared_ca_cert_file), "%s", SHARED_CA_CERT_FILE);
+    /* Debug and Release have distinct sandbox identities. Give each package
+     * its own world-readable CA bundle in shared misc so one identity never
+     * has to truncate a file owned by the other (or by a root-side test). */
+    snprintf(shared_ca_cert_file, sizeof(shared_ca_cert_file), "%s%s.pem",
+            SHARED_CA_CERT_PREFIX, package_name);
     snprintf(web_process, sizeof(web_process), "%s/WPEWebProcess", exec_dir);
     snprintf(network_process, sizeof(network_process), "%s/WPENetworkProcess", exec_dir);
     snprintf(wpe_lib_runtime_dir, sizeof(wpe_lib_runtime_dir), "%s/wpe-webkit-2.0", lib_dir);
@@ -5949,11 +5953,15 @@ static void configure_wpe_child_environment(void)
     errno = 0;
     if (copy_file_contents(ca_cert_file, shared_ca_cert_file) == 0) {
         app_log("ca bundle staged source=%s dest=%s", ca_cert_file, shared_ca_cert_file);
+    } else if (access(shared_ca_cert_file, R_OK) == 0) {
+        app_log("ca bundle reused source=%s dest=%s errno=%d",
+                ca_cert_file, shared_ca_cert_file, errno);
     } else {
         app_log("ca bundle stage failed source=%s dest=%s errno=%d", ca_cert_file, shared_ca_cert_file, errno);
     }
     setenv("SSL_CERT_FILE", shared_ca_cert_file, 1);
     setenv("G_TLS_CA_FILE", shared_ca_cert_file, 1);
+    setenv("BB10_MEDIA_CAINFO", shared_ca_cert_file, 1);
     setenv("GSETTINGS_BACKEND", "memory", 1);
     setenv("DBUS_SESSION_BUS_ADDRESS", dbus_session_address, 1);
     setenv("DBUS_SYSTEM_BUS_ADDRESS", dbus_system_address, 1);
