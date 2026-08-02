@@ -22429,10 +22429,27 @@ static void shutdown_native_shell(void)
         glDeleteTextures(1, &g_app_icon_texture);
         g_app_icon_texture = 0;
     }
-    if (g_chrome_icon_textures[0] || g_chrome_icon_textures[1] ||
-            g_chrome_icon_textures[2]) {
-        glDeleteTextures(3, g_chrome_icon_textures);
-        memset(g_chrome_icon_textures, 0, sizeof(g_chrome_icon_textures));
+    {
+        /* b166: size from the array so a new icon slot can never be left
+         * out of teardown again (the b165 clear-all icon was). */
+        const size_t chrome_icon_count = sizeof(g_chrome_icon_textures) /
+            sizeof(g_chrome_icon_textures[0]);
+        size_t icon_index;
+
+        for (icon_index = 0; icon_index < chrome_icon_count; ++icon_index) {
+            if (g_chrome_icon_textures[icon_index])
+                break;
+        }
+        if (icon_index < chrome_icon_count) {
+            glDeleteTextures((GLsizei)chrome_icon_count,
+                    g_chrome_icon_textures);
+            memset(g_chrome_icon_textures, 0,
+                    sizeof(g_chrome_icon_textures));
+        }
+    }
+    if (g_badge_fill_texture) {
+        glDeleteTextures(1, &g_badge_fill_texture);
+        g_badge_fill_texture = 0;
     }
 
     if (g_font) {
