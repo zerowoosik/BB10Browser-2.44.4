@@ -6084,6 +6084,12 @@ if ($ExpectedBuildId -ge 176) {
                 'GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media'
             )
     }
+    if ($ExpectedBuildId -ge 178 -and
+            ($integrationText -notmatch 'min-height:180px' -or
+             $integrationText -notmatch 'scrollIntoView\(true\)' -or
+             $integrationText -notmatch 'autoplayPass\s*<\s*160')) {
+        throw 'Packaged media bridge must size, reveal, and defer the native video smoke target'
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or

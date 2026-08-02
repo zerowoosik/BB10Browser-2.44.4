@@ -155,6 +155,9 @@ if ($ExpectedBuildId -ge 177) {
     $requiredAppMarkers +=
         'GATE10_MEDIA_PROBE videos=%d autoplay=%d ready=%s'
 }
+if ($ExpectedBuildId -ge 178) {
+    $requiredAppMarkers += 'data-bb10-media-ready'
+}
 
 if (-not $contractFinalized) {
     throw (
@@ -163,8 +166,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 177 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 178 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

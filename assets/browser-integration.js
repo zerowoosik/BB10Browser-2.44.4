@@ -1650,13 +1650,17 @@
         var autoplayTimer = 0;
         var autoplaySmoke = /(?:[?&#])bb10_media_autoplay=1(?:&|$)/.test(
             String(location.search || '') + String(location.hash || ''));
+        var fullscreenSmoke = /(?:[?&#])bb10_media_fullscreen=1(?:&|$)/.test(
+            String(location.search || '') + String(location.hash || ''));
         var bridge = {
             version: 1,
             backend: messageHandler ? 'qnx-mmrenderer' : 'unavailable',
             codecPolicy: 'h264-aac-mp4-hls',
             playing: false,
             fullscreen: false,
-            error: ''
+            error: '',
+            videoCount: 0,
+            lastRect: null
         };
         window.__bb10NativeMediaBridge = bridge;
 
@@ -1813,6 +1817,7 @@
             active = state;
             state.url = url;
             rect = rectFor(state);
+            bridge.lastRect = rect;
             updateControls(state, rect);
             state.playing = true;
             bridge.playing = true;
@@ -1869,7 +1874,7 @@
             var style = originalCreateElement.call(documentRef, 'style');
             style.id = '__bb10_native_media_style';
             style.textContent =
-                'video[data-bb10-media-ready="1"]{min-height:96px!important;background:#000 center/contain no-repeat!important;}' +
+                'video[data-bb10-media-ready="1"]{display:block!important;width:100%!important;max-width:100%!important;min-height:180px!important;background:#000 center/contain no-repeat!important;box-sizing:border-box!important;}' +
                 'video[data-bb10-media-fullscreen="1"]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;margin:0!important;z-index:2147483000!important;background:#000!important;}' +
                 '.__bb10_media_controls{position:fixed!important;display:none;align-items:center;gap:6px;padding:4px 6px!important;box-sizing:border-box!important;background:rgba(8,12,18,.96)!important;color:#fff!important;z-index:2147483646!important;font:14px Arial,sans-serif!important;pointer-events:auto!important;}' +
                 '.__bb10_media_controls button{height:34px!important;min-width:42px!important;margin:0!important;padding:0 8px!important;border:1px solid #61758c!important;border-radius:4px!important;background:#24364b!important;color:#fff!important;font:17px Arial,sans-serif!important;}' +
@@ -1896,6 +1901,7 @@
                 status: '재생'
             };
             states.push(state);
+            bridge.videoCount = states.length;
             try {
                 video.setAttribute('data-bb10-media-ready', '1');
                 var poster = video.getAttribute('poster');
@@ -2159,22 +2165,28 @@
             bridge.autoplaySmoke = true;
             autoplayTimer = setInterval(function () {
                 autoplayPass++;
-                if (documentRef.readyState !== 'complete' && autoplayPass < 60)
+                if (documentRef.readyState !== 'complete' && autoplayPass < 160)
                     return;
                 scan(documentRef);
                 updateYouTubeSource();
-                if (autoplayPass === 60 || autoplayPass === 80)
+                if (autoplayPass === 160 || autoplayPass === 200)
                     post(['v1', 'probe', states.length, 1,
                         documentRef.readyState]);
                 for (var i = 0; i < states.length; i++) {
                     if (resolveUrl(states[i].video)) {
+                        var selected = states[i];
                         clearInterval(autoplayTimer);
                         autoplayTimer = 0;
-                        play(states[i]);
+                        try { selected.video.scrollIntoView(true); } catch (ignore) {}
+                        setTimeout(function () {
+                            if (fullscreenSmoke)
+                                toggleFullscreen(selected);
+                            play(selected);
+                        }, 350);
                         return;
                     }
                 }
-                if (autoplayPass >= 80) {
+                if (autoplayPass >= 200) {
                     clearInterval(autoplayTimer);
                     autoplayTimer = 0;
                     bridge.error = 'autoplay-smoke-no-direct-url';
