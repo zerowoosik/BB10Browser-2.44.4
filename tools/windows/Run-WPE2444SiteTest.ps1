@@ -863,10 +863,13 @@ try {
     # this run's CPU cost without needing a start sample. Network-noise
     # resistant companion to wall-clock load times.
     $cpuUsage = @(Invoke-Device (
-        'for pat in BB10Browser44 /WPEWebProcess.bin /WPENetworkProcess.bin; do ' +
-        'p=$(pidin ar 2>/dev/null | grep "$pat" | head -1 | awk ''{ print $1 }''); ' +
-        '[ -n "$p" ] && pidin -p "$p" -F "%a,%n,%u,%v" 2>/dev/null | sed -n 2p; ' +
-        'done') -AllowFailure)
+        'pidin ar 2>/dev/null > /tmp/st-cpu-map.txt; ' +
+        'u=$(grep '' {0}$'' /tmp/st-cpu-map.txt | awk ''{{ print $1; exit }}''); ' +
+        'w=$(grep ''WPEWebProcess[.]bin'' /tmp/st-cpu-map.txt | awk ''{{ print $1; exit }}''); ' +
+        'n=$(grep ''WPENetworkProcess[.]bin'' /tmp/st-cpu-map.txt | awk ''{{ print $1; exit }}''); ' +
+        'for p in "$u" "$w" "$n"; do ' +
+        'if [ -n "$p" ]; then pidin -p "$p" -F %a,%n,%u,%v 2>/dev/null | sed -n ''2p''; fi; ' +
+        'done; rm -f /tmp/st-cpu-map.txt' -f $DName) -AllowFailure)
     if (-not $requiredTextFoundInRawEvidence -and
             -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
         $requiredTextFoundInRawEvidence =
