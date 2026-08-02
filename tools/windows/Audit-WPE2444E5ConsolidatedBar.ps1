@@ -382,6 +382,11 @@ if ($ExpectedBuildId -ge 170) {
     # The packager rewrites its asset index when the asset set changes.
     $allowedAppDelta += 'assets/.assets.index'
 }
+if ($ExpectedBuildId -ge 176) {
+    # B176 replaces the former YouTube list-only shim with the audited QNX
+    # hardware media bridge. No other historical product asset is mutable.
+    $allowedAppDelta += 'assets/browser-integration.js'
+}
 # b170 adds the first-party analytics rule set as a new packaged asset, so
 # the app base legitimately carries one file the B160 product never had.
 # Additions are audited by name below; removals stay forbidden.
