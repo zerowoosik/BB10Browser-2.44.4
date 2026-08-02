@@ -860,6 +860,7 @@ try {
     $archivedReleaseIcon = Join-Path $copyStage 'icon-release.png'
     $packagedAssetNames = @(
         'content-blocker.json',
+        'content-blocker-firstparty.json',
         'content-blocker-fallback.json',
         'content-blocker-adguard-manifest.json',
         'input-bridge.js',

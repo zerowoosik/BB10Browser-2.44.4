@@ -7,7 +7,6 @@
     <description>Core Native WPE WebKit 2.44.4 browser for BlackBerry 10</description>
     <author>Example Inc.</author>
 
-    <asset path="assets/content-blocker-firstparty.json">assets/content-blocker-firstparty.json</asset>
     <asset path="assets/content-blocker.json">assets/content-blocker.json</asset>
     <asset path="assets/content-blocker-fallback.json">assets/content-blocker-fallback.json</asset>
     <asset path="assets/content-blocker-adguard-manifest.json">assets/content-blocker-adguard-manifest.json</asset>
