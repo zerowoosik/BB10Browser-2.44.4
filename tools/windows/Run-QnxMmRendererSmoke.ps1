@@ -65,6 +65,7 @@ arm-blackberry-qnx8eabi-readelf -d /tmp/qnx-mmrenderer-smoke \
 sha256sum /tmp/qnx-mmrenderer-smoke
 echo MMR_SMOKE_COMPILE_OK
 '@
+$compileScript = $compileScript.Replace("`r`n", "`n")
 
 try {
     & git -C $root archive --format=tar --output=$archive HEAD
