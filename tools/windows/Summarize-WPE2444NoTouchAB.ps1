@@ -82,9 +82,9 @@ $comparisonPairs = @(
         candidate = 'production-jit-off'
     }
     [pscustomobject]@{
-        name = 'production-prepaint-3610-vs-production-baseline'
+        name = 'production-prepaint-246-vs-production-baseline'
         control = 'production-baseline'
-        candidate = 'production-prepaint-3610'
+        candidate = 'production-prepaint-246'
     }
     [pscustomobject]@{
         name = 'production-dom-cache-vs-production-baseline'
@@ -127,6 +127,11 @@ $comparisonPairs = @(
         name = 'production-dns-link-vs-production-baseline'
         control = 'production-baseline'
         candidate = 'production-dns-link'
+    }
+    [pscustomobject]@{
+        name = 'production-preconnect-naver-vs-production-baseline'
+        control = 'production-baseline'
+        candidate = 'production-preconnect-naver'
     }
     [pscustomobject]@{
         name = 'production-worker-32-vs-production-baseline'

@@ -14,6 +14,7 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-prepaint-246',
         'production-prepaint-3610',
         'production-jit-off',
         'production-dom-cache',
@@ -25,6 +26,7 @@ param(
         'production-style-coalesce',
         'production-dns-naver',
         'production-dns-link',
+        'production-preconnect-naver',
         'production-worker-32',
         'production-worker-64',
         'production-worker-96',
@@ -1308,15 +1310,16 @@ $profileValues = [ordered]@{
     'loading-visible-tiles-only' = 'on'
     'webprocess-prewarm' = 'off'
     'dns-prefetch' = 'naver'
-    'idle-prepaint-viewports' = '2'
-    'idle-prepaint-viewports-mid' = '4'
-    'idle-prepaint-viewports-max' = '6'
+    'idle-prepaint-viewports' = '3'
+    'idle-prepaint-viewports-mid' = '6'
+    'idle-prepaint-viewports-max' = '10'
     'ram-http-cache-limit-mb' = '192'
     'style-dedup-cache-entries' = '1024'
     'selector-query-cache-entries' = '512'
     'loading-style-frame-coalesce' = 'off'
     'worker-microtask-budget' = '0'
     'messageport-handler-coalescing' = 'off'
+    'preconnect' = 'off'
     'scroll-first-raster' = 'on'
     'cull-offscreen-tiles' = 'on'
     'scroll-raster-idle-tiles' = '3'
@@ -1342,12 +1345,12 @@ switch ($TestProfile) {
     'image-priority-on' {
         $profileValues['image-decoder-priority-boost'] = 'on'
     }
-    'prepaint-246' {}
-    'prepaint-3610' {
-        $profileValues['idle-prepaint-viewports'] = '3'
-        $profileValues['idle-prepaint-viewports-mid'] = '6'
-        $profileValues['idle-prepaint-viewports-max'] = '10'
+    'prepaint-246' {
+        $profileValues['idle-prepaint-viewports'] = '2'
+        $profileValues['idle-prepaint-viewports-mid'] = '4'
+        $profileValues['idle-prepaint-viewports-max'] = '6'
     }
+    'prepaint-3610' {}
     'cache-192' {}
     'cache-384' {
         $profileValues['ram-http-cache-limit-mb'] = '384'
@@ -1358,11 +1361,14 @@ switch ($TestProfile) {
     'production-baseline' {
         $profileValues['webprocess-prewarm'] = 'on'
     }
+    'production-prepaint-246' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['idle-prepaint-viewports'] = '2'
+        $profileValues['idle-prepaint-viewports-mid'] = '4'
+        $profileValues['idle-prepaint-viewports-max'] = '6'
+    }
     'production-prepaint-3610' {
         $profileValues['webprocess-prewarm'] = 'on'
-        $profileValues['idle-prepaint-viewports'] = '3'
-        $profileValues['idle-prepaint-viewports-mid'] = '6'
-        $profileValues['idle-prepaint-viewports-max'] = '10'
     }
     'production-jit-off' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1403,6 +1409,10 @@ switch ($TestProfile) {
     'production-dns-link' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['dns-prefetch'] = 'on'
+    }
+    'production-preconnect-naver' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['preconnect'] = 'naver'
     }
     'production-worker-32' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1511,7 +1521,7 @@ $requiredSettings = [ordered]@{
     'page-cache' = 'on'
     'painting-outstanding-cap' = '2'
     'performance-probe' = 'off'
-    'preconnect' = 'off'
+    'preconnect' = $profileValues['preconnect']
     'prefault-libs' = 'on'
     'qnx-interactive-fifo' = 'on'
     'qnx-interactive-priority' = '11'

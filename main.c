@@ -5784,9 +5784,9 @@ static void configure_wpe_child_environment(void)
         char prepaint_max_buf[32];
         const char *prepaint_mid_source = NULL;
         const char *prepaint_max_source = NULL;
-        long prepaint_viewports = 2;
-        long prepaint_viewports_mid = 4;
-        long prepaint_viewports_max = 6;
+        long prepaint_viewports = 3;
+        long prepaint_viewports_mid = 6;
+        long prepaint_viewports_max = 10;
         static char prepaint_env[16];
         static char prepaint_mid_env[16];
         static char prepaint_max_env[16];
@@ -5833,9 +5833,9 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_IDLE_PREPAINT viewports=%ld/%ld/%ld interval_ms=50-fixed sources=%s,%s,%s policy=post-load-adaptive-extent-bounded-work",
                 prepaint_viewports, prepaint_viewports_mid,
                 prepaint_viewports_max,
-                prepaint_source ? prepaint_source : "default-2",
-                prepaint_mid_source ? prepaint_mid_source : "default-4",
-                prepaint_max_source ? prepaint_max_source : "default-6");
+                prepaint_source ? prepaint_source : "default-3",
+                prepaint_mid_source ? prepaint_mid_source : "default-6",
+                prepaint_max_source ? prepaint_max_source : "default-10");
     }
     {
         char retention_buf[32];

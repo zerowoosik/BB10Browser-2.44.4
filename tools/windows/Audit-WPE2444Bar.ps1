@@ -5528,9 +5528,9 @@ foreach ($v12PackageSetting in @(
     'scroll_raster_recovery_interval_ms_default=16',
     'idle_upload_tiles_default=3',
     'idle_upload_tiles_max=4',
-    'idle_prepaint_viewports_default=2',
-    'idle_prepaint_viewports_mid=4',
-    'idle_prepaint_viewports_max=6',
+    'idle_prepaint_viewports_default=3',
+    'idle_prepaint_viewports_mid=6',
+    'idle_prepaint_viewports_max=10',
     'touch_click_slop_px=8',
     'youtube_mobile_mode_default=on',
     'webapp_overlay_chrome_default=on',
@@ -5950,10 +5950,10 @@ if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^idle-upload-tiles-max=4\s*$') {
     throw 'Packaged settings must include the bounded V12 raster/recovery/upload profile'
 }
-if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=2\s*$' -or
-        $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=4\s*$' -or
-        $settingsText -notmatch '(?m)^idle-prepaint-viewports-max=6\s*$') {
-    throw 'Packaged settings must include the interaction-first prepaint tiers 2/4/6'
+if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=3\s*$' -or
+        $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=6\s*$' -or
+        $settingsText -notmatch '(?m)^idle-prepaint-viewports-max=10\s*$') {
+    throw 'Packaged settings must include the promoted idle prepaint tiers 3/6/10'
 }
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'

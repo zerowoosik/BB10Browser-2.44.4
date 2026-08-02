@@ -18,6 +18,7 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-prepaint-246',
         'production-prepaint-3610',
         'production-jit-off',
         'production-dom-cache',
@@ -29,6 +30,7 @@ param(
         'production-style-coalesce',
         'production-dns-naver',
         'production-dns-link',
+        'production-preconnect-naver',
         'production-worker-32',
         'production-worker-64',
         'production-worker-96',
@@ -329,15 +331,16 @@ function Get-ProfileSettings {
         'webcore-phase-telemetry' = 'off'
         'webprocess-prewarm' = 'off'
         'dns-prefetch' = 'naver'
-        'idle-prepaint-viewports' = '2'
-        'idle-prepaint-viewports-mid' = '4'
-        'idle-prepaint-viewports-max' = '6'
+        'idle-prepaint-viewports' = '3'
+        'idle-prepaint-viewports-mid' = '6'
+        'idle-prepaint-viewports-max' = '10'
         'ram-http-cache-limit-mb' = '192'
         'style-dedup-cache-entries' = '1024'
         'selector-query-cache-entries' = '512'
         'loading-style-frame-coalesce' = 'off'
         'worker-microtask-budget' = '0'
         'messageport-handler-coalescing' = 'off'
+        'preconnect' = 'off'
         'scroll-first-raster' = 'on'
         'cull-offscreen-tiles' = 'on'
         'scroll-raster-idle-tiles' = '3'
@@ -363,12 +366,12 @@ function Get-ProfileSettings {
         'image-priority-on' {
             $values['image-decoder-priority-boost'] = 'on'
         }
-        'prepaint-246' {}
-        'prepaint-3610' {
-            $values['idle-prepaint-viewports'] = '3'
-            $values['idle-prepaint-viewports-mid'] = '6'
-            $values['idle-prepaint-viewports-max'] = '10'
+        'prepaint-246' {
+            $values['idle-prepaint-viewports'] = '2'
+            $values['idle-prepaint-viewports-mid'] = '4'
+            $values['idle-prepaint-viewports-max'] = '6'
         }
+        'prepaint-3610' {}
         'cache-192' {}
         'cache-384' {
             $values['ram-http-cache-limit-mb'] = '384'
@@ -379,11 +382,14 @@ function Get-ProfileSettings {
         'production-baseline' {
             $values['webprocess-prewarm'] = 'on'
         }
+        'production-prepaint-246' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['idle-prepaint-viewports'] = '2'
+            $values['idle-prepaint-viewports-mid'] = '4'
+            $values['idle-prepaint-viewports-max'] = '6'
+        }
         'production-prepaint-3610' {
             $values['webprocess-prewarm'] = 'on'
-            $values['idle-prepaint-viewports'] = '3'
-            $values['idle-prepaint-viewports-mid'] = '6'
-            $values['idle-prepaint-viewports-max'] = '10'
         }
         'production-jit-off' {
             $values['webprocess-prewarm'] = 'on'
@@ -424,6 +430,10 @@ function Get-ProfileSettings {
         'production-dns-link' {
             $values['webprocess-prewarm'] = 'on'
             $values['dns-prefetch'] = 'on'
+        }
+        'production-preconnect-naver' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['preconnect'] = 'naver'
         }
         'production-worker-32' {
             $values['webprocess-prewarm'] = 'on'
