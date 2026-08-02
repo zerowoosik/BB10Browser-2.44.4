@@ -28,13 +28,13 @@ param(
 # remain equal.
 
 $ErrorActionPreference = 'Stop'
-$contractFinalized = $false
+$contractFinalized = $true
 $expectedBaseEngineSha256 =
     'e433ac2bfdb9288610160e756ba196ce7ae8f7a5b4369557e9105267e3f0f10a'
 $expectedE6SourceEngineSha256 =
-    '0000000000000000000000000000000000000000000000000000000000000000'
+    '90cf42e7743f6f2400e73c39a794082b93bad002fef951cbad2061f6c7c95204'
 $expectedE6StagedEngineSha256 =
-    '0000000000000000000000000000000000000000000000000000000000000000'
+    '0fdaf53e91420fb09279cc0dafa0654618ab84044b55d85cdc88f9806a6097ba'
 $expectedSettingsSha256 =
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
 $expectedE6ArtifactVolume =

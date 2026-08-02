@@ -17,15 +17,15 @@ param(
 # are unchanged.
 
 $ErrorActionPreference = 'Stop'
-$contractFinalized = $false
+$contractFinalized = $true
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $expectedBaseEngineSha256 =
     'e433ac2bfdb9288610160e756ba196ce7ae8f7a5b4369557e9105267e3f0f10a'
 $expectedE6SourceEngineSha256 =
-    '0000000000000000000000000000000000000000000000000000000000000000'
+    '90cf42e7743f6f2400e73c39a794082b93bad002fef951cbad2061f6c7c95204'
 $expectedE6StagedEngineSha256 =
-    '0000000000000000000000000000000000000000000000000000000000000000'
+    '0fdaf53e91420fb09279cc0dafa0654618ab84044b55d85cdc88f9806a6097ba'
 $expectedSettingsSha256 =
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
 $expectedBaseArtifactVolume =
@@ -374,12 +374,12 @@ test -s "$source"
 grep -Fxq status=pass /artifacts/bootstrap/E6_QNX_MEDIA_BUILD_MANIFEST.txt
 (cd /artifacts/bootstrap && sha256sum -c E6_QNX_MEDIA_COMPLETE.sha256)
 source_sha=$(sha256sum "$source" | awk '{print $1}')
-test "$source_sha" = 0000000000000000000000000000000000000000000000000000000000000000
+test "$source_sha" = 90cf42e7743f6f2400e73c39a794082b93bad002fef951cbad2061f6c7c95204
 cp "$source" "$candidate"
 /toolchain/qnx800/bin/arm-blackberry-qnx8eabi-strip \
     --strip-unneeded "$candidate"
 candidate_sha=$(sha256sum "$candidate" | awk '{print $1}')
-test "$candidate_sha" = 0000000000000000000000000000000000000000000000000000000000000000
+test "$candidate_sha" = 0fdaf53e91420fb09279cc0dafa0654618ab84044b55d85cdc88f9806a6097ba
 grep -aFq BB10_WPE2444_QNX_WEBAUDIO_V1 "$candidate"
 grep -aFq BB10_WPE2444_QNX_FFT_V1 "$candidate"
 grep -aFq BB10_WPE2444_QNX_AUDIO_READER_V1 "$candidate"
