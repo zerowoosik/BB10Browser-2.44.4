@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 175) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 180) {
+    '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
+} elseif ($ExpectedBuildId -ge 175) {
     '70141bfde095ae4429ad07a6c44ebf5f1240502d49bd52c778689e305bb22227'
 } elseif ($ExpectedBuildId -ge 171) {
     '2ef3a37ab25cb15c301c8d0da46a9dca3ea35ebb4c65e90960df34449ab80cd7'
@@ -107,7 +109,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 175) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 175) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 180) {
+    [long]4098
+} elseif ($ExpectedBuildId -ge 175) {
     [long]4243
 } elseif ($ExpectedBuildId -ge 170) {
     [long]4214
@@ -6098,6 +6102,18 @@ if ($ExpectedBuildId -ge 176) {
             ($integrationText -notmatch 'function\s+compactGoogleVideoUrl\s*\(' -or
              $integrationText -notmatch "signedLists\s*=\s*\['sparams',\s*'lsparams'\]")) {
         throw 'Packaged YouTube bridge must retain signed parameters while compacting oversized Googlevideo URLs'
+    }
+    if ($ExpectedBuildId -ge 180) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'GATE10_MEDIA_SETTINGS enabled=%d webaudio=%d mediasource=%d',
+                'OPT_CAINFO',
+                '/accounts/1000/shared/misc/BB10Browser44/cacert.pem'
+            )
+        if ($settingsText -notmatch '(?m)^media-playback=on\s*$') {
+            throw 'Packaged B180 settings must enable the audited QNX media runtime'
+        }
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
