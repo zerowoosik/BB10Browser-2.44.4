@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E6_MEDIA pending</title>
+<style>
+body { font: 18px sans-serif; margin: 20px; }
+pre { white-space: pre-wrap; }
+</style>
+<h1>WPE 2.44.4 QNX media smoke</h1>
+<pre id="result">pending</pre>
+<script>
+(function () {
+    'use strict';
+    var result = document.getElementById('result');
+    var video = document.createElement('video');
+    var audio = document.createElement('audio');
+    var report = {
+        bridgeVideoMp4: video.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') || 'no',
+        bridgeAudioMp4: audio.canPlayType('audio/mp4; codecs="mp4a.40.2"') || 'no',
+        engineVideoMp4: 'pending',
+        engineAudioMp4: 'pending',
+        audioContext: 'missing'
+    };
+
+    function publish() {
+        var text = 'bridge-video=' + report.bridgeVideoMp4 +
+            ' bridge-audio=' + report.bridgeAudioMp4 +
+            ' engine-video=' + report.engineVideoMp4 +
+            ' engine-audio=' + report.engineAudioMp4 +
+            ' context=' + report.audioContext;
+        result.textContent = text;
+        document.title = 'E6_MEDIA ' + text;
+    }
+
+    /* The BB10 app bridge intentionally replaces canPlayType() in the top
+     * document. Its document-start script exits in child frames, so this
+     * isolated srcdoc probe records the E6 engine answer independently. */
+    window.addEventListener('message', function (event) {
+        var data = event && event.data;
+        if (!data || data.bb10E6EngineMedia !== 1)
+            return;
+        report.engineVideoMp4 = data.video || 'no';
+        report.engineAudioMp4 = data.audio || 'no';
+        publish();
+    }, false);
+    var frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.srcdoc = '<!doctype html><meta charset="utf-8"><script>' +
+        'parent.postMessage({bb10E6EngineMedia:1,' +
+        'video:(document.createElement("video").canPlayType(' +
+        '"video/mp4; codecs=\\"avc1.42E01E, mp4a.40.2\\"")||"no"),' +
+        'audio:(document.createElement("audio").canPlayType(' +
+        '"audio/mp4; codecs=\\"mp4a.40.2\\"")||"no")},"*");' +
+        '<\/script>';
+    document.body.appendChild(frame);
+
+    var AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) {
+        publish();
+        return;
+    }
+    try {
+        var context = new AudioContext();
+        var oscillator = context.createOscillator();
+        var gain = context.createGain();
+        gain.gain.value = 0;
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start();
+        oscillator.stop(context.currentTime + 0.25);
+        report.audioContext = context.state;
+        context.onstatechange = function () {
+            report.audioContext = context.state;
+            publish();
+        };
+        var resume = context.resume();
+        if (resume && typeof resume.then === 'function') {
+            resume.then(function () {
+                report.audioContext = context.state;
+                publish();
+            }, function () {
+                report.audioContext = 'resume-failed';
+                publish();
+            });
+        }
+    } catch (error) {
+        report.audioContext = 'exception-' + (error && error.name || 'unknown');
+    }
+    publish();
+}());
+</script>

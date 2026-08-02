@@ -6107,7 +6107,7 @@ if ($ExpectedBuildId -ge 176) {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
-                'GATE10_MEDIA_SETTINGS enabled=%d webaudio=%d mediasource=%d',
+                'GATE10_MEDIA_SETTINGS enabled=%d source=%s',
                 'OPT_CAINFO',
                 '/accounts/1000/shared/misc/BB10Browser44/cacert.pem'
             )
