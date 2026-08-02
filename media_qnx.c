@@ -1,0 +1,304 @@
+/*
+ * BB10 native media bridge.
+ *
+ * WebCore remains responsible for the document and controls while QNX
+ * mm-renderer owns decoding, audio/video synchronisation, and the hardware
+ * Screen output. Keeping this adapter independent from main.c also makes the
+ * media lifetime auditable: one connection, at most one context and one input.
+ */
+#include "media_qnx.h"
+
+#include <errno.h>
+#include <mm/renderer.h>
+#include <mm/renderer/events.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define BB10_MEDIA_URL_MAX 4096
+#define BB10_MEDIA_WINDOW_ID_MAX 96
+
+struct bb10_media_player {
+    mmr_connection_t *connection;
+    mmr_context_t *context;
+    unsigned int sequence;
+    int video_output_id;
+    int audio_output_id;
+    char url[BB10_MEDIA_URL_MAX];
+    char window_id[BB10_MEDIA_WINDOW_ID_MAX];
+};
+
+static const char g_bb10_media_contract[] __attribute__((used)) =
+    "BB10_QNX_MEDIA_BRIDGE_V1";
+
+static void media_set_error(char *error, size_t error_size,
+        const char *operation, mmr_context_t *context)
+{
+    const mmr_error_info_t *info = context ? mmr_error_info(context) : NULL;
+
+    if (!error || !error_size)
+        return;
+    if (info) {
+        snprintf(error, error_size,
+                "%s:code=%u:errno=%d:extra=%s",
+                operation ? operation : "unknown",
+                (unsigned int)info->error_code, errno,
+                info->extra_type ? info->extra_type : "-");
+    } else {
+        snprintf(error, error_size, "%s:errno=%d:%s",
+                operation ? operation : "unknown", errno,
+                strerror(errno));
+    }
+}
+
+static bool media_group_is_safe(const char *group)
+{
+    const unsigned char *cursor;
+    size_t length;
+
+    if (!group)
+        return false;
+    length = strlen(group);
+    if (!length || length >= 80)
+        return false;
+    for (cursor = (const unsigned char *)group; *cursor; ++cursor) {
+        if ((*cursor >= 'a' && *cursor <= 'z') ||
+                (*cursor >= 'A' && *cursor <= 'Z') ||
+                (*cursor >= '0' && *cursor <= '9') ||
+                *cursor == '.' || *cursor == '_' || *cursor == '-')
+            continue;
+        return false;
+    }
+    return true;
+}
+
+static bool media_url_is_safe(const char *url)
+{
+    const unsigned char *cursor;
+    size_t length;
+
+    if (!url || (strncmp(url, "https://", 8) != 0 &&
+            strncmp(url, "http://", 7) != 0))
+        return false;
+    length = strlen(url);
+    if (length < 10 || length >= BB10_MEDIA_URL_MAX)
+        return false;
+    for (cursor = (const unsigned char *)url; *cursor; ++cursor) {
+        if (*cursor < 0x20 || *cursor == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+static void media_close_context(bb10_media_player_t *player)
+{
+    if (!player)
+        return;
+    if (player->context) {
+        (void)mmr_stop(player->context);
+        (void)mmr_context_destroy(player->context);
+        player->context = NULL;
+    }
+    player->video_output_id = -1;
+    player->audio_output_id = -1;
+    player->url[0] = '\0';
+    player->window_id[0] = '\0';
+}
+
+bb10_media_player_t *bb10_media_player_create(void)
+{
+    bb10_media_player_t *player = calloc(1, sizeof(*player));
+
+    if (!player)
+        return NULL;
+    player->video_output_id = -1;
+    player->audio_output_id = -1;
+    /* Keep an inspectable product marker even under whole-program stripping. */
+    if (!g_bb10_media_contract[0])
+        abort();
+    return player;
+}
+
+void bb10_media_player_destroy(bb10_media_player_t *player)
+{
+    if (!player)
+        return;
+    media_close_context(player);
+    if (player->connection)
+        mmr_disconnect(player->connection);
+    memset(player, 0, sizeof(*player));
+    free(player);
+}
+
+bool bb10_media_player_load(bb10_media_player_t *player,
+        const char *window_group, const char *url,
+        char *error, size_t error_size)
+{
+    char context_name[96];
+    char video_output[512];
+
+    if (error && error_size)
+        error[0] = '\0';
+    if (!player || !media_group_is_safe(window_group) ||
+            !media_url_is_safe(url)) {
+        errno = EINVAL;
+        media_set_error(error, error_size, "arguments", NULL);
+        return false;
+    }
+    if (bb10_media_player_has_url(player, url))
+        return true;
+
+    media_close_context(player);
+    if (!player->connection) {
+        player->connection = mmr_connect(NULL);
+        if (!player->connection) {
+            media_set_error(error, error_size, "connect", NULL);
+            return false;
+        }
+    }
+    player->sequence++;
+    if (!player->sequence)
+        player->sequence = 1;
+    if (snprintf(context_name, sizeof(context_name),
+                "bb10browser44-media-%ld-%u", (long)getpid(),
+                player->sequence) >= (int)sizeof(context_name) ||
+            snprintf(player->window_id, sizeof(player->window_id),
+                "BB10Browser44-Media-%ld-%u", (long)getpid(),
+                player->sequence) >= (int)sizeof(player->window_id) ||
+            snprintf(video_output, sizeof(video_output),
+                "screen:?wingrp=%s&winid=%s&nodstviewport=1&initflags=invisible",
+                window_group, player->window_id) >= (int)sizeof(video_output)) {
+        errno = ENAMETOOLONG;
+        media_set_error(error, error_size, "output-url", NULL);
+        media_close_context(player);
+        return false;
+    }
+
+    player->context = mmr_context_create(player->connection, context_name, 0,
+            S_IRUSR | S_IWUSR | S_IXUSR);
+    if (!player->context) {
+        media_set_error(error, error_size, "context-create", NULL);
+        media_close_context(player);
+        return false;
+    }
+    player->video_output_id = mmr_output_attach(player->context,
+            video_output, "video");
+    if (player->video_output_id < 0) {
+        media_set_error(error, error_size, "video-output", player->context);
+        media_close_context(player);
+        return false;
+    }
+    player->audio_output_id = mmr_output_attach(player->context,
+            "audio:default", "audio");
+    if (player->audio_output_id < 0) {
+        media_set_error(error, error_size, "audio-output", player->context);
+        media_close_context(player);
+        return false;
+    }
+    if (mmr_input_attach(player->context, url, "track") != 0) {
+        media_set_error(error, error_size, "input-attach", player->context);
+        media_close_context(player);
+        return false;
+    }
+    snprintf(player->url, sizeof(player->url), "%s", url);
+    return true;
+}
+
+bool bb10_media_player_play(bb10_media_player_t *player,
+        char *error, size_t error_size)
+{
+    if (error && error_size)
+        error[0] = '\0';
+    if (!player || !player->context) {
+        errno = EINVAL;
+        media_set_error(error, error_size, "play-state", NULL);
+        return false;
+    }
+    if (mmr_play(player->context) != 0) {
+        media_set_error(error, error_size, "play", player->context);
+        return false;
+    }
+    return true;
+}
+
+bool bb10_media_player_pause(bb10_media_player_t *player,
+        char *error, size_t error_size)
+{
+    if (error && error_size)
+        error[0] = '\0';
+    if (!player || !player->context) {
+        errno = EINVAL;
+        media_set_error(error, error_size, "pause-state", NULL);
+        return false;
+    }
+    if (mmr_speed_set(player->context, 0) != 0) {
+        media_set_error(error, error_size, "pause", player->context);
+        return false;
+    }
+    return true;
+}
+
+void bb10_media_player_stop(bb10_media_player_t *player)
+{
+    media_close_context(player);
+}
+
+int bb10_media_player_poll(bb10_media_player_t *player,
+        bb10_media_event_t *event, char *error, size_t error_size)
+{
+    const mmr_event_t *renderer_event;
+
+    if (event)
+        memset(event, 0, sizeof(*event));
+    if (error && error_size)
+        error[0] = '\0';
+    if (!player || !player->context || !event)
+        return 0;
+    renderer_event = mmr_event_get(player->context);
+    if (!renderer_event) {
+        media_set_error(error, error_size, "event-get", player->context);
+        event->kind = BB10_MEDIA_EVENT_ERROR;
+        return -1;
+    }
+    if (renderer_event->type == MMR_EVENT_NONE)
+        return 0;
+
+    event->renderer_event_type = (int)renderer_event->type;
+    event->renderer_state = (int)renderer_event->state;
+    event->speed = renderer_event->speed;
+    if (renderer_event->pos_str)
+        snprintf(event->position, sizeof(event->position), "%s",
+                renderer_event->pos_str);
+    if (renderer_event->type == MMR_EVENT_ERROR) {
+        event->error_code = (unsigned int)
+            renderer_event->details.error.info.error_code;
+        event->kind = event->error_code == MMR_ERROR_NONE ?
+            BB10_MEDIA_EVENT_ENDED : BB10_MEDIA_EVENT_ERROR;
+    } else if (renderer_event->type == MMR_EVENT_STATE) {
+        event->kind = BB10_MEDIA_EVENT_STATE;
+    } else if (renderer_event->type == MMR_EVENT_STATUS) {
+        event->kind = BB10_MEDIA_EVENT_STATUS;
+    } else {
+        event->kind = BB10_MEDIA_EVENT_STATE;
+    }
+    return 1;
+}
+
+bool bb10_media_player_is_loaded(const bb10_media_player_t *player)
+{
+    return player && player->context && player->url[0];
+}
+
+bool bb10_media_player_has_url(const bb10_media_player_t *player,
+        const char *url)
+{
+    return bb10_media_player_is_loaded(player) && url &&
+        strcmp(player->url, url) == 0;
+}
+
+const char *bb10_media_player_window_id(const bb10_media_player_t *player)
+{
+    return player && player->window_id[0] ? player->window_id : NULL;
+}

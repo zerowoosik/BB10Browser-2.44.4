@@ -45,6 +45,7 @@
 
 #include "bbutil.h"
 #include "hangul.h"
+#include "media_qnx.h"
 
 #ifndef BB10_BUILD_DIAGNOSTICS
 #define BB10_BUILD_DIAGNOSTICS 0
@@ -110,6 +111,11 @@
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
 #define LIVE_SCROLL_PROBE_MESSAGE_HANDLER "bb10LiveScrollProbe"
+#define MEDIA_MESSAGE_HANDLER "bb10Media"
+#define MEDIA_MESSAGE_MAX_BYTES 8192
+#define MEDIA_URL_MAX_BYTES 4096
+#define MEDIA_WINDOW_ID_PREFIX "BB10Browser44-Media-"
+#define MEDIA_WINDOW_ZORDER 100
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 98304
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
@@ -1077,6 +1083,15 @@ static bool g_chrome_view_smoke_enabled = false;
 static bool g_chrome_view_active;
 static bool g_chrome_view_ready;
 static screen_window_t g_chrome_screen_window;
+static bb10_media_player_t *g_media_player;
+static screen_window_t g_media_screen_window;
+static int g_media_screen_x;
+static int g_media_screen_y;
+static int g_media_screen_width;
+static int g_media_screen_height;
+static bool g_media_screen_visible;
+static bool g_media_screen_fullscreen;
+static long long g_media_last_poll_ms;
 static bool g_chrome_toolbar_visible;
 static bool g_chrome_touch_captured;
 static bool g_chrome_touch_moved;
@@ -1085,6 +1100,7 @@ static int g_chrome_touch_id = -1;
 static int g_chrome_touch_start_x;
 static int g_chrome_touch_start_y;
 static void browser_restore_chrome_window(const char *reason);
+static void browser_media_stop(const char *reason);
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
 static WebKitWebContextGetWebsiteDataManagerFn
@@ -13720,6 +13736,408 @@ static void browser_probe_startup_timing(void)
             (void *)(uintptr_t)g_browser_navigation_generation);
 }
 
+static bool browser_media_payload_is_safe(const char *text)
+{
+    const unsigned char *cursor;
+    size_t length;
+
+    if (!text)
+        return false;
+    length = strlen(text);
+    if (length < 8 || length > MEDIA_MESSAGE_MAX_BYTES ||
+            strncmp(text, "v1|", 3) != 0)
+        return false;
+    for (cursor = (const unsigned char *)text; *cursor; ++cursor) {
+        if (*cursor < 0x20 || *cursor >= 0x7f)
+            return false;
+    }
+    return true;
+}
+
+static int browser_media_split_fields(char *text, char **fields, int capacity)
+{
+    int count = 0;
+    char *cursor = text;
+
+    if (!text || !fields || capacity <= 0)
+        return 0;
+    while (cursor && count < capacity) {
+        char *separator;
+        fields[count++] = cursor;
+        separator = strchr(cursor, '|');
+        if (!separator)
+            break;
+        *separator = '\0';
+        cursor = separator + 1;
+    }
+    return count;
+}
+
+static bool browser_media_parse_int(const char *text, int minimum,
+        int maximum, int *value)
+{
+    char *end = NULL;
+    long parsed;
+
+    if (!text || !text[0] || !value)
+        return false;
+    errno = 0;
+    parsed = strtol(text, &end, 10);
+    if (errno || end == text || *end || parsed < minimum || parsed > maximum)
+        return false;
+    *value = (int)parsed;
+    return true;
+}
+
+static int browser_media_hex_value(char character)
+{
+    if (character >= '0' && character <= '9')
+        return character - '0';
+    if (character >= 'a' && character <= 'f')
+        return character - 'a' + 10;
+    if (character >= 'A' && character <= 'F')
+        return character - 'A' + 10;
+    return -1;
+}
+
+static bool browser_media_decode_url(const char *encoded, char *decoded,
+        size_t decoded_size)
+{
+    size_t input_index = 0;
+    size_t output_index = 0;
+
+    if (!encoded || !decoded || decoded_size < 16)
+        return false;
+    while (encoded[input_index]) {
+        unsigned char value = (unsigned char)encoded[input_index++];
+        if (value == '%') {
+            int high = browser_media_hex_value(encoded[input_index]);
+            int low = browser_media_hex_value(encoded[input_index + 1]);
+            if (high < 0 || low < 0)
+                return false;
+            value = (unsigned char)((high << 4) | low);
+            input_index += 2;
+        }
+        if (!value || value < 0x20 || value == 0x7f ||
+                output_index + 1 >= decoded_size)
+            return false;
+        decoded[output_index++] = (char)value;
+    }
+    decoded[output_index] = '\0';
+    return output_index >= 10 &&
+        (strncmp(decoded, "https://", 8) == 0 ||
+         strncmp(decoded, "http://", 7) == 0);
+}
+
+static void browser_media_publish_event(const char *name, unsigned int detail)
+{
+    char script[320];
+
+    if (!name || !g_webkit_view || !g_webkit_web_view_run_javascript_fn)
+        return;
+    snprintf(script, sizeof(script),
+            "window.__bb10NativeMediaBridge&&window.__bb10NativeMediaBridge.nativeEvent('%s','%u')",
+            name, detail);
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
+            NULL, NULL, NULL);
+}
+
+static bool browser_media_apply_screen_window(const char *reason)
+{
+    int position[2] = { g_media_screen_x, g_media_screen_y };
+    int size[2] = { g_media_screen_width, g_media_screen_height };
+    int visible = g_media_screen_visible ? 1 : 0;
+    int sensitivity = SCREEN_SENSITIVITY_NEVER;
+    int zorder = MEDIA_WINDOW_ZORDER;
+    int position_rc;
+    int size_rc;
+    int visible_rc;
+    int zorder_rc;
+
+    if (!g_media_screen_window)
+        return false;
+    if (size[0] <= 0 || size[1] <= 0)
+        visible = 0;
+    position_rc = screen_set_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_POSITION, position);
+    size_rc = screen_set_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_SIZE, size);
+    zorder_rc = screen_set_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_ZORDER, &zorder);
+    (void)screen_set_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
+    visible_rc = screen_set_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_VISIBLE, &visible);
+    if (bbutil_screen_context())
+        (void)screen_flush_context(bbutil_screen_context(), 0);
+    app_log("GATE10_MEDIA_WINDOW_APPLY window=%p position=%d,%d size=%dx%d visible=%d fullscreen=%d rc=%d/%d/%d/%d reason=%s",
+            (void *)g_media_screen_window, position[0], position[1],
+            size[0], size[1], visible,
+            g_media_screen_fullscreen ? 1 : 0,
+            position_rc, size_rc, zorder_rc, visible_rc,
+            reason ? reason : "unknown");
+    if (position_rc || size_rc || zorder_rc || visible_rc) {
+        if (errno == ESRCH || errno == ENOENT)
+            g_media_screen_window = NULL;
+        return false;
+    }
+    return true;
+}
+
+static bool browser_media_register_screen_window(screen_window_t window)
+{
+    char identifier[128];
+    const char *expected;
+
+    if (!window)
+        return false;
+    memset(identifier, 0, sizeof(identifier));
+    if (screen_get_window_property_cv(window, SCREEN_PROPERTY_ID_STRING,
+                (int)sizeof(identifier) - 1, identifier) != 0)
+        return false;
+    identifier[sizeof(identifier) - 1] = '\0';
+    if (strncmp(identifier, MEDIA_WINDOW_ID_PREFIX,
+                strlen(MEDIA_WINDOW_ID_PREFIX)) != 0)
+        return false;
+    expected = bb10_media_player_window_id(g_media_player);
+    if (!expected || strcmp(identifier, expected) != 0) {
+        int hidden = 0;
+        (void)screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_VISIBLE, &hidden);
+        app_log("GATE10_MEDIA_WINDOW_REJECT id=%s expected=%s action=hide-stale",
+                identifier, expected ? expected : "none");
+        return true;
+    }
+    g_media_screen_window = window;
+    app_log("GATE10_MEDIA_WINDOW_REGISTER window=%p id=%s zorder=%d",
+            (void *)window, identifier, MEDIA_WINDOW_ZORDER);
+    (void)browser_media_apply_screen_window("window-create");
+    return true;
+}
+
+static bool browser_media_update_geometry(char **fields, int count,
+        int offset, bool fullscreen)
+{
+    int left;
+    int top;
+    int width;
+    int height;
+    int viewport_width;
+    int viewport_height;
+    int requested_visible;
+    int requested_fullscreen;
+    int destination_y;
+    int destination_width;
+    int destination_height;
+    long long mapped_left;
+    long long mapped_top;
+    long long mapped_right;
+    long long mapped_bottom;
+
+    if (count < offset + 8 ||
+            !browser_media_parse_int(fields[offset], -100000, 100000, &left) ||
+            !browser_media_parse_int(fields[offset + 1], -100000, 100000, &top) ||
+            !browser_media_parse_int(fields[offset + 2], 0, 100000, &width) ||
+            !browser_media_parse_int(fields[offset + 3], 0, 100000, &height) ||
+            !browser_media_parse_int(fields[offset + 4], 1, 100000, &viewport_width) ||
+            !browser_media_parse_int(fields[offset + 5], 1, 100000, &viewport_height) ||
+            !browser_media_parse_int(fields[offset + 6], 0, 1, &requested_visible) ||
+            !browser_media_parse_int(fields[offset + 7], 0, 1,
+                &requested_fullscreen))
+        return false;
+
+    destination_y = g_state.browser_webview_destination_y;
+    destination_width = g_state.screen_width > 0 ?
+        g_state.screen_width : BROWSER_DEFAULT_VIEW_WIDTH;
+    destination_height = g_state.browser_webview_destination_height > 0 ?
+        g_state.browser_webview_destination_height :
+        (g_state.screen_height > 0 ? g_state.screen_height :
+         BROWSER_DEFAULT_VIEW_WIDTH);
+    mapped_left = (long long)left * destination_width / viewport_width;
+    mapped_top = destination_y +
+        (long long)top * destination_height / viewport_height;
+    mapped_right = (long long)(left + width) * destination_width /
+        viewport_width;
+    mapped_bottom = destination_y +
+        (long long)(top + height) * destination_height / viewport_height;
+    if (mapped_left < 0)
+        mapped_left = 0;
+    if (mapped_top < 0)
+        mapped_top = 0;
+    if (mapped_right > g_state.screen_width)
+        mapped_right = g_state.screen_width;
+    if (mapped_bottom > g_state.screen_height)
+        mapped_bottom = g_state.screen_height;
+
+    g_media_screen_x = (int)mapped_left;
+    g_media_screen_y = (int)mapped_top;
+    g_media_screen_width = mapped_right > mapped_left ?
+        (int)(mapped_right - mapped_left) : 0;
+    g_media_screen_height = mapped_bottom > mapped_top ?
+        (int)(mapped_bottom - mapped_top) : 0;
+    g_media_screen_visible = requested_visible &&
+        g_media_screen_width >= 32 && g_media_screen_height >= 24;
+    g_media_screen_fullscreen = fullscreen || requested_fullscreen;
+    return true;
+}
+
+static void browser_media_stop(const char *reason)
+{
+    bool was_loaded = bb10_media_player_is_loaded(g_media_player);
+
+    g_media_screen_visible = false;
+    if (g_media_screen_window)
+        (void)browser_media_apply_screen_window(reason ? reason : "stop");
+    bb10_media_player_stop(g_media_player);
+    g_media_screen_window = NULL;
+    g_media_screen_fullscreen = false;
+    g_media_screen_width = 0;
+    g_media_screen_height = 0;
+    if (was_loaded)
+        app_log("GATE10_MEDIA_STOP reason=%s", reason ? reason : "unknown");
+}
+
+static void browser_media_message_cb(void *manager, void *message_value,
+        void *user_data)
+{
+    char *text = NULL;
+    char *fields[12];
+    int count;
+    char error[192];
+
+    (void)manager;
+    (void)user_data;
+    if (!message_value || !g_jsc_value_to_string_fn)
+        return;
+    text = g_jsc_value_to_string_fn(message_value);
+    if (!browser_media_payload_is_safe(text)) {
+        app_log("GATE10_MEDIA_MESSAGE rejected=invalid-payload");
+        goto done;
+    }
+    count = browser_media_split_fields(text, fields,
+            (int)(sizeof(fields) / sizeof(fields[0])));
+    if (count < 2 || strcmp(fields[0], "v1") != 0) {
+        app_log("GATE10_MEDIA_MESSAGE rejected=invalid-schema fields=%d", count);
+        goto done;
+    }
+
+    if (strcmp(fields[1], "play") == 0) {
+        char url[MEDIA_URL_MAX_BYTES];
+        char log_uri[BROWSER_URL_LEN];
+        const char *window_group = getenv("BB10_WPE_WINDOW_GROUP");
+        bool loaded;
+        bool played;
+
+        if (count != 11 ||
+                !browser_media_decode_url(fields[2], url, sizeof(url)) ||
+                !browser_media_update_geometry(fields, count, 3, false)) {
+            app_log("GATE10_MEDIA_MESSAGE rejected=invalid-play fields=%d", count);
+            goto done;
+        }
+        if (!g_media_player)
+            g_media_player = bb10_media_player_create();
+        if (!g_media_player) {
+            app_log("GATE10_MEDIA_LOAD ok=0 error=allocation");
+            browser_media_publish_event("error", 1);
+            goto done;
+        }
+        if (!bb10_media_player_has_url(g_media_player, url))
+            g_media_screen_window = NULL;
+        loaded = bb10_media_player_load(g_media_player, window_group, url,
+                error, sizeof(error));
+        played = loaded && bb10_media_player_play(g_media_player,
+                error, sizeof(error));
+        browser_uri_for_log(url, log_uri, sizeof(log_uri));
+        app_log("GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s error=%s",
+                loaded ? 1 : 0, played ? 1 : 0,
+                g_media_screen_visible ? 1 : 0,
+                g_media_screen_fullscreen ? 1 : 0,
+                g_media_screen_x, g_media_screen_y,
+                g_media_screen_width, g_media_screen_height,
+                log_uri, error[0] ? error : "none");
+        if (!played) {
+            g_media_screen_visible = false;
+            browser_media_publish_event("error", 2);
+        } else if (g_media_screen_window) {
+            (void)browser_media_apply_screen_window("play");
+        }
+    } else if (strcmp(fields[1], "pause") == 0) {
+        bool paused = bb10_media_player_pause(g_media_player,
+                error, sizeof(error));
+        app_log("GATE10_MEDIA_PAUSE ok=%d error=%s", paused ? 1 : 0,
+                error[0] ? error : "none");
+        if (!paused)
+            browser_media_publish_event("error", 3);
+    } else if (strcmp(fields[1], "stop") == 0) {
+        browser_media_stop("page-command");
+    } else if (strcmp(fields[1], "rect") == 0 ||
+            strcmp(fields[1], "fullscreen") == 0 ||
+            strcmp(fields[1], "inline") == 0) {
+        bool fullscreen = strcmp(fields[1], "fullscreen") == 0;
+        if (count != 10 ||
+                !browser_media_update_geometry(fields, count, 2,
+                    fullscreen)) {
+            app_log("GATE10_MEDIA_MESSAGE rejected=invalid-geometry action=%s fields=%d",
+                    fields[1], count);
+            goto done;
+        }
+        if (g_media_screen_window)
+            (void)browser_media_apply_screen_window(fields[1]);
+    } else {
+        app_log("GATE10_MEDIA_MESSAGE rejected=unknown-action action=%s",
+                fields[1]);
+    }
+
+done:
+    if (text && g_g_free_fn)
+        g_g_free_fn(text);
+}
+
+static void browser_media_poll(void)
+{
+    bb10_media_event_t event;
+    char error[192];
+    int pass;
+
+    if (!bb10_media_player_is_loaded(g_media_player) ||
+            (g_media_last_poll_ms > 0 &&
+             now_ms() - g_media_last_poll_ms < 20))
+        return;
+    g_media_last_poll_ms = now_ms();
+    for (pass = 0; pass < 12; ++pass) {
+        int result = bb10_media_player_poll(g_media_player, &event,
+                error, sizeof(error));
+        if (result == 0)
+            break;
+        if (result < 0 || event.kind == BB10_MEDIA_EVENT_ERROR) {
+            app_log("GATE10_MEDIA_EVENT kind=error type=%d state=%d speed=%d code=%u error=%s",
+                    event.renderer_event_type, event.renderer_state,
+                    event.speed, event.error_code,
+                    error[0] ? error : "renderer");
+            g_media_screen_visible = false;
+            if (g_media_screen_window)
+                (void)browser_media_apply_screen_window("playback-error");
+            browser_media_publish_event("error", event.error_code);
+            break;
+        }
+        if (event.kind == BB10_MEDIA_EVENT_ENDED) {
+            app_log("GATE10_MEDIA_EVENT kind=ended position=%s",
+                    event.position[0] ? event.position : "-");
+            browser_media_publish_event("ended", 0);
+            break;
+        }
+        if (event.kind == BB10_MEDIA_EVENT_STATE) {
+            const char *page_event = event.speed == 0 ? "paused" : "playing";
+            app_log("GATE10_MEDIA_EVENT kind=state type=%d state=%d speed=%d position=%s",
+                    event.renderer_event_type, event.renderer_state,
+                    event.speed, event.position[0] ? event.position : "-");
+            if (event.speed != 0 && g_media_screen_window)
+                (void)browser_media_apply_screen_window("playing");
+            browser_media_publish_event(page_event, 0);
+        }
+    }
+}
+
 static void webkit_load_changed_cb(void *web_view, int load_event, void *user_data)
 {
     char log_uri[BROWSER_URL_LEN];
@@ -13748,6 +14166,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_apply_site_filter_policy(&g_state,
                 load_event == 0 ? "load-started" : "load-changed");
         if (load_event == 0) {
+            browser_media_stop("navigation-start");
             browser_end_input_streams(&g_state, false, "navigation-start");
             /* A stale Screen source crop from pinch zoom must never survive
              * into a new loading scene. Otherwise a 240x240 source region can
@@ -14842,6 +15261,9 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
     app_log("GATE9_NAVIGATOR_WINDOW_RESTORE_DONE reason=%s restored=%d tracked=%d",
             reason ? reason : "unknown", restored,
             state->browser_web_window_count);
+    if (g_media_screen_window)
+        (void)browser_media_apply_screen_window(
+                reason ? reason : "navigator-restore");
     /* Navigator can attach the child window in a later Screen transaction.
      * Reassert POSITION at bounded 16/64/250ms offsets without resizing the
      * WPE buffer or invalidating WebCore tiles. */
@@ -16057,6 +16479,7 @@ static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
     unsigned long input_focus_signal_id = 0;
+    unsigned long media_signal_id = 0;
 #if BB10_BUILD_DIAGNOSTICS
     unsigned long live_probe_signal_id = 0;
 #endif
@@ -16174,6 +16597,33 @@ static void connect_webkit_load_diagnostics(void *view)
                 input_focus_signal_id);
     } else if (view == g_webkit_view) {
         app_log("GATE9_INPUT_FOCUS_BRIDGE registered=0 connected=0 reason=api-missing");
+    }
+    if (view == g_webkit_view &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_to_string_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            media_signal_id = g_signal_connect_data_fn(manager,
+                    "script-message-received::" MEDIA_MESSAGE_HANDLER,
+                    (void *)browser_media_message_cb,
+                    NULL,
+                    NULL,
+                    0);
+            if (media_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager, MEDIA_MESSAGE_HANDLER, NULL);
+            }
+        }
+        app_log("GATE10_MEDIA_BRIDGE registered=%d connected=%d signal_id=%lu backend=qnx-mmrenderer formats=h264-aac-mp4-hls",
+                registered ? 1 : 0, media_signal_id ? 1 : 0,
+                media_signal_id);
+    } else if (view == g_webkit_view) {
+        app_log("GATE10_MEDIA_BRIDGE registered=0 connected=0 reason=api-missing");
     }
 #if BB10_BUILD_DIAGNOSTICS
     if (view == g_webkit_view && g_live_benchmark_enabled &&
@@ -22838,6 +23288,8 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         app_log("GATE9_FOREIGN_WINDOW_CREATE window=%p zorder=%d sens_before=%d set_rc=%d errno=%d sens_after=%d",
                 (void *)child_window, child_zorder, sens_before, set_rc,
                 set_rc != 0 ? errno : 0, sens_after);
+        if (browser_media_register_screen_window(child_window))
+            break;
         browser_register_web_window(state, child_window);
         break;
     }
@@ -23012,6 +23464,9 @@ static int initialize_native_shell(app_state_t *state)
 static void shutdown_native_shell(void)
 {
     app_log("shutdown start");
+    browser_media_stop("shutdown");
+    bb10_media_player_destroy(g_media_player);
+    g_media_player = NULL;
     browser_end_input_streams(&g_state, false, "shutdown");
     browser_stop_kinetic_scroll(&g_state, false);
     browser_finish_interaction_metrics(&g_state, "shutdown", now_ms());
@@ -23997,6 +24452,7 @@ int main(int argc, char *argv[])
         browser_refresh_chrome_window_tracking(&g_state);
         browser_run_navigator_restore(&g_state);
         pump_glib_main_context("main-loop", 2);
+        browser_media_poll();
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());
         if (!interaction_priority) {

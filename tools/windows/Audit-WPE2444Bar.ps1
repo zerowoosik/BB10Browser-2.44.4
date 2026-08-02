@@ -6061,7 +6061,22 @@ if ($settingsText -notmatch '(?m)^foreground-resume-grace-ms=30000\s*$') {
 if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
     throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
 }
-if ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
+if ($ExpectedBuildId -ge 176) {
+    if ($integrationText -notmatch 'function\s+installNativeMediaBridge\s*\(' -or
+            $integrationText -notmatch "backend:\s*messageHandler\s*\?\s*'qnx-mmrenderer'" -or
+            $integrationText -notmatch 'function\s+youtubeDirectUrl\s*\(' -or
+            $integrationText -notmatch "codecPolicy:\s*'h264-aac-mp4-hls'" -or
+            $integrationText -notmatch 'data-bb10-media-fullscreen') {
+        throw 'Packaged media bridge must provide QNX H.264/AAC inline, fullscreen, and YouTube direct-format support'
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_QNX_MEDIA_BRIDGE_V1',
+            'GATE10_MEDIA_BRIDGE registered=%d connected=%d signal_id=%lu backend=qnx-mmrenderer formats=h264-aac-mp4-hls',
+            'GATE10_MEDIA_PLAY loaded=%d played=%d visible=%d fullscreen=%d rect=%d,%d/%dx%d url=%s error=%s'
+        )
+} elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
         $integrationText -notmatch 'unsupported-sentinel') {

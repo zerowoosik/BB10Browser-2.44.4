@@ -1631,183 +1631,526 @@
     installFrameInventory();
     installCaptchaFrameProbe();
 
-    /* The port intentionally has video playback disabled. YouTube's mobile
-     * application nevertheless names the media constructors while building
-     * its home/search list. Restore only standards-shaped constructor/probe
-     * surfaces and continue to report every codec as unsupported. */
-    function installYouTubeListMode() {
-        if (window.top !== window ||
-                !/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName) ||
-                window.__bb10YouTubeListMode)
+    /* Q20 hardware media bridge. WebKit owns DOM/layout and this script owns
+     * lightweight controls; QNX mm-renderer owns H.264/AAC decode, A/V sync,
+     * and a Screen child window. The native window deliberately leaves a
+     * bottom control strip uncovered, because the WPE surface is opaque and
+     * DOM controls cannot be composited above a separate video plane. */
+    function installNativeMediaBridge() {
+        if (window.top !== window || window.__bb10NativeMediaBridge)
             return;
+        var messageHandler = window.webkit && window.webkit.messageHandlers &&
+            window.webkit.messageHandlers.bb10Media;
         var originalCreateElement = documentRef.createElement;
-        var state = {
-            version: 3,
-            videoConstructor: 'native',
-            mediaConstructor: 'native',
-            audioConstructor: 'native'
+        var CONTROL_HEIGHT = 44;
+        var states = [];
+        var active = null;
+        var updateTimer = 0;
+        var youtubeTimer = 0;
+        var bridge = {
+            version: 1,
+            backend: messageHandler ? 'qnx-mmrenderer' : 'unavailable',
+            codecPolicy: 'h264-aac-mp4-hls',
+            playing: false,
+            fullscreen: false,
+            error: ''
         };
-        window.__bb10YouTubeListMode = state;
-        try {
-            var video = originalCreateElement.call(documentRef, 'video');
-            var audio = originalCreateElement.call(documentRef, 'audio');
+        window.__bb10NativeMediaBridge = bridge;
+
+        function post(parts) {
+            if (!messageHandler)
+                return false;
+            try {
+                messageHandler.postMessage(parts.join('|'));
+                return true;
+            } catch (error) {
+                bridge.error = String(error && error.message || error).slice(0, 120);
+                return false;
+            }
+        }
+
+        function mediaCanPlay(type) {
+            var value = String(type || '').toLowerCase();
+            if (/^(video|audio)\/mp4(?:;|$)/.test(value) &&
+                    (!/codecs=/.test(value) ||
+                     /avc1|avc3|mp4a/.test(value)) &&
+                    !/vp0?9|av01|opus/.test(value))
+                return 'probably';
+            if (/application\/(?:vnd\.apple\.mpegurl|x-mpegurl)/.test(value) ||
+                    /video\/mp2t/.test(value))
+                return 'maybe';
+            return '';
+        }
+
+        function resolveUrl(video) {
+            var candidates = [];
+            var source;
+            var i;
+            try { candidates.push(video.getAttribute('data-bb10-native-src')); } catch (ignore) {}
+            try { candidates.push(video.currentSrc); } catch (ignore) {}
+            try { candidates.push(video.getAttribute('src')); } catch (ignore) {}
+            try { candidates.push(video.getAttribute('data-src')); } catch (ignore) {}
+            try {
+                source = video.querySelectorAll('source');
+                for (i = 0; i < source.length; i++)
+                    candidates.push(source[i].src || source[i].getAttribute('src'));
+            } catch (ignore) {}
+            for (i = 0; i < candidates.length; i++) {
+                if (!candidates[i])
+                    continue;
+                try {
+                    var resolved = new URL(String(candidates[i]), location.href).href;
+                    if (/^https?:\/\//i.test(resolved))
+                        return resolved;
+                } catch (ignore) {}
+            }
+            return '';
+        }
+
+        function dispatch(video, name) {
+            try {
+                var event = documentRef.createEvent('Event');
+                event.initEvent(name, false, false);
+                video.dispatchEvent(event);
+            } catch (ignore) {}
+        }
+
+        function stateFor(video) {
+            for (var i = 0; i < states.length; i++) {
+                if (states[i].video === video)
+                    return states[i];
+            }
+            return null;
+        }
+
+        function setStatus(state, text) {
+            state.status = text;
+            if (state.label)
+                state.label.textContent = text;
+            if (state.playButton)
+                state.playButton.textContent = state.playing ? '\u275a\u275a' : '\u25b6';
+        }
+
+        function rectFor(state) {
+            var rect = state.fullscreen ? {
+                left: 0,
+                top: 0,
+                width: window.innerWidth,
+                height: window.innerHeight
+            } : state.video.getBoundingClientRect();
+            var viewportWidth = Math.max(1, Math.round(window.innerWidth || 1));
+            var viewportHeight = Math.max(1, Math.round(window.innerHeight || 1));
+            var left = Math.round(rect.left || 0);
+            var top = Math.round(rect.top || 0);
+            var width = Math.max(0, Math.round(rect.width || 0));
+            var fullHeight = Math.max(0, Math.round(rect.height || 0));
+            var controlHeight = Math.min(CONTROL_HEIGHT,
+                Math.max(0, fullHeight - 24));
+            return {
+                left: left,
+                top: top,
+                width: width,
+                height: Math.max(0, fullHeight - controlHeight),
+                fullHeight: fullHeight,
+                controlHeight: controlHeight,
+                viewportWidth: viewportWidth,
+                viewportHeight: viewportHeight,
+                visible: width >= 64 && fullHeight >= 64 &&
+                    left < viewportWidth && top < viewportHeight &&
+                    left + width > 0 && top + fullHeight > 0
+            };
+        }
+
+        function updateControls(state, rect) {
+            if (!state.controls)
+                return;
+            if (!rect.visible) {
+                state.controls.style.display = 'none';
+                return;
+            }
+            state.controls.style.display = 'flex';
+            state.controls.style.left = Math.max(0, rect.left) + 'px';
+            state.controls.style.top = Math.max(0,
+                Math.min(rect.viewportHeight - rect.controlHeight,
+                    rect.top + rect.fullHeight - rect.controlHeight)) + 'px';
+            state.controls.style.width = Math.max(96,
+                Math.min(rect.width, rect.viewportWidth - Math.max(0, rect.left))) + 'px';
+            state.controls.style.height = rect.controlHeight + 'px';
+        }
+
+        function publishRect(state, action) {
+            if (!state)
+                return false;
+            var rect = rectFor(state);
+            updateControls(state, rect);
+            return post([
+                'v1', action || 'rect',
+                Math.round(rect.left), Math.round(rect.top),
+                Math.round(rect.width), Math.round(rect.height),
+                rect.viewportWidth, rect.viewportHeight,
+                rect.visible ? 1 : 0,
+                state.fullscreen ? 1 : 0
+            ]);
+        }
+
+        function play(state) {
+            var url = resolveUrl(state.video);
+            var rect;
+            if (!url) {
+                setStatus(state, '직접 MP4/HLS 주소 없음');
+                bridge.error = 'no-direct-media-url';
+                dispatch(state.video, 'error');
+                return window.Promise ? window.Promise.reject(
+                    new Error('No direct media URL')) : undefined;
+            }
+            if (active && active !== state) {
+                active.playing = false;
+                setStatus(active, '정지');
+            }
+            active = state;
+            state.url = url;
+            rect = rectFor(state);
+            updateControls(state, rect);
+            state.playing = true;
+            bridge.playing = true;
+            bridge.fullscreen = state.fullscreen;
+            setStatus(state, '불러오는 중');
+            if (!post([
+                    'v1', 'play', encodeURIComponent(url),
+                    Math.round(rect.left), Math.round(rect.top),
+                    Math.round(rect.width), Math.round(rect.height),
+                    rect.viewportWidth, rect.viewportHeight,
+                    rect.visible ? 1 : 0,
+                    state.fullscreen ? 1 : 0
+                ])) {
+                state.playing = false;
+                bridge.playing = false;
+                setStatus(state, '네이티브 재생기 없음');
+            } else {
+                dispatch(state.video, 'loadstart');
+                dispatch(state.video, 'play');
+            }
+            return window.Promise ? window.Promise.resolve() : undefined;
+        }
+
+        function pause(state) {
+            if (!state || active !== state)
+                return;
+            state.playing = false;
+            bridge.playing = false;
+            setStatus(state, '일시정지');
+            post(['v1', 'pause']);
+            dispatch(state.video, 'pause');
+        }
+
+        function toggleFullscreen(state) {
+            if (!state)
+                return;
+            state.fullscreen = !state.fullscreen;
+            bridge.fullscreen = state.fullscreen;
+            if (state.fullscreen) {
+                state.video.setAttribute('data-bb10-media-fullscreen', '1');
+                if (state.fullButton)
+                    state.fullButton.textContent = '\u2715';
+            } else {
+                state.video.removeAttribute('data-bb10-media-fullscreen');
+                if (state.fullButton)
+                    state.fullButton.textContent = '\u26f6';
+            }
+            publishRect(state, state.fullscreen ? 'fullscreen' : 'inline');
+        }
+
+        function installStyle() {
+            if (documentRef.getElementById('__bb10_native_media_style'))
+                return;
+            var style = originalCreateElement.call(documentRef, 'style');
+            style.id = '__bb10_native_media_style';
+            style.textContent =
+                'video[data-bb10-media-ready="1"]{min-height:96px!important;background:#000 center/contain no-repeat!important;}' +
+                'video[data-bb10-media-fullscreen="1"]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;margin:0!important;z-index:2147483000!important;background:#000!important;}' +
+                '.__bb10_media_controls{position:fixed!important;display:none;align-items:center;gap:6px;padding:4px 6px!important;box-sizing:border-box!important;background:rgba(8,12,18,.96)!important;color:#fff!important;z-index:2147483646!important;font:14px Arial,sans-serif!important;pointer-events:auto!important;}' +
+                '.__bb10_media_controls button{height:34px!important;min-width:42px!important;margin:0!important;padding:0 8px!important;border:1px solid #61758c!important;border-radius:4px!important;background:#24364b!important;color:#fff!important;font:17px Arial,sans-serif!important;}' +
+                '.__bb10_media_controls span{flex:1!important;overflow:hidden!important;white-space:nowrap!important;text-overflow:ellipsis!important;}';
+            appendEarly(style);
+        }
+
+        function setup(video) {
+            var state;
+            var controls;
+            var playButton;
+            var label;
+            var fullButton;
+            if (!video || stateFor(video))
+                return video;
+            state = {
+                video: video,
+                controls: null,
+                playButton: null,
+                label: null,
+                fullButton: null,
+                playing: false,
+                fullscreen: false,
+                status: '재생'
+            };
+            states.push(state);
+            try {
+                video.setAttribute('data-bb10-media-ready', '1');
+                var poster = video.getAttribute('poster');
+                if (poster)
+                    video.style.backgroundImage = 'url("' +
+                        String(new URL(poster, location.href).href).replace(/"/g, '%22') + '")';
+            } catch (ignore) {}
+            controls = originalCreateElement.call(documentRef, 'div');
+            controls.className = '__bb10_media_controls';
+            playButton = originalCreateElement.call(documentRef, 'button');
+            playButton.type = 'button';
+            playButton.textContent = '\u25b6';
+            label = originalCreateElement.call(documentRef, 'span');
+            label.textContent = '재생';
+            fullButton = originalCreateElement.call(documentRef, 'button');
+            fullButton.type = 'button';
+            fullButton.textContent = '\u26f6';
+            controls.appendChild(playButton);
+            controls.appendChild(label);
+            controls.appendChild(fullButton);
+            appendEarly(controls);
+            state.controls = controls;
+            state.playButton = playButton;
+            state.label = label;
+            state.fullButton = fullButton;
+            playButton.addEventListener('click', function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (state.playing)
+                    pause(state);
+                else
+                    play(state);
+            }, true);
+            fullButton.addEventListener('click', function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                toggleFullscreen(state);
+            }, true);
+            try {
+                Object.defineProperty(video, 'canPlayType', {
+                    configurable: true,
+                    value: mediaCanPlay
+                });
+            } catch (ignore) {}
+            try {
+                Object.defineProperty(video, 'play', {
+                    configurable: true,
+                    value: function () { return play(state); }
+                });
+                Object.defineProperty(video, 'pause', {
+                    configurable: true,
+                    value: function () { pause(state); }
+                });
+            } catch (ignore) {}
+            video.addEventListener('click', function () {
+                if (!state.playing)
+                    play(state);
+            }, false);
+            publishRect(state, 'rect');
+            return video;
+        }
+
+        function scan(root) {
+            var videos;
+            var i;
+            try {
+                if (root && String(root.tagName || '').toLowerCase() === 'video')
+                    setup(root);
+                videos = (root || documentRef).querySelectorAll('video');
+                for (i = 0; i < videos.length; i++)
+                    setup(videos[i]);
+            } catch (ignore) {}
+        }
+
+        function scheduleUpdate() {
+            if (updateTimer)
+                return;
+            updateTimer = setTimeout(function () {
+                updateTimer = 0;
+                for (var i = 0; i < states.length; i++)
+                    updateControls(states[i], rectFor(states[i]));
+                if (active)
+                    publishRect(active, 'rect');
+            }, 60);
+        }
+
+        function installConstructorSurfaces() {
+            var sampleVideo = originalCreateElement.call(documentRef, 'video');
+            var sampleAudio = originalCreateElement.call(documentRef, 'audio');
             var plain = originalCreateElement.call(documentRef, 'div');
-            var videoPrototype = Object.getPrototypeOf(video);
+            var videoPrototype = Object.getPrototypeOf(sampleVideo);
             var mediaPrototype = videoPrototype && Object.getPrototypeOf(videoPrototype);
-            var audioPrototype = Object.getPrototypeOf(audio);
-
-            function unsupportedCodec() { return ''; }
-            function unsupportedLoad() {}
-            function unsupportedPause() {}
-            function unsupportedPlay() {
-                return window.Promise ? window.Promise.resolve() : undefined;
-            }
-            function installUnsupportedAudioSurface(element) {
-                if (!element)
-                    return element;
-                try {
-                    Object.defineProperty(element, 'canPlayType', {
-                        configurable: true,
-                        value: unsupportedCodec
-                    });
-                } catch (ignore) {}
-                try {
-                    Object.defineProperty(element, 'load', {
-                        configurable: true,
-                        value: unsupportedLoad
-                    });
-                } catch (ignore) {}
-                try {
-                    Object.defineProperty(element, 'pause', {
-                        configurable: true,
-                        value: unsupportedPause
-                    });
-                } catch (ignore) {}
-                try {
-                    Object.defineProperty(element, 'play', {
-                        configurable: true,
-                        value: unsupportedPlay
-                    });
-                } catch (ignore) {}
-                return element;
-            }
-
-            function validVideoConstructor(Constructor) {
+            var audioPrototype = Object.getPrototypeOf(sampleAudio);
+            function validVideo(Constructor) {
                 try {
                     return typeof Constructor === 'function' &&
-                        video instanceof Constructor &&
-                        !(audio instanceof Constructor) &&
+                        sampleVideo instanceof Constructor &&
+                        !(sampleAudio instanceof Constructor) &&
                         !(plain instanceof Constructor);
-                } catch (ignore) {
-                    return false;
-                }
+                } catch (ignore) { return false; }
             }
-
-            function validMediaConstructor(Constructor) {
+            function validMedia(Constructor) {
                 try {
                     return typeof Constructor === 'function' &&
-                        video instanceof Constructor &&
-                        audio instanceof Constructor &&
+                        sampleVideo instanceof Constructor &&
+                        sampleAudio instanceof Constructor &&
                         !(plain instanceof Constructor);
-                } catch (ignore) {
-                    return false;
-                }
+                } catch (ignore) { return false; }
             }
-
-            if (!validVideoConstructor(window.HTMLVideoElement)) {
+            if (!validVideo(window.HTMLVideoElement)) {
                 var VideoConstructor = function HTMLVideoElement() {
                     throw new TypeError('Illegal constructor');
                 };
                 VideoConstructor.prototype = videoPrototype ||
                     (window.HTMLElement && window.HTMLElement.prototype) || {};
-                if (validVideoConstructor(VideoConstructor)) {
-                    state.videoConstructor = 'prototype-bridge';
-                } else {
-                    VideoConstructor.prototype = Object.create(
-                        videoPrototype ||
-                        (window.HTMLElement && window.HTMLElement.prototype) ||
-                        Object.prototype);
-                    state.videoConstructor = 'unsupported-sentinel';
-                }
-                Object.defineProperty(window, 'HTMLVideoElement', {
-                    configurable: true,
-                    writable: true,
-                    value: VideoConstructor
-                });
+                try { Object.defineProperty(window, 'HTMLVideoElement', {
+                    configurable: true, writable: true, value: VideoConstructor
+                }); } catch (ignore) {}
             }
-            if (!validMediaConstructor(window.HTMLMediaElement)) {
+            if (!validMedia(window.HTMLMediaElement)) {
                 var MediaConstructor = function HTMLMediaElement() {
                     throw new TypeError('Illegal constructor');
                 };
                 MediaConstructor.prototype = mediaPrototype ||
                     (window.HTMLElement && window.HTMLElement.prototype) || {};
-                if (validMediaConstructor(MediaConstructor)) {
-                    state.mediaConstructor = 'prototype-bridge';
-                } else {
-                    MediaConstructor.prototype = Object.create(
-                        mediaPrototype ||
-                        (window.HTMLElement && window.HTMLElement.prototype) ||
-                        Object.prototype);
-                    state.mediaConstructor = 'unsupported-sentinel';
-                }
-                Object.defineProperty(window, 'HTMLMediaElement', {
-                    configurable: true,
-                    writable: true,
-                    value: MediaConstructor
-                });
+                try { Object.defineProperty(window, 'HTMLMediaElement', {
+                    configurable: true, writable: true, value: MediaConstructor
+                }); } catch (ignore) {}
             }
             if (typeof window.Audio !== 'function') {
                 var AudioConstructor = function Audio(source) {
-                    var element = installUnsupportedAudioSurface(
-                        originalCreateElement.call(documentRef, 'audio'));
-                    if (source !== undefined && source !== null) {
-                        try { element.src = String(source); } catch (ignore) {}
-                    }
+                    var element = originalCreateElement.call(documentRef, 'audio');
+                    if (source !== undefined && source !== null)
+                        element.src = String(source);
                     return element;
                 };
                 AudioConstructor.prototype = audioPrototype ||
                     (window.HTMLElement && window.HTMLElement.prototype) || {};
-                Object.defineProperty(window, 'Audio', {
-                    configurable: true,
-                    writable: true,
-                    value: AudioConstructor
-                });
-                state.audioConstructor = 'unsupported-element-factory';
+                try { Object.defineProperty(window, 'Audio', {
+                    configurable: true, writable: true, value: AudioConstructor
+                }); } catch (ignore) {}
             }
-            var codecPrototype = null;
-            if (validMediaConstructor(window.HTMLMediaElement))
-                codecPrototype = window.HTMLMediaElement.prototype;
-            else if (validVideoConstructor(window.HTMLVideoElement))
-                codecPrototype = window.HTMLVideoElement.prototype;
-            if (codecPrototype && typeof codecPrototype.canPlayType !== 'function')
-                Object.defineProperty(codecPrototype, 'canPlayType', {
-                    configurable: true,
-                    writable: true,
-                    value: unsupportedCodec
-                });
+            try {
+                var codecPrototype = validMedia(window.HTMLMediaElement) ?
+                    window.HTMLMediaElement.prototype :
+                    (validVideo(window.HTMLVideoElement) ?
+                        window.HTMLVideoElement.prototype : null);
+                if (codecPrototype)
+                    Object.defineProperty(codecPrototype, 'canPlayType', {
+                        configurable: true, writable: true, value: mediaCanPlay
+                    });
+            } catch (ignore) {}
             documentRef.createElement = function (name, options) {
                 var element = originalCreateElement.call(this, name, options);
-                var tag = String(name || '').toLowerCase();
-                if ((tag === 'video' || tag === 'audio') &&
-                        typeof element.canPlayType !== 'function') {
-                    try {
-                        Object.defineProperty(element, 'canPlayType', {
-                            configurable: true,
-                            value: unsupportedCodec
-                        });
-                    } catch (ignore) {}
-                }
-                if (tag === 'audio')
-                    installUnsupportedAudioSurface(element);
+                if (String(name || '').toLowerCase() === 'video')
+                    setTimeout(function () { setup(element); }, 0);
                 return element;
             };
-            state.canPlayType = 'unsupported-empty-string';
-            state.videoElementCreated = !!video;
-            state.audioElementCreated = !!audio;
-        } catch (error) {
-            state.error = String(error && error.message || error).slice(0, 160);
         }
+
+        function youtubeDirectUrl() {
+            var response = window.ytInitialPlayerResponse;
+            var formats;
+            var i;
+            try {
+                formats = response && response.streamingData &&
+                    response.streamingData.formats;
+                if (!formats)
+                    return '';
+                for (i = 0; i < formats.length; i++) {
+                    if (formats[i].url &&
+                            /video\/mp4/i.test(String(formats[i].mimeType || '')) &&
+                            /avc1/i.test(String(formats[i].mimeType || '')) &&
+                            /mp4a/i.test(String(formats[i].mimeType || '')))
+                        return String(formats[i].url);
+                }
+            } catch (ignore) {}
+            return '';
+        }
+
+        function updateYouTubeSource() {
+            if (!/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName))
+                return;
+            var url = youtubeDirectUrl();
+            var videos;
+            var i;
+            if (!url)
+                return;
+            videos = documentRef.querySelectorAll('video');
+            for (i = 0; i < videos.length; i++) {
+                videos[i].setAttribute('data-bb10-native-src', url);
+                setup(videos[i]);
+            }
+            bridge.youtubeDirectFormat = true;
+        }
+
+        bridge.nativeEvent = function (name, detail) {
+            if (!active)
+                return;
+            if (name === 'playing') {
+                active.playing = true;
+                bridge.playing = true;
+                setStatus(active, '재생 중');
+                dispatch(active.video, 'playing');
+                dispatch(active.video, 'canplay');
+            } else if (name === 'paused') {
+                active.playing = false;
+                bridge.playing = false;
+                setStatus(active, '일시정지');
+                dispatch(active.video, 'pause');
+            } else if (name === 'ended') {
+                active.playing = false;
+                bridge.playing = false;
+                setStatus(active, '재생 완료');
+                dispatch(active.video, 'ended');
+            } else if (name === 'error') {
+                active.playing = false;
+                bridge.playing = false;
+                bridge.error = String(detail || 'native-error').slice(0, 80);
+                setStatus(active, '재생 오류');
+                dispatch(active.video, 'error');
+            }
+        };
+
+        installStyle();
+        installConstructorSurfaces();
+        scan(documentRef);
+        if (window.MutationObserver && documentRef.documentElement) {
+            new MutationObserver(function (records) {
+                for (var i = 0; i < records.length; i++) {
+                    for (var j = 0; records[i].addedNodes &&
+                            j < records[i].addedNodes.length; j++)
+                        scan(records[i].addedNodes[j]);
+                }
+                updateYouTubeSource();
+            }).observe(documentRef.documentElement,
+                { childList: true, subtree: true });
+        }
+        window.addEventListener('scroll', scheduleUpdate, true);
+        window.addEventListener('resize', scheduleUpdate, false);
+        documentRef.addEventListener('visibilitychange', function () {
+            if (documentRef.hidden && active)
+                pause(active);
+        }, false);
+        if (/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName)) {
+            var youtubePass = 0;
+            youtubeTimer = setInterval(function () {
+                youtubePass++;
+                scan(documentRef);
+                updateYouTubeSource();
+                if (bridge.youtubeDirectFormat || youtubePass >= 120) {
+                    clearInterval(youtubeTimer);
+                    youtubeTimer = 0;
+                }
+            }, 500);
+        }
+        bridge.scan = function () { scan(documentRef); updateYouTubeSource(); };
     }
 
-    installYouTubeListMode();
+    installNativeMediaBridge();
 }());

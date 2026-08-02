@@ -3046,10 +3046,12 @@ grep -aFq 'BB10_WPE_ASYNC_SCROLL_OVERLAY' \
     -I"$deps/include/freetype2" \
     -I"$toolchain/include" \
     /project/main.c /project/bbutil.c /project/hangul.c \
+    /project/media_qnx.c \
     -o "$runtime/BB10Browser44" \
     "${link_paths[@]}" \
     -Wl,-z,now \
     -lbps -lscreen -lEGL -lGLESv2 \
+    -lmmrndclient -lstrm \
     "$deps/lib/libfreetype.so" \
     "$deps/lib/libpng16.so" \
     "$deps/lib/libgobject-2.0.so" \
