@@ -2076,10 +2076,49 @@
                             /video\/mp4/i.test(String(formats[i].mimeType || '')) &&
                             /avc1/i.test(String(formats[i].mimeType || '')) &&
                             /mp4a/i.test(String(formats[i].mimeType || '')))
-                        return String(formats[i].url);
+                        return compactGoogleVideoUrl(formats[i].url);
                 }
             } catch (ignore) {}
             return '';
+        }
+
+        function compactGoogleVideoUrl(value) {
+            var source;
+            var target;
+            var required = {};
+            var signedLists = ['sparams', 'lsparams'];
+            var always = ['sparams', 'lsparams', 'sig', 'signature', 'lsig',
+                'sp', 'n', 'range', 'cpn', 'pot'];
+            var i;
+            var j;
+            try {
+                source = new URL(String(value || ''), location.href);
+                if (!/(^|\.)googlevideo\.com$/i.test(source.hostname) ||
+                        !source.searchParams)
+                    return String(value || '');
+                for (i = 0; i < signedLists.length; i++) {
+                    var list = String(source.searchParams.get(
+                        signedLists[i]) || '').split(',');
+                    for (j = 0; j < list.length; j++) {
+                        if (/^[A-Za-z0-9_.-]{1,64}$/.test(list[j]))
+                            required[list[j]] = true;
+                    }
+                }
+                for (i = 0; i < always.length; i++)
+                    required[always[i]] = true;
+                target = new URL(source.origin + source.pathname);
+                Object.keys(required).forEach(function (name) {
+                    var values = source.searchParams.getAll(name);
+                    for (var pass = 0; pass < values.length; pass++)
+                        target.searchParams.append(name, values[pass]);
+                });
+                /* Preserve unknown future contracts unless compaction is
+                 * material; signed and link-signature parameters stay intact. */
+                return target.href.length + 32 < source.href.length ?
+                    target.href : source.href;
+            } catch (ignore) {
+                return String(value || '');
+            }
         }
 
         function updateYouTubeSource() {

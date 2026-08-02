@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/strm.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -92,6 +93,34 @@ static bool media_url_is_safe(const char *url)
     return true;
 }
 
+static strm_dict_t *media_http_parameters(void)
+{
+    static const char user_agent[] =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 "
+        "Mobile/15E148 Safari/604.1";
+    strm_dict_t *parameters = strm_dict_new();
+
+    if (!parameters)
+        return NULL;
+#define BB10_MEDIA_SET_PARAMETER(name, value) do { \
+        strm_dict_t *updated = strm_dict_set(parameters, (name), (value)); \
+        if (!updated) { \
+            (void)strm_dict_destroy(parameters); \
+            return NULL; \
+        } \
+        parameters = updated; \
+    } while (0)
+    BB10_MEDIA_SET_PARAMETER("OPT_USERAGENT", user_agent);
+    BB10_MEDIA_SET_PARAMETER("OPT_CONNECTTIMEOUT_MS", "15000");
+    BB10_MEDIA_SET_PARAMETER("OPT_LOW_SPEED_LIMIT", "1");
+    BB10_MEDIA_SET_PARAMETER("OPT_LOW_SPEED_TIME", "30");
+    BB10_MEDIA_SET_PARAMETER("OPT_HTTPHEADER",
+            "Referer: https://www.youtube.com/");
+#undef BB10_MEDIA_SET_PARAMETER
+    return parameters;
+}
+
 static void media_close_context(bb10_media_player_t *player)
 {
     if (!player)
@@ -138,6 +167,7 @@ bool bb10_media_player_load(bb10_media_player_t *player,
 {
     char context_name[96];
     char video_output[512];
+    strm_dict_t *http_parameters;
 
     if (error && error_size)
         error[0] = '\0';
@@ -194,6 +224,19 @@ bool bb10_media_player_load(bb10_media_player_t *player,
             "audio:default", "audio");
     if (player->audio_output_id < 0) {
         media_set_error(error, error_size, "audio-output", player->context);
+        media_close_context(player);
+        return false;
+    }
+    http_parameters = media_http_parameters();
+    if (!http_parameters) {
+        media_set_error(error, error_size, "http-parameters-create", NULL);
+        media_close_context(player);
+        return false;
+    }
+    /* mmr_input_parameters() consumes the dictionary handle even on error. */
+    if (mmr_input_parameters(player->context, http_parameters) != 0) {
+        media_set_error(error, error_size, "http-parameters",
+                player->context);
         media_close_context(player);
         return false;
     }
