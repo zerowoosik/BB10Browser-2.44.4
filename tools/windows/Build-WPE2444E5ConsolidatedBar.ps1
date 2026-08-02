@@ -101,8 +101,8 @@ if (-not $contractFinalized) {
         'engine hashes before use.'
     )
 }
-if ($BuildId -notin @(161, 162, 163, 164, 165)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 165 only.'
+if ($BuildId -notin @(161, 162, 163, 164, 165, 166)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 166 only.'
 }
 $candidatePackageProfile = "b$BuildId-e5-consolidated-r1"
 if ($E5ArtifactVolume -cne $expectedE5ArtifactVolume) {

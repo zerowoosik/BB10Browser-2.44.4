@@ -683,7 +683,6 @@ typedef struct {
     size_t browser_home_query_cursor;
     char browser_home_query[BROWSER_HOME_QUERY_LEN];
     bool url_editing;
-    bool browser_url_select_all;
     /* b165: the large URL editor opens passive (sky-blue field, no caret).
      * The first field tap or edit key activates the caret at the end of the
      * address and turns the field white with the clear-all control. */
@@ -7116,7 +7115,6 @@ static void browser_show_small_top_tab(app_state_t *state, bool animate,
     was_visible = state->browser_top_tab_visible;
     state->browser_top_tab_visible = true;
     state->browser_home_search_editing = false;
-    state->browser_url_select_all = false;
     if (!was_visible) {
         if (state->browser_home_visible) {
             state->browser_url[0] = '\0';
@@ -7172,7 +7170,6 @@ static void browser_activate_url_caret(app_state_t *state, const char *how)
     if (!state || state->browser_url_caret_active)
         return;
     state->browser_url_caret_active = true;
-    state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
     g_native_overlay_dirty = true;
     app_log("GATE9_NATIVE_URL_EDIT action=caret-activate via=%s length=%u",
@@ -7187,8 +7184,7 @@ static void browser_collapse_large_to_small(app_state_t *state,
         return;
     if (state->url_editing) {
         state->url_editing = false;
-        state->browser_url_select_all = false;
-        state->browser_url_caret_active = false;
+            state->browser_url_caret_active = false;
         if (state->browser_home_visible) {
             state->browser_url[0] = '\0';
         } else {
@@ -7330,7 +7326,6 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
         }
     }
     state->url_editing = false;
-    state->browser_url_select_all = false;
     state->browser_url_cursor = strlen(state->browser_url);
     state->browser_top_tab_visible = false;
     state->browser_top_tab_reveal_px = 0;
@@ -7367,8 +7362,7 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
     g_webview_fullscreen_active = true;
     if (!preserve_top_tab) {
         state->url_editing = false;
-        state->browser_url_select_all = false;
-        state->browser_url_cursor = strlen(state->browser_url);
+            state->browser_url_cursor = strlen(state->browser_url);
     }
     browser_set_native_overlay_alpha(255, "load-finished-web-address-bar");
     g_native_overlay_dirty = true;
@@ -8113,14 +8107,12 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "interaction-page-animation-frame-ms", "100" },
         { "jsc-compile-report", "off" },
         { "jsc-concurrent-gc", "auto" },
-        { "jsc-concurrent-jit", "off" },
         { "jsc-gc-markers", "auto" },
         { "jsc-gc-telemetry", "off" },
         { "jsc-jit-scale", "100" },
         { "jsc-regexp-jit", "off" },
         { "jsc-ram", "768" },
         { "keyboard-metrics", "off" },
-        { "fcp-image-admission", "off" },
         { "keep-awake", "on" },
         { "loading-frame-ms", "16" },
         { "memory-resource-cache-mb", "128" },
@@ -8154,7 +8146,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "ua", "safari" },
         { "webassembly", "off" },
         { "webcore-phase-telemetry", "off" },
-        { "webfont-block", "on" },
         { "webkit-ipc-trace", "off" },
         { "webprocess-allocator", "system" },
         { "youtube-mobile-mode", "on" }
@@ -8170,6 +8161,18 @@ static bool browser_live_benchmark_profile_is_clean(void)
     }
     if (!browser_live_benchmark_setting_is_one_of("jsc-jit",
                 jit_values, sizeof(jit_values) / sizeof(jit_values[0])) ||
+            /* b166: A/B candidates promoted from exact-off to one-of so the
+             * live controller no longer disables itself when they are under
+             * test (the B161/B162 fcp-image campaigns died on this gate). */
+            !browser_live_benchmark_setting_is_one_of(
+                "jsc-concurrent-jit", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "fcp-image-admission", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "webfont-block", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
                 "dom-cache-preserve-hits", boolean_values,
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
@@ -10107,7 +10110,6 @@ static void browser_show_native_home(app_state_t *state)
     state->browser_top_tab_animation_started_ms = 0;
     state->browser_top_tab_animation_last_frame_ms = 0;
     state->url_editing = false;
-    state->browser_url_select_all = false;
     state->browser_url[0] = '\0';
     state->browser_committed_url[0] = '\0';
     snprintf(state->browser_title, sizeof(state->browser_title), "Home");
@@ -19225,8 +19227,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
                 return;
             }
             state->url_editing = false;
-            state->browser_url_select_all = false;
-            state->browser_url_cursor = strlen(state->browser_url);
+                    state->browser_url_cursor = strlen(state->browser_url);
             app_log("GATE9_NATIVE_URL_EDIT action=submit length=%u cursor=%u",
                     (unsigned int)strlen(state->browser_url),
                     (unsigned int)state->browser_url_cursor);
@@ -19235,63 +19236,42 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         }
         if (is_escape_key(sym, cap)) {
             state->url_editing = false;
-            state->browser_url_select_all = false;
-            snprintf(state->browser_url, sizeof(state->browser_url), "%s",
+                    snprintf(state->browser_url, sizeof(state->browser_url), "%s",
                     state->browser_committed_url[0] ? state->browser_committed_url : BROWSER_DEFAULT_URL);
             state->browser_url_cursor = strlen(state->browser_url);
             set_browser_status(state, "URL edit canceled");
             return;
         }
         if (sym == KEYCODE_LEFT || cap == KEYCODE_LEFT) {
-            if (state->browser_url_select_all) {
-                state->browser_url_select_all = false;
-                state->browser_url_cursor = 0;
-            } else if (state->browser_url_cursor > 0) {
+            if (state->browser_url_cursor > 0)
                 state->browser_url_cursor--;
-            }
             set_browser_status(state, "Editing URL");
             return;
         }
         if (sym == KEYCODE_RIGHT || cap == KEYCODE_RIGHT) {
             length = strlen(state->browser_url);
-            if (state->browser_url_select_all) {
-                state->browser_url_select_all = false;
-                state->browser_url_cursor = length;
-            } else if (state->browser_url_cursor < length) {
+            if (state->browser_url_cursor < length)
                 state->browser_url_cursor++;
-            }
             set_browser_status(state, "Editing URL");
             return;
         }
         if (is_backspace_key(sym, cap)) {
-            if (state->browser_url_select_all) {
-                state->browser_url[0] = '\0';
-                state->browser_url_select_all = false;
-                state->browser_url_cursor = 0;
-            } else {
-                length = strlen(state->browser_url);
-                if (state->browser_url_cursor > length)
-                    state->browser_url_cursor = length;
-                if (state->browser_url_cursor > 0) {
-                    memmove(state->browser_url + state->browser_url_cursor - 1,
-                            state->browser_url + state->browser_url_cursor,
-                            length - state->browser_url_cursor + 1);
-                    state->browser_url_cursor--;
-                }
+            length = strlen(state->browser_url);
+            if (state->browser_url_cursor > length)
+                state->browser_url_cursor = length;
+            if (state->browser_url_cursor > 0) {
+                memmove(state->browser_url + state->browser_url_cursor - 1,
+                        state->browser_url + state->browser_url_cursor,
+                        length - state->browser_url_cursor + 1);
+                state->browser_url_cursor--;
             }
-            app_log("GATE9_NATIVE_URL_EDIT action=backspace length=%u cursor=%u select_all=%d",
+            app_log("GATE9_NATIVE_URL_EDIT action=backspace length=%u cursor=%u",
                     (unsigned int)strlen(state->browser_url),
-                    (unsigned int)state->browser_url_cursor,
-                    state->browser_url_select_all ? 1 : 0);
+                    (unsigned int)state->browser_url_cursor);
             set_browser_status(state, "Editing URL");
             return;
         }
         if (ch) {
-            if (state->browser_url_select_all) {
-                state->browser_url[0] = '\0';
-                state->browser_url_select_all = false;
-                state->browser_url_cursor = 0;
-            }
             length = strlen(state->browser_url);
             if (state->browser_url_cursor > length)
                 state->browser_url_cursor = length;
@@ -21878,8 +21858,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                     /* b165: the editor opens passive — sky-blue field, no
                      * caret. A field tap or the first edit key activates
                      * the caret explicitly. */
-                    state->browser_url_select_all = false;
-                    state->browser_url_caret_active = false;
+                                    state->browser_url_caret_active = false;
                     if (state->browser_home_visible) {
                         state->browser_url[0] = '\0';
                     } else {
