@@ -8,6 +8,7 @@
     <author>Example Inc.</author>
 
     <asset path="assets/content-blocker.json">assets/content-blocker.json</asset>
+    <asset path="assets/content-blocker-firstparty.json">assets/content-blocker-firstparty.json</asset>
     <asset path="assets/content-blocker-fallback.json">assets/content-blocker-fallback.json</asset>
     <asset path="assets/content-blocker-adguard-manifest.json">assets/content-blocker-adguard-manifest.json</asset>
     <asset path="assets/input-bridge.js">assets/input-bridge.js</asset>
