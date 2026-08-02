@@ -21828,9 +21828,13 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=forward point=%d,%d",
                                 x, y);
                         browser_go_forward(state);
-                    } else if (x >= BROWSER_CHROME_FILTER_X &&
-                            x < BROWSER_CHROME_FILTER_X +
-                                BROWSER_CHROME_FILTER_WIDTH) {
+                    } else if (x >= BROWSER_CHROME_URL_RIGHT) {
+                        /* b168: the AD toggle is a screen-edge target. The
+                         * old 668..715 hit box left a 4px dead strip at the
+                         * physical edge (716..719) exactly where an edge
+                         * press lands, plus a 664..667 gap — both read as
+                         * "button ignored the tap". Everything right of the
+                         * URL field now toggles the filter. */
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter point=%d,%d",
                                 x, y);
                         browser_toggle_content_filter(state);
