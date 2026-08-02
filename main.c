@@ -18006,19 +18006,30 @@ static void draw_text_centered(font_t *font, const char *text, int x, int y,
             r, g, b, 1.0f);
 }
 
-static void draw_chrome_icon(int icon, int x, int y, int size)
+/* b173: `enabled` dims the glyph itself. Only the panel fill changed before,
+ * which is nearly invisible on the dark chrome, so a dead history arrow still
+ * looked live. */
+static void draw_chrome_icon_state(int icon, int x, int y, int size,
+        bool enabled)
 {
     static const char *fallbacks[4] = { "<", ">", "R", "x" };
+    float ink = enabled ? 1.0f : 0.32f;
 
     if (icon >= 0 && icon < 4 && g_chrome_icon_textures[icon] &&
             bbutil_render_texture(g_chrome_icon_textures[icon], 1.0f, 1.0f,
                 (float)x, (float)y, (float)size, (float)size,
-                1.0f, 1.0f, 1.0f, 1.0f, 1) == EXIT_SUCCESS) {
+                ink, ink, ink, enabled ? 1.0f : 0.55f, 1) == EXIT_SUCCESS) {
         return;
     }
     if (icon >= 0 && icon < 4)
         draw_text_centered(g_font, fallbacks[icon], x, y, size, size,
-                0.95f, 0.96f, 0.97f);
+                enabled ? 0.95f : 0.34f, enabled ? 0.96f : 0.35f,
+                enabled ? 0.97f : 0.37f);
+}
+
+static void draw_chrome_icon(int icon, int x, int y, int size)
+{
+    draw_chrome_icon_state(icon, x, y, size, true);
 }
 
 static int native_y_from_top(const app_state_t *state, int top, int height)
@@ -18461,12 +18472,25 @@ static void draw_browser_top_tab(const app_state_t *state)
                         pressed ? 0.80f : 0.27f,
                         fill, fill + 0.007f, fill + 0.02f);
             }
-            draw_chrome_icon(0, BROWSER_CHROME_BACK_X + 7,
-                    control_y + 8, 34);
-            draw_chrome_icon(1, BROWSER_CHROME_FORWARD_X + 7,
-                    control_y + 8, 34);
+            draw_chrome_icon_state(0, BROWSER_CHROME_BACK_X + 7,
+                    control_y + 8, 34, g_nav_can_go_back);
+            draw_chrome_icon_state(1, BROWSER_CHROME_FORWARD_X + 7,
+                    control_y + 8, 34, g_nav_can_go_forward);
             draw_chrome_icon(reload_icon, BROWSER_CHROME_RELOAD_X + 7,
                     control_y + 8, 34);
+            if (g_app_diagnostics_enabled) {
+                static int logged_back = -1;
+                static int logged_forward = -1;
+
+                if (logged_back != (g_nav_can_go_back ? 1 : 0) ||
+                        logged_forward != (g_nav_can_go_forward ? 1 : 0)) {
+                    logged_back = g_nav_can_go_back ? 1 : 0;
+                    logged_forward = g_nav_can_go_forward ? 1 : 0;
+                    app_log("GATE9_NAV_STATE back=%d forward=%d api=%d",
+                            logged_back, logged_forward,
+                            g_webkit_web_view_can_go_back_fn ? 1 : 0);
+                }
+            }
             if (pressed_live)
                 g_native_overlay_dirty = true;
         }
@@ -19204,6 +19228,69 @@ static void browser_input_bridge_send(const char *operation,
     }
 }
 
+/* b173: insert composer output as UTF-8 into a native text buffer. The
+ * editors store plain char strings, so each composed syllable expands to a
+ * three byte sequence; anything that would not fit is dropped rather than
+ * truncated mid-character. */
+static void browser_insert_composed_utf8(char *buffer, size_t buffer_size,
+        size_t *cursor, const hangul_char_t *characters, int count)
+{
+    int index;
+
+    if (!buffer || !cursor || !characters)
+        return;
+    for (index = 0; index < count; ++index) {
+        unsigned int code = characters[index];
+        char encoded[4];
+        size_t encoded_length;
+        size_t length = strlen(buffer);
+
+        if (code < 0x80) {
+            encoded[0] = (char)code;
+            encoded_length = 1;
+        } else if (code < 0x800) {
+            encoded[0] = (char)(0xc0 | (code >> 6));
+            encoded[1] = (char)(0x80 | (code & 0x3f));
+            encoded_length = 2;
+        } else {
+            encoded[0] = (char)(0xe0 | (code >> 12));
+            encoded[1] = (char)(0x80 | ((code >> 6) & 0x3f));
+            encoded[2] = (char)(0x80 | (code & 0x3f));
+            encoded_length = 3;
+        }
+        if (*cursor > length)
+            *cursor = length;
+        if (length + encoded_length + 1 > buffer_size)
+            return;
+        memmove(buffer + *cursor + encoded_length, buffer + *cursor,
+                length - *cursor + 1);
+        memcpy(buffer + *cursor, encoded, encoded_length);
+        *cursor += encoded_length;
+    }
+}
+
+static void browser_url_insert_composed(app_state_t *state,
+        const hangul_char_t *characters, int count)
+{
+    if (!state)
+        return;
+    browser_insert_composed_utf8(state->browser_url,
+            sizeof(state->browser_url), &state->browser_url_cursor,
+            characters, count);
+    g_native_overlay_dirty = true;
+}
+
+static void browser_home_search_insert_composed(app_state_t *state,
+        const hangul_char_t *characters, int count)
+{
+    if (!state)
+        return;
+    browser_insert_composed_utf8(state->browser_home_query,
+            sizeof(state->browser_home_query),
+            &state->browser_home_query_cursor, characters, count);
+    g_native_overlay_dirty = true;
+}
+
 static void browser_deliver_composed_text(const char *operation,
         const hangul_char_t *characters, int count, const char *reason)
 {
@@ -19532,12 +19619,14 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         return;
     }
 
-    if (g_hangul_input_feature_enabled && is_space_key(sym, cap) &&
-            (effective_modifiers & KEYMOD_SHIFT)) {
+    /* b173: Alt+Enter switches Hangul/Latin (Term49 parity). Shift+Space is
+     * no longer a toggle so it can type a normal space. */
+    if (g_hangul_input_feature_enabled && is_enter_key(sym, cap) &&
+            (effective_modifiers & KEYMOD_ALT)) {
         browser_flush_hangul("ime-toggle");
         hangul_toggle();
         g_native_overlay_dirty = true;
-        app_log("GATE9_HANGUL_TOGGLE mode=%s trigger=Shift+Space",
+        app_log("GATE9_HANGUL_TOGGLE mode=%s trigger=Alt+Enter",
                 hangul_enabled() ? "han" : "A");
         return;
     }
@@ -19547,6 +19636,24 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
          * (jumping it to the end of the address); in active mode this is a
          * no-op and the key applies to the existing caret position. */
         browser_activate_url_caret(state, "key");
+        /* b173: the address editor used to take the raw ASCII cap, so Hangul
+         * mode typed Latin here while it composed correctly in the page.
+         * Route the key through the same composer and insert its committed
+         * syllables as UTF-8. */
+        if (g_hangul_input_feature_enabled && hangul_enabled() &&
+                !is_enter_key(sym, cap) && !is_escape_key(sym, cap) &&
+                !is_backspace_key(sym, cap)) {
+            hangul_char_t composed[4];
+            int consumed = 0;
+            int produced = hangul_process_key(sym, effective_modifiers,
+                    composed, (int)(sizeof(composed) /
+                        sizeof(composed[0])), &consumed);
+
+            if (produced > 0)
+                browser_url_insert_composed(state, composed, produced);
+            if (consumed)
+                return;
+        }
         if (is_enter_key(sym, cap)) {
             if (!state->browser_url[0]) {
                 set_browser_status(state, "Enter a web address");
@@ -19617,6 +19724,21 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         return;
     }
 
+    if (state->browser_home_visible && state->browser_home_search_editing &&
+            g_hangul_input_feature_enabled && hangul_enabled() &&
+            !is_enter_key(sym, cap) && !is_escape_key(sym, cap) &&
+            !is_backspace_key(sym, cap)) {
+        /* b173: same composer routing for the start page search field. */
+        hangul_char_t composed[4];
+        int consumed = 0;
+        int produced = hangul_process_key(sym, effective_modifiers, composed,
+                (int)(sizeof(composed) / sizeof(composed[0])), &consumed);
+
+        if (produced > 0)
+            browser_home_search_insert_composed(state, composed, produced);
+        if (consumed)
+            return;
+    }
     if (state->browser_home_visible && state->browser_home_search_editing) {
         if (is_enter_key(sym, cap)) {
             char search_url[BROWSER_URL_LEN];
@@ -23765,8 +23887,18 @@ app_shutdown:
     {
         bool pgo_shutdown_ok =
             shutdown_webkit_for_pgo_training();
+        int status = pgo_shutdown_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+
         shutdown_native_shell();
         close_app_logs();
-        return pgo_shutdown_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+        /* b173: returning here runs the WebKit/GLib/ICU exit handlers, which
+         * abort (SIGABRT) after the app has already torn its own state down —
+         * the device saw a crash dialog on every ordinary close. Our own logs
+         * and settings are already flushed, so leave without them. The PGO
+         * training package still returns normally because it needs those
+         * handlers to write the profile. */
+        if (!getenv("LLVM_PROFILE_FILE"))
+            _exit(status);
+        return status;
     }
 }
