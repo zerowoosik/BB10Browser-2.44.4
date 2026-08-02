@@ -60,6 +60,9 @@ param(
     [string]$PageCache = 'auto',
     [ValidateScript({ $_ -eq 0 -or ($_ -ge 100 -and $_ -le 2048) })]
     [int]$MemGuardMB = 0,
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 1000 -and $_ -le 60000) })]
+    [int]$WebCorePhaseReportMs = 0,
+    [hashtable]$SettingOverrides = @{},
     [switch]$CollectMemoryTimeline,
     [ValidateRange(2, 30)]
     [int]$MemoryPollSeconds = 5,
@@ -106,6 +109,7 @@ $timingLog = Join-Path $work 'timing.log'
 $childLog = Join-Path $work 'child.stderr.log'
 $processLog = Join-Path $work 'processes.log'
 $processMapLog = Join-Path $work 'webprocess-map.log'
+$cpuUsageLog = Join-Path $work 'cpu-usage.log'
 $memoryTimelineLog = Join-Path $work 'memory-timeline.log'
 $systemLog = Join-Path $work 'system.log'
 $domDump = Join-Path $work 'dom-dump.html'
@@ -560,6 +564,8 @@ $waitedSecondsActual = 0.0
 $sessionPreserved = $false
 $settingsBeforeSha256 = ''
 $settingsTestSha256 = ''
+$childLogIsolation = 'not-reached'
+$cpuUsage = @()
 $requiredTextFoundInRawEvidence =
     [string]::IsNullOrWhiteSpace($RequiredDomText)
 
@@ -687,6 +693,22 @@ try {
     if ($TelegramWorkerMode -ne 'auto') {
         $testSettings['telegram-worker-mode'] = $TelegramWorkerMode
     }
+    if ($WebCorePhaseReportMs -gt 0) {
+        $testSettings['webcore-phase-report-ms'] = "$WebCorePhaseReportMs"
+    }
+    # b166 harness: generic single-key overrides for A/B candidates without a
+    # dedicated parameter (e.g. fcp-image-admission). Applied last so an
+    # explicit override wins over the typed parameters above.
+    foreach ($overrideKey in @($SettingOverrides.Keys)) {
+        if ("$overrideKey" -cnotmatch '^[a-z0-9-]{2,64}$') {
+            throw "Unsafe settings override key: $overrideKey"
+        }
+        $overrideValue = "$($SettingOverrides[$overrideKey])"
+        if ($overrideValue -cnotmatch '^[A-Za-z0-9._/-]{1,128}$') {
+            throw "Unsafe settings override value for ${overrideKey}: $overrideValue"
+        }
+        $testSettings["$overrideKey"] = $overrideValue
+    }
     Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost `
         -Values $testSettings | Out-Null
     Copy-FromDevice $remoteSettings $settingsTest | Out-Null
@@ -716,10 +738,22 @@ try {
             "mv `"`$f`" $remotePreserveRamDir/; done; " +
             "test ! -e $remoteProcessMap"
         Invoke-Device $preserveSharedCommand | Out-Null
-        Invoke-Device "($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     } else {
-        Invoke-Device "rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap; ($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+        Invoke-Device "rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap" | Out-Null
     }
+    # b166 harness: prove per-run child-log isolation before launching. The
+    # old fused purge+launch raced at least once (B160 collected logs were
+    # exact byte-prefixes of each other), so verify emptiness explicitly and
+    # record any leftover instead of silently accumulating.
+    $childLogIsolation = 'clean'
+    $childLogLeftover = @(Invoke-Device `
+        'ls /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure |
+        Where-Object { $_ -match 'wpe-child' })
+    if ($childLogLeftover.Count -gt 0) {
+        $childLogIsolation = 'leftover-detected'
+        "SITE_TEST_CHILD_LOG_LEFTOVER name=$safeOutputName files=$($childLogLeftover -join ',')"
+    }
+    Invoke-Device "($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
@@ -824,6 +858,15 @@ try {
     $timing = Invoke-Device 'cat /dev/shmem/bb10browser44-timing.log 2>/dev/null' -AllowFailure
     $children = Invoke-Device 'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure
     $processes = Invoke-Device 'pidin ar 2>/dev/null | grep BB10Browser44' -AllowFailure
+    # b166 harness: cumulative user/system CPU seconds per core process. All
+    # three processes started fresh at launch, so collection-time totals are
+    # this run's CPU cost without needing a start sample. Network-noise
+    # resistant companion to wall-clock load times.
+    $cpuUsage = @(Invoke-Device (
+        'for pat in BB10Browser44 /WPEWebProcess.bin /WPENetworkProcess.bin; do ' +
+        'p=$(pidin ar 2>/dev/null | grep "$pat" | head -1 | awk ''{ print $1 }''); ' +
+        '[ -n "$p" ] && pidin -p "$p" -F "%a,%n,%u,%v" 2>/dev/null | sed -n 2p; ' +
+        'done') -AllowFailure)
     if (-not $requiredTextFoundInRawEvidence -and
             -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
         $requiredTextFoundInRawEvidence =
@@ -841,6 +884,7 @@ try {
     Write-Lines $timingLog $timing
     Write-Lines $childLog $children
     Write-Lines $processLog $processes
+    Write-Lines $cpuUsageLog $cpuUsage
     if ($CollectMemoryTimeline) {
         Write-Lines $memoryTimelineLog $memoryTimeline
         Write-Lines $systemLog $systemLines
@@ -1300,6 +1344,8 @@ $result = [ordered]@{
     success = $success
     settings_before_sha256 = $settingsBeforeSha256
     settings_test_sha256 = $settingsTestSha256
+    child_log_isolation = $childLogIsolation
+    cpu_usage = @($cpuUsage)
     result_dir = "$work"
 }
 $prettyResultJson = Protect-SensitiveText -Text (
