@@ -17623,8 +17623,29 @@ static void configure_trackpad_joystick_session(const app_state_t *state)
             read_window_rc, actual_window == window_value ? 1 : 0);
 }
 
+static bool text_has_non_ascii(const char *text)
+{
+    const unsigned char *bytes = (const unsigned char *)text;
+
+    if (!bytes)
+        return false;
+    while (*bytes) {
+        if (*bytes >= 0x80)
+            return true;
+        bytes++;
+    }
+    return false;
+}
+
 static void draw_line(const char *text, int x, int y, float r, float g, float b)
 {
+    /* b174: the ASCII atlas draws Korean as replacement marks, so any string
+     * with multibyte content goes through the FreeType path instead. */
+    if (text_has_non_ascii(text) &&
+            bbutil_render_utf8_text(text, (float)x, (float)y, r, g, b, 1.0f)
+                == EXIT_SUCCESS) {
+        return;
+    }
     if (g_font) {
         bbutil_render_text(g_font, text, (float)x, (float)y, r, g, b, 1.0f);
     }
@@ -18438,7 +18459,8 @@ static void draw_browser_top_tab(const app_state_t *state)
             /* b172: ask WebKit for the history state while drawing. The
              * load-event mirror missed same-document and restored
              * navigations, so both arrows stayed lit forever. */
-            if (g_webkit_view) {
+            if (g_webkit_view && state->browser_ready &&
+                    !state->browser_engine_parked) {
                 if (g_webkit_web_view_can_go_back_fn)
                     g_nav_can_go_back =
                         g_webkit_web_view_can_go_back_fn(g_webkit_view) != 0;
@@ -18524,8 +18546,12 @@ static void draw_browser_top_tab(const app_state_t *state)
                 char caret_saved = line[caret_offset];
 
                 line[caret_offset] = '\0';
-                bbutil_measure_text(g_font, line, &caret_pen_x,
-                        &caret_pen_h);
+                if (!text_has_non_ascii(line) ||
+                        bbutil_measure_utf8_text(line, &caret_pen_x) !=
+                            EXIT_SUCCESS) {
+                    bbutil_measure_text(g_font, line, &caret_pen_x,
+                            &caret_pen_h);
+                }
                 line[caret_offset] = caret_saved;
                 draw_solid_rect(
                         BROWSER_CHROME_URL_X + 10 + (int)caret_pen_x - 1,
@@ -22781,6 +22807,9 @@ static int initialize_native_shell(app_state_t *state)
             18, 72, 0xd55c);
     app_log("GATE9_IME_INDICATOR_FONT loaded=%d path=%s glyph=U+D55C cell=24",
             g_indicator_font ? 1 : 0, BB10_INDICATOR_FONT);
+    app_log("GATE9_UTF8_TEXT ready=%d path=%s",
+            bbutil_init_utf8_text(BB10_INDICATOR_FONT, 18, 72),
+            BB10_INDICATOR_FONT);
     g_shift_indicator_font = bbutil_load_font_with_extra_glyph(
             BBUTIL_DEFAULT_FONT, 18, 72, 0x2191);
     app_log("GATE9_SHIFT_INDICATOR_FONT loaded=%d path=%s glyph=U+2191 cell=24",

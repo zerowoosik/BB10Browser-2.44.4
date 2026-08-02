@@ -132,6 +132,17 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
 void bbutil_measure_text(font_t* font, const  char* msg, float* width, float* height);
 
 /**
+ * Rasterizes arbitrary UTF-8 (Korean included) through FreeType, bypassing
+ * the 128-cell ASCII glyph atlas. Returns EXIT_FAILURE when unavailable so
+ * callers can fall back to bbutil_render_text.
+ */
+int bbutil_init_utf8_text(const char* path, int point_size, int dpi);
+int bbutil_utf8_text_available(void);
+int bbutil_render_utf8_text(const char* msg, float x, float y,
+        float r, float g, float b, float a);
+int bbutil_measure_utf8_text(const char* msg, float* width);
+
+/**
  * Creates and loads a texture from a png file
  * NOTE: must be called after a successful return from bbutil_init() or bbutil_init_egl() call
 

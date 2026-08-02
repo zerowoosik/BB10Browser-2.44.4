@@ -795,6 +795,261 @@ fail:
 }
 #endif
 
+
+/* b174: the glyph atlas holds 128 ASCII cells (plus one optional extra), so
+ * Korean text rendered as replacement marks in the native editors. Rasterize
+ * arbitrary UTF-8 through FreeType into a small cached texture instead. The
+ * strings involved are short single-line editor fields, so one texture per
+ * distinct string is cheaper than a general glyph atlas. */
+#define BBUTIL_UTF8_CACHE 4
+#define BBUTIL_UTF8_MAX_TEXT 256
+
+typedef struct {
+    char text[BBUTIL_UTF8_MAX_TEXT];
+    GLuint texture;
+    int width;
+    int height;
+    int pot_width;
+    int pot_height;
+    unsigned long long stamp;
+} bbutil_utf8_entry_t;
+
+static bbutil_utf8_entry_t bbutil_utf8_cache[BBUTIL_UTF8_CACHE];
+static FT_Library bbutil_utf8_library;
+static FT_Face bbutil_utf8_face;
+static int bbutil_utf8_state;          /* 0 unknown, 1 ready, -1 unavailable */
+static int bbutil_utf8_ascent;
+static int bbutil_utf8_line_height;
+static unsigned long long bbutil_utf8_clock;
+
+static int bbutil_utf8_decode(const char *text, size_t *offset,
+        unsigned long *codepoint)
+{
+    const unsigned char *bytes = (const unsigned char *)text;
+    unsigned char lead = bytes[*offset];
+    unsigned long value;
+    int extra;
+    int index;
+
+    if (!lead)
+        return 0;
+    if (lead < 0x80) {
+        *codepoint = lead;
+        *offset += 1;
+        return 1;
+    }
+    if ((lead & 0xe0) == 0xc0) { value = lead & 0x1f; extra = 1; }
+    else if ((lead & 0xf0) == 0xe0) { value = lead & 0x0f; extra = 2; }
+    else if ((lead & 0xf8) == 0xf0) { value = lead & 0x07; extra = 3; }
+    else { *codepoint = 0xfffd; *offset += 1; return 1; }
+    for (index = 1; index <= extra; ++index) {
+        unsigned char next = bytes[*offset + (size_t)index];
+
+        if ((next & 0xc0) != 0x80) {
+            *codepoint = 0xfffd;
+            *offset += 1;
+            return 1;
+        }
+        value = (value << 6) | (next & 0x3f);
+    }
+    *codepoint = value;
+    *offset += (size_t)extra + 1;
+    return 1;
+}
+
+int bbutil_utf8_text_available(void)
+{
+    return bbutil_utf8_state == 1;
+}
+
+int bbutil_init_utf8_text(const char *path, int point_size, int dpi)
+{
+    if (bbutil_utf8_state)
+        return bbutil_utf8_state == 1;
+    bbutil_utf8_state = -1;
+    if (!initialized || !path)
+        return 0;
+    if (FT_Init_FreeType(&bbutil_utf8_library))
+        return 0;
+    if (FT_New_Face(bbutil_utf8_library, path, 0, &bbutil_utf8_face) ||
+            FT_Set_Char_Size(bbutil_utf8_face, point_size * 64,
+                point_size * 64, (FT_UInt)dpi, (FT_UInt)dpi)) {
+        if (bbutil_utf8_face) {
+            FT_Done_Face(bbutil_utf8_face);
+            bbutil_utf8_face = NULL;
+        }
+        FT_Done_FreeType(bbutil_utf8_library);
+        bbutil_utf8_library = NULL;
+        return 0;
+    }
+    bbutil_utf8_ascent = (int)(bbutil_utf8_face->size->metrics.ascender >> 6);
+    bbutil_utf8_line_height =
+        (int)(bbutil_utf8_face->size->metrics.height >> 6);
+    if (bbutil_utf8_line_height < 4)
+        bbutil_utf8_line_height = point_size * 2;
+    bbutil_utf8_state = 1;
+    return 1;
+}
+
+static int bbutil_utf8_pot(int value)
+{
+    int result = 1;
+
+    while (result < value)
+        result <<= 1;
+    return result;
+}
+
+static bbutil_utf8_entry_t *bbutil_utf8_lookup(const char *text)
+{
+    int index;
+    int victim = 0;
+    size_t offset = 0;
+    unsigned long codepoint;
+    int pen = 0;
+    int width;
+    int height;
+    GLubyte *pixels;
+
+    for (index = 0; index < BBUTIL_UTF8_CACHE; ++index) {
+        if (bbutil_utf8_cache[index].texture &&
+                strcmp(bbutil_utf8_cache[index].text, text) == 0) {
+            bbutil_utf8_cache[index].stamp = ++bbutil_utf8_clock;
+            return &bbutil_utf8_cache[index];
+        }
+        if (!bbutil_utf8_cache[index].texture ||
+                bbutil_utf8_cache[index].stamp <
+                    bbutil_utf8_cache[victim].stamp)
+            victim = index;
+    }
+
+    /* Measure. */
+    while (bbutil_utf8_decode(text, &offset, &codepoint)) {
+        if (FT_Load_Char(bbutil_utf8_face, codepoint, FT_LOAD_RENDER))
+            continue;
+        pen += (int)(bbutil_utf8_face->glyph->advance.x >> 6);
+    }
+    if (pen <= 0)
+        return NULL;
+    width = pen + 2;
+    height = bbutil_utf8_line_height + 2;
+    pixels = (GLubyte *)calloc((size_t)bbutil_utf8_pot(width) *
+            (size_t)bbutil_utf8_pot(height) * 4, 1);
+    if (!pixels)
+        return NULL;
+
+    /* Blit. */
+    {
+        int pot_width = bbutil_utf8_pot(width);
+        int pot_height = bbutil_utf8_pot(height);
+
+        offset = 0;
+        pen = 0;
+        while (bbutil_utf8_decode(text, &offset, &codepoint)) {
+            FT_GlyphSlot slot;
+            int row;
+            int column;
+
+            if (FT_Load_Char(bbutil_utf8_face, codepoint, FT_LOAD_RENDER))
+                continue;
+            slot = bbutil_utf8_face->glyph;
+            for (row = 0; row < (int)slot->bitmap.rows; ++row) {
+                int y = bbutil_utf8_ascent - slot->bitmap_top + row;
+
+                if (y < 0 || y >= pot_height)
+                    continue;
+                for (column = 0; column < (int)slot->bitmap.width; ++column) {
+                    int x = pen + slot->bitmap_left + column;
+                    GLubyte coverage;
+                    size_t sink;
+
+                    if (x < 0 || x >= pot_width)
+                        continue;
+                    coverage = slot->bitmap.buffer[row * slot->bitmap.pitch +
+                        column];
+                    if (!coverage)
+                        continue;
+                    sink = ((size_t)y * (size_t)pot_width + (size_t)x) * 4;
+                    pixels[sink + 0] = 255;
+                    pixels[sink + 1] = 255;
+                    pixels[sink + 2] = 255;
+                    pixels[sink + 3] = coverage;
+                }
+            }
+            pen += (int)(slot->advance.x >> 6);
+        }
+
+        if (bbutil_utf8_cache[victim].texture) {
+            glDeleteTextures(1, &bbutil_utf8_cache[victim].texture);
+            bbutil_utf8_cache[victim].texture = 0;
+        }
+        glGenTextures(1, &bbutil_utf8_cache[victim].texture);
+        if (!bbutil_utf8_cache[victim].texture) {
+            free(pixels);
+            return NULL;
+        }
+        glBindTexture(GL_TEXTURE_2D, bbutil_utf8_cache[victim].texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pot_width, pot_height, 0,
+                GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        free(pixels);
+        if (glGetError() != GL_NO_ERROR) {
+            glDeleteTextures(1, &bbutil_utf8_cache[victim].texture);
+            bbutil_utf8_cache[victim].texture = 0;
+            return NULL;
+        }
+        snprintf(bbutil_utf8_cache[victim].text,
+                sizeof(bbutil_utf8_cache[victim].text), "%s", text);
+        bbutil_utf8_cache[victim].width = width;
+        bbutil_utf8_cache[victim].height = height;
+        bbutil_utf8_cache[victim].pot_width = pot_width;
+        bbutil_utf8_cache[victim].pot_height = pot_height;
+        bbutil_utf8_cache[victim].stamp = ++bbutil_utf8_clock;
+    }
+    return &bbutil_utf8_cache[victim];
+}
+
+int bbutil_render_utf8_text(const char *msg, float x, float y,
+        float r, float g, float b, float a)
+{
+    bbutil_utf8_entry_t *entry;
+
+    if (bbutil_utf8_state != 1 || !msg || !msg[0] ||
+            strlen(msg) >= BBUTIL_UTF8_MAX_TEXT)
+        return EXIT_FAILURE;
+    entry = bbutil_utf8_lookup(msg);
+    if (!entry || !entry->texture)
+        return EXIT_FAILURE;
+    return bbutil_render_texture(entry->texture,
+            (float)entry->width / (float)entry->pot_width,
+            (float)entry->height / (float)entry->pot_height,
+            x, y - (float)(entry->height - bbutil_utf8_ascent),
+            (float)entry->width, (float)entry->height, r, g, b, a, 0);
+}
+
+int bbutil_measure_utf8_text(const char *msg, float *width)
+{
+    bbutil_utf8_entry_t *entry;
+
+    if (bbutil_utf8_state != 1 || !msg || strlen(msg) >= BBUTIL_UTF8_MAX_TEXT)
+        return EXIT_FAILURE;
+    if (!msg[0]) {
+        if (width)
+            *width = 0.0f;
+        return EXIT_SUCCESS;
+    }
+    entry = bbutil_utf8_lookup(msg);
+    if (!entry)
+        return EXIT_FAILURE;
+    if (width)
+        *width = (float)entry->width;
+    return EXIT_SUCCESS;
+}
+
 void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r, float g, float b, float a) {
     size_t i;
     size_t msg_len;
