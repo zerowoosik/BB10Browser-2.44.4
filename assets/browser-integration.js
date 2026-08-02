@@ -1647,6 +1647,9 @@
         var active = null;
         var updateTimer = 0;
         var youtubeTimer = 0;
+        var autoplayTimer = 0;
+        var autoplaySmoke = /(?:[?&#])bb10_media_autoplay=1(?:&|$)/.test(
+            String(location.search || '') + String(location.hash || ''));
         var bridge = {
             version: 1,
             backend: messageHandler ? 'qnx-mmrenderer' : 'unavailable',
@@ -2148,6 +2151,28 @@
                     youtubeTimer = 0;
                 }
             }, 500);
+        }
+        if (autoplaySmoke) {
+            var autoplayPass = 0;
+            bridge.autoplaySmoke = true;
+            autoplayTimer = setInterval(function () {
+                autoplayPass++;
+                scan(documentRef);
+                updateYouTubeSource();
+                for (var i = 0; i < states.length; i++) {
+                    if (resolveUrl(states[i].video)) {
+                        clearInterval(autoplayTimer);
+                        autoplayTimer = 0;
+                        play(states[i]);
+                        return;
+                    }
+                }
+                if (autoplayPass >= 80) {
+                    clearInterval(autoplayTimer);
+                    autoplayTimer = 0;
+                    bridge.error = 'autoplay-smoke-no-direct-url';
+                }
+            }, 250);
         }
         bridge.scan = function () { scan(documentRef); updateYouTubeSource(); };
     }
