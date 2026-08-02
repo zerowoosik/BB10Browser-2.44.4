@@ -384,9 +384,9 @@ grep -aFq BB10_WPE2444_QNX_WEBAUDIO_V1 "$candidate"
 grep -aFq BB10_WPE2444_QNX_FFT_V1 "$candidate"
 grep -aFq BB10_WPE2444_QNX_AUDIO_READER_V1 "$candidate"
 /toolchain/qnx800/bin/arm-blackberry-qnx8eabi-readelf -d "$candidate" \
-    | grep -Fq 'libasound.so.2'
+    | grep -F 'libasound.so.2' >/dev/null
 if /toolchain/qnx800/bin/arm-blackberry-qnx8eabi-readelf -d "$candidate" \
-    | grep -qi gstreamer; then
+    | grep -i gstreamer >/dev/null; then
   echo 'stripped E6 engine unexpectedly links GStreamer' >&2
   exit 74
 fi
