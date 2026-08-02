@@ -315,6 +315,7 @@ function Get-ProfileSettings {
         'live-benchmark-control' = 'on'
         'startup-timing' = 'on'
         'app-diagnostics' = 'off'
+        'dom-probe' = 'off'
         'content-filter' = 'on'
         'keep-awake' = 'on'
         # B170 production page-animation cadence. Pin these in every profile
