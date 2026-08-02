@@ -5826,7 +5826,11 @@ if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
         'profile_dump_signal_id = g_signal_lookup(',
         'g_signal_emit(context, profile_dump_signal_id, 0,',
         'profile_dump_ok = profile_dump_result == 0;',
-        'return pgo_shutdown_ok ? EXIT_SUCCESS : EXIT_FAILURE;',
+        $(if ($ExpectedBuildId -ge 173) {
+            'if (!getenv("LLVM_PROFILE_FILE"))'
+        } else {
+            'return pgo_shutdown_ok ? EXIT_SUCCESS : EXIT_FAILURE;'
+        }),
         'browser_cancel_content_filter_installs_for_shutdown();'
     )) {
         if (-not $mainSourceText.Contains(
