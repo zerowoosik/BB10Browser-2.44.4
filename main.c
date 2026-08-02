@@ -146,7 +146,6 @@
  * rules update forces exactly one recompile. */
 #define CONTENT_FILTER_STRONG_RULES_FILE "assets/content-blocker-firstparty.json"
 #define CONTENT_FILTER_STRONG_IDENTIFIER "bb10browser-firstparty-20260802-v1"
-#define CONTENT_FILTER_LEVEL_FILE LOG_DIR "/content-filter-level.txt"
 #define CONTENT_FILTER_USER_FILE LOG_DIR "/content-filter-user.txt"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
@@ -1130,6 +1129,8 @@ static WebKitWebViewSetZoomLevelFn g_webkit_web_view_set_zoom_level_fn;
 static WebKitWebViewGoBackFn g_webkit_web_view_go_back_fn;
 static WebKitWebViewGoForwardFn g_webkit_web_view_go_forward_fn;
 static WebKitWebViewCanGoBackFn g_webkit_web_view_can_go_back_fn;
+typedef void (*WebKitWebViewStopLoadingFn)(void *view);
+static WebKitWebViewStopLoadingFn g_webkit_web_view_stop_loading_fn;
 static WebKitWebViewCanGoForwardFn g_webkit_web_view_can_go_forward_fn;
 static WebKitWebViewGetSettingsFn g_webkit_web_view_get_settings_fn;
 static WebKitWebViewGetUserContentManagerFn g_webkit_web_view_get_user_content_manager_fn;
@@ -9389,7 +9390,7 @@ static void browser_reload(app_state_t *state)
         app_log("GATE5_TELEGRAM_CACHE_CLEAR action=cancel reason=user-reload generation=%u",
                 state->browser_telegram_cache_clear_generation);
     }
-    browser_collapse_large_to_small(state, "reload-loading");
+    /* b171: keep the expanded address tab through reload. */
     if (g_webkit_view && g_webkit_web_view_reload_fn) {
         browser_prepare_navigation_cover(state->browser_engine_parked ?
                 "reload-engine-restart" : "reload",
@@ -10055,7 +10056,7 @@ static void browser_probe_slack_captcha(app_state_t *state)
 
 static void browser_go_back(app_state_t *state)
 {
-    browser_collapse_large_to_small(state, "back-loading");
+    /* b171: keep the expanded address tab through back. */
     if (g_webkit_view && g_webkit_web_view_go_back_fn &&
             (!g_webkit_web_view_can_go_back_fn || g_webkit_web_view_can_go_back_fn(g_webkit_view))) {
         browser_prepare_navigation_cover("back", false);
@@ -10073,7 +10074,7 @@ static void browser_go_back(app_state_t *state)
 
 static void browser_go_forward(app_state_t *state)
 {
-    browser_collapse_large_to_small(state, "forward-loading");
+    /* b171: keep the expanded address tab through forward. */
     if (g_webkit_view && g_webkit_web_view_go_forward_fn &&
             (!g_webkit_web_view_can_go_forward_fn || g_webkit_web_view_can_go_forward_fn(g_webkit_view))) {
         browser_prepare_navigation_cover("forward", false);
@@ -11592,6 +11593,9 @@ static bool g_content_filter_active;
 #define CONTENT_FILTER_SITE_MAX 64
 #define CONTENT_FILTER_SITE_LEN 96
 static char g_content_filter_site_off[CONTENT_FILTER_SITE_MAX][CONTENT_FILTER_SITE_LEN];
+/* b171: per-site filter level (0 off / 1 standard / 2 strong). Sites not in
+ * the list run at the strong default. */
+static int g_content_filter_site_level[CONTENT_FILTER_SITE_MAX];
 static size_t g_content_filter_site_off_count;
 static bool g_content_filter_site_list_loaded;
 static bool g_content_filter_site_bypassed;
@@ -11599,10 +11603,11 @@ static char g_content_filter_current_site[CONTENT_FILTER_SITE_LEN];
 /* b170: 0=off, 1=standard (AdGuard), 2=strong (AdGuard + first-party). */
 static int g_content_filter_level = 1;
 static bool g_content_filter_strong_active;
-/* b170: AD press timestamp; release under/over the long-press threshold
- * selects level cycling versus the per-site exception. */
-static long long g_content_filter_press_ms;
-#define CONTENT_FILTER_LONG_PRESS_MS 550
+/* b171: chrome button press feedback — control index and flash deadline. */
+static int g_chrome_pressed_control;
+static long long g_chrome_pressed_until_ms;
+static bool g_nav_can_go_back = true;
+static bool g_nav_can_go_forward = true;
 static bool g_content_filter_toggle_pending;
 static bool g_content_filter_failed;
 
@@ -11876,8 +11881,10 @@ static void browser_start_content_filter(void *manager,
             profile, install->store_path);
 }
 
-static int content_filter_read_level(void);
 static void content_filter_apply_strong_layer(bool wanted, bool reload);
+static int content_filter_site_index(const char *site);
+static bool content_filter_site_from_url(const char *url, char *out, size_t out_size);
+static int content_filter_effective_level(const char *site);
 
 static void browser_install_content_filters(void *manager)
 {
@@ -11933,17 +11940,14 @@ static void browser_install_content_filters(void *manager)
             webfont_source ? webfont_source : "default-on");
     startup_timing_log("event=CONTENT_FILTER_CONFIG content=%d webfont=%d",
             content_enabled ? 1 : 0, webfont_enabled ? 1 : 0);
-    g_content_filter_level = content_enabled ? content_filter_read_level() : 0;
-    if (g_content_filter_level == 0)
-        content_enabled = false;
-    g_content_filter_requested_enabled = content_enabled;
-    g_content_filter_toggle_pending = content_enabled;
+    /* b171: the strong pair is the default; the first navigation applies
+     * any stored per-site level before subresources load. */
+    g_content_filter_level = content_enabled ? 2 : 0;
     if (content_enabled) {
         browser_start_content_filter(manager, &g_content_filter_installs[0],
                 "general-third-party", CONTENT_FILTER_IDENTIFIER,
                 CONTENT_FILTER_RULES_FILE, false);
-        if (g_content_filter_level >= 2)
-            content_filter_apply_strong_layer(true, false);
+        content_filter_apply_strong_layer(true, false);
     }
     app_log("GATE6_CONTENT_FILTER_LEVEL level=%d", g_content_filter_level);
     if (webfont_enabled) {
@@ -11951,46 +11955,6 @@ static void browser_install_content_filters(void *manager)
                 "webfont", WEBFONT_FILTER_IDENTIFIER,
                 WEBFONT_FILTER_RULES_FILE, false);
     }
-}
-
-static int content_filter_read_level(void)
-{
-    char buffer[16];
-
-    if (read_text_file_trimmed(CONTENT_FILTER_LEVEL_FILE, buffer,
-                sizeof(buffer))) {
-        if (strcmp(buffer, "0") == 0 || !strcasecmp(buffer, "off"))
-            return 0;
-        if (strcmp(buffer, "2") == 0 || !strcasecmp(buffer, "strong"))
-            return 2;
-        return 1;
-    }
-    return 1;
-}
-
-static bool content_filter_write_level(int level)
-{
-    char temporary_path[sizeof(CONTENT_FILTER_LEVEL_FILE) + 48];
-    const char *value = level == 0 ? "0\n" : (level == 2 ? "2\n" : "1\n");
-    int fd;
-    bool ok;
-
-    if (!format_buffer(temporary_path, sizeof(temporary_path), "%s.tmp-%ld",
-                CONTENT_FILTER_LEVEL_FILE, (long)getpid()))
-        return false;
-    fd = open(temporary_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0)
-        return false;
-    ok = write(fd, value, strlen(value)) == (ssize_t)strlen(value);
-    if (fsync(fd) != 0)
-        ok = false;
-    if (close(fd) != 0)
-        ok = false;
-    if (ok && rename(temporary_path, CONTENT_FILTER_LEVEL_FILE) != 0)
-        ok = false;
-    if (!ok)
-        unlink(temporary_path);
-    return ok;
 }
 
 /* b170: the strong layer is a second compiled filter installed alongside the
@@ -12114,10 +12078,22 @@ static void content_filter_site_list_load(void)
                  cursor[line_length - 1] == ' '))
             line_length--;
         if (line_length && line_length < CONTENT_FILTER_SITE_LEN) {
-            memcpy(g_content_filter_site_off[
-                    g_content_filter_site_off_count], cursor, line_length);
-            g_content_filter_site_off[g_content_filter_site_off_count]
-                [line_length] = '\0';
+            char *entry = g_content_filter_site_off[
+                    g_content_filter_site_off_count];
+            char *space;
+            int level = 0;
+
+            memcpy(entry, cursor, line_length);
+            entry[line_length] = '\0';
+            space = strchr(entry, ' ');
+            if (space) {
+                *space = '\0';
+                level = atoi(space + 1);
+                if (level < 0 || level > 2)
+                    level = 0;
+            }
+            g_content_filter_site_level[g_content_filter_site_off_count] =
+                level;
             g_content_filter_site_off_count++;
         }
         cursor = line_end ? line_end + 1 : NULL;
@@ -12141,18 +12117,13 @@ static bool content_filter_site_list_save(void)
         return false;
     for (index = 0; index < g_content_filter_site_off_count && ok;
             ++index) {
-        const char *site = g_content_filter_site_off[index];
-        size_t remaining = strlen(site);
+        char line[CONTENT_FILTER_SITE_LEN + 8];
+        int line_length = snprintf(line, sizeof(line), "%s %d\n",
+                g_content_filter_site_off[index],
+                g_content_filter_site_level[index]);
 
-        while (remaining && ok) {
-            ssize_t written = write(fd, site + strlen(site) - remaining,
-                    remaining);
-            if (written <= 0)
-                ok = false;
-            else
-                remaining -= (size_t)written;
-        }
-        if (ok && write(fd, "\n", 1) != 1)
+        if (line_length <= 0 ||
+                write(fd, line, (size_t)line_length) != line_length)
             ok = false;
     }
     if (fsync(fd) != 0)
@@ -12184,11 +12155,56 @@ static int content_filter_site_index(const char *site)
  * before an excepted site loads its subresources and restores it (cached
  * store load) when leaving. Reload is never forced here — this runs at
  * navigation start, so the new document simply loads under the new state. */
+static int content_filter_effective_level(const char *site)
+{
+    int index = content_filter_site_index(site);
+
+    if (index >= 0)
+        return g_content_filter_site_level[index];
+    return 2;
+}
+
+/* b171: bring the installed filters in line with a level. The two
+ * GATE6_CONTENT_FILTER_CYCLE lines are audit contract strings. */
+static void content_filter_reconcile(int level, bool reload_after)
+{
+    content_filter_install_t *general_install =
+        &g_content_filter_installs[0];
+    bool want_general = level >= 1;
+    bool want_strong = level >= 2;
+
+    if (!g_content_filter_manager)
+        return;
+    if (!want_strong)
+        content_filter_apply_strong_layer(false, false);
+    if (!want_general && g_content_filter_active &&
+            g_webkit_user_content_manager_remove_filter_by_id_fn) {
+        g_webkit_user_content_manager_remove_filter_by_id_fn(
+                g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
+        g_content_filter_active = false;
+        app_log("GATE6_CONTENT_FILTER_CYCLE level=0 action=reload");
+    }
+    if (want_general && !g_content_filter_active &&
+            !general_install->active) {
+        g_content_filter_toggle_pending = true;
+        app_log("GATE6_CONTENT_FILTER_CYCLE level=1 action=load");
+        browser_start_content_filter(g_content_filter_manager,
+                general_install, "general-third-party",
+                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE,
+                reload_after && !want_strong);
+    }
+    if (want_strong)
+        content_filter_apply_strong_layer(true, reload_after);
+    g_content_filter_level = level;
+    g_content_filter_site_bypassed = level == 0;
+    g_native_overlay_dirty = true;
+}
+
 static void browser_apply_site_filter_policy(app_state_t *state,
         const char *reason)
 {
     char site[CONTENT_FILTER_SITE_LEN];
-    bool excepted;
+    int level;
 
     if (!state || !g_content_filter_manager ||
             !g_content_filter_requested_enabled)
@@ -12200,186 +12216,61 @@ static void browser_apply_site_filter_policy(app_state_t *state,
         return;
     snprintf(g_content_filter_current_site,
             sizeof(g_content_filter_current_site), "%s", site);
-    excepted = content_filter_site_index(site) >= 0;
-    if (excepted == g_content_filter_site_bypassed)
+    level = content_filter_effective_level(site);
+    if (level == g_content_filter_level)
         return;
-    if (excepted) {
-        if (g_content_filter_active &&
-                g_webkit_user_content_manager_remove_filter_by_id_fn) {
-            g_webkit_user_content_manager_remove_filter_by_id_fn(
-                    g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
-            g_content_filter_active = false;
-        }
-        g_content_filter_site_bypassed = true;
-        g_native_overlay_dirty = true;
-        app_log("GATE6_SITE_FILTER state=off site=%s reason=%s", site,
-                reason ? reason : "navigation");
-    } else {
-        g_content_filter_site_bypassed = false;
-        g_native_overlay_dirty = true;
-        if (!g_content_filter_active &&
-                !g_content_filter_installs[0].active)
-            browser_start_content_filter(g_content_filter_manager,
-                    &g_content_filter_installs[0], "general-third-party",
-                    CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE,
-                    false);
-        app_log("GATE6_SITE_FILTER state=on site=%s reason=%s", site,
-                reason ? reason : "navigation");
-    }
+    app_log("GATE6_SITE_FILTER site=%s level=%d reason=%s", site, level,
+            reason ? reason : "navigation");
+    content_filter_reconcile(level, false);
 }
 
-/* b170: the AD control cycles three levels - off, standard (AdGuard), and
- * strong (AdGuard + first-party analytics). Per-site exceptions from b169
- * still apply on top: a site on the allow list stays unfiltered at every
- * level until it is toggled back with a long press. */
-static void browser_cycle_content_filter(app_state_t *state)
+/* b171: one control, one rule. A tap cycles this site's level
+ * off -> standard -> strong (gray/green/blue) and stores the choice per
+ * registrable domain, so every future visit to *.site.tld reuses it.
+ * Sites without a stored choice run at the strong default. */
+static void browser_cycle_site_filter(app_state_t *state)
 {
-    content_filter_install_t *general_install =
-        &g_content_filter_installs[0];
+    char site[CONTENT_FILTER_SITE_LEN];
     int level;
+    int index;
 
     if (!state || !state->browser_ready || !g_content_filter_manager)
         return;
-    if (general_install->active || g_content_filter_installs[2].active) {
+    if (g_content_filter_installs[0].active ||
+            g_content_filter_installs[2].active) {
         set_browser_status(state, "Ad filter is still changing");
         app_log("GATE6_CONTENT_FILTER_CYCLE rejected=busy");
-        return;
-    }
-    if (!g_webkit_user_content_manager_remove_filter_by_id_fn) {
-        set_browser_status(state, "Ad filter switch unavailable");
-        app_log("GATE6_CONTENT_FILTER_CYCLE rejected=remove-api");
-        return;
-    }
-    level = (g_content_filter_level + 1) % 3;
-    if (!content_filter_write_level(level)) {
-        set_browser_status(state, "Could not save ad filter setting");
-        app_log("GATE6_CONTENT_FILTER_CYCLE rejected=persist errno=%d", errno);
-        return;
-    }
-    g_content_filter_level = level;
-    g_content_filter_requested_enabled = level > 0;
-    g_content_filter_failed = false;
-    g_native_overlay_dirty = true;
-
-    if (level == 0) {
-        content_filter_apply_strong_layer(false, false);
-        if (g_content_filter_active) {
-            g_webkit_user_content_manager_remove_filter_by_id_fn(
-                    g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
-            g_content_filter_active = false;
-        }
-        g_content_filter_toggle_pending = false;
-        set_browser_status(state, "Ad blocking off - reloading");
-        app_log("GATE6_CONTENT_FILTER_CYCLE level=0 action=reload");
-        browser_reload(state);
-        return;
-    }
-    if (level == 1) {
-        content_filter_apply_strong_layer(false, false);
-        if (g_content_filter_active || g_content_filter_site_bypassed) {
-            set_browser_status(state, "Ad blocking standard - reloading");
-            app_log("GATE6_CONTENT_FILTER_CYCLE level=1 action=reload");
-            browser_reload(state);
-            return;
-        }
-        g_content_filter_toggle_pending = true;
-        set_browser_status(state, "Ad blocking standard");
-        app_log("GATE6_CONTENT_FILTER_CYCLE level=1 action=load");
-        browser_start_content_filter(g_content_filter_manager,
-                general_install, "general-third-party",
-                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE, true);
-        return;
-    }
-    if (!g_content_filter_active && !g_content_filter_site_bypassed) {
-        g_content_filter_toggle_pending = true;
-        browser_start_content_filter(g_content_filter_manager,
-                general_install, "general-third-party",
-                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE, false);
-    }
-    set_browser_status(state, "Ad blocking strong - reloading");
-    app_log("GATE6_CONTENT_FILTER_CYCLE level=2 action=strong");
-    content_filter_apply_strong_layer(true, true);
-}
-
-/* Per-site allow list (b169), reached by a long press so the short tap can
- * cycle levels. */
-static void browser_toggle_site_content_filter(app_state_t *state)
-{
-    content_filter_install_t *general_install =
-        &g_content_filter_installs[0];
-    char site[CONTENT_FILTER_SITE_LEN];
-    int existing;
-
-    if (!state || !state->browser_ready || !g_content_filter_manager)
-        return;
-    if (g_content_filter_level == 0) {
-        set_browser_status(state, "Ad blocking is off");
-        return;
-    }
-    if (general_install->active || g_content_filter_installs[2].active) {
-        set_browser_status(state, "Ad filter is still changing");
-        app_log("GATE6_SITE_FILTER_TOGGLE rejected=busy");
         return;
     }
     if (!content_filter_site_from_url(state->browser_committed_url, site,
                 sizeof(site))) {
         set_browser_status(state, "No site to switch ads for");
-        app_log("GATE6_SITE_FILTER_TOGGLE rejected=no-site");
+        app_log("GATE6_CONTENT_FILTER_CYCLE rejected=no-site");
         return;
     }
-    if (!g_webkit_user_content_manager_remove_filter_by_id_fn) {
-        set_browser_status(state, "Ad filter switch unavailable");
-        app_log("GATE6_SITE_FILTER_TOGGLE rejected=remove-api");
-        return;
+    level = (content_filter_effective_level(site) + 1) % 3;
+    index = content_filter_site_index(site);
+    if (index < 0) {
+        if (g_content_filter_site_off_count >= CONTENT_FILTER_SITE_MAX) {
+            set_browser_status(state, "Site list is full");
+            app_log("GATE6_CONTENT_FILTER_CYCLE rejected=list-full");
+            return;
+        }
+        index = (int)g_content_filter_site_off_count++;
+        snprintf(g_content_filter_site_off[index], CONTENT_FILTER_SITE_LEN,
+                "%s", site);
     }
-    existing = content_filter_site_index(site);
-    if (existing >= 0) {
-        g_content_filter_site_off_count--;
-        memmove(g_content_filter_site_off[existing],
-                g_content_filter_site_off[existing + 1],
-                (g_content_filter_site_off_count - (size_t)existing) *
-                    CONTENT_FILTER_SITE_LEN);
-    } else if (g_content_filter_site_off_count < CONTENT_FILTER_SITE_MAX) {
-        snprintf(g_content_filter_site_off[g_content_filter_site_off_count],
-                CONTENT_FILTER_SITE_LEN, "%s", site);
-        g_content_filter_site_off_count++;
-    } else {
-        set_browser_status(state, "Site list is full");
-        app_log("GATE6_SITE_FILTER_TOGGLE rejected=list-full");
-        return;
-    }
-    if (!content_filter_site_list_save()) {
-        set_browser_status(state, "Could not save site setting");
-        app_log("GATE6_SITE_FILTER_TOGGLE rejected=persist errno=%d", errno);
-        g_content_filter_site_list_loaded = false;
-        content_filter_site_list_load();
-        return;
-    }
+    g_content_filter_site_level[index] = level;
+    if (!content_filter_site_list_save())
+        app_log("GATE6_CONTENT_FILTER_CYCLE warn=persist errno=%d", errno);
     g_content_filter_failed = false;
-    g_native_overlay_dirty = true;
-    if (existing >= 0) {
-        g_content_filter_site_bypassed = false;
-        set_browser_status(state, "Ads blocked on %s - reloading", site);
-        app_log("GATE6_SITE_FILTER_TOGGLE state=on site=%s", site);
-        if (g_content_filter_level >= 2)
-            content_filter_apply_strong_layer(true, false);
-        browser_start_content_filter(g_content_filter_manager,
-                general_install, "general-third-party",
-                CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE, true);
-        return;
-    }
-    content_filter_apply_strong_layer(false, false);
-    if (g_content_filter_active) {
-        g_webkit_user_content_manager_remove_filter_by_id_fn(
-                g_content_filter_manager, CONTENT_FILTER_IDENTIFIER);
-        g_content_filter_active = false;
-    }
-    g_content_filter_site_bypassed = true;
-    set_browser_status(state, "Ads allowed on %s - reloading", site);
-    app_log("GATE6_SITE_FILTER_TOGGLE state=off site=%s", site);
-    browser_reload(state);
+    set_browser_status(state, level == 0 ? "Ads off on %s" :
+            (level == 1 ? "Ads standard on %s" : "Ads strong on %s"), site);
+    app_log("GATE6_CONTENT_FILTER_CYCLE site=%s level=%d", site, level);
+    content_filter_reconcile(level, true);
+    if (level == 0 || (level == 1 && g_content_filter_active))
+        browser_reload(state);
 }
-
 static void browser_install_document_start_policy(void)
 {
     static const char *fast_style =
@@ -13774,6 +13665,15 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                 log_uri, sizeof(log_uri));
         browser_apply_site_filter_policy(&g_state,
                 load_event == 0 ? "load-started" : "load-changed");
+        if (g_webkit_view) {
+            if (g_webkit_web_view_can_go_back_fn)
+                g_nav_can_go_back =
+                    g_webkit_web_view_can_go_back_fn(g_webkit_view) != 0;
+            if (g_webkit_web_view_can_go_forward_fn)
+                g_nav_can_go_forward =
+                    g_webkit_web_view_can_go_forward_fn(g_webkit_view) != 0;
+            g_native_overlay_dirty = true;
+        }
         if (load_event == 0) {
             browser_end_input_streams(&g_state, false, "navigation-start");
             /* A stale Screen source crop from pinch zoom must never survive
@@ -16503,6 +16403,9 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_go_forward_fn,
             WebKitWebViewGoForwardFn,
             "webkit_web_view_go_forward");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_stop_loading_fn,
+            WebKitWebViewStopLoadingFn,
+            "webkit_web_view_stop_loading");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_web_view_can_go_back_fn,
             WebKitWebViewCanGoBackFn,
             "webkit_web_view_can_go_back");
@@ -18511,21 +18414,46 @@ static void draw_browser_top_tab(const app_state_t *state)
             (BROWSER_URL_EDIT_HEIGHT - BROWSER_CHROME_BUTTON_HEIGHT) / 2;
         url_width = BROWSER_CHROME_URL_RIGHT - BROWSER_CHROME_URL_X;
 
-        draw_rounded_bordered_rect(BROWSER_CHROME_BACK_X, control_y,
-                BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.23f, 0.24f, 0.27f, 0.055f, 0.062f, 0.075f);
-        draw_rounded_bordered_rect(BROWSER_CHROME_FORWARD_X, control_y,
-                BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.23f, 0.24f, 0.27f, 0.055f, 0.062f, 0.075f);
-        draw_rounded_bordered_rect(BROWSER_CHROME_RELOAD_X, control_y,
-                BROWSER_CHROME_BUTTON_WIDTH, BROWSER_CHROME_BUTTON_HEIGHT,
-                0.23f, 0.24f, 0.27f, 0.055f, 0.062f, 0.075f);
-        draw_chrome_icon(0, BROWSER_CHROME_BACK_X + 7,
-                control_y + 8, 34);
-        draw_chrome_icon(1, BROWSER_CHROME_FORWARD_X + 7,
-                control_y + 8, 34);
-        draw_chrome_icon(2, BROWSER_CHROME_RELOAD_X + 7,
-                control_y + 8, 34);
+        {
+            /* b171: pressed buttons flash a lighter fill, unavailable
+             * history directions draw dim, and the reload slot becomes a
+             * stop (X) control while the page is loading. */
+            long long draw_now = now_ms();
+            bool pressed_live = g_chrome_pressed_until_ms > draw_now;
+            int reload_icon = state->browser_load_in_progress ? 3 : 2;
+            struct { int x; int control; bool enabled; } buttons[3] = {
+                { BROWSER_CHROME_BACK_X, 1, g_nav_can_go_back },
+                { BROWSER_CHROME_FORWARD_X, 2, g_nav_can_go_forward },
+                { BROWSER_CHROME_RELOAD_X, 3, true },
+            };
+            int button_index;
+
+            if (!pressed_live)
+                g_chrome_pressed_control = 0;
+            for (button_index = 0; button_index < 3; ++button_index) {
+                bool pressed = pressed_live &&
+                    g_chrome_pressed_control ==
+                        buttons[button_index].control;
+                float fill = pressed ? 0.24f :
+                    (buttons[button_index].enabled ? 0.055f : 0.030f);
+
+                draw_rounded_bordered_rect(buttons[button_index].x,
+                        control_y, BROWSER_CHROME_BUTTON_WIDTH,
+                        BROWSER_CHROME_BUTTON_HEIGHT,
+                        pressed ? 0.35f : 0.23f,
+                        pressed ? 0.55f : 0.24f,
+                        pressed ? 0.80f : 0.27f,
+                        fill, fill + 0.007f, fill + 0.02f);
+            }
+            draw_chrome_icon(0, BROWSER_CHROME_BACK_X + 7,
+                    control_y + 8, 34);
+            draw_chrome_icon(1, BROWSER_CHROME_FORWARD_X + 7,
+                    control_y + 8, 34);
+            draw_chrome_icon(reload_icon, BROWSER_CHROME_RELOAD_X + 7,
+                    control_y + 8, 34);
+            if (pressed_live)
+                g_native_overlay_dirty = true;
+        }
 
         /* b165: passive editor = sky-blue field without caret; the first
          * tap/keystroke turns it white, shows the deep-sky caret bar and
@@ -18588,15 +18516,14 @@ static void draw_browser_top_tab(const app_state_t *state)
             filter_text_r = 1.0f;
             filter_text_g = 0.90f;
             filter_text_b = 0.48f;
-        } else if (g_content_filter_site_bypassed &&
-                g_content_filter_requested_enabled) {
-            /* b169: this site is on the ads-allowed list. */
-            filter_fill_r = 0.34f;
-            filter_fill_g = 0.13f;
-            filter_fill_b = 0.10f;
+        } else if (g_chrome_pressed_control == 4 &&
+                g_chrome_pressed_until_ms > now_ms()) {
+            filter_fill_r = 0.30f;
+            filter_fill_g = 0.45f;
+            filter_fill_b = 0.62f;
             filter_text_r = 1.0f;
-            filter_text_g = 0.70f;
-            filter_text_b = 0.58f;
+            filter_text_g = 1.0f;
+            filter_text_b = 1.0f;
         } else if (g_content_filter_active &&
                 g_content_filter_level >= 2) {
             /* b170: strong level (AdGuard + first-party analytics). */
@@ -22171,27 +22098,6 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
 {
     int top_height;
 
-    /* b170: the AD control fires on release so press duration can choose
-     * between cycling the filter level and toggling this site's exception. */
-    if (type == SCREEN_EVENT_MTOUCH_RELEASE && g_content_filter_press_ms > 0) {
-        long long held = now_ms() - g_content_filter_press_ms;
-
-        g_content_filter_press_ms = 0;
-        if (state && state->browser_ready && state->url_editing &&
-                x >= BROWSER_CHROME_URL_RIGHT) {
-            if (held >= CONTENT_FILTER_LONG_PRESS_MS) {
-                app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-site held_ms=%lld",
-                        held);
-                browser_toggle_site_content_filter(state);
-            } else {
-                app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-cycle held_ms=%lld",
-                        held);
-                browser_cycle_content_filter(state);
-            }
-            return true;
-        }
-    }
-
     if (type != SCREEN_EVENT_MTOUCH_TOUCH) {
         return false;
     }
@@ -22211,21 +22117,47 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                     if (x >= BROWSER_CHROME_BACK_X &&
                             x < BROWSER_CHROME_BACK_X +
                                 BROWSER_CHROME_BUTTON_WIDTH) {
+                        g_chrome_pressed_control = 1;
+                        g_chrome_pressed_until_ms = now_ms() + 160;
+                        present_native_overlay(state, false);
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=back point=%d,%d",
                                 x, y);
-                        browser_go_back(state);
+                        if (g_nav_can_go_back)
+                            browser_go_back(state);
+                        else
+                            set_browser_status(state, "Nothing to go back to");
                     } else if (x >= BROWSER_CHROME_RELOAD_X &&
                             x < BROWSER_CHROME_RELOAD_X +
                                 BROWSER_CHROME_BUTTON_WIDTH) {
-                        app_log("GATE9_NATIVE_CHROME_COMMAND action=reload point=%d,%d",
-                                x, y);
-                        browser_reload(state);
+                        g_chrome_pressed_control = 3;
+                        g_chrome_pressed_until_ms = now_ms() + 160;
+                        present_native_overlay(state, false);
+                        if (state->browser_load_in_progress &&
+                                g_webkit_web_view_stop_loading_fn &&
+                                g_webkit_view) {
+                            /* b171: while loading the button is a stop
+                             * control, exactly like a desktop browser. */
+                            app_log("GATE9_NATIVE_CHROME_COMMAND action=stop point=%d,%d",
+                                    x, y);
+                            g_webkit_web_view_stop_loading_fn(g_webkit_view);
+                            set_browser_status(state, "Loading stopped");
+                        } else {
+                            app_log("GATE9_NATIVE_CHROME_COMMAND action=reload point=%d,%d",
+                                    x, y);
+                            browser_reload(state);
+                        }
                     } else if (x >= BROWSER_CHROME_FORWARD_X &&
                             x < BROWSER_CHROME_FORWARD_X +
                                 BROWSER_CHROME_BUTTON_WIDTH) {
+                        g_chrome_pressed_control = 2;
+                        g_chrome_pressed_until_ms = now_ms() + 160;
+                        present_native_overlay(state, false);
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=forward point=%d,%d",
                                 x, y);
-                        browser_go_forward(state);
+                        if (g_nav_can_go_forward)
+                            browser_go_forward(state);
+                        else
+                            set_browser_status(state, "Nothing ahead");
                     } else if (x >= BROWSER_CHROME_URL_RIGHT) {
                         /* b168: the AD control is a screen-edge target, so
                          * its hit box runs to the physical edge (the old
@@ -22233,9 +22165,12 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                          * edge press lands). b170: the action itself is
                          * decided on release — a short tap cycles the filter
                          * level, a long press toggles this site's exception. */
-                        g_content_filter_press_ms = now_ms();
-                        app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter-press point=%d,%d",
+                        g_chrome_pressed_control = 4;
+                        g_chrome_pressed_until_ms = now_ms() + 160;
+                        present_native_overlay(state, false);
+                        app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter point=%d,%d",
                                 x, y);
+                        browser_cycle_site_filter(state);
                     } else if (x >= BROWSER_CHROME_URL_X &&
                             x < BROWSER_CHROME_URL_RIGHT) {
                         if (state->browser_url_caret_active &&
