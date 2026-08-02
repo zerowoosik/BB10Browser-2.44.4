@@ -378,7 +378,7 @@ if ($ExpectedBuildId -ge 163) {
 $allowedAppAdditions = @()
 if ($ExpectedBuildId -ge 170) {
     $allowedAppAdditions +=
-        'native/assets/content-blocker-firstparty.json'
+        'assets/content-blocker-firstparty.json'
 }
 foreach ($relative in $appBaseFiles.Keys) {
     if ($productFiles.ContainsKey($relative)) { continue }
