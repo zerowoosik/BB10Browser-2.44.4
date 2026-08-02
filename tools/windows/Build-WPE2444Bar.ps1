@@ -85,7 +85,7 @@ $expectedE3ProfileVolume =
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
 $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 170) {
-    'b2cb81b029e4e6b3fe45da814679ae523498f46e24167b865aade8bd6d04480c'
+    'eadcf7fe2443e2cc058747e5ff484f187341abbb0d741895507e7561413d450d'
 } elseif ($BuildId -ge 164) {
     'd86680818ffa62be90351d1cb16a7bd2bf77f02fb38c5e85fdcd8916fbe8f91f'
 } elseif ($BuildId -ge 163) {
