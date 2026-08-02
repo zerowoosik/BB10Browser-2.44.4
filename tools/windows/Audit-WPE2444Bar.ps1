@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 170) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 171) {
+    '2ef3a37ab25cb15c301c8d0da46a9dca3ea35ebb4c65e90960df34449ab80cd7'
+} elseif ($ExpectedBuildId -ge 170) {
     'eadcf7fe2443e2cc058747e5ff484f187341abbb0d741895507e7561413d450d'
 } elseif ($ExpectedBuildId -ge 164) {
     'd86680818ffa62be90351d1cb16a7bd2bf77f02fb38c5e85fdcd8916fbe8f91f'
