@@ -5965,10 +5965,26 @@ if ($settingsText -notmatch '(?m)^jsc-concurrent-gc=auto\s*$' -or
         $settingsText -notmatch '(?m)^jsc-gc-telemetry=off\s*$') {
     throw 'Packaged settings must preserve JSC platform GC defaults'
 }
+# b171 softens the kinetic profile; older BARs keep the original values.
+$expectedKineticGainPattern = if ($ExpectedBuildId -ge 171) {
+    '(?m)^kinetic-velocity-gain=1\.55\s*$'
+} else {
+    '(?m)^kinetic-velocity-gain=1\.75\s*$'
+}
+$expectedKineticFrictionPattern = if ($ExpectedBuildId -ge 171) {
+    '(?m)^kinetic-friction=2\.65\s*$'
+} else {
+    '(?m)^kinetic-friction=2\.40\s*$'
+}
+$expectedKineticMaxPattern = if ($ExpectedBuildId -ge 171) {
+    '(?m)^kinetic-max-velocity=3400\s*$'
+} else {
+    '(?m)^kinetic-max-velocity=4200\s*$'
+}
 if ($settingsText -notmatch '(?m)^kinetic-capture-ms=160\s*$' -or
-        $settingsText -notmatch '(?m)^kinetic-velocity-gain=1\.75\s*$' -or
-        $settingsText -notmatch '(?m)^kinetic-friction=2\.40\s*$' -or
-        $settingsText -notmatch '(?m)^kinetic-max-velocity=4200\s*$' -or
+        $settingsText -notmatch $expectedKineticGainPattern -or
+        $settingsText -notmatch $expectedKineticFrictionPattern -or
+        $settingsText -notmatch $expectedKineticMaxPattern -or
         $settingsText -notmatch '(?m)^kinetic-max-duration-ms=4000\s*$' -or
         $settingsText -notmatch '(?m)^kinetic-stale-timeout-ms=5000\s*$') {
     throw 'Packaged settings must include the bounded single-owner native kinetic profile'
