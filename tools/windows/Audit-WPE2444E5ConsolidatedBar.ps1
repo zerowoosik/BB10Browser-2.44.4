@@ -372,6 +372,10 @@ $allowedAppDelta = @(
 if ($ExpectedBuildId -ge 163) {
     $allowedAppDelta += $settingsRelative
 }
+if ($ExpectedBuildId -ge 170) {
+    # The packager rewrites its asset index when the asset set changes.
+    $allowedAppDelta += 'assets/.assets.index'
+}
 # b170 adds the first-party analytics rule set as a new packaged asset, so
 # the app base legitimately carries one file the B160 product never had.
 # Additions are audited by name below; removals stay forbidden.
