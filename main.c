@@ -301,6 +301,9 @@ static unsigned int g_browser_navigation_generation;
  * x-range in browser_handle_touch_command. */
 #define BROWSER_CHROME_URL_RIGHT 664
 #define BROWSER_CHROME_FILTER_X 668
+/* b165: right-edge tap zone inside the URL field that clears the whole
+ * address while the caret is active. */
+#define BROWSER_CHROME_URL_CLEAR_WIDTH 48
 #define BROWSER_CHROME_FILTER_WIDTH 48
 #define BROWSER_DEFAULT_VIEW_WIDTH 720
 #define BROWSER_DEFAULT_VIEW_HEIGHT 640
@@ -681,6 +684,10 @@ typedef struct {
     char browser_home_query[BROWSER_HOME_QUERY_LEN];
     bool url_editing;
     bool browser_url_select_all;
+    /* b165: the large URL editor opens passive (sky-blue field, no caret).
+     * The first field tap or edit key activates the caret at the end of the
+     * address and turns the field white with the clear-all control. */
+    bool browser_url_caret_active;
     size_t browser_url_cursor;
     bool browser_top_tab_visible;
     int browser_top_tab_reveal_px;
@@ -1015,7 +1022,7 @@ static long long g_native_chrome_input_started_ms;
 static int g_startup_progress_pct = 8;
 static GLuint g_progress_circle_texture;
 static GLuint g_app_icon_texture;
-static GLuint g_chrome_icon_textures[3];
+static GLuint g_chrome_icon_textures[4];
 /* b164: plain white texture so status badges can alpha-blend over controls
  * drawn earlier in the same chrome pass; draw_solid_rect scissor-clears and
  * would punch an opaque hole through the relocated AD button instead. */
@@ -7157,6 +7164,22 @@ static void browser_ensure_loading_small_tab(app_state_t *state,
     }
 }
 
+/* b165: promote the passive URL editor into caret mode. Every activation
+ * jumps the caret to the end of the address, so a long URL that overflows
+ * the field immediately shows its right end instead of a stale window. */
+static void browser_activate_url_caret(app_state_t *state, const char *how)
+{
+    if (!state || state->browser_url_caret_active)
+        return;
+    state->browser_url_caret_active = true;
+    state->browser_url_select_all = false;
+    state->browser_url_cursor = strlen(state->browser_url);
+    g_native_overlay_dirty = true;
+    app_log("GATE9_NATIVE_URL_EDIT action=caret-activate via=%s length=%u",
+            how ? how : "unknown",
+            (unsigned int)state->browser_url_cursor);
+}
+
 static void browser_collapse_large_to_small(app_state_t *state,
         const char *reason)
 {
@@ -7165,6 +7188,7 @@ static void browser_collapse_large_to_small(app_state_t *state,
     if (state->url_editing) {
         state->url_editing = false;
         state->browser_url_select_all = false;
+        state->browser_url_caret_active = false;
         if (state->browser_home_visible) {
             state->browser_url[0] = '\0';
         } else {
@@ -17449,6 +17473,15 @@ static bool chrome_icon_sample_covered(int icon, float px, float py)
                     43.0f, 32.0f, 24.0f, 51.0f) <=
                 stroke_radius_squared;
     }
+    if (icon == 3) {
+        /* b165: URL clear-all cross, same stroke family as the chevrons. */
+        return point_segment_distance_squared(px, py,
+                    21.0f, 21.0f, 43.0f, 43.0f) <=
+                stroke_radius_squared ||
+            point_segment_distance_squared(px, py,
+                    43.0f, 21.0f, 21.0f, 43.0f) <=
+                stroke_radius_squared;
+    }
     {
         /* b164: the reload glyph shares the chevrons' sqrt(7) stroke and ends
          * in a filled arrowhead set tangent to the arc at its gap end, in
@@ -17472,7 +17505,7 @@ static bool initialize_chrome_icon_texture(int icon)
     int x;
     int y;
 
-    if (icon < 0 || icon >= 3)
+    if (icon < 0 || icon >= 4)
         return false;
     if (g_chrome_icon_textures[icon])
         return true;
@@ -17655,7 +17688,7 @@ static void initialize_native_ui_textures(void)
     int chrome_icons_ok = 0;
     int icon;
 
-    for (icon = 0; icon < 3; ++icon) {
+    for (icon = 0; icon < 4; ++icon) {
         if (initialize_chrome_icon_texture(icon))
             chrome_icons_ok++;
     }
@@ -17701,15 +17734,15 @@ static void draw_text_centered(font_t *font, const char *text, int x, int y,
 
 static void draw_chrome_icon(int icon, int x, int y, int size)
 {
-    static const char *fallbacks[3] = { "<", ">", "R" };
+    static const char *fallbacks[4] = { "<", ">", "R", "x" };
 
-    if (icon >= 0 && icon < 3 && g_chrome_icon_textures[icon] &&
+    if (icon >= 0 && icon < 4 && g_chrome_icon_textures[icon] &&
             bbutil_render_texture(g_chrome_icon_textures[icon], 1.0f, 1.0f,
                 (float)x, (float)y, (float)size, (float)size,
                 1.0f, 1.0f, 1.0f, 1.0f, 1) == EXIT_SUCCESS) {
         return;
     }
-    if (icon >= 0 && icon < 3)
+    if (icon >= 0 && icon < 4)
         draw_text_centered(g_font, fallbacks[icon], x, y, size, size,
                 0.95f, 0.96f, 0.97f);
 }
@@ -18001,11 +18034,18 @@ static void format_native_url_summary(char *output, size_t output_size,
     snprintf(output, output_size, "%.*s...", (int)(max_chars - 3), url);
 }
 
+/* b165: the caret is no longer embedded as a '|' character (it was
+ * indistinguishable from l/I). The window math stays character based; the
+ * caller receives the caret's byte offset inside the produced string and
+ * draws a colored bar there. caret_offset is (size_t)-1 when no caret
+ * should be shown (passive editor). */
 static void format_native_url_editor(const app_state_t *state, char *output,
-        size_t output_size)
+        size_t output_size, size_t *caret_offset)
 {
-    const size_t max_chars = 54;
-    const size_t content_chars = max_chars - 1; /* reserve the caret */
+    /* The active field reserves the right clear-all control, so it shows
+     * fewer characters than the passive full-width view. */
+    const size_t content_chars =
+        state && state->browser_url_caret_active ? 48 : 54;
     const char *url;
     size_t length;
     size_t cursor;
@@ -18015,8 +18055,9 @@ static void format_native_url_editor(const app_state_t *state, char *output,
     size_t right;
     size_t available;
     bool tail;
-    char selected[64];
 
+    if (caret_offset)
+        *caret_offset = (size_t)-1;
     if (!output || output_size == 0)
         return;
     output[0] = '\0';
@@ -18027,14 +18068,9 @@ static void format_native_url_editor(const app_state_t *state, char *output,
      * while making it look as if deletion had failed. */
     url = state->browser_url;
     length = strlen(url);
-    if (state->browser_url_select_all) {
-        if (!length) {
-            snprintf(output, output_size, "|");
-            return;
-        }
-        format_native_url_summary(selected, sizeof(selected), url,
-                max_chars);
-        snprintf(output, output_size, "%s", selected);
+    if (!state->browser_url_caret_active) {
+        /* Passive view reads like the summary: head first, tail elided. */
+        format_native_url_summary(output, output_size, url, content_chars);
         return;
     }
 
@@ -18054,10 +18090,12 @@ static void format_native_url_editor(const app_state_t *state, char *output,
         available -= 3;
     else if (tail)
         available = 0;
-    snprintf(output, output_size, "%s%.*s|%.*s%s",
+    snprintf(output, output_size, "%s%.*s%.*s%s",
             start ? "..." : "", (int)left, url + start,
             (int)(right < available ? right : available), url + cursor,
             tail ? "..." : "");
+    if (caret_offset)
+        *caret_offset = prefix + left;
 }
 
 static void draw_browser_top_tab(const app_state_t *state)
@@ -18121,13 +18159,59 @@ static void draw_browser_top_tab(const app_state_t *state)
         draw_chrome_icon(2, BROWSER_CHROME_RELOAD_X + 7,
                 control_y + 8, 34);
 
-        draw_rounded_bordered_rect(BROWSER_CHROME_URL_X, control_y, url_width,
-                BROWSER_CHROME_BUTTON_HEIGHT,
-                0.67f, 0.69f, 0.72f,
-                0.98f, 0.98f, 0.985f);
-        format_native_url_editor(state, line, sizeof(line));
-        draw_line(line, BROWSER_CHROME_URL_X + 10, control_y + 16,
-                0.045f, 0.05f, 0.06f);
+        /* b165: passive editor = sky-blue field without caret; the first
+         * tap/keystroke turns it white, shows the deep-sky caret bar and
+         * the right-edge clear-all control. */
+        if (state->browser_url_caret_active) {
+            draw_rounded_bordered_rect(BROWSER_CHROME_URL_X, control_y,
+                    url_width, BROWSER_CHROME_BUTTON_HEIGHT,
+                    0.67f, 0.69f, 0.72f,
+                    0.98f, 0.98f, 0.985f);
+        } else {
+            draw_rounded_bordered_rect(BROWSER_CHROME_URL_X, control_y,
+                    url_width, BROWSER_CHROME_BUTTON_HEIGHT,
+                    0.36f, 0.58f, 0.76f,
+                    0.79f, 0.89f, 0.965f);
+        }
+        {
+            size_t caret_offset = (size_t)-1;
+
+            format_native_url_editor(state, line, sizeof(line),
+                    &caret_offset);
+            draw_line(line, BROWSER_CHROME_URL_X + 10, control_y + 16,
+                    0.045f, 0.05f, 0.06f);
+            if (state->browser_url_caret_active &&
+                    caret_offset != (size_t)-1 &&
+                    caret_offset <= strlen(line)) {
+                float caret_pen_x = 0.0f;
+                float caret_pen_h = 0.0f;
+                char caret_saved = line[caret_offset];
+
+                line[caret_offset] = '\0';
+                bbutil_measure_text(g_font, line, &caret_pen_x,
+                        &caret_pen_h);
+                line[caret_offset] = caret_saved;
+                draw_solid_rect(
+                        BROWSER_CHROME_URL_X + 10 + (int)caret_pen_x - 1,
+                        control_y + 12, 3, 26,
+                        0.10f, 0.55f, 0.82f, 1.0f);
+            }
+            if (state->browser_url_caret_active) {
+                if (!g_chrome_icon_textures[3] ||
+                        bbutil_render_texture(g_chrome_icon_textures[3],
+                            1.0f, 1.0f,
+                            (float)(BROWSER_CHROME_URL_RIGHT - 36),
+                            (float)(control_y + 13), 24.0f, 24.0f,
+                            0.42f, 0.47f, 0.53f, 1.0f, 1) != EXIT_SUCCESS) {
+                    draw_text_centered(g_font, "x",
+                            BROWSER_CHROME_URL_RIGHT -
+                                BROWSER_CHROME_URL_CLEAR_WIDTH,
+                            control_y, BROWSER_CHROME_URL_CLEAR_WIDTH,
+                            BROWSER_CHROME_BUTTON_HEIGHT,
+                            0.42f, 0.47f, 0.53f);
+                }
+            }
+        }
 
         if (g_content_filter_toggle_pending) {
             filter_fill_r = 0.42f;
@@ -19130,6 +19214,10 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
     }
 
     if (state->url_editing) {
+        /* b165: any key in the passive editor activates the caret first
+         * (jumping it to the end of the address); in active mode this is a
+         * no-op and the key applies to the existing caret position. */
+        browser_activate_url_caret(state, "key");
         if (is_enter_key(sym, cap)) {
             if (!state->browser_url[0]) {
                 set_browser_status(state, "Enter a web address");
@@ -21761,30 +21849,37 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                         browser_toggle_content_filter(state);
                     } else if (x >= BROWSER_CHROME_URL_X &&
                             x < BROWSER_CHROME_URL_RIGHT) {
-                        /* The first transition into the editor selects all,
-                         * matching the old HTML input. A field tap must restore
-                         * the previous native-editor behavior: collapse that
-                         * selection at the URL end so Backspace removes exactly
-                         * one character at a time. */
-                        if (state->browser_url_select_all) {
-                            state->browser_url_select_all = false;
-                            state->browser_url_cursor = strlen(state->browser_url);
+                        if (state->browser_url_caret_active &&
+                                x >= BROWSER_CHROME_URL_RIGHT -
+                                    BROWSER_CHROME_URL_CLEAR_WIDTH) {
+                            /* b165: right-edge clear-all control replaces
+                             * holding Backspace through a long address. */
+                            state->browser_url[0] = '\0';
+                            state->browser_url_cursor = 0;
+                            g_native_overlay_dirty = true;
+                            set_browser_status(state, "Address cleared");
+                            app_log("GATE9_NATIVE_URL_EDIT action=clear-all point=%d,%d",
+                                    x, y);
+                        } else {
+                            /* b165: the first field tap activates the caret
+                             * at the end of the address (long URLs scroll to
+                             * their right end); later taps keep the caret. */
+                            browser_activate_url_caret(state, "field-tap");
+                            set_browser_status(state, "Editing URL");
+                            app_log("GATE9_NATIVE_URL_EDIT action=field-tap length=%u cursor=%u caret_active=%d",
+                                    (unsigned int)strlen(state->browser_url),
+                                    (unsigned int)state->browser_url_cursor,
+                                    state->browser_url_caret_active ? 1 : 0);
                         }
-                        set_browser_status(state, "Editing URL");
-                        app_log("GATE9_NATIVE_URL_EDIT action=field-tap length=%u cursor=%u select_all=%d",
-                                (unsigned int)strlen(state->browser_url),
-                                (unsigned int)state->browser_url_cursor,
-                                state->browser_url_select_all ? 1 : 0);
                     }
                 } else {
                     state->url_editing = true;
                     state->browser_home_search_editing = false;
-                    /* Enter the large address editor with an ordinary caret,
-                     * not a hidden select-all state. This keeps the white
-                     * field visually neutral and makes the first Backspace
-                     * remove one character, matching the requested editor
-                     * behavior. */
+                    /* b165: the editor opens passive — sky-blue field, no
+                     * caret. A field tap or the first edit key activates
+                     * the caret explicitly. */
                     state->browser_url_select_all = false;
+                    state->browser_url_caret_active = false;
                     if (state->browser_home_visible) {
                         state->browser_url[0] = '\0';
                     } else {
@@ -21845,6 +21940,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
         }
     } else {
         state->url_editing = true;
+        state->browser_url_caret_active = false;
         set_browser_status(state, "Editing URL");
     }
 
