@@ -1769,6 +1769,40 @@
                 state.playButton.textContent = state.playing ? '\u275a\u275a' : '\u25b6';
         }
 
+        function youtubePlayerRect(fallbackRect) {
+            var selectors = ['#player-container-id', 'ytm-player',
+                '.player-container', '#player'];
+            var viewportWidth = Math.max(1, Math.round(window.innerWidth || 1));
+            var viewportHeight = Math.max(1, Math.round(window.innerHeight || 1));
+            var i;
+            for (i = 0; i < selectors.length; i++) {
+                try {
+                    var candidate = documentRef.querySelector(selectors[i]);
+                    var candidateRect = candidate &&
+                        candidate.getBoundingClientRect();
+                    if (candidateRect && candidateRect.width >= 64 &&
+                            candidateRect.height >= 64 &&
+                            candidateRect.bottom > 0 &&
+                            candidateRect.top < viewportHeight) {
+                        bridge.youtubeGeometrySource = selectors[i];
+                        return candidateRect;
+                    }
+                } catch (ignore) {}
+            }
+            if (!fallbackRect || fallbackRect.width < 64 ||
+                    fallbackRect.height < 64) {
+                bridge.youtubeGeometrySource = 'viewport-16x9';
+                return {
+                    left: 0,
+                    top: 0,
+                    width: viewportWidth,
+                    height: Math.min(viewportHeight,
+                        Math.round(viewportWidth * 9 / 16))
+                };
+            }
+            return fallbackRect;
+        }
+
         function rectFor(state) {
             var rect = state.fullscreen ? {
                 left: 0,
@@ -1776,6 +1810,10 @@
                 width: window.innerWidth,
                 height: window.innerHeight
             } : state.video.getBoundingClientRect();
+            if (!state.fullscreen &&
+                    /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName) &&
+                    (!rect || rect.width < 64 || rect.height < 64))
+                rect = youtubePlayerRect(rect);
             var viewportWidth = Math.max(1, Math.round(window.innerWidth || 1));
             var viewportHeight = Math.max(1, Math.round(window.innerHeight || 1));
             var left = Math.round(rect.left || 0);

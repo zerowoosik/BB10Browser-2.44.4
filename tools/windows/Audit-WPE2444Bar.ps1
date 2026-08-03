@@ -6166,6 +6166,12 @@ if ($ExpectedBuildId -ge 176) {
              $integrationText -notmatch 'youtubeMseDisabled\s*=\s*mseDisabled')) {
         throw 'Packaged YouTube bridge must select progressive MP4 while leaving engine MediaSource globally enabled'
     }
+    if ($ExpectedBuildId -ge 186 -and
+            ($integrationText -notmatch 'function\s+youtubePlayerRect\s*\(' -or
+             $integrationText -notmatch "youtubeGeometrySource\s*=\s*'viewport-16x9'" -or
+             $integrationText -notmatch 'Math\.round\(viewportWidth\s*\*\s*9\s*/\s*16\)')) {
+        throw 'Packaged YouTube bridge must keep zero-sized video elements visible through bounded 16:9 geometry'
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
