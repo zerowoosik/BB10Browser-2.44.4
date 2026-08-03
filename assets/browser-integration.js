@@ -1649,7 +1649,14 @@
         var scrollSettleTimer = 0;
         var scrollHidden = false;
         var youtubeTimer = 0;
+        var youtubeNavigationTimer = 0;
         var autoplayTimer = 0;
+        var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
+        var youtubeRouteKey = '';
+        var youtubeResourceFloorMs = 0;
+        var youtubeRejectedUrls = {};
+        var youtubeNavigationPending = false;
+        var youtubeDiscoveryPass = 0;
         var autoplaySmoke = /(?:[?&#])bb10_media_autoplay=1(?:&|$)/.test(
             String(location.search || '') + String(location.hash || ''));
         var fullscreenSmoke = /(?:[?&#])bb10_media_fullscreen=1(?:&|$)/.test(
@@ -1665,15 +1672,20 @@
             lastRect: null,
             scrollPolicy: 'hide-until-settled',
             scrollSettleMs: 80,
-            scrollHidden: false
+            scrollHidden: false,
+            youtubeRoute: 'none',
+            youtubeRouteEligible: false
         };
         window.__bb10NativeMediaBridge = bridge;
+        youtubeRouteKey = youtubeRouteIdentity();
+        bridge.youtubeRoute = youtubeRouteKey || 'none';
+        bridge.youtubeRouteEligible = !!youtubeRouteKey;
 
         /* The BB10 native bridge accepts one muxed H.264/AAC input. Keep the
          * engine's MediaSource support enabled globally, but make YouTube use
          * its progressive MP4 fallback instead of separate DASH video/audio
          * tracks that this bridge cannot synchronise as two renderer inputs. */
-        if (/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName)) {
+        if (isYouTubeHost) {
             var mseNames = ['MediaSource', 'WebKitMediaSource',
                 'ManagedMediaSource'];
             var mseDisabled = 0;
@@ -1710,6 +1722,311 @@
                 bridge.error = String(error && error.message || error).slice(0, 120);
                 return false;
             }
+        }
+
+        function youtubeRouteIdentity() {
+            var path;
+            var match;
+            var videoId = '';
+            if (!isYouTubeHost)
+                return '';
+            path = String(location.pathname || '/');
+            if (/(^|\.)youtu\.be$/.test(hostName)) {
+                match = path.match(/^\/([A-Za-z0-9_-]{3,128})(?:\/|$)/);
+                return match ? 'short:' + match[1] : '';
+            }
+            if (/^\/watch(?:\/|$)/.test(path)) {
+                try {
+                    videoId = String(new URL(location.href).searchParams.get('v') || '');
+                } catch (ignore) {
+                    match = String(location.search || '').match(
+                        /(?:^|[?&])v=([^&#]+)/);
+                    if (match) {
+                        try { videoId = decodeURIComponent(match[1]); }
+                        catch (ignoreDecode) { videoId = match[1]; }
+                    }
+                }
+                return /^[A-Za-z0-9_-]{3,128}$/.test(videoId) ?
+                    'watch:' + videoId : '';
+            }
+            match = path.match(
+                /^\/(shorts|embed|live)\/([A-Za-z0-9_-]{3,128})(?:\/|$)/);
+            return match ? match[1] + ':' + match[2] : '';
+        }
+
+        function nodeConnected(node) {
+            try {
+                return !!(node && documentRef.documentElement &&
+                    documentRef.documentElement.contains(node));
+            } catch (ignore) {
+                return false;
+            }
+        }
+
+        function youtubePlayerContainer(video) {
+            var selectors = ['#player-container-id', 'ytm-player',
+                '.player-container', '#player'];
+            for (var i = 0; i < selectors.length; i++) {
+                try {
+                    var candidate = documentRef.querySelector(selectors[i]);
+                    if (candidate && candidate.contains(video))
+                        return candidate;
+                } catch (ignore) {}
+            }
+            return null;
+        }
+
+        function youtubeVideoCandidate() {
+            var videos;
+            var selected = null;
+            var selectedScore = -1;
+            if (!isYouTubeHost || !youtubeRouteKey ||
+                    youtubeNavigationPending)
+                return null;
+            if (active && active.routeKey === youtubeRouteKey &&
+                    nodeConnected(active.video))
+                return active.video;
+            try { videos = documentRef.querySelectorAll('video'); }
+            catch (ignore) { return null; }
+            for (var i = 0; i < videos.length; i++) {
+                var video = videos[i];
+                var score = 0;
+                var rect;
+                var source = '';
+                if (!nodeConnected(video))
+                    continue;
+                if (youtubePlayerContainer(video))
+                    score += 1000000000;
+                try {
+                    source = String(video.currentSrc ||
+                        video.getAttribute('data-bb10-native-src') ||
+                        video.getAttribute('src') || '');
+                } catch (ignore) {}
+                if (/(^|\.)googlevideo\.com(?:[\/:]|$)/i.test(source))
+                    score += 100000000;
+                try {
+                    rect = video.getBoundingClientRect();
+                    if (rect && rect.width >= 64 && rect.height >= 64 &&
+                            rect.bottom > 0 && rect.right > 0 &&
+                            rect.top < window.innerHeight &&
+                            rect.left < window.innerWidth)
+                        score += Math.min(10000000,
+                            Math.round(rect.width * rect.height));
+                } catch (ignore) {}
+                if (score > selectedScore) {
+                    selected = video;
+                    selectedScore = score;
+                }
+            }
+            return selectedScore > 0 ? selected : null;
+        }
+
+        function rememberRejectedYouTubeUrls() {
+            var videos;
+            youtubeRejectedUrls = {};
+            function remember(value) {
+                var prepared;
+                if (!value)
+                    return;
+                try {
+                    var source = new URL(String(value), location.href);
+                    if (!/(^|\.)googlevideo\.com$/i.test(source.hostname))
+                        return;
+                    prepared = prepareObservedGoogleVideoUrl(source);
+                    if (prepared)
+                        youtubeRejectedUrls[prepared] = true;
+                } catch (ignore) {}
+            }
+            for (var i = 0; i < states.length; i++) {
+                remember(states[i].url);
+                try {
+                    remember(states[i].video.currentSrc);
+                    remember(states[i].video.getAttribute(
+                        'data-bb10-native-src'));
+                } catch (ignore) {}
+            }
+            try {
+                videos = documentRef.querySelectorAll('video');
+                for (var pass = 0; pass < videos.length; pass++) {
+                    remember(videos[pass].currentSrc);
+                    remember(videos[pass].getAttribute(
+                        'data-bb10-native-src'));
+                }
+            } catch (ignore) {}
+        }
+
+        function restoreOwnProperty(target, name, descriptor) {
+            try {
+                if (descriptor)
+                    Object.defineProperty(target, name, descriptor);
+                else
+                    delete target[name];
+            } catch (ignore) {}
+        }
+
+        function restoreAttribute(target, name, value) {
+            try {
+                if (value === null)
+                    target.removeAttribute(name);
+                else
+                    target.setAttribute(name, value);
+            } catch (ignore) {}
+        }
+
+        function cleanupState(state) {
+            if (!state)
+                return;
+            try {
+                if (state.videoClickHandler)
+                    state.video.removeEventListener('click',
+                        state.videoClickHandler, false);
+                if (state.playButton && state.playButtonHandler)
+                    state.playButton.removeEventListener('click',
+                        state.playButtonHandler, true);
+                if (state.fullButton && state.fullButtonHandler)
+                    state.fullButton.removeEventListener('click',
+                        state.fullButtonHandler, true);
+                if (state.controls && state.controls.parentNode)
+                    state.controls.parentNode.removeChild(state.controls);
+                restoreAttribute(state.video, 'data-bb10-media-ready',
+                    state.previousReady);
+                restoreAttribute(state.video, 'data-bb10-media-fullscreen',
+                    state.previousFullscreen);
+                restoreAttribute(state.video, 'data-bb10-native-src',
+                    state.previousNativeSrc);
+                state.video.style.backgroundImage =
+                    state.previousBackgroundImage;
+            } catch (ignore) {}
+            restoreOwnProperty(state.video, 'canPlayType',
+                state.canPlayTypeDescriptor);
+            restoreOwnProperty(state.video, 'play', state.playDescriptor);
+            restoreOwnProperty(state.video, 'pause', state.pauseDescriptor);
+            var index = states.indexOf(state);
+            if (index >= 0)
+                states.splice(index, 1);
+        }
+
+        function resetMediaBridge(reason) {
+            post(['v1', 'stop']);
+            if (scrollSettleTimer) {
+                clearTimeout(scrollSettleTimer);
+                scrollSettleTimer = 0;
+            }
+            scrollHidden = false;
+            for (var i = states.length - 1; i >= 0; i--)
+                cleanupState(states[i]);
+            active = null;
+            bridge.playing = false;
+            bridge.fullscreen = false;
+            bridge.videoCount = 0;
+            bridge.lastRect = null;
+            bridge.scrollHidden = false;
+            bridge.stopReason = String(reason || 'reset').slice(0, 80);
+        }
+
+        function syncYouTubeRoute(reason) {
+            var nextRoute;
+            if (!isYouTubeHost)
+                return false;
+            nextRoute = youtubeRouteIdentity();
+            if (nextRoute === youtubeRouteKey)
+                return false;
+            rememberRejectedYouTubeUrls();
+            resetMediaBridge('youtube-route-' + String(reason || 'change'));
+            youtubeRouteKey = nextRoute;
+            youtubeNavigationPending = false;
+            youtubeDiscoveryPass = 0;
+            try {
+                youtubeResourceFloorMs = Math.max(0,
+                    Number(window.performance &&
+                        window.performance.now ?
+                        window.performance.now() : 0) - 5);
+            } catch (ignore) {
+                youtubeResourceFloorMs = 0;
+            }
+            bridge.youtubeRoute = youtubeRouteKey || 'none';
+            bridge.youtubeRouteEligible = !!youtubeRouteKey;
+            bridge.youtubeDirectFormat = false;
+            bridge.youtubeUrlSource = '';
+            bridge.youtubeItag = '';
+            return true;
+        }
+
+        function pruneStates() {
+            for (var i = states.length - 1; i >= 0; i--) {
+                if (nodeConnected(states[i].video))
+                    continue;
+                if (active === states[i]) {
+                    post(['v1', 'stop']);
+                    active = null;
+                    bridge.playing = false;
+                    bridge.fullscreen = false;
+                    bridge.lastRect = null;
+                }
+                cleanupState(states[i]);
+            }
+            bridge.videoCount = states.length;
+        }
+
+        function beginYouTubeNavigation() {
+            if (!isYouTubeHost)
+                return;
+            youtubeNavigationPending = true;
+            bridge.youtubeRouteEligible = false;
+            post(['v1', 'stop']);
+            if (active)
+                publishRect(active, 'rect', false);
+            if (youtubeNavigationTimer)
+                clearTimeout(youtubeNavigationTimer);
+            youtubeNavigationTimer = setTimeout(function () {
+                youtubeNavigationTimer = 0;
+                finishYouTubeNavigation('timeout');
+            }, 2000);
+        }
+
+        function finishYouTubeNavigation(reason) {
+            if (!isYouTubeHost)
+                return;
+            if (youtubeNavigationTimer) {
+                clearTimeout(youtubeNavigationTimer);
+                youtubeNavigationTimer = 0;
+            }
+            youtubeNavigationPending = false;
+            syncYouTubeRoute(reason);
+            bridge.youtubeRouteEligible = !!youtubeRouteKey;
+            pruneStates();
+            scan(documentRef);
+            updateYouTubeSource();
+        }
+
+        function installYouTubeRouteHooks() {
+            if (!isYouTubeHost)
+                return;
+            ['pushState', 'replaceState'].forEach(function (name) {
+                try {
+                    var original = window.history && window.history[name];
+                    if (typeof original !== 'function')
+                        return;
+                    window.history[name] = function () {
+                        var result = original.apply(this, arguments);
+                        setTimeout(function () {
+                            finishYouTubeNavigation('history-' + name);
+                        }, 0);
+                        return result;
+                    };
+                } catch (ignore) {}
+            });
+            documentRef.addEventListener('yt-navigate-start',
+                beginYouTubeNavigation, true);
+            documentRef.addEventListener('yt-navigate-finish', function () {
+                finishYouTubeNavigation('yt-finish');
+            }, true);
+            window.addEventListener('popstate', function () {
+                finishYouTubeNavigation('popstate');
+            }, false);
+            window.addEventListener('hashchange', function () {
+                finishYouTubeNavigation('hashchange');
+            }, false);
         }
 
         function mediaCanPlay(type) {
@@ -1774,12 +2091,25 @@
                 state.playButton.textContent = state.playing ? '\u275a\u275a' : '\u25b6';
         }
 
+        function stateEligible(state) {
+            if (!state || !nodeConnected(state.video))
+                return false;
+            if (!isYouTubeHost)
+                return true;
+            return !youtubeNavigationPending && !!youtubeRouteKey &&
+                state.routeKey === youtubeRouteKey;
+        }
+
         function youtubePlayerRect(fallbackRect) {
             var selectors = ['#player-container-id', 'ytm-player',
                 '.player-container', '#player'];
             var viewportWidth = Math.max(1, Math.round(window.innerWidth || 1));
             var viewportHeight = Math.max(1, Math.round(window.innerHeight || 1));
             var i;
+            if (!youtubeRouteKey || youtubeNavigationPending) {
+                bridge.youtubeGeometrySource = 'inactive-route';
+                return { left: 0, top: 0, width: 0, height: 0 };
+            }
             for (i = 0; i < selectors.length; i++) {
                 try {
                     var candidate = documentRef.querySelector(selectors[i]);
@@ -1809,14 +2139,18 @@
         }
 
         function rectFor(state) {
-            var rect = state.fullscreen ? {
+            var rect;
+            if (!stateEligible(state))
+                rect = { left: 0, top: 0, width: 0, height: 0 };
+            else
+                rect = state.fullscreen ? {
                 left: 0,
                 top: 0,
                 width: window.innerWidth,
                 height: window.innerHeight
-            } : state.video.getBoundingClientRect();
+                } : state.video.getBoundingClientRect();
             if (!state.fullscreen &&
-                    /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName) &&
+                    isYouTubeHost && stateEligible(state) &&
                     (!rect || rect.width < 64 || rect.height < 64))
                 rect = youtubePlayerRect(rect);
             var viewportWidth = Math.max(1, Math.round(window.innerWidth || 1));
@@ -1845,7 +2179,8 @@
         function updateControls(state, rect) {
             if (!state.controls)
                 return;
-            if (!rect.visible || (scrollHidden && state === active &&
+            if (!stateEligible(state) || !rect.visible ||
+                    (scrollHidden && state === active &&
                     !state.fullscreen)) {
                 state.controls.style.display = 'none';
                 return;
@@ -1864,7 +2199,8 @@
             if (!state)
                 return false;
             var rect = rectFor(state);
-            var nativeVisible = rect.visible && visibleOverride !== false;
+            var nativeVisible = stateEligible(state) && rect.visible &&
+                visibleOverride !== false;
             bridge.lastRect = rect;
             bridge.scrollHidden = scrollHidden;
             updateControls(state, rect);
@@ -1879,6 +2215,11 @@
         }
 
         function play(state) {
+            if (!stateEligible(state)) {
+                bridge.error = 'inactive-media-route';
+                post(['v1', 'stop']);
+                return window.Promise ? window.Promise.resolve() : undefined;
+            }
             var url = resolveUrl(state.video);
             var rect;
             if (!url) {
@@ -1926,6 +2267,7 @@
             bridge.playing = false;
             setStatus(state, '일시정지');
             post(['v1', 'pause']);
+            publishRect(state, 'rect', false);
             dispatch(state.video, 'pause');
         }
 
@@ -1976,6 +2318,12 @@
             var fullButton;
             if (!video || stateFor(video))
                 return video;
+            if (isYouTubeHost) {
+                var selectedVideo = youtubeVideoCandidate();
+                if (!youtubeRouteKey || youtubeNavigationPending ||
+                        !nodeConnected(video) || selectedVideo !== video)
+                    return video;
+            }
             state = {
                 video: video,
                 controls: null,
@@ -1984,8 +2332,35 @@
                 fullButton: null,
                 playing: false,
                 fullscreen: false,
-                status: '재생'
+                status: '재생',
+                routeKey: isYouTubeHost ? youtubeRouteKey : '',
+                previousReady: null,
+                previousFullscreen: null,
+                previousNativeSrc: null,
+                previousBackgroundImage: '',
+                canPlayTypeDescriptor: null,
+                playDescriptor: null,
+                pauseDescriptor: null,
+                playButtonHandler: null,
+                fullButtonHandler: null,
+                videoClickHandler: null
             };
+            try {
+                state.previousReady = video.getAttribute(
+                    'data-bb10-media-ready');
+                state.previousFullscreen = video.getAttribute(
+                    'data-bb10-media-fullscreen');
+                state.previousNativeSrc = video.getAttribute(
+                    'data-bb10-native-src');
+                state.previousBackgroundImage =
+                    String(video.style.backgroundImage || '');
+                state.canPlayTypeDescriptor =
+                    Object.getOwnPropertyDescriptor(video, 'canPlayType');
+                state.playDescriptor =
+                    Object.getOwnPropertyDescriptor(video, 'play');
+                state.pauseDescriptor =
+                    Object.getOwnPropertyDescriptor(video, 'pause');
+            } catch (ignore) {}
             states.push(state);
             bridge.videoCount = states.length;
             try {
@@ -2013,19 +2388,23 @@
             state.playButton = playButton;
             state.label = label;
             state.fullButton = fullButton;
-            playButton.addEventListener('click', function (event) {
+            state.playButtonHandler = function (event) {
                 event.preventDefault();
                 event.stopPropagation();
                 if (state.playing)
                     pause(state);
                 else
                     play(state);
-            }, true);
-            fullButton.addEventListener('click', function (event) {
+            };
+            playButton.addEventListener('click',
+                state.playButtonHandler, true);
+            state.fullButtonHandler = function (event) {
                 event.preventDefault();
                 event.stopPropagation();
                 toggleFullscreen(state);
-            }, true);
+            };
+            fullButton.addEventListener('click',
+                state.fullButtonHandler, true);
             try {
                 Object.defineProperty(video, 'canPlayType', {
                     configurable: true,
@@ -2042,10 +2421,11 @@
                     value: function () { pause(state); }
                 });
             } catch (ignore) {}
-            video.addEventListener('click', function () {
+            state.videoClickHandler = function () {
                 if (!state.playing)
                     play(state);
-            }, false);
+            };
+            video.addEventListener('click', state.videoClickHandler, false);
             publishRect(state, 'rect');
             return video;
         }
@@ -2054,6 +2434,16 @@
             var videos;
             var i;
             try {
+                if (isYouTubeHost) {
+                    syncYouTubeRoute('scan');
+                    pruneStates();
+                    if (!youtubeRouteKey || youtubeNavigationPending)
+                        return;
+                    var selected = youtubeVideoCandidate();
+                    if (selected)
+                        setup(selected);
+                    return;
+                }
                 if (root && String(root.tagName || '').toLowerCase() === 'video')
                     setup(root);
                 videos = (root || documentRef).querySelectorAll('video');
@@ -2170,8 +2560,12 @@
             } catch (ignore) {}
             documentRef.createElement = function (name, options) {
                 var element = originalCreateElement.call(this, name, options);
-                if (String(name || '').toLowerCase() === 'video')
-                    setTimeout(function () { setup(element); }, 0);
+                if (String(name || '').toLowerCase() === 'video') {
+                    if (isYouTubeHost)
+                        setTimeout(function () { scan(documentRef); }, 0);
+                    else
+                        setTimeout(function () { setup(element); }, 0);
+                }
                 return element;
             };
         }
@@ -2199,28 +2593,36 @@
         function youtubeObservedDirectUrl() {
             var candidates = [];
             var entries;
-            var videos;
             var selected = '';
             var selectedItag = '';
             var i;
 
+            if (!youtubeRouteKey || youtubeNavigationPending)
+                return '';
             try {
-                videos = documentRef.querySelectorAll('video');
-                for (i = 0; i < videos.length; i++)
-                    candidates.push(videos[i].currentSrc);
+                var candidateVideo = youtubeVideoCandidate();
+                if (candidateVideo)
+                    candidates.push(candidateVideo.currentSrc);
             } catch (ignore) {}
             try {
                 entries = window.performance &&
                     window.performance.getEntriesByType ?
                     window.performance.getEntriesByType('resource') : [];
-                for (i = entries.length - 1; i >= 0; i--)
-                    candidates.push(entries[i] && entries[i].name);
+                for (i = entries.length - 1; i >= 0; i--) {
+                    var entry = entries[i];
+                    if (!entry || (youtubeResourceFloorMs > 0 &&
+                            Number(entry.startTime || 0) <
+                                youtubeResourceFloorMs))
+                        continue;
+                    candidates.push(entry.name);
+                }
             } catch (ignore) {}
             bridge.youtubeObservedCandidates = candidates.length;
             for (i = 0; i < candidates.length; i++) {
                 var source;
                 var itag;
                 var mime;
+                var prepared;
                 if (!candidates[i] || !/^https?:\/\//i.test(candidates[i]))
                     continue;
                 try {
@@ -2233,13 +2635,16 @@
                             !(/video\/mp4/i.test(mime) &&
                               /avc1/i.test(mime) && /mp4a/i.test(mime)))
                         continue;
+                    prepared = prepareObservedGoogleVideoUrl(source);
+                    if (!prepared || youtubeRejectedUrls[prepared])
+                        continue;
                     if (itag === '18') {
-                        selected = prepareObservedGoogleVideoUrl(source);
+                        selected = prepared;
                         selectedItag = itag;
                         break;
                     }
                     if (!selected) {
-                        selected = prepareObservedGoogleVideoUrl(source);
+                        selected = prepared;
                         selectedItag = itag || 'combined-mp4';
                     }
                 } catch (ignore) {}
@@ -2329,18 +2734,17 @@
         }
 
         function updateYouTubeSource() {
-            if (!/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName))
+            if (!isYouTubeHost || !youtubeRouteKey ||
+                    youtubeNavigationPending)
                 return;
             var url = youtubeDirectUrl();
-            var videos;
-            var i;
+            var video = youtubeVideoCandidate();
             if (!url)
                 return;
-            videos = documentRef.querySelectorAll('video');
-            for (i = 0; i < videos.length; i++) {
-                videos[i].setAttribute('data-bb10-native-src', url);
-                setup(videos[i]);
-            }
+            if (!video)
+                return;
+            video.setAttribute('data-bb10-native-src', url);
+            setup(video);
             bridge.youtubeDirectFormat = true;
         }
 
@@ -2348,6 +2752,10 @@
             if (!active)
                 return;
             if (name === 'playing') {
+                if (!stateEligible(active)) {
+                    resetMediaBridge('native-playing-ineligible');
+                    return;
+                }
                 active.playing = true;
                 bridge.playing = true;
                 setStatus(active, '재생 중');
@@ -2357,34 +2765,47 @@
                 active.playing = false;
                 bridge.playing = false;
                 setStatus(active, '일시정지');
+                publishRect(active, 'rect', false);
                 dispatch(active.video, 'pause');
             } else if (name === 'ended') {
                 active.playing = false;
                 bridge.playing = false;
                 setStatus(active, '재생 완료');
+                publishRect(active, 'rect', false);
                 dispatch(active.video, 'ended');
             } else if (name === 'error') {
                 active.playing = false;
                 bridge.playing = false;
                 bridge.error = String(detail || 'native-error').slice(0, 80);
                 setStatus(active, '재생 오류');
+                publishRect(active, 'rect', false);
                 dispatch(active.video, 'error');
             }
         };
 
         installStyle();
         installConstructorSurfaces();
+        installYouTubeRouteHooks();
         scan(documentRef);
         post(['v1', 'probe', states.length, autoplaySmoke ? 1 : 0,
             documentRef.readyState]);
         if (window.MutationObserver && documentRef.documentElement) {
             new MutationObserver(function (records) {
+                if (isYouTubeHost) {
+                    syncYouTubeRoute('mutation');
+                    pruneStates();
+                    if (youtubeRouteKey && !youtubeNavigationPending &&
+                            (!active || !bridge.youtubeDirectFormat)) {
+                        scan(documentRef);
+                        updateYouTubeSource();
+                    }
+                    return;
+                }
                 for (var i = 0; i < records.length; i++) {
                     for (var j = 0; records[i].addedNodes &&
                             j < records[i].addedNodes.length; j++)
                         scan(records[i].addedNodes[j]);
                 }
-                updateYouTubeSource();
             }).observe(documentRef.documentElement,
                 { childList: true, subtree: true });
         }
@@ -2394,17 +2815,20 @@
             if (documentRef.hidden && active)
                 pause(active);
         }, false);
-        if (/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName)) {
-            var youtubePass = 0;
+        if (isYouTubeHost) {
             youtubeTimer = setInterval(function () {
-                youtubePass++;
+                var routeChanged = syncYouTubeRoute('poll');
+                pruneStates();
+                if (!youtubeRouteKey || youtubeNavigationPending)
+                    return;
+                if (!routeChanged && bridge.youtubeDirectFormat && active)
+                    return;
+                if (!routeChanged && youtubeDiscoveryPass >= 120 && !active)
+                    return;
+                youtubeDiscoveryPass++;
                 scan(documentRef);
                 updateYouTubeSource();
-                if (bridge.youtubeDirectFormat || youtubePass >= 120) {
-                    clearInterval(youtubeTimer);
-                    youtubeTimer = 0;
-                }
-            }, 500);
+            }, 1000);
         }
         if (autoplaySmoke) {
             var autoplayPass = 0;

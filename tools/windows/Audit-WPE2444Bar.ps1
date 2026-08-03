@@ -6179,6 +6179,19 @@ if ($ExpectedBuildId -ge 176) {
              $integrationText -notmatch "publishRect\(active,\s*'rect',\s*false\)")) {
         throw 'Packaged QNX media bridge must hide stale native planes and resynchronise geometry on animation frames'
     }
+    if ($ExpectedBuildId -ge 188 -and
+            ($integrationText -notmatch 'function\s+youtubeRouteIdentity\s*\(' -or
+             $integrationText -notmatch 'function\s+youtubeVideoCandidate\s*\(' -or
+             $integrationText -notmatch 'function\s+syncYouTubeRoute\s*\(' -or
+             $integrationText -notmatch "post\(\['v1',\s*'stop'\]\)" -or
+             $integrationText -notmatch "youtubeRouteEligible:\s*false" -or
+             $integrationText -notmatch 'youtubeResourceFloorMs' -or
+             $integrationText -notmatch "addEventListener\('yt-navigate-start'" -or
+             $integrationText -notmatch "addEventListener\('yt-navigate-finish'" -or
+             $integrationText -notmatch "var\s+video\s*=\s*youtubeVideoCandidate\(\)" -or
+             $integrationText -match "videos\[i\]\.setAttribute\('data-bb10-native-src'")) {
+        throw 'Packaged B188 YouTube bridge must gate native video by media route, bind one real player, reject stale resources, and stop on SPA navigation'
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
