@@ -199,6 +199,12 @@ if ($ExpectedBuildId -ge 183) {
         'Sec-Fetch-Dest'
     )
 }
+if ($ExpectedBuildId -ge 189) {
+    $requiredAppMarkers += @(
+        'BB10_QNX_MEDIA_ASPECT_CONTAIN_V1',
+        'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s'
+    )
+}
 if (-not $contractFinalized) {
     throw (
         'B161 E5 audit contract is not finalized. Pin the immutable E5 ' +
@@ -206,8 +212,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 188 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 189 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

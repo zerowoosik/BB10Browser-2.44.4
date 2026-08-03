@@ -45,6 +45,7 @@
 
 #include "bbutil.h"
 #include "hangul.h"
+#include "media_geometry.h"
 #include "media_qnx.h"
 
 #ifndef BB10_BUILD_DIAGNOSTICS
@@ -1091,6 +1092,8 @@ static int g_media_screen_width;
 static int g_media_screen_height;
 static bool g_media_screen_visible;
 static bool g_media_screen_fullscreen;
+static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
+    "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static long long g_media_last_poll_ms;
 static bool g_chrome_toolbar_visible;
 static bool g_chrome_touch_captured;
@@ -13873,18 +13876,56 @@ static void browser_media_publish_event(const char *name, unsigned int detail)
 
 static bool browser_media_apply_screen_window(const char *reason)
 {
+    int slot_position[2] = { g_media_screen_x, g_media_screen_y };
+    int slot_size[2] = { g_media_screen_width, g_media_screen_height };
     int position[2] = { g_media_screen_x, g_media_screen_y };
     int size[2] = { g_media_screen_width, g_media_screen_height };
+    int source_size[2] = { 0, 0 };
+    int buffer_size[2] = { 0, 0 };
     int visible = g_media_screen_visible ? 1 : 0;
     int sensitivity = SCREEN_SENSITIVITY_NEVER;
     int zorder = MEDIA_WINDOW_ZORDER;
+    int source_rc;
+    int buffer_rc;
     int position_rc;
     int size_rc;
     int visible_rc;
     int zorder_rc;
+    int aspect_width = 0;
+    int aspect_height = 0;
+    bb10_media_aspect_fit_t aspect_fit = BB10_MEDIA_ASPECT_INVALID;
+    const char *aspect_name = "unavailable";
 
     if (!g_media_screen_window)
         return false;
+    (void)g_bb10_media_aspect_contract[0];
+    source_rc = screen_get_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_SOURCE_SIZE, source_size);
+    buffer_rc = screen_get_window_property_iv(g_media_screen_window,
+            SCREEN_PROPERTY_BUFFER_SIZE, buffer_size);
+    if (source_rc == 0 && source_size[0] > 0 && source_size[1] > 0) {
+        aspect_width = source_size[0];
+        aspect_height = source_size[1];
+    } else if (buffer_rc == 0 && buffer_size[0] > 0 && buffer_size[1] > 0) {
+        aspect_width = buffer_size[0];
+        aspect_height = buffer_size[1];
+    }
+    aspect_fit = bb10_media_fit_contain(slot_position[0], slot_position[1],
+            slot_size[0], slot_size[1], aspect_width, aspect_height,
+            &position[0], &position[1], &size[0], &size[1]);
+    switch (aspect_fit) {
+    case BB10_MEDIA_ASPECT_UNCHANGED:
+        aspect_name = "unchanged";
+        break;
+    case BB10_MEDIA_ASPECT_FIT_WIDTH:
+        aspect_name = "fit-width";
+        break;
+    case BB10_MEDIA_ASPECT_FIT_HEIGHT:
+        aspect_name = "fit-height";
+        break;
+    default:
+        break;
+    }
     if (size[0] <= 0 || size[1] <= 0)
         visible = 0;
     position_rc = screen_set_window_property_iv(g_media_screen_window,
@@ -13905,6 +13946,11 @@ static bool browser_media_apply_screen_window(const char *reason)
             g_media_screen_fullscreen ? 1 : 0,
             position_rc, size_rc, zorder_rc, visible_rc,
             reason ? reason : "unknown");
+    app_log("GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s",
+            slot_position[0], slot_position[1], slot_size[0], slot_size[1],
+            source_size[0], source_size[1], buffer_size[0], buffer_size[1],
+            position[0], position[1], size[0], size[1], aspect_name,
+            source_rc, buffer_rc, reason ? reason : "unknown");
     if (position_rc || size_rc || zorder_rc || visible_rc) {
         if (errno == ESRCH || errno == ENOENT)
             g_media_screen_window = NULL;

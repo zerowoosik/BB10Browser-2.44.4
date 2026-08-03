@@ -6201,6 +6201,27 @@ if ($ExpectedBuildId -ge 176) {
              $integrationText -match "videos\[i\]\.setAttribute\('data-bb10-native-src'")) {
         throw 'Packaged B188 YouTube bridge must gate native video by media route, bind one real player, reject stale resources, and stop on SPA navigation'
     }
+    if ($ExpectedBuildId -ge 189) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'BB10_QNX_MEDIA_ASPECT_CONTAIN_V1',
+                'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s'
+            )
+        $geometrySourceText = Get-PinnedAppSourceText `
+            -GitPath 'media_geometry.h'
+        $mediaSourceText = Get-PinnedAppSourceText -GitPath 'media_qnx.c'
+        if (-not $mainSourceText.Contains('bb10_media_fit_contain(') -or
+                -not $mainSourceText.Contains('SCREEN_PROPERTY_SOURCE_SIZE') -or
+                -not $mainSourceText.Contains('SCREEN_PROPERTY_BUFFER_SIZE') -or
+                -not $geometrySourceText.Contains(
+                    'source_cross = (long long)source_width * slot_height;') -or
+                -not $geometrySourceText.Contains(
+                    'slot_cross = (long long)source_height * slot_width;') -or
+                -not $mediaSourceText.Contains('nodstviewport=1')) {
+            throw 'Packaged B189 media bridge must derive a centered contain rectangle from the decoder source geometry while retaining single-owner destination viewport control'
+        }
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
