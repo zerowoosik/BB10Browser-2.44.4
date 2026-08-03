@@ -384,6 +384,10 @@ if ($PrivacySelfTest) {
         [pscustomobject]@{
             Input = 'uri=x://single-letter/dummy'
             Expected = 'uri=x://redacted.invalid'
+        },
+        [pscustomobject]@{
+            Input = 'BB10_WPE2444_QNX_SLOW_SCRIPT_ATTRIBUTION_E7 event=slow-classic-script duration_us=3200000 source_bytes=900000 source_kind=http source_host=m.naver.com source_path=/static/main.js'
+            Expected = 'BB10_WPE2444_QNX_SLOW_SCRIPT_ATTRIBUTION_E7 event=slow-classic-script duration_us=3200000 source_bytes=900000 source_kind=http source_host=m.naver.com source_path=/static/main.js'
         }
     )
     foreach ($privacyCase in $privacyCases) {

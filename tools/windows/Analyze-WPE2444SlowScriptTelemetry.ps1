@@ -14,15 +14,16 @@ $marker = 'BB10_WPE2444_QNX_SLOW_SCRIPT_ATTRIBUTION_E7'
 $pattern = [regex]::new(
     [regex]::Escape($marker) +
     ' event=slow-classic-script duration_us=([0-9]+)' +
-    ' source_bytes=([0-9]+) source_kind=([^ ]+) source=(.*)$',
+    ' source_bytes=([0-9]+) source_kind=([^ ]+)' +
+    ' source_host=([^ ]+) source_path=(.*)$',
     [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 
 if ($SelfTest) {
     $lines = @(
-        "[WEBKIT] $marker event=slow-classic-script duration_us=3200000 source_bytes=900000 source_kind=http source=https://m.naver.com/static/main.js",
-        "[WEBKIT] $marker event=slow-classic-script duration_us=500000 source_bytes=900000 source_kind=http source=https://m.naver.com/static/main.js",
-        "[WEBKIT] $marker event=slow-classic-script duration_us=200000 source_bytes=80000 source_kind=http source=https://tracker.example/t.js",
-        "[WEBKIT] $marker event=slow-classic-script duration_us=150000 source_bytes=1200 source_kind=inline-or-non-http source=omitted"
+        "[WEBKIT] $marker event=slow-classic-script duration_us=3200000 source_bytes=900000 source_kind=http source_host=m.naver.com source_path=/static/main.js",
+        "[WEBKIT] $marker event=slow-classic-script duration_us=500000 source_bytes=900000 source_kind=http source_host=m.naver.com source_path=/static/main.js",
+        "[WEBKIT] $marker event=slow-classic-script duration_us=200000 source_bytes=80000 source_kind=http source_host=tracker.example source_path=/t.js",
+        "[WEBKIT] $marker event=slow-classic-script duration_us=150000 source_bytes=1200 source_kind=inline-or-non-http source_host=omitted source_path=omitted"
     )
     $resolvedInputs = @('self-test')
 } else {
@@ -61,13 +62,14 @@ foreach ($line in $lines) {
         duration_us = $durationMicroseconds
         source_bytes = [long]$match.Groups[2].Value
         source_kind = $match.Groups[3].Value
-        source = $match.Groups[4].Value.Trim()
+        source_host = $match.Groups[4].Value
+        source_path = $match.Groups[5].Value.Trim()
     })
 }
 
 $aggregates = @(
     $events |
-        Group-Object source_kind, source |
+        Group-Object source_kind, source_host, source_path |
         ForEach-Object {
             $groupEvents = @($_.Group)
             $totalMicroseconds = [long](
@@ -76,7 +78,8 @@ $aggregates = @(
                 ($groupEvents | Measure-Object duration_us -Maximum).Maximum)
             [pscustomobject]@{
                 source_kind = $groupEvents[0].source_kind
-                source = $groupEvents[0].source
+                source_host = $groupEvents[0].source_host
+                source_path = $groupEvents[0].source_path
                 calls = $groupEvents.Count
                 total_ms = [Math]::Round($totalMicroseconds / 1000.0, 3)
                 max_ms = [Math]::Round($maximumMicroseconds / 1000.0, 3)
@@ -86,7 +89,8 @@ $aggregates = @(
             }
         } |
         Sort-Object @{ Expression = 'total_ms'; Descending = $true },
-            @{ Expression = 'max_ms'; Descending = $true }, source
+            @{ Expression = 'max_ms'; Descending = $true }, source_host,
+            source_path
 )
 
 $result = [ordered]@{
@@ -101,8 +105,8 @@ $result = [ordered]@{
 
 if ($SelfTest) {
     if ($aggregates.Count -ne 3 -or
-            $aggregates[0].source -cne
-                'https://m.naver.com/static/main.js' -or
+            $aggregates[0].source_host -cne 'm.naver.com' -or
+            $aggregates[0].source_path -cne '/static/main.js' -or
             $aggregates[0].calls -ne 2 -or
             $aggregates[0].total_ms -ne 3700 -or
             $aggregates[0].max_ms -ne 3200) {
