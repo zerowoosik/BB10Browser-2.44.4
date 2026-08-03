@@ -930,8 +930,13 @@ $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
 if (-not $backendText.Contains('GATE6_WEBVIEW_RESIZE_SKIP role=%s target=%p size=%ux%u reason=unchanged')) {
     throw 'BB10 backend must skip unchanged Screen resize transactions'
 }
-$integrationText = [IO.File]::ReadAllText(
-    (Join-Path $staging 'assets\browser-integration.js'))
+$integrationPath = Join-Path $staging 'assets\browser-integration.js'
+$integrationMaxBytes = 262144
+$integrationBytes = [IO.File]::ReadAllBytes($integrationPath)
+if ($integrationBytes.Length -ge $integrationMaxBytes) {
+    throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
+}
+$integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
 $inputBridgeText = [IO.File]::ReadAllText(
     (Join-Path $staging 'assets\input-bridge.js'))
 $chromeText = [IO.File]::ReadAllText(
@@ -6093,7 +6098,11 @@ if ($ExpectedBuildId -ge 176) {
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
                 'GATE10_MEDIA_PROBE videos=%d autoplay=%d ready=%s',
-                'GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media'
+                $(if ($ExpectedBuildId -ge 188) {
+                    'GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media'
+                } else {
+                    'GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media'
+                })
             )
     }
     if ($ExpectedBuildId -ge 178 -and

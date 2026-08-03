@@ -117,7 +117,7 @@
 #define MEDIA_WINDOW_ID_PREFIX "BB10Browser44-Media-"
 #define MEDIA_WINDOW_ZORDER 100
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
-#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 131072
+#define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 262144
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
 #define CHROME_VIEW_HTML_MAX_BYTES 16384
 #define CHROME_VIEW_WIDTH 720
@@ -13533,11 +13533,12 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media",
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media",
                 content ? 1 : 0,
                 injected_frames == 0 ? "all-diagnostic" : "top",
                 (unsigned int)integration_script_length,
                 (unsigned int)raw_length,
+                (unsigned int)BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
                 (unsigned int)address_removed,
                 (unsigned int)probe_removed,
                 integration_script_path_used,
@@ -13547,8 +13548,9 @@ static void browser_install_document_start_policy(void)
                 g_slack_captcha_probe_enabled ? "slack-probe" :
                 "slack-probe-stripped");
     } else {
-        app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d path=%s",
-                errno, integration_script_path_used);
+        app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d max_bytes=%u path=%s",
+                errno, (unsigned int)BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
+                integration_script_path_used);
     }
     free(integration_script);
 
