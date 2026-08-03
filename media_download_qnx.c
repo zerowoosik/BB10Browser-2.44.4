@@ -115,7 +115,7 @@ static void *download_thread_main(void *opaque)
     g_object_set(G_OBJECT(session),
             "user-agent", user_agent,
             "timeout", 45U,
-            NULL);
+            (void *)0);
     ca_file = getenv("BB10_MEDIA_CAINFO");
     if (ca_file && ca_file[0]) {
         tls_database = g_tls_file_database_new(ca_file, &glib_error);
@@ -125,7 +125,7 @@ static void *download_thread_main(void *opaque)
             goto failed;
         }
         g_object_set(G_OBJECT(session),
-                "tls-database", tls_database, NULL);
+                "tls-database", tls_database, (void *)0);
     }
     message = soup_message_new("GET", download->url);
     if (!message) {
