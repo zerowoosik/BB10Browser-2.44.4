@@ -1664,6 +1664,37 @@
         };
         window.__bb10NativeMediaBridge = bridge;
 
+        /* The BB10 native bridge accepts one muxed H.264/AAC input. Keep the
+         * engine's MediaSource support enabled globally, but make YouTube use
+         * its progressive MP4 fallback instead of separate DASH video/audio
+         * tracks that this bridge cannot synchronise as two renderer inputs. */
+        if (/(^|\.)(youtube\.com|youtu\.be)$/.test(hostName)) {
+            var mseNames = ['MediaSource', 'WebKitMediaSource',
+                'ManagedMediaSource'];
+            var mseDisabled = 0;
+            for (var mseIndex = 0; mseIndex < mseNames.length; mseIndex++) {
+                try {
+                    if (typeof window[mseNames[mseIndex]] !== 'undefined') {
+                        Object.defineProperty(window, mseNames[mseIndex], {
+                            configurable: true,
+                            writable: true,
+                            value: undefined
+                        });
+                        if (typeof window[mseNames[mseIndex]] === 'undefined')
+                            mseDisabled++;
+                    }
+                } catch (ignore) {
+                    try {
+                        window[mseNames[mseIndex]] = undefined;
+                        if (typeof window[mseNames[mseIndex]] === 'undefined')
+                            mseDisabled++;
+                    } catch (ignoreAgain) {}
+                }
+            }
+            bridge.youtubeMsePolicy = 'progressive-native';
+            bridge.youtubeMseDisabled = mseDisabled;
+        }
+
         function post(parts) {
             if (!messageHandler)
                 return false;

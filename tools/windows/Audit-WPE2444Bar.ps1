@@ -6160,6 +6160,12 @@ if ($ExpectedBuildId -ge 176) {
              $integrationText -notmatch "transient\s*=\s*\['range',\s*'rn',\s*'rbuf'\]")) {
         throw 'Packaged YouTube bridge must use a successfully observed combined MP4 resource URL'
     }
+    if ($ExpectedBuildId -ge 185 -and
+            ($integrationText -notmatch "mseNames\s*=\s*\['MediaSource',\s*'WebKitMediaSource'" -or
+             $integrationText -notmatch "youtubeMsePolicy\s*=\s*'progressive-native'" -or
+             $integrationText -notmatch 'youtubeMseDisabled\s*=\s*mseDisabled')) {
+        throw 'Packaged YouTube bridge must select progressive MP4 while leaving engine MediaSource globally enabled'
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
