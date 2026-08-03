@@ -6211,7 +6211,8 @@ if ($ExpectedBuildId -ge 176) {
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
                 'BB10_QNX_MEDIA_ASPECT_CONTAIN_V1',
-                'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s'
+                'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s',
+                'BB10_WPE_IMAGE_ASYNC_DECODE_THRESHOLD_KB'
             )
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path $wpeProcessWrapper `
@@ -6231,11 +6232,15 @@ if ($ExpectedBuildId -ge 176) {
                 -not $mediaSourceText.Contains('nodstviewport=1') -or
                 -not $mainSourceText.Contains(
                     'setenv("BB10_WPE_SLOW_SCRIPT_TELEMETRY",') -or
+                -not $mainSourceText.Contains(
+                    '"image-async-decode-threshold-kb", 0, 64, 4096') -or
+                -not $mainSourceText.Contains(
+                    '"BB10_WPE_IMAGE_ASYNC_DECODE_THRESHOLD_KB",') -or
                 -not $wrapperB189SourceText.Contains(
                     'environment_is_enabled("BB10_WPE_SLOW_SCRIPT_TELEMETRY")') -or
                 -not $wrapperB189SourceText.Contains(
                     '(phase_telemetry || slow_script_telemetry) && !general_trace')) {
-            throw 'Packaged B189 must derive a centered media contain rectangle and keep opt-in slow-script telemetry WebProcess-only and RAM-backed'
+            throw 'Packaged B189 must derive a centered media contain rectangle, route the reversible E7 image threshold, and keep opt-in slow-script telemetry WebProcess-only and RAM-backed'
         }
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or

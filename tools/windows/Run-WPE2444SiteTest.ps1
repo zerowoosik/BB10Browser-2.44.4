@@ -28,6 +28,8 @@ param(
     [string]$SlowScriptTelemetry = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$ImageDecoderPriorityBoost = 'auto',
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 64 -and $_ -le 4096) })]
+    [int]$ImageAsyncDecodeThresholdKB = 0,
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscRegexpJit = 'auto',
     [ValidateScript({ $_ -eq 0 -or ($_ -ge 64 -and $_ -le 1024) })]
@@ -697,6 +699,10 @@ try {
         $testSettings['image-decoder-priority-boost'] =
             $ImageDecoderPriorityBoost
     }
+    if ($ImageAsyncDecodeThresholdKB -gt 0) {
+        $testSettings['image-async-decode-threshold-kb'] =
+            "$ImageAsyncDecodeThresholdKB"
+    }
     if ($effectiveJscRegexpJit -ne 'auto') {
         $testSettings['jsc-regexp-jit'] = $effectiveJscRegexpJit
     }
@@ -1296,6 +1302,7 @@ $result = [ordered]@{
     webcore_phase_telemetry = $effectiveWebCorePhaseTelemetry
     slow_script_telemetry = $effectiveSlowScriptTelemetry
     image_decoder_priority_boost = $ImageDecoderPriorityBoost
+    image_async_decode_threshold_kb = $ImageAsyncDecodeThresholdKB
     jsc_regexp_jit = $effectiveJscRegexpJit
     jsc_ram_mb = $effectiveJscRamMB
     jsc_baseline_threshold = $effectiveJscBaselineThreshold
