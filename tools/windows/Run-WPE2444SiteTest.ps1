@@ -530,6 +530,24 @@ $effectiveJscConcurrentGc = if ($CleanPerformance -and
 } else {
     $JscConcurrentGc
 }
+$effectiveJscGcTelemetry = if ($CleanPerformance -and
+        $JscGcTelemetry -eq 'auto') {
+    'off'
+} else {
+    $JscGcTelemetry
+}
+$effectiveWebCorePhaseTelemetry = if ($CleanPerformance -and
+        $WebCorePhaseTelemetry -eq 'auto') {
+    'off'
+} else {
+    $WebCorePhaseTelemetry
+}
+$effectiveSlowScriptTelemetry = if ($CleanPerformance -and
+        $SlowScriptTelemetry -eq 'auto') {
+    'off'
+} else {
+    $SlowScriptTelemetry
+}
 $effectiveJscRegexpJit = if ($CleanPerformance -and
         $JscRegexpJit -eq 'auto') {
     'off'
@@ -663,16 +681,17 @@ try {
     if ($JscGcMarkers -gt 0) {
         $testSettings['jsc-gc-markers'] = "$JscGcMarkers"
     }
-    if ($JscGcTelemetry -ne 'auto') {
-        $testSettings['jsc-gc-telemetry'] = $JscGcTelemetry
+    if ($effectiveJscGcTelemetry -ne 'auto') {
+        $testSettings['jsc-gc-telemetry'] =
+            $effectiveJscGcTelemetry
     }
-    if ($WebCorePhaseTelemetry -ne 'auto') {
+    if ($effectiveWebCorePhaseTelemetry -ne 'auto') {
         $testSettings['webcore-phase-telemetry'] =
-            $WebCorePhaseTelemetry
+            $effectiveWebCorePhaseTelemetry
     }
-    if ($SlowScriptTelemetry -ne 'auto') {
+    if ($effectiveSlowScriptTelemetry -ne 'auto') {
         $testSettings['slow-script-telemetry'] =
-            $SlowScriptTelemetry
+            $effectiveSlowScriptTelemetry
     }
     if ($ImageDecoderPriorityBoost -ne 'auto') {
         $testSettings['image-decoder-priority-boost'] =
@@ -1273,9 +1292,9 @@ $result = [ordered]@{
     jsc_concurrent_jit = $effectiveJscConcurrentJit
     jsc_concurrent_gc = $effectiveJscConcurrentGc
     jsc_gc_markers = $JscGcMarkers
-    jsc_gc_telemetry = $JscGcTelemetry
-    webcore_phase_telemetry = $WebCorePhaseTelemetry
-    slow_script_telemetry = $SlowScriptTelemetry
+    jsc_gc_telemetry = $effectiveJscGcTelemetry
+    webcore_phase_telemetry = $effectiveWebCorePhaseTelemetry
+    slow_script_telemetry = $effectiveSlowScriptTelemetry
     image_decoder_priority_boost = $ImageDecoderPriorityBoost
     jsc_regexp_jit = $effectiveJscRegexpJit
     jsc_ram_mb = $effectiveJscRamMB
