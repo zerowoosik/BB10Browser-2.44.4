@@ -1646,6 +1646,8 @@
         var states = [];
         var active = null;
         var updateTimer = 0;
+        var scrollSettleTimer = 0;
+        var scrollHidden = false;
         var youtubeTimer = 0;
         var autoplayTimer = 0;
         var autoplaySmoke = /(?:[?&#])bb10_media_autoplay=1(?:&|$)/.test(
@@ -1660,7 +1662,10 @@
             fullscreen: false,
             error: '',
             videoCount: 0,
-            lastRect: null
+            lastRect: null,
+            scrollPolicy: 'hide-until-settled',
+            scrollSettleMs: 80,
+            scrollHidden: false
         };
         window.__bb10NativeMediaBridge = bridge;
 
@@ -1840,7 +1845,8 @@
         function updateControls(state, rect) {
             if (!state.controls)
                 return;
-            if (!rect.visible) {
+            if (!rect.visible || (scrollHidden && state === active &&
+                    !state.fullscreen)) {
                 state.controls.style.display = 'none';
                 return;
             }
@@ -1854,17 +1860,20 @@
             state.controls.style.height = rect.controlHeight + 'px';
         }
 
-        function publishRect(state, action) {
+        function publishRect(state, action, visibleOverride) {
             if (!state)
                 return false;
             var rect = rectFor(state);
+            var nativeVisible = rect.visible && visibleOverride !== false;
+            bridge.lastRect = rect;
+            bridge.scrollHidden = scrollHidden;
             updateControls(state, rect);
             return post([
                 'v1', action || 'rect',
                 Math.round(rect.left), Math.round(rect.top),
                 Math.round(rect.width), Math.round(rect.height),
                 rect.viewportWidth, rect.viewportHeight,
-                rect.visible ? 1 : 0,
+                nativeVisible ? 1 : 0,
                 state.fullscreen ? 1 : 0
             ]);
         }
@@ -1924,6 +1933,14 @@
             if (!state)
                 return;
             state.fullscreen = !state.fullscreen;
+            if (state.fullscreen && scrollHidden) {
+                scrollHidden = false;
+                bridge.scrollHidden = false;
+                if (scrollSettleTimer) {
+                    clearTimeout(scrollSettleTimer);
+                    scrollSettleTimer = 0;
+                }
+            }
             bridge.fullscreen = state.fullscreen;
             if (state.fullscreen) {
                 state.video.setAttribute('data-bb10-media-fullscreen', '1');
@@ -2045,16 +2062,44 @@
             } catch (ignore) {}
         }
 
+        function flushGeometryUpdate() {
+            updateTimer = 0;
+            for (var i = 0; i < states.length; i++)
+                updateControls(states[i], rectFor(states[i]));
+            if (active)
+                publishRect(active, 'rect',
+                    scrollHidden && !active.fullscreen ? false : undefined);
+        }
+
         function scheduleUpdate() {
             if (updateTimer)
                 return;
-            updateTimer = setTimeout(function () {
-                updateTimer = 0;
-                for (var i = 0; i < states.length; i++)
-                    updateControls(states[i], rectFor(states[i]));
-                if (active)
-                    publishRect(active, 'rect');
-            }, 60);
+            if (typeof window.requestAnimationFrame === 'function')
+                updateTimer = window.requestAnimationFrame(flushGeometryUpdate);
+            else
+                updateTimer = setTimeout(flushGeometryUpdate, 16);
+        }
+
+        function scheduleScrollUpdate() {
+            if (active && !active.fullscreen) {
+                if (!scrollHidden) {
+                    scrollHidden = true;
+                    bridge.scrollHidden = true;
+                    /* A QNX mm-renderer Screen window is not part of the WPE
+                     * layer tree. Hide it before the compositor advances so
+                     * a stale native frame never slides over the DOM poster. */
+                    publishRect(active, 'rect', false);
+                }
+                if (scrollSettleTimer)
+                    clearTimeout(scrollSettleTimer);
+                scrollSettleTimer = setTimeout(function () {
+                    scrollSettleTimer = 0;
+                    scrollHidden = false;
+                    bridge.scrollHidden = false;
+                    scheduleUpdate();
+                }, bridge.scrollSettleMs);
+            }
+            scheduleUpdate();
         }
 
         function installConstructorSurfaces() {
@@ -2343,7 +2388,7 @@
             }).observe(documentRef.documentElement,
                 { childList: true, subtree: true });
         }
-        window.addEventListener('scroll', scheduleUpdate, true);
+        window.addEventListener('scroll', scheduleScrollUpdate, true);
         window.addEventListener('resize', scheduleUpdate, false);
         documentRef.addEventListener('visibilitychange', function () {
             if (documentRef.hidden && active)

@@ -6172,6 +6172,13 @@ if ($ExpectedBuildId -ge 176) {
              $integrationText -notmatch 'Math\.round\(viewportWidth\s*\*\s*9\s*/\s*16\)')) {
         throw 'Packaged YouTube bridge must keep zero-sized video elements visible through bounded 16:9 geometry'
     }
+    if ($ExpectedBuildId -ge 187 -and
+            ($integrationText -notmatch "scrollPolicy:\s*'hide-until-settled'" -or
+             $integrationText -notmatch 'function\s+scheduleScrollUpdate\s*\(' -or
+             $integrationText -notmatch 'requestAnimationFrame\(flushGeometryUpdate\)' -or
+             $integrationText -notmatch "publishRect\(active,\s*'rect',\s*false\)")) {
+        throw 'Packaged QNX media bridge must hide stale native planes and resynchronise geometry on animation frames'
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
