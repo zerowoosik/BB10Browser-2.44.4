@@ -6153,6 +6153,13 @@ if ($ExpectedBuildId -ge 176) {
                 'Sec-Fetch-Dest'
             )
     }
+    if ($ExpectedBuildId -ge 184 -and
+            ($integrationText -notmatch 'function\s+youtubeObservedDirectUrl\s*\(' -or
+             $integrationText -notmatch 'function\s+prepareObservedGoogleVideoUrl\s*\(' -or
+             $integrationText -notmatch "youtubeUrlSource\s*=\s*'observed-resource'" -or
+             $integrationText -notmatch "transient\s*=\s*\['range',\s*'rn',\s*'rbuf'\]")) {
+        throw 'Packaged YouTube bridge must use a successfully observed combined MP4 resource URL'
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or

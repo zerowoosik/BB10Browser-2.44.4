@@ -49,8 +49,8 @@ if (-not $contractFinalized) {
     )
 }
 
-if ($BuildId -notin @(180, 181, 182, 183)) {
-    throw 'The isolated E6 qnx-media experiment supports BuildId 180 through 183.'
+if ($BuildId -notin @(180, 181, 182, 183, 184)) {
+    throw 'The isolated E6 qnx-media experiment supports BuildId 180 through 184.'
 }
 $candidatePackageProfile = "b$BuildId-e6-qnx-media-r1"
 $expectedBasePackageProfile = "b$BuildId-e5-consolidated-r1"

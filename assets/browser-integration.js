@@ -2062,7 +2062,7 @@
             };
         }
 
-        function youtubeDirectUrl() {
+        function youtubeInitialDirectUrl() {
             var response = window.ytInitialPlayerResponse;
             var formats;
             var i;
@@ -2079,6 +2079,99 @@
                         return compactGoogleVideoUrl(formats[i].url);
                 }
             } catch (ignore) {}
+            return '';
+        }
+
+        function youtubeObservedDirectUrl() {
+            var candidates = [];
+            var entries;
+            var videos;
+            var selected = '';
+            var selectedItag = '';
+            var i;
+
+            try {
+                videos = documentRef.querySelectorAll('video');
+                for (i = 0; i < videos.length; i++)
+                    candidates.push(videos[i].currentSrc);
+            } catch (ignore) {}
+            try {
+                entries = window.performance &&
+                    window.performance.getEntriesByType ?
+                    window.performance.getEntriesByType('resource') : [];
+                for (i = entries.length - 1; i >= 0; i--)
+                    candidates.push(entries[i] && entries[i].name);
+            } catch (ignore) {}
+            bridge.youtubeObservedCandidates = candidates.length;
+            for (i = 0; i < candidates.length; i++) {
+                var source;
+                var itag;
+                var mime;
+                if (!candidates[i] || !/^https?:\/\//i.test(candidates[i]))
+                    continue;
+                try {
+                    source = new URL(String(candidates[i]), location.href);
+                    if (!/(^|\.)googlevideo\.com$/i.test(source.hostname))
+                        continue;
+                    itag = String(source.searchParams.get('itag') || '');
+                    mime = String(source.searchParams.get('mime') || '');
+                    if (itag !== '18' && itag !== '22' &&
+                            !(/video\/mp4/i.test(mime) &&
+                              /avc1/i.test(mime) && /mp4a/i.test(mime)))
+                        continue;
+                    if (itag === '18') {
+                        selected = prepareObservedGoogleVideoUrl(source);
+                        selectedItag = itag;
+                        break;
+                    }
+                    if (!selected) {
+                        selected = prepareObservedGoogleVideoUrl(source);
+                        selectedItag = itag || 'combined-mp4';
+                    }
+                } catch (ignore) {}
+            }
+            if (selected) {
+                bridge.youtubeUrlSource = 'observed-resource';
+                bridge.youtubeItag = selectedItag;
+            }
+            return selected;
+        }
+
+        function prepareObservedGoogleVideoUrl(value) {
+            var source;
+            var signed = {};
+            var signedLists = ['sparams', 'lsparams'];
+            var transient = ['range', 'rn', 'rbuf'];
+            var i;
+            var j;
+            try {
+                source = value instanceof URL ? value :
+                    new URL(String(value || ''), location.href);
+                for (i = 0; i < signedLists.length; i++) {
+                    var list = String(source.searchParams.get(
+                        signedLists[i]) || '').split(',');
+                    for (j = 0; j < list.length; j++)
+                        signed[list[j]] = true;
+                }
+                for (i = 0; i < transient.length; i++) {
+                    if (!signed[transient[i]])
+                        source.searchParams.delete(transient[i]);
+                }
+                return source.href;
+            } catch (ignore) {
+                return '';
+            }
+        }
+
+        function youtubeDirectUrl() {
+            var observed = youtubeObservedDirectUrl();
+            if (observed)
+                return observed;
+            /* Initial player-response URLs can contain an untransformed
+             * throttling signature. They are useful as capability evidence,
+             * but must not be sent to the native downloader before WebKit's
+             * player has emitted a successfully requested resource URL. */
+            bridge.youtubeInitialDirectFormat = !!youtubeInitialDirectUrl();
             return '';
         }
 

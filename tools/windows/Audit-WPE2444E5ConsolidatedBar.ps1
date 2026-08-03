@@ -199,7 +199,6 @@ if ($ExpectedBuildId -ge 183) {
         'Sec-Fetch-Dest'
     )
 }
-
 if (-not $contractFinalized) {
     throw (
         'B161 E5 audit contract is not finalized. Pin the immutable E5 ' +
@@ -207,8 +206,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 183 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 184 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

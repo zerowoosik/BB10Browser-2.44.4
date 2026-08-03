@@ -58,8 +58,8 @@ if (-not $contractFinalized) {
         'engine SHA-256 values before use.'
     )
 }
-if ($ExpectedBuildId -notin @(180, 181, 182, 183)) {
-    throw 'The E6 qnx-media audit supports BuildId 180 through 183.'
+if ($ExpectedBuildId -notin @(180, 181, 182, 183, 184)) {
+    throw 'The E6 qnx-media audit supports BuildId 180 through 184.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e6-qnx-media-r1"
 
