@@ -152,9 +152,9 @@ static void configure_process_private_environment(const char *base)
 }
 
 /* Rooted Release launches inherit /dev/null for stdout/stderr. Redirect only
- * when an explicit RAM-backed trace is requested; phase telemetry alone opens
- * only WebProcess stderr. Production-off and NetworkProcess phase-only runs
- * retain the zero-I/O /dev/null path. */
+ * when an explicit RAM-backed trace is requested; phase or slow-script
+ * telemetry alone opens only WebProcess stderr. Production-off and
+ * NetworkProcess telemetry-only runs retain the zero-I/O /dev/null path. */
 static void redirect_child_stdio_if_tracing(const char *base)
 {
     const char *log_dir;
@@ -167,15 +167,17 @@ static void redirect_child_stdio_if_tracing(const char *base)
         || environment_is_enabled("BB10_WPE_IPC_TRACE");
     int phase_telemetry = strcmp(base, "WPEWebProcess") == 0
         && environment_is_enabled("BB10_WPE_WEBCORE_PHASE_TELEMETRY");
+    int slow_script_telemetry = strcmp(base, "WPEWebProcess") == 0
+        && environment_is_enabled("BB10_WPE_SLOW_SCRIPT_TELEMETRY");
 
-    if (!general_trace && !phase_telemetry)
+    if (!general_trace && !phase_telemetry && !slow_script_telemetry)
         return;
     /*
-     * Phase-only telemetry is deliberately RAM-only even when the general
+     * WebCore-only telemetry is deliberately RAM-only even when the general
      * diagnostic destination was configured as flash. This prevents an E1
-     * A/B run from turning periodic WebCore samples into persistent I/O.
+     * A/B run from turning phase or slow-script samples into persistent I/O.
      */
-    log_dir = phase_telemetry && !general_trace
+    log_dir = (phase_telemetry || slow_script_telemetry) && !general_trace
         ? "/dev/shmem"
         : getenv("BB10_WPE_CHILD_LOG_DIR");
     if (!log_dir || !log_dir[0])

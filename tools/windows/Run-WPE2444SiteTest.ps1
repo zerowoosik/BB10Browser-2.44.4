@@ -25,6 +25,8 @@ param(
     [ValidateSet('auto', 'on', 'off')]
     [string]$WebCorePhaseTelemetry = 'auto',
     [ValidateSet('auto', 'on', 'off')]
+    [string]$SlowScriptTelemetry = 'auto',
+    [ValidateSet('auto', 'on', 'off')]
     [string]$ImageDecoderPriorityBoost = 'auto',
     [ValidateSet('auto', 'on', 'off')]
     [string]$JscRegexpJit = 'auto',
@@ -136,6 +138,7 @@ if ($CleanPerformance -and
          $RequireCaptchaResponse -or $WaitForCaptchaResponse -or
          $JscGcTelemetry -eq 'on' -or
          $WebCorePhaseTelemetry -eq 'on' -or
+         $SlowScriptTelemetry -eq 'on' -or
          $RequireWebAssembly -or
          -not [string]::IsNullOrWhiteSpace($RequiredDomText))) {
     throw 'CleanPerformance cannot be combined with DOM, capability, trace, telemetry, or CAPTCHA diagnostics'
@@ -662,6 +665,10 @@ try {
     if ($WebCorePhaseTelemetry -ne 'auto') {
         $testSettings['webcore-phase-telemetry'] =
             $WebCorePhaseTelemetry
+    }
+    if ($SlowScriptTelemetry -ne 'auto') {
+        $testSettings['slow-script-telemetry'] =
+            $SlowScriptTelemetry
     }
     if ($ImageDecoderPriorityBoost -ne 'auto') {
         $testSettings['image-decoder-priority-boost'] =
@@ -1264,6 +1271,7 @@ $result = [ordered]@{
     jsc_gc_markers = $JscGcMarkers
     jsc_gc_telemetry = $JscGcTelemetry
     webcore_phase_telemetry = $WebCorePhaseTelemetry
+    slow_script_telemetry = $SlowScriptTelemetry
     image_decoder_priority_boost = $ImageDecoderPriorityBoost
     jsc_regexp_jit = $effectiveJscRegexpJit
     jsc_ram_mb = $effectiveJscRamMB

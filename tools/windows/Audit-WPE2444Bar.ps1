@@ -5893,7 +5893,12 @@ if ($wrapperSourceText -notmatch
         'phase_telemetry\s*=\s*strcmp\(base,\s*"WPEWebProcess"\)\s*==\s*0\s*&&\s*environment_is_enabled\("BB10_WPE_WEBCORE_PHASE_TELEMETRY"\)') {
     throw 'WebCore phase telemetry stderr must be WebProcess-only'
 }
-if ($wrapperSourceText -notmatch
+if ($ExpectedBuildId -ge 189) {
+    if ($wrapperSourceText -notmatch
+            'log_dir\s*=\s*\(phase_telemetry\s*\|\|\s*slow_script_telemetry\)\s*&&\s*!general_trace\s*\?\s*"/dev/shmem"\s*:\s*getenv\("BB10_WPE_CHILD_LOG_DIR"\)') {
+        throw 'B189 WebCore phase and slow-script telemetry must stay RAM-backed'
+    }
+} elseif ($wrapperSourceText -notmatch
         'log_dir\s*=\s*phase_telemetry\s*&&\s*!general_trace\s*\?\s*"/dev/shmem"\s*:\s*getenv\("BB10_WPE_CHILD_LOG_DIR"\)') {
     throw 'WebCore phase-only telemetry must stay RAM-backed'
 }
@@ -6208,9 +6213,14 @@ if ($ExpectedBuildId -ge 176) {
                 'BB10_QNX_MEDIA_ASPECT_CONTAIN_V1',
                 'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s'
             )
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path $wpeProcessWrapper `
+            -Patterns @('BB10_WPE_SLOW_SCRIPT_TELEMETRY')
         $geometrySourceText = Get-PinnedAppSourceText `
             -GitPath 'media_geometry.h'
         $mediaSourceText = Get-PinnedAppSourceText -GitPath 'media_qnx.c'
+        $wrapperB189SourceText = Get-PinnedAppSourceText `
+            -GitPath 'tools/runtime/wpe-process-env-wrapper.c'
         if (-not $mainSourceText.Contains('bb10_media_fit_contain(') -or
                 -not $mainSourceText.Contains('SCREEN_PROPERTY_SOURCE_SIZE') -or
                 -not $mainSourceText.Contains('SCREEN_PROPERTY_BUFFER_SIZE') -or
@@ -6218,8 +6228,14 @@ if ($ExpectedBuildId -ge 176) {
                     'source_cross = (long long)source_width * slot_height;') -or
                 -not $geometrySourceText.Contains(
                     'slot_cross = (long long)source_height * slot_width;') -or
-                -not $mediaSourceText.Contains('nodstviewport=1')) {
-            throw 'Packaged B189 media bridge must derive a centered contain rectangle from the decoder source geometry while retaining single-owner destination viewport control'
+                -not $mediaSourceText.Contains('nodstviewport=1') -or
+                -not $mainSourceText.Contains(
+                    'setenv("BB10_WPE_SLOW_SCRIPT_TELEMETRY",') -or
+                -not $wrapperB189SourceText.Contains(
+                    'environment_is_enabled("BB10_WPE_SLOW_SCRIPT_TELEMETRY")') -or
+                -not $wrapperB189SourceText.Contains(
+                    '(phase_telemetry || slow_script_telemetry) && !general_trace')) {
+            throw 'Packaged B189 must derive a centered media contain rectangle and keep opt-in slow-script telemetry WebProcess-only and RAM-backed'
         }
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or

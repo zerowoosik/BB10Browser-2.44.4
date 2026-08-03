@@ -1986,6 +1986,7 @@ static bool build_diagnostic_profile_lookup(const char *key,
         "performance-probe",
         "sampling-profiler",
         "slack-captcha-probe",
+        "slow-script-telemetry",
         "startup-timing",
         "webcore-phase-telemetry",
         "webkit-ipc-trace"
@@ -3739,6 +3740,7 @@ static void configure_e1_runtime_environment(void)
     long keyboard_visible_tile_budget;
     long keyboard_page_animation_frame_ms;
     bool phase_telemetry;
+    bool slow_script_telemetry;
     long phase_report_ms;
 
     snprintf(shared_path, sizeof(shared_path),
@@ -3798,6 +3800,8 @@ static void configure_e1_runtime_environment(void)
 
     phase_telemetry =
         e1_boolean_setting("webcore-phase-telemetry", false);
+    slow_script_telemetry =
+        e1_boolean_setting("slow-script-telemetry", false);
     phase_report_ms =
         e1_integer_setting("webcore-phase-report-ms", 5000, 1000, 60000);
 
@@ -3974,10 +3978,12 @@ static void configure_e1_runtime_environment(void)
 
     setenv("BB10_WPE_WEBCORE_PHASE_TELEMETRY",
             phase_telemetry ? "1" : "0", 1);
+    setenv("BB10_WPE_SLOW_SCRIPT_TELEMETRY",
+            slow_script_telemetry ? "1" : "0", 1);
     e1_set_integer_environment("BB10_WPE_WEBCORE_PHASE_REPORT_MS",
             phase_report_ms);
 
-    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d fcp_image_admission=%d image_decoder_priority=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d keyboard_native_counter=%d phase_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
+    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d fcp_image_admission=%d image_decoder_priority=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d keyboard_native_counter=%d phase_telemetry=%d slow_script_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
             allocator, mimalloc_collect ? 1 : 0, worker_budget,
             messageport_coalescing ? 1 : 0, style_cache_entries,
             selector_cache_entries, preserve_dom_cache_hits ? 1 : 0,
@@ -3999,7 +4005,8 @@ static void configure_e1_runtime_environment(void)
             keyboard_force_render ? 1 : 0,
             keyboard_metrics ? 1 : 0,
             g_e1_keyboard_metrics_enabled ? 1 : 0,
-            phase_telemetry ? 1 : 0, phase_report_ms);
+            phase_telemetry ? 1 : 0,
+            slow_script_telemetry ? 1 : 0, phase_report_ms);
 }
 
 static void configure_wpe_child_environment(void)

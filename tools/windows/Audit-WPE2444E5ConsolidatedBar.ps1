@@ -202,7 +202,8 @@ if ($ExpectedBuildId -ge 183) {
 if ($ExpectedBuildId -ge 189) {
     $requiredAppMarkers += @(
         'BB10_QNX_MEDIA_ASPECT_CONTAIN_V1',
-        'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s'
+        'GATE10_MEDIA_ASPECT_CONTAIN slot=%d,%d/%dx%d source=%d,%d buffer=%d,%d output=%d,%d/%dx%d fit=%s rc=%d/%d reason=%s',
+        'BB10_WPE_SLOW_SCRIPT_TELEMETRY'
     )
 }
 if (-not $contractFinalized) {
