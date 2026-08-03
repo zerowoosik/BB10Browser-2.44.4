@@ -189,6 +189,16 @@ if ($ExpectedBuildId -ge 182) {
         'download_bytes=%llu'
     )
 }
+if ($ExpectedBuildId -ge 183) {
+    $requiredAppMarkers = @($requiredAppMarkers | Where-Object {
+        $_ -cne 'BB10_QNX_MEDIA_DOWNLOAD_V1'
+    })
+    $requiredAppMarkers += @(
+        'BB10_QNX_MEDIA_DOWNLOAD_V2',
+        'http-status-%s',
+        'Sec-Fetch-Dest'
+    )
+}
 
 if (-not $contractFinalized) {
     throw (
@@ -197,8 +207,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 182 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 183 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

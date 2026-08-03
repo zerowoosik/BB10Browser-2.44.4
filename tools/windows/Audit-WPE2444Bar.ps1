@@ -6134,10 +6134,23 @@ if ($ExpectedBuildId -ge 176) {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
-                'BB10_QNX_MEDIA_DOWNLOAD_V1',
+                $(if ($ExpectedBuildId -ge 183) {
+                    'BB10_QNX_MEDIA_DOWNLOAD_V2'
+                } else {
+                    'BB10_QNX_MEDIA_DOWNLOAD_V1'
+                }),
                 'googlevideo-download-pending',
                 'googlevideo-libsoup-local',
                 'download_bytes=%llu'
+            )
+    }
+    if ($ExpectedBuildId -ge 183) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'BB10_QNX_MEDIA_DOWNLOAD_V2',
+                'http-status-%s',
+                'Sec-Fetch-Dest'
             )
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or

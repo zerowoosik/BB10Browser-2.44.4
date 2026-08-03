@@ -40,7 +40,46 @@ struct bb10_media_download {
 };
 
 static const char g_bb10_media_download_contract[] __attribute__((used)) =
-    "BB10_QNX_MEDIA_DOWNLOAD_V1";
+    "BB10_QNX_MEDIA_DOWNLOAD_V2";
+
+typedef struct {
+    const char *name;
+    const char *referer;
+    const char *origin;
+    bool range_request;
+    bool fetch_metadata;
+} bb10_media_request_profile_t;
+
+static const bb10_media_request_profile_t g_media_request_profiles[] = {
+    {
+        "mweb-range",
+        "https://m.youtube.com/",
+        "https://m.youtube.com",
+        true,
+        true
+    },
+    {
+        "web-range",
+        "https://www.youtube.com/",
+        "https://www.youtube.com",
+        true,
+        true
+    },
+    {
+        "mweb-range-no-origin",
+        "https://m.youtube.com/",
+        NULL,
+        true,
+        false
+    },
+    {
+        "legacy-web",
+        "https://www.youtube.com/",
+        NULL,
+        false,
+        false
+    }
+};
 
 static void download_copy_text(char *target, size_t target_size,
         const char *value)
@@ -87,6 +126,32 @@ static bool download_write_all(int fd, const unsigned char *buffer,
     return true;
 }
 
+static SoupMessage *download_message_new(const char *url,
+        const bb10_media_request_profile_t *profile)
+{
+    SoupMessage *message = soup_message_new("GET", url);
+    SoupMessageHeaders *headers;
+
+    if (!message || !profile)
+        return message;
+    headers = soup_message_get_request_headers(message);
+    soup_message_headers_replace(headers, "Accept",
+            "video/mp4,video/*;q=0.9,*/*;q=0.5");
+    soup_message_headers_replace(headers, "Referer", profile->referer);
+    if (profile->origin)
+        soup_message_headers_replace(headers, "Origin", profile->origin);
+    if (profile->range_request) {
+        soup_message_headers_replace(headers, "Range", "bytes=0-");
+        soup_message_headers_replace(headers, "Accept-Encoding", "identity");
+    }
+    if (profile->fetch_metadata) {
+        soup_message_headers_replace(headers, "Sec-Fetch-Dest", "video");
+        soup_message_headers_replace(headers, "Sec-Fetch-Mode", "no-cors");
+        soup_message_headers_replace(headers, "Sec-Fetch-Site", "cross-site");
+    }
+    return message;
+}
+
 static void *download_thread_main(void *opaque)
 {
     static const char user_agent[] =
@@ -104,7 +169,9 @@ static void *download_thread_main(void *opaque)
     int fd = -1;
     uint64_t total = 0;
     const char *failure_stage = "setup";
+    char failure_stage_buffer[64];
     int failure_code = 0;
+    unsigned int request_index;
 
     session = soup_session_new();
     if (!session) {
@@ -127,40 +194,59 @@ static void *download_thread_main(void *opaque)
         g_object_set(G_OBJECT(session),
                 "tls-database", tls_database, (void *)0);
     }
-    message = soup_message_new("GET", download->url);
-    if (!message) {
-        failure_stage = "message";
-        failure_code = EINVAL;
-        goto failed;
-    }
-    soup_message_headers_replace(
-            soup_message_get_request_headers(message),
-            "Referer", "https://www.youtube.com/");
-    soup_message_headers_replace(
-            soup_message_get_request_headers(message),
-            "Accept", "video/mp4,video/*;q=0.9,*/*;q=0.5");
-    stream = soup_session_send(session, message,
-            download->cancellable, &glib_error);
-    if (!stream) {
-        failure_stage = "send";
-        failure_code = glib_error ? glib_error->code : EIO;
-        goto failed;
-    }
-    {
-        unsigned int status = soup_message_get_status(message);
-        goffset content_length = soup_message_headers_get_content_length(
-                soup_message_get_response_headers(message));
+    for (request_index = 0;
+            request_index < sizeof(g_media_request_profiles) /
+                sizeof(g_media_request_profiles[0]);
+            ++request_index) {
+        const bb10_media_request_profile_t *profile =
+            &g_media_request_profiles[request_index];
+        unsigned int status;
+        goffset content_length;
 
-        if (status < 200 || status >= 300) {
-            failure_stage = "http-status";
-            failure_code = (int)status;
+        if (glib_error) {
+            g_error_free(glib_error);
+            glib_error = NULL;
+        }
+        message = download_message_new(download->url, profile);
+        if (!message) {
+            failure_stage = "message";
+            failure_code = EINVAL;
             goto failed;
         }
-        if (content_length > (goffset)BB10_MEDIA_DOWNLOAD_LIMIT) {
-            failure_stage = "content-length";
-            failure_code = EFBIG;
+        stream = soup_session_send(session, message,
+                download->cancellable, &glib_error);
+        if (!stream) {
+            failure_stage = "send";
+            failure_code = glib_error ? glib_error->code : EIO;
             goto failed;
         }
+        status = soup_message_get_status(message);
+        content_length = soup_message_headers_get_content_length(
+                soup_message_get_response_headers(message));
+        if (status >= 200 && status < 300) {
+            if (content_length > (goffset)BB10_MEDIA_DOWNLOAD_LIMIT) {
+                failure_stage = "content-length";
+                failure_code = EFBIG;
+                goto failed;
+            }
+            break;
+        }
+        (void)g_input_stream_close(stream, NULL, NULL);
+        g_object_unref(stream);
+        stream = NULL;
+        g_object_unref(message);
+        message = NULL;
+        snprintf(failure_stage_buffer, sizeof(failure_stage_buffer),
+                "http-status-%s", profile->name);
+        failure_stage = failure_stage_buffer;
+        failure_code = (int)status;
+        if (status != 403 && status != 429)
+            goto failed;
+    }
+    if (!stream) {
+        if (!failure_code)
+            failure_code = EIO;
+        goto failed;
     }
     fd = open(download->path, O_CREAT | O_TRUNC | O_WRONLY,
             S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
