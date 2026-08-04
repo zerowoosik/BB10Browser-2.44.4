@@ -34,7 +34,7 @@ $resultJson = Join-Path $work 'result.json'
 $container = "bb10browser44-qnx-jpeg-compile-$stamp"
 $remoteDir =
     "/accounts/1000/shared/misc/BB10Browser44/jpeg-servers/$stamp-$safeName"
-$remoteBinary = "$remoteDir/qnx-jpeg-fixture-server"
+$remoteBinary = "/var/tmp/bb10browser44-qnx-jpeg-fixture-$stamp"
 $remoteJpeg = "$remoteDir/image.jpg"
 $remoteLog = "$remoteDir/server.log"
 $remoteReady = "$remoteDir/ready.txt"
