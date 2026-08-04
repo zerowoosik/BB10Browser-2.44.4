@@ -153,6 +153,8 @@
  * rules update forces exactly one recompile. */
 #define CONTENT_FILTER_STRONG_RULES_FILE "assets/content-blocker-firstparty.json"
 #define CONTENT_FILTER_STRONG_IDENTIFIER "bb10browser-firstparty-20260802-v1"
+#define NAVER_TELEMETRY_FILTER_RULES_FILE "assets/naver-telemetry-blocker.json"
+#define NAVER_TELEMETRY_FILTER_IDENTIFIER "bb10browser-naver-telemetry-20260805-v1"
 #define CONTENT_FILTER_USER_FILE LOG_DIR "/content-filter-user.txt"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
@@ -11684,10 +11686,12 @@ typedef struct {
     char rules_path[768];
 } content_filter_install_t;
 
-static content_filter_install_t g_content_filter_installs[3];
+static content_filter_install_t g_content_filter_installs[4];
 static void *g_content_filter_manager;
 static bool g_content_filter_requested_enabled = true;
 static bool g_content_filter_active;
+static bool g_naver_telemetry_filter_enabled = true;
+static bool g_naver_telemetry_filter_active;
 /* b169: per-site filter opt-out. Turning AD off on a page stores its
  * registrable domain (dogdrip.net covers *.dogdrip.net); revisits keep the
  * filter off there until AD is pressed again on that site. */
@@ -11720,6 +11724,13 @@ static bool content_filter_is_general(
         strcmp(install->identifier, CONTENT_FILTER_IDENTIFIER) == 0;
 }
 
+static bool content_filter_is_naver_telemetry(
+        const content_filter_install_t *install)
+{
+    return install && install->identifier &&
+        strcmp(install->identifier, NAVER_TELEMETRY_FILTER_IDENTIFIER) == 0;
+}
+
 static void content_filter_install_cleanup(content_filter_install_t *install)
 {
     if (!install) {
@@ -11742,6 +11753,7 @@ static void content_filter_install_complete(content_filter_install_t *install,
         void *filter, const char *source)
 {
     bool general;
+    bool naver_telemetry;
     bool installed;
     bool reload_after_install;
 
@@ -11749,6 +11761,7 @@ static void content_filter_install_complete(content_filter_install_t *install,
         return;
     }
     general = content_filter_is_general(install);
+    naver_telemetry = content_filter_is_naver_telemetry(install);
     installed = filter && install->manager && !install->cancelled;
     reload_after_install = install->reload_after_install;
     if (filter) {
@@ -11785,6 +11798,8 @@ static void content_filter_install_complete(content_filter_install_t *install,
         g_content_filter_toggle_pending = false;
         g_native_overlay_dirty = true;
     }
+    if (naver_telemetry)
+        g_naver_telemetry_filter_active = installed;
     content_filter_install_cleanup(install);
     if (general && installed && reload_after_install &&
             g_state.browser_ready) {
@@ -11999,6 +12014,8 @@ static void browser_install_content_filters(void *manager)
      * remain independently reversible through shared-storage knobs. */
     bool content_enabled = true;
     bool webfont_enabled = true;
+    bool naver_telemetry_enabled =
+        e1_boolean_setting("naver-telemetry-filter", true);
 
     if (read_text_file_trimmed(CONTENT_FILTER_USER_FILE,
                 content_buf, sizeof(content_buf))) {
@@ -12016,6 +12033,9 @@ static void browser_install_content_filters(void *manager)
     }
     g_content_filter_manager = manager;
     g_content_filter_requested_enabled = content_enabled;
+    g_naver_telemetry_filter_enabled =
+        content_enabled && naver_telemetry_enabled;
+    g_naver_telemetry_filter_active = false;
     g_content_filter_active = false;
     g_content_filter_failed = false;
     g_content_filter_toggle_pending = content_enabled;
@@ -12035,11 +12055,12 @@ static void browser_install_content_filters(void *manager)
         return;
     }
 
-    app_log("GATE6_CONTENT_FILTER_CONFIG content=%d content_source=%s webfont=%d webfont_source=%s mode=async",
+    app_log("GATE6_CONTENT_FILTER_CONFIG content=%d content_source=%s webfont=%d webfont_source=%s naver_telemetry=%d mode=async",
             content_enabled ? 1 : 0,
             content_source ? content_source : "default-on",
             webfont_enabled ? 1 : 0,
-            webfont_source ? webfont_source : "default-on");
+            webfont_source ? webfont_source : "default-on",
+            g_naver_telemetry_filter_enabled ? 1 : 0);
     startup_timing_log("event=CONTENT_FILTER_CONFIG content=%d webfont=%d",
             content_enabled ? 1 : 0, webfont_enabled ? 1 : 0);
     /* b171: the strong pair is the default; the first navigation applies
@@ -12050,6 +12071,12 @@ static void browser_install_content_filters(void *manager)
                 "general-third-party", CONTENT_FILTER_IDENTIFIER,
                 CONTENT_FILTER_RULES_FILE, false);
         content_filter_apply_strong_layer(true, false);
+        if (g_naver_telemetry_filter_enabled) {
+            browser_start_content_filter(manager,
+                    &g_content_filter_installs[3], "naver-telemetry",
+                    NAVER_TELEMETRY_FILTER_IDENTIFIER,
+                    NAVER_TELEMETRY_FILTER_RULES_FILE, false);
+        }
     }
     app_log("GATE6_CONTENT_FILTER_LEVEL level=%d", g_content_filter_level);
     if (webfont_enabled) {
@@ -12272,8 +12299,12 @@ static void content_filter_reconcile(int level, bool reload_after)
 {
     content_filter_install_t *general_install =
         &g_content_filter_installs[0];
+    content_filter_install_t *naver_telemetry_install =
+        &g_content_filter_installs[3];
     bool want_general = level >= 1;
     bool want_strong = level >= 2;
+    bool want_naver_telemetry =
+        want_general && g_naver_telemetry_filter_enabled;
 
     if (!g_content_filter_manager)
         return;
@@ -12289,6 +12320,10 @@ static void content_filter_reconcile(int level, bool reload_after)
         g_content_filter_installs[2].cancelled = true;
         g_content_filter_installs[2].manager = NULL;
     }
+    if (!want_naver_telemetry && naver_telemetry_install->active) {
+        naver_telemetry_install->cancelled = true;
+        naver_telemetry_install->manager = NULL;
+    }
     if (!want_strong)
         content_filter_apply_strong_layer(false, false);
     if (!want_general && g_content_filter_active &&
@@ -12298,6 +12333,13 @@ static void content_filter_reconcile(int level, bool reload_after)
         g_content_filter_active = false;
         app_log("GATE6_CONTENT_FILTER_CYCLE level=0 action=reload");
     }
+    if (!want_naver_telemetry && g_naver_telemetry_filter_active &&
+            g_webkit_user_content_manager_remove_filter_by_id_fn) {
+        g_webkit_user_content_manager_remove_filter_by_id_fn(
+                g_content_filter_manager,
+                NAVER_TELEMETRY_FILTER_IDENTIFIER);
+        g_naver_telemetry_filter_active = false;
+    }
     if (want_general && !g_content_filter_active &&
             !general_install->active) {
         g_content_filter_toggle_pending = true;
@@ -12306,6 +12348,14 @@ static void content_filter_reconcile(int level, bool reload_after)
                 general_install, "general-third-party",
                 CONTENT_FILTER_IDENTIFIER, CONTENT_FILTER_RULES_FILE,
                 reload_after && !want_strong);
+    }
+    if (want_naver_telemetry &&
+            !g_naver_telemetry_filter_active &&
+            !naver_telemetry_install->active) {
+        browser_start_content_filter(g_content_filter_manager,
+                naver_telemetry_install, "naver-telemetry",
+                NAVER_TELEMETRY_FILTER_IDENTIFIER,
+                NAVER_TELEMETRY_FILTER_RULES_FILE, false);
     }
     if (want_strong)
         content_filter_apply_strong_layer(true, reload_after);

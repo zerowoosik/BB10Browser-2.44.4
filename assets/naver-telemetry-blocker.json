@@ -1,0 +1,26 @@
+[
+  {
+    "trigger": {
+      "url-filter": "^https?://ntm\\.pstatic\\.net/scripts/ntm_[^/?#]+\\.js",
+      "resource-type": ["script", "raw"],
+      "if-domain": ["*naver.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://ntm\\.pstatic\\.net/ex/nlog(-v2)?\\.js",
+      "resource-type": ["script", "raw"],
+      "if-domain": ["*naver.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://ntm\\.pstatic\\.net/ex/nil\\.js",
+      "resource-type": ["script", "raw"],
+      "if-domain": ["*naver.com"]
+    },
+    "action": { "type": "block" }
+  }
+]

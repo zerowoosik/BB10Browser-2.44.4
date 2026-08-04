@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 192) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 193) {
+    '056b09ee374a69eb707bc830a42c9f1918c05d1c614d7525f4f8c4f1fe46edbf'
+} elseif ($ExpectedBuildId -ge 192) {
     '88a0b3e0e0aae1176991d4b26bbe15d69ff6ff2c3dc167b1a79fd2d1b38d79aa'
 } elseif ($ExpectedBuildId -ge 180) {
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
@@ -111,7 +113,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 192) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 192) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 193) {
+    [long]4269
+} elseif ($ExpectedBuildId -ge 192) {
     [long]4243
 } elseif ($ExpectedBuildId -ge 180) {
     [long]4098
@@ -662,6 +666,11 @@ foreach ($requiredArchiveAsset in @(
 )) {
     Assert-BarArchiveAssetExact -Asset $requiredArchiveAsset `
         -Label 'Required BAR asset'
+}
+if ($ExpectedBuildId -ge 193) {
+    Assert-BarArchiveAssetExact `
+        -Asset 'native/assets/naver-telemetry-blocker.json' `
+        -Label 'B193 Naver telemetry filter asset'
 }
 if ($manifestText -notmatch 'Application-Development-Mode:\s*false') {
     throw 'BAR must be packaged with development mode disabled'
@@ -6302,6 +6311,43 @@ if ($ExpectedBuildId -ge 176) {
                     $settingsText, $expectedB192Pattern).Count -ne 1) {
                 throw "Packaged B192 must contain the selected image winner exactly once: $expectedB192Setting"
             }
+        }
+    }
+    if ($ExpectedBuildId -ge 193) {
+        $naverTelemetryFilterPath = Join-Path $staging `
+            'assets\naver-telemetry-blocker.json'
+        if (-not (Test-Path -LiteralPath $naverTelemetryFilterPath `
+                    -PathType Leaf)) {
+            throw 'Packaged B193 must contain the Naver telemetry filter asset'
+        }
+        $naverTelemetryFilterText =
+            [IO.File]::ReadAllText($naverTelemetryFilterPath)
+        foreach ($expectedNaverTelemetryPattern in @(
+            'ntm\\.pstatic\\.net/scripts/ntm_',
+            'ntm\\.pstatic\\.net/ex/nlog',
+            'ntm\\.pstatic\\.net/ex/nil',
+            '"if-domain": ["*naver.com"]'
+        )) {
+            if (-not $naverTelemetryFilterText.Contains(
+                        $expectedNaverTelemetryPattern)) {
+                throw "Packaged B193 Naver telemetry filter is missing: $expectedNaverTelemetryPattern"
+            }
+        }
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'naver-telemetry-filter',
+                'bb10browser-naver-telemetry-20260805-v1'
+            )
+        if (-not $mainSourceText.Contains(
+                    'NAVER_TELEMETRY_FILTER_RULES_FILE') -or
+                -not $mainSourceText.Contains(
+                    'e1_boolean_setting("naver-telemetry-filter", true)') -or
+                -not $mainSourceText.Contains(
+                    'g_naver_telemetry_filter_active = installed;') -or
+                [regex]::Matches($settingsText,
+                    '(?m)^naver-telemetry-filter=on\r?$').Count -ne 1) {
+            throw 'Packaged B193 must keep the narrow Naver telemetry filter reversible and enabled by default'
         }
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or

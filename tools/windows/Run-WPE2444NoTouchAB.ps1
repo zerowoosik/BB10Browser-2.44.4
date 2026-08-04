@@ -33,6 +33,8 @@ param(
         'production-style-cache',
         'production-style-coalesce',
         'production-dns-naver',
+        'production-naver-telemetry-filter-off',
+        'production-naver-telemetry-filter-on',
         'production-dns-link',
         'production-preconnect-naver',
         'production-worker-32',
@@ -374,6 +376,7 @@ function Get-ProfileSettings {
         'messageport-handler-coalescing' = 'off'
         'mimalloc-collect' = 'off'
         'network-trace' = 'off'
+        'naver-telemetry-filter' = 'on'
         'nicosia-painting-threads' = '2'
         'page-cache' = 'on'
         'painting-outstanding-cap' = '2'
@@ -502,6 +505,13 @@ function Get-ProfileSettings {
             $values['loading-style-frame-coalesce'] = 'on'
         }
         'production-dns-naver' {
+            $values['webprocess-prewarm'] = 'on'
+        }
+        'production-naver-telemetry-filter-off' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['naver-telemetry-filter'] = 'off'
+        }
+        'production-naver-telemetry-filter-on' {
             $values['webprocess-prewarm'] = 'on'
         }
         'production-dns-link' {
