@@ -33,6 +33,8 @@ param(
         'production-naver-telemetry-filter-on',
         'production-naver-prepaint-246',
         'production-naver-prepaint-3610',
+        'production-naver-ua-safari',
+        'production-naver-ua-chromium',
         'production-dns-link',
         'production-preconnect-naver',
         'production-worker-32',
@@ -1524,6 +1526,7 @@ $profileValues = [ordered]@{
     'worker-microtask-budget' = '0'
     'messageport-handler-coalescing' = 'off'
     'naver-telemetry-filter' = 'on'
+    'ua' = 'safari'
     'preconnect' = 'off'
     'scroll-first-raster' = 'on'
     'cull-offscreen-tiles' = 'on'
@@ -1645,6 +1648,15 @@ switch ($TestProfile) {
     'production-naver-prepaint-3610' {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['jpeg-subsampling-max-level'] = '1'
+    }
+    'production-naver-ua-safari' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
+    }
+    'production-naver-ua-chromium' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
+        $profileValues['ua'] = 'chromium'
     }
     'production-dns-link' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1790,7 +1802,7 @@ $requiredSettings = [ordered]@{
     'telegram-worker-mode' = 'main'
     'test-auto-start-url' = 'off'
     'texture-budget-mb' = '160'
-    'ua' = 'safari'
+    'ua' = $profileValues['ua']
     'webassembly' = 'off'
     'webcore-phase-telemetry' = 'off'
     'webfont-block' = 'on'
