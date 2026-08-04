@@ -62,7 +62,7 @@ if (-not (docker volume inspect $toolchainVolume 2>$null)) {
 function Invoke-Device {
     param([Parameter(Mandatory = $true)][string]$Command)
     if ($Command -match
-            '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|rmdir|unlink)(?:\s|$)') {
+            '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|[a-z]*mdir|unlink)(?:\s|$)') {
         throw 'QNX JPEG fixture server rejected a destructive device command'
     }
     $oldPreference = $ErrorActionPreference

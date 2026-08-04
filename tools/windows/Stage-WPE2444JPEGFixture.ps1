@@ -44,7 +44,7 @@ foreach ($required in @($plink, $pscp, $KeyPath)) {
 function Invoke-Device {
     param([Parameter(Mandatory = $true)][string]$Command)
     if ($Command -match
-            '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|rmdir|unlink)(?:\s|$)') {
+            '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|[a-z]*mdir|unlink)(?:\s|$)') {
         throw 'JPEG fixture staging rejected a destructive device command'
     }
     $oldPreference = $ErrorActionPreference

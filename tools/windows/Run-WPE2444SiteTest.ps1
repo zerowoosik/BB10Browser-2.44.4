@@ -167,7 +167,7 @@ if ($CleanPerformance -and
 function Invoke-Device {
     param([Parameter(Mandatory = $true)][string]$Command, [switch]$AllowFailure)
     if ($NoDeviceDeletion -and
-            $Command -match '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|rmdir|unlink)(?:\s|$)') {
+            $Command -match '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|[a-z]*mdir|unlink)(?:\s|$)') {
         throw 'NoDeviceDeletion rejected a destructive device command'
     }
     # PowerShell 5.1 promotes PLINK stderr to a terminating ErrorRecord while
