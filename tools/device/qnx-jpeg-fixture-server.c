@@ -36,6 +36,25 @@ static int write_all(int fd, const void *buffer, size_t length)
     return 0;
 }
 
+static int write_file_all(int fd, const void *buffer, size_t length)
+{
+    const unsigned char *cursor = buffer;
+
+    while (length > 0) {
+        ssize_t written = write(fd, cursor, length);
+        if (written < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (written == 0)
+            return -1;
+        cursor += (size_t)written;
+        length -= (size_t)written;
+    }
+    return 0;
+}
+
 static int send_header(int fd, int status, const char *content_type,
         long long content_length)
 {
@@ -191,6 +210,8 @@ int main(int argc, char **argv)
     }
 
     {
+        char ready_text[160];
+        int ready_length;
         int ready = open(argv[6], O_WRONLY | O_CREAT | O_EXCL, 0644);
         if (ready < 0) {
             fprintf(stderr, "ready file creation failed: %s errno=%d\n",
@@ -198,8 +219,19 @@ int main(int argc, char **argv)
             close(listener);
             return 3;
         }
-        dprintf(ready, "pid=%ld port=%d jpeg_bytes=%lld\n",
+        ready_length = snprintf(ready_text, sizeof(ready_text),
+                "pid=%ld port=%d jpeg_bytes=%lld\n",
                 (long)getpid(), port, (long long)jpeg_status.st_size);
+        if (ready_length <= 0 ||
+                (size_t)ready_length >= sizeof(ready_text) ||
+                write_file_all(ready, ready_text,
+                    (size_t)ready_length) != 0) {
+            fprintf(stderr, "ready file write failed: %s errno=%d\n",
+                    argv[6], errno);
+            close(ready);
+            close(listener);
+            return 3;
+        }
         close(ready);
     }
     printf("QNX_JPEG_FIXTURE_READY pid=%ld port=%d max_requests=%d "
