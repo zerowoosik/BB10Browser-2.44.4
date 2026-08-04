@@ -581,11 +581,11 @@ function Get-DeviceMemorySnapshot {
 
     $pidRoles = [ordered]@{}
     $pidRoles["$($Snapshot.UiPid)"] = 'ui'
-    foreach ($pid in $activeWebPids) {
-        $pidRoles["$pid"] = 'web-active'
+    foreach ($processId in $activeWebPids) {
+        $pidRoles["$processId"] = 'web-active'
     }
-    foreach ($pid in [int64[]]$Snapshot.CachedStoppedWebPids) {
-        $pidRoles["$pid"] = 'web-cached'
+    foreach ($processId in [int64[]]$Snapshot.CachedStoppedWebPids) {
+        $pidRoles["$processId"] = 'web-cached'
     }
     $pidRoles["$($Snapshot.NetworkPids[0])"] = 'network'
 
