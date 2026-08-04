@@ -103,6 +103,15 @@ $remoteRestoreFallback = "$remoteDir/settings.restore-fallback-site-test-$stamp.
 $remoteLaunch = "/var/tmp/bb10browser44-site-test-$stamp.pps"
 $remotePreserveSharedDir = "$remoteDir/site-test-preserved-$stamp"
 $remotePreserveRamDir = "/dev/shmem/bb10browser44-site-test-preserved-$stamp"
+$remoteChildLogDir = if ($NoDeviceDeletion) {
+    "/dev/shmem/bb10browser44-site-test-child-$stamp"
+} else {
+    '/dev/shmem'
+}
+$remoteChildLogPattern = "$remoteChildLogDir/wpe-child-*.stderr.log"
+$remoteChildLogPathPattern = '^' +
+    [Regex]::Escape($remoteChildLogDir) +
+    '/wpe-child-[A-Za-z0-9_.-]+[.]stderr[.]log$'
 $work = Join-Path $root ".device\site-tests\$stamp-$safeName"
 $launchFile = Join-Path $work 'launch.pps'
 $settingsBefore = Join-Path $work 'settings.before.conf'
@@ -755,6 +764,12 @@ try {
         }
         $testSettings["$overrideKey"] = $overrideValue
     }
+    if ($NoDeviceDeletion) {
+        if ($SettingOverrides.ContainsKey('child-log-dir')) {
+            throw 'NoDeviceDeletion reserves child-log-dir for an isolated per-run RAM directory'
+        }
+        $testSettings['child-log-dir'] = $remoteChildLogDir
+    }
     Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost `
         -Values $testSettings `
         -NoDeviceDeletion:$NoDeviceDeletion | Out-Null
@@ -794,16 +809,20 @@ try {
     # record any leftover instead of silently accumulating.
     $childLogIsolation = 'clean'
     $childLogLeftover = @(Invoke-Device `
-        'ls /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure |
+        "ls $remoteChildLogPattern 2>/dev/null" -AllowFailure |
         Where-Object { $_ -match 'wpe-child' })
     if ($NoDeviceDeletion) {
         $baselineLines = @(Invoke-Device (
-            'for f in /dev/shmem/wpe-child-*.stderr.log; do ' +
+            "for f in $remoteChildLogPattern; do " +
             '[ -f "$f" ] || continue; wc -c "$f"; done') -AllowFailure)
         foreach ($baselineLine in $baselineLines) {
-            if ("$baselineLine" -match
-                    '^\s*([0-9]+)\s+(/dev/shmem/wpe-child-[A-Za-z0-9_.-]+[.]stderr[.]log)\s*$') {
-                $childLogBaseline[$Matches[2]] = [int64]$Matches[1]
+            if ("$baselineLine" -match '^\s*([0-9]+)\s+(\S+)\s*$') {
+                $baselineBytesText = $Matches[1]
+                $baselinePath = $Matches[2]
+                if ($baselinePath -match $remoteChildLogPathPattern) {
+                    $childLogBaseline[$baselinePath] =
+                        [int64]$baselineBytesText
+                }
             }
         }
         $childLogIsolation = if ($childLogBaseline.Count -gt 0) {
@@ -924,12 +943,11 @@ try {
     $timing = Invoke-Device 'cat /dev/shmem/bb10browser44-timing.log 2>/dev/null' -AllowFailure
     if ($NoDeviceDeletion) {
         $childPaths = @(Invoke-Device (
-            'for f in /dev/shmem/wpe-child-*.stderr.log; do ' +
+            "for f in $remoteChildLogPattern; do " +
             '[ -f "$f" ] || continue; echo "$f"; done') -AllowFailure |
             ForEach-Object { "$($_)".Trim() } |
             Where-Object {
-                $_ -match
-                    '^/dev/shmem/wpe-child-[A-Za-z0-9_.-]+[.]stderr[.]log$'
+                $_ -match $remoteChildLogPathPattern
             } | Sort-Object -Unique)
         $childDeltaCommands = @()
         foreach ($childPath in $childPaths) {
@@ -938,14 +956,14 @@ try {
             } else {
                 0L
             }
-            $firstByte = $baselineBytes + 1L
             $childDeltaCommands += ((
                 'echo CHILD_LOG_DELTA_BEGIN path={0} baseline_bytes={1}; ' +
                 's=$(wc -c < {0}); ' +
-                'if [ "$s" -ge {1} ]; then tail -c +{2} {0}; ' +
+                'if [ "$s" -ge {1} ]; then ' +
+                'dd if={0} bs=1 skip={1} 2>/dev/null; ' +
                 'else cat {0}; fi; echo; ' +
                 'echo CHILD_LOG_DELTA_END path={0} current_bytes=$s') -f
-                    $childPath, $baselineBytes, $firstByte)
+                    $childPath, $baselineBytes)
         }
         $children = if ($childDeltaCommands.Count -gt 0) {
             Invoke-Device ($childDeltaCommands -join '; ') -AllowFailure
@@ -1401,6 +1419,7 @@ $result = [ordered]@{
     diagnostic_trace = [bool]$DiagnosticTrace
     preserve_device_artifacts = $preserveDeviceArtifactsEffective
     no_device_deletion = [bool]$NoDeviceDeletion
+    child_log_directory = $remoteChildLogDir
     preserved_shared_directory = if ($preserveDeviceArtifactsEffective) {
         $remotePreserveSharedDir
     } else {
