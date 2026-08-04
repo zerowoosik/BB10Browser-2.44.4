@@ -939,12 +939,12 @@ try {
                 0L
             }
             $firstByte = $baselineBytes + 1L
-            $childDeltaCommands += (
+            $childDeltaCommands += ((
                 'echo CHILD_LOG_DELTA_BEGIN path={0} baseline_bytes={1}; ' +
                 's=$(wc -c < {0}); ' +
                 'if [ "$s" -ge {1} ]; then tail -c +{2} {0}; ' +
                 'else cat {0}; fi; echo; ' +
-                'echo CHILD_LOG_DELTA_END path={0} current_bytes=$s' -f
+                'echo CHILD_LOG_DELTA_END path={0} current_bytes=$s') -f
                     $childPath, $baselineBytes, $firstByte)
         }
         $children = if ($childDeltaCommands.Count -gt 0) {
