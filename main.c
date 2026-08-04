@@ -12565,23 +12565,27 @@ static void browser_install_document_start_policy(void)
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "for(var i=0;i<hs.length;i++){var l=document.createElement('link');l.rel='preconnect';l.href=hs[i];l.crossOrigin='anonymous';h.appendChild(l);}return true;}"
         "if(!add()){new MutationObserver(function(m,o){if(add())o.disconnect();}).observe(document,{childList:true,subtree:true});}})();";
-    /* Naver's mobile home keeps decorative weather, LIVE badges and an
-     * offscreen panel loader animated after the DOM has otherwise settled.
-     * On the Q20 those few infinite animations repeatedly invalidate the
-     * large page's style/compositing state. Keep interactive transitions and
-     * the active flick panel intact; quiesce only perpetual decoration and
-     * drop compositor hints from panels that explicitly report themselves
-     * inactive. The setting is independently reversible for same-engine A/B. */
+    /* Naver's mobile home keeps decorative weather, LIVE badges, initial
+     * placeholder cards and an offscreen panel loader animated. On the Q20
+     * those infinite animations compete with the main bundle while it is
+     * replacing the server-rendered skeleton. Keep the skeleton geometry,
+     * interactive transitions and active flick panel intact; quiesce only
+     * perpetual decoration/placeholder animation and drop compositor hints
+     * from panels that explicitly report themselves inactive. The setting is
+     * independently reversible for same-engine A/B. */
     static const char *naver_static_decorations_script =
         "(function(){'use strict';if(window.top!==window||"
         "window.__bb10NaverStaticDecorations||"
         "!/(^|\\.)naver\\.com$/i.test(location.hostname))return;"
-        "window.__bb10NaverStaticDecorations={version:1,mode:'static'};"
+        "window.__bb10NaverStaticDecorations={version:2,mode:'static'};"
         "function add(){var h=document.head||document.documentElement;if(!h)return false;"
         "if(document.getElementById('__bb10_naver_static_decorations'))return true;"
         "var s=document.createElement('style');s.id='__bb10_naver_static_decorations';"
         "s.textContent=\".comp_weather *,.comp_badge_live *,"
         ".mfcui_ElemBadgeMark_type_live *,"
+        ".MM_search_card_placeholder *,"
+        ".MM_search_card_placeholder *::before,"
+        ".MM_search_card_placeholder *::after,"
         ".flick-panel[data-flicking-now='false'] .layer_loading *{"
         "-webkit-animation:none!important;animation:none!important;}"
         ".flick-panel[data-flicking-now='false']{will-change:auto!important;}\";"
@@ -13716,7 +13720,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_NAVER_STATIC_DECORATIONS enabled=1 installed=%d scope=naver.com motion=weather-live-offscreen-loader inactive_will_change=auto source=%s",
+        app_log("GATE5_NAVER_STATIC_DECORATIONS enabled=1 installed=%d scope=naver.com motion=weather-live-skeleton-offscreen-loader inactive_will_change=auto source=%s",
                 content ? 1 : 0,
                 naver_static_source ? naver_static_source : "default-on");
     } else {
