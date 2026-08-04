@@ -442,6 +442,16 @@ if ($ExpectedBuildId -ge 176) {
     # hardware media bridge. No other historical product asset is mutable.
     $allowedAppDelta += 'assets/browser-integration.js'
 }
+if ($ExpectedBuildId -ge 189) {
+    # B189 keeps Release quiet while allowing Debug to route opt-in WebCore
+    # phase and slow-script telemetry into a RAM-only WebProcess log. The
+    # launcher is installed under both process names from the same audited
+    # source; the corresponding .bin engine executables remain immutable.
+    $allowedAppDelta += @(
+        'libexec/wpe-webkit-2.0/WPEWebProcess',
+        'libexec/wpe-webkit-2.0/WPENetworkProcess'
+    )
+}
 # b170 adds the first-party analytics rule set as a new packaged asset, so
 # the app base legitimately carries one file the B160 product never had.
 # Additions are audited by name below; removals stay forbidden.
