@@ -88,6 +88,7 @@ $html = @"
 <html>
 <head>
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jpeg-pending</title>
 <style>
 html,body { margin: 0; background: #eee; }
 img { display: block; width: ${CssWidth}px; height: auto; margin: 16px; }
@@ -95,9 +96,19 @@ img { display: block; width: ${CssWidth}px; height: auto; margin: 16px; }
 </head>
 <body>
 <p id="status">jpeg-fixture-pending</p>
-<img src="data:image/jpeg;base64,$jpegBase64" alt="jpeg-fixture"
- onload="document.getElementById('status').textContent='jpeg-fixture-loaded-'+this.naturalWidth+'x'+this.naturalHeight"
- onerror="document.getElementById('status').textContent='jpeg-fixture-error'">
+<img id="fixture" alt="jpeg-fixture">
+<script>
+(function(){
+  var raw=atob('$jpegBase64'), bytes=new Uint8Array(raw.length), n;
+  for(n=0;n<raw.length;n++) bytes[n]=raw.charCodeAt(n);
+  var image=document.getElementById('fixture');
+  var status=document.getElementById('status');
+  function done(value){ status.textContent=value; document.title=value; }
+  image.onload=function(){done('jpeg-loaded-'+image.naturalWidth+'x'+image.naturalHeight);};
+  image.onerror=function(){done('jpeg-error');};
+  image.src=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
+})();
+</script>
 </body>
 </html>
 "@
@@ -125,6 +136,7 @@ $result = [ordered]@{
     css_width = $CssWidth
     jpeg_bytes = $jpegBytes.Length
     jpeg_embedded_in_html = $true
+    jpeg_transport = 'blob-url'
     jpeg_sha256 =
         (Get-FileHash -Algorithm SHA256 $localJpeg).Hash.ToLowerInvariant()
     html_sha256 =
