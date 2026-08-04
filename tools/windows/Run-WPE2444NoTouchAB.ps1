@@ -26,6 +26,9 @@ param(
         'production-large-image',
         'production-fcp-image-admission',
         'production-image-priority',
+        'production-image-subsampling-0',
+        'production-jpeg-subsampling-1',
+        'production-image-subsampling-1',
         'production-cache-384',
         'production-style-cache',
         'production-style-coalesce',
@@ -349,6 +352,9 @@ function Get-ProfileSettings {
         'loading-frame-ms' = '16'
         'fcp-image-admission' = 'off'
         'image-decoder-priority-boost' = 'off'
+        'image-decode-telemetry' = 'off'
+        'jpeg-subsampling-max-level' = '0'
+        'webp-subsampling-max-level' = '0'
         'dom-cache-preserve-hits' = 'off'
         'loading-visible-tiles-only' = 'on'
         'memory-resource-cache-mb' = '128'
@@ -434,6 +440,18 @@ function Get-ProfileSettings {
         }
         'production-baseline' {
             $values['webprocess-prewarm'] = 'on'
+        }
+        'production-image-subsampling-0' {
+            $values['webprocess-prewarm'] = 'on'
+        }
+        'production-jpeg-subsampling-1' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
+        }
+        'production-image-subsampling-1' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
+            $values['webp-subsampling-max-level'] = '1'
         }
         'production-frame-60' {
             $values['webprocess-prewarm'] = 'on'

@@ -22,6 +22,9 @@ param(
         'production-large-image',
         'production-fcp-image-admission',
         'production-image-priority',
+        'production-image-subsampling-0',
+        'production-jpeg-subsampling-1',
+        'production-image-subsampling-1',
         'production-cache-384',
         'production-style-cache',
         'production-style-coalesce',
@@ -1327,6 +1330,9 @@ $profileValues = [ordered]@{
     'large-image-async-visible' = 'off'
     'fcp-image-admission' = 'off'
     'image-decoder-priority-boost' = 'off'
+    'image-decode-telemetry' = 'off'
+    'jpeg-subsampling-max-level' = '0'
+    'webp-subsampling-max-level' = '0'
     'dom-cache-preserve-hits' = 'off'
     'loading-visible-tiles-only' = 'on'
     'webprocess-prewarm' = 'off'
@@ -1381,6 +1387,18 @@ switch ($TestProfile) {
     }
     'production-baseline' {
         $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-image-subsampling-0' {
+        $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-jpeg-subsampling-1' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
+    }
+    'production-image-subsampling-1' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
+        $profileValues['webp-subsampling-max-level'] = '1'
     }
     'production-frame-60' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1506,6 +1524,11 @@ $requiredSettings = [ordered]@{
     'fcp-image-admission' = $profileValues['fcp-image-admission']
     'image-decoder-priority-boost' =
         $profileValues['image-decoder-priority-boost']
+    'image-decode-telemetry' = $profileValues['image-decode-telemetry']
+    'jpeg-subsampling-max-level' =
+        $profileValues['jpeg-subsampling-max-level']
+    'webp-subsampling-max-level' =
+        $profileValues['webp-subsampling-max-level']
     'jsc-compile-report' = 'off'
     'jsc-concurrent-gc' = 'auto'
     'jsc-concurrent-jit' = 'off'
