@@ -39,6 +39,9 @@ $metricSpecs = [ordered]@{
     'scroll_frame_max_ms' = 'lower'
     'scroll_frames_over_34' = 'lower'
     'scroll_frames_over_50' = 'lower'
+    'web_active_data_kib' = 'lower'
+    'web_total_data_kib' = 'lower'
+    'browser_total_data_kib' = 'lower'
 }
 $comparisonPairs = @(
     [pscustomobject]@{
@@ -105,6 +108,16 @@ $comparisonPairs = @(
         name = 'production-image-priority-vs-production-baseline'
         control = 'production-baseline'
         candidate = 'production-image-priority'
+    }
+    [pscustomobject]@{
+        name = 'production-jpeg-subsampling-1-vs-image-subsampling-0'
+        control = 'production-image-subsampling-0'
+        candidate = 'production-jpeg-subsampling-1'
+    }
+    [pscustomobject]@{
+        name = 'production-image-subsampling-1-vs-jpeg-subsampling-1'
+        control = 'production-jpeg-subsampling-1'
+        candidate = 'production-image-subsampling-1'
     }
     [pscustomobject]@{
         name = 'production-cache-384-vs-production-baseline'

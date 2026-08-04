@@ -522,6 +522,179 @@ function Get-DeviceSnapshot {
     }
 }
 
+function Convert-QnxMemorySizeToKiB {
+    param([Parameter(Mandatory = $true)][string]$Text)
+
+    $normalized = $Text.Trim()
+    if ($normalized -notmatch
+            '^(?<value>[0-9]+(?:[.][0-9]+)?)(?<unit>[KMG]?)$') {
+        return $null
+    }
+    $value = 0.0
+    if (-not [double]::TryParse(
+            $Matches['value'],
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$value)) {
+        return $null
+    }
+    $kib = switch ($Matches['unit']) {
+        'G' { $value * 1024.0 * 1024.0 }
+        'M' { $value * 1024.0 }
+        'K' { $value }
+        default { $value / 1024.0 }
+    }
+    [int64][Math]::Ceiling($kib)
+}
+
+function Get-DeviceMemorySnapshot {
+    param([Parameter(Mandatory = $true)][object]$Snapshot)
+
+    $failureReasons = [Collections.Generic.List[string]]::new()
+    if ($Snapshot.State -cne 'HEALTHY' -or $null -eq $Snapshot.UiPid) {
+        $failureReasons.Add('health-snapshot-invalid')
+    }
+    if ($Snapshot.NetworkPids.Count -ne 1) {
+        $failureReasons.Add('network-process-count-invalid')
+    }
+    $activeWebPids = [int64[]]@($Snapshot.WebPids | Where-Object {
+            $_ -notin $Snapshot.CachedStoppedWebPids
+        })
+    if ($activeWebPids.Count -lt 1) {
+        $failureReasons.Add('active-web-process-missing')
+    }
+    if ($failureReasons.Count -gt 0) {
+        return [pscustomobject]@{
+            Complete = $false
+            FailureReason = ($failureReasons -join ';')
+            SystemMemTotalKiB = $null
+            SystemMemFreeKiB = $null
+            UiDataKiB = $null
+            WebActiveDataKiB = $null
+            WebCachedDataKiB = $null
+            WebTotalDataKiB = $null
+            NetworkDataKiB = $null
+            BrowserTotalDataKiB = $null
+            Raw = ''
+        }
+    }
+
+    $pidRoles = [ordered]@{}
+    $pidRoles["$($Snapshot.UiPid)"] = 'ui'
+    foreach ($pid in $activeWebPids) {
+        $pidRoles["$pid"] = 'web-active'
+    }
+    foreach ($pid in [int64[]]$Snapshot.CachedStoppedWebPids) {
+        $pidRoles["$pid"] = 'web-cached'
+    }
+    $pidRoles["$($Snapshot.NetworkPids[0])"] = 'network'
+
+    $begin = '__BB10_LIVE_MEMORY_BEGIN__'
+    $end = '__BB10_LIVE_MEMORY_END__'
+    $commands = [Collections.Generic.List[string]]::new()
+    $commands.Add("echo $begin")
+    $commands.Add(
+        "grep -E '^(MemTotal|MemFree):' /proc/meminfo 2>/dev/null")
+    foreach ($pidText in $pidRoles.Keys) {
+        $commands.Add(
+            "echo MEMORY_PID:${pidText}:$($pidRoles[$pidText])")
+        $commands.Add(
+            "pidin -p $pidText -F %a,%c,%d,%m,%n 2>/dev/null | sed -n '2p'")
+    }
+    $commands.Add("echo $end")
+    $raw = Invoke-Device -Command ($commands -join '; ') -AllowFailure
+
+    $lines = [string[]]@($raw.Lines)
+    if ($raw.ExitCode -ne 0 -or
+            -not [string]::IsNullOrEmpty($raw.InvocationError)) {
+        $failureReasons.Add('memory-command-failed')
+    }
+    if (@($lines | Where-Object { $_ -ceq $begin }).Count -ne 1 -or
+            @($lines | Where-Object { $_ -ceq $end }).Count -ne 1) {
+        $failureReasons.Add('memory-boundary-invalid')
+    }
+
+    $systemTotalKiB = $null
+    $systemFreeKiB = $null
+    $dataByPid = @{}
+    foreach ($line in $lines) {
+        if ($line -match '^MemTotal:\s+(?<value>[0-9]+)\s+kB$') {
+            $systemTotalKiB = [int64]$Matches['value']
+            continue
+        }
+        if ($line -match '^MemFree:\s+(?<value>[0-9]+)\s+kB$') {
+            $systemFreeKiB = [int64]$Matches['value']
+            continue
+        }
+        if ($line -notmatch
+                '^\s*(?<pid>[0-9]+),\s*[^,]+,\s*(?<data>[^,]+),') {
+            continue
+        }
+        $pidText = $Matches['pid']
+        if (-not $pidRoles.Contains($pidText) -or
+                $dataByPid.ContainsKey($pidText)) {
+            continue
+        }
+        $dataKiB = Convert-QnxMemorySizeToKiB -Text $Matches['data']
+        if ($null -ne $dataKiB) {
+            $dataByPid[$pidText] = [int64]$dataKiB
+        }
+    }
+    if ($null -eq $systemTotalKiB -or $null -eq $systemFreeKiB) {
+        $failureReasons.Add('system-memory-missing')
+    }
+    foreach ($pidText in $pidRoles.Keys) {
+        if (-not $dataByPid.ContainsKey($pidText)) {
+            $failureReasons.Add("process-data-missing-$pidText")
+        }
+    }
+
+    $sumRole = {
+        param([string]$Role)
+        $values = @($pidRoles.Keys | Where-Object {
+                $pidRoles[$_] -ceq $Role -and $dataByPid.ContainsKey($_)
+            } | ForEach-Object { [int64]$dataByPid[$_] })
+        if ($values.Count -eq 0) { return [int64]0 }
+        [int64](($values | Measure-Object -Sum).Sum)
+    }
+    $uiDataKiB = & $sumRole 'ui'
+    $webActiveDataKiB = & $sumRole 'web-active'
+    $webCachedDataKiB = & $sumRole 'web-cached'
+    $networkDataKiB = & $sumRole 'network'
+    $webTotalDataKiB = $webActiveDataKiB + $webCachedDataKiB
+    $browserTotalDataKiB =
+        $uiDataKiB + $webTotalDataKiB + $networkDataKiB
+    $complete = $failureReasons.Count -eq 0
+
+    [pscustomobject]@{
+        Complete = $complete
+        FailureReason = ($failureReasons -join ';')
+        SystemMemTotalKiB = $(if ($complete) {
+            $systemTotalKiB
+        } else { $null })
+        SystemMemFreeKiB = $(if ($complete) {
+            $systemFreeKiB
+        } else { $null })
+        UiDataKiB = $(if ($complete) { $uiDataKiB } else { $null })
+        WebActiveDataKiB = $(if ($complete) {
+            $webActiveDataKiB
+        } else { $null })
+        WebCachedDataKiB = $(if ($complete) {
+            $webCachedDataKiB
+        } else { $null })
+        WebTotalDataKiB = $(if ($complete) {
+            $webTotalDataKiB
+        } else { $null })
+        NetworkDataKiB = $(if ($complete) {
+            $networkDataKiB
+        } else { $null })
+        BrowserTotalDataKiB = $(if ($complete) {
+            $browserTotalDataKiB
+        } else { $null })
+        Raw = $raw.Text
+    }
+}
+
 function Wait-StartupReadySnapshot {
     param([ValidateRange(1, 300)][int]$TimeoutSeconds)
 
@@ -1719,6 +1892,11 @@ try {
         Write-Utf8Text -Path (Join-Path $runDir 'device-final.txt') `
             -Text $lastHealth.Raw
 
+        $script:CurrentStage = 'memory-evidence'
+        $memory = Get-DeviceMemorySnapshot -Snapshot $lastHealth
+        Write-Utf8Text -Path (Join-Path $runDir 'memory-final.txt') `
+            -Text $memory.Raw
+
         $navigationSuccess = $terminal.State -ceq 'finished' -and
             $timing.EvidenceComplete -and
             $lastHealth.State -ceq 'HEALTHY'
@@ -1865,6 +2043,16 @@ try {
                 [int64]$timing.Scroll.heightAfter -
                     [int64]$timing.Scroll.heightBefore
             } else { $null })
+            memory_snapshot_complete = $memory.Complete
+            memory_failure_reason = $memory.FailureReason
+            system_mem_total_kib = $memory.SystemMemTotalKiB
+            system_mem_free_kib = $memory.SystemMemFreeKiB
+            ui_data_kib = $memory.UiDataKiB
+            web_active_data_kib = $memory.WebActiveDataKiB
+            web_cached_data_kib = $memory.WebCachedDataKiB
+            web_total_data_kib = $memory.WebTotalDataKiB
+            network_data_kib = $memory.NetworkDataKiB
+            browser_total_data_kib = $memory.BrowserTotalDataKiB
             verified_dwell_seconds = $verifiedDwell
             ui_pid = $lastHealth.UiPid
             web_pid = $(if ($lastHealth.WebPids.Count -eq 1) {
@@ -2004,6 +2192,16 @@ catch {
             scroll_image_delta = $null
             scroll_complete_image_delta = $null
             scroll_height_delta = $null
+            memory_snapshot_complete = $false
+            memory_failure_reason = "harness-stage-$($script:CurrentStage)"
+            system_mem_total_kib = $null
+            system_mem_free_kib = $null
+            ui_data_kib = $null
+            web_active_data_kib = $null
+            web_cached_data_kib = $null
+            web_total_data_kib = $null
+            network_data_kib = $null
+            browser_total_data_kib = $null
             verified_dwell_seconds = 0
             ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
             web_pid = $null
@@ -2088,6 +2286,11 @@ finally {
             'lazy_resource_delta', 'lazy_transfer_kb',
             'scroll_dom_node_delta', 'scroll_image_delta',
             'scroll_complete_image_delta', 'scroll_height_delta',
+            'memory_snapshot_complete', 'memory_failure_reason',
+            'system_mem_total_kib', 'system_mem_free_kib', 'ui_data_kib',
+            'web_active_data_kib', 'web_cached_data_kib',
+            'web_total_data_kib', 'network_data_kib',
+            'browser_total_data_kib',
             'verified_dwell_seconds',
             'ui_pid', 'web_pid', 'web_pids', 'web_process_count',
             'active_web_process_count', 'cached_stopped_web_pids',
@@ -2107,7 +2310,7 @@ finally {
         $_.navigation_success
     } | Measure-Object).Count
     $summary = [pscustomobject]@{
-        schema = 'wpe2444-live-benchmark-v4'
+        schema = 'wpe2444-live-benchmark-v5'
         created_utc = [DateTimeOffset]::UtcNow.ToString('o')
         status = $(if ($completed) { 'completed' } else { 'failed' })
         error = $runErrorMessage
@@ -2122,6 +2325,9 @@ finally {
         navigation_failure_count = $resultArray.Count - $successCount
         scroll_probe_success_count = ($resultArray | Where-Object {
             $_.scroll_probe_complete
+        } | Measure-Object).Count
+        memory_snapshot_success_count = ($resultArray | Where-Object {
+            $_.memory_snapshot_complete
         } | Measure-Object).Count
         device_unknown_count = $script:DeviceUnknownCount
         protocol_miss_count = $script:ProtocolMissCount
