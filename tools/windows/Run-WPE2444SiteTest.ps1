@@ -73,6 +73,7 @@ param(
     [switch]$CleanPerformance,
     [switch]$DiagnosticTrace,
     [switch]$PreserveDeviceArtifacts,
+    [switch]$NoDeviceDeletion,
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
     [switch]$WaitForCaptchaResponse,
@@ -122,8 +123,12 @@ $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
 $remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
 $remoteMemoryProcessSample =
     "/var/tmp/bb10browser44-site-test-$stamp-process-sample.log"
+$remoteCpuProcessSample =
+    "/var/tmp/bb10browser44-site-test-$stamp-cpu-sample.log"
 $remoteSlackCaptchaLog = '/dev/shmem/bb10browser44-slack-captcha.log'
 $resultJson = Join-Path $work 'result.json'
+$preserveDeviceArtifactsEffective =
+    [bool]($PreserveDeviceArtifacts -or $NoDeviceDeletion)
 
 if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
     $RecaptchaHandshakeTimeoutMs -lt 30000) {
@@ -152,6 +157,10 @@ if ($CleanPerformance -and
 
 function Invoke-Device {
     param([Parameter(Mandatory = $true)][string]$Command, [switch]$AllowFailure)
+    if ($NoDeviceDeletion -and
+            $Command -match '(?i)(^|[;&|]\s*)(?:/[^\s;]+/)?(?:rm|rmdir|unlink)(?:\s|$)') {
+        throw 'NoDeviceDeletion rejected a destructive device command'
+    }
     # PowerShell 5.1 promotes PLINK stderr to a terminating ErrorRecord while
     # the script-wide preference is Stop. Capture the native exit status first
     # so AllowFailure works and the outer finally block can always restore the
@@ -746,7 +755,8 @@ try {
         $testSettings["$overrideKey"] = $overrideValue
     }
     Set-BB10Browser44ConsolidatedSettings -Device $DeviceHost `
-        -Values $testSettings | Out-Null
+        -Values $testSettings `
+        -NoDeviceDeletion:$NoDeviceDeletion | Out-Null
     Copy-FromDevice $remoteSettings $settingsTest | Out-Null
     $settingsTestSha256 =
         (Get-FileHash -Algorithm SHA256 $settingsTest).Hash.ToLowerInvariant()
@@ -763,7 +773,7 @@ try {
     # post-failure pidin cannot reliably recover its ASLR load base.
     $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then m=$(pidin -p "$p" mem 2>/dev/null); if echo "$m" | grep WPEWebKit-2.0.so.1 >/dev/null 2>&1; then echo "pid=$p"; echo "$m"; exit 0; fi; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
     Stop-DNameProcesses
-    if ($PreserveDeviceArtifacts) {
+    if ($preserveDeviceArtifactsEffective) {
         $preserveSharedCommand =
             "mkdir -p $remotePreserveSharedDir $remotePreserveRamDir; " +
             "for f in $remoteDir/debug.log $remoteDir/stderr.log $remoteDomDump; do " +
@@ -845,6 +855,9 @@ try {
         # preserving a 5-second UI/Web/Network data-size timeline. pidin's
         # process code column contains shared mappings, so the independent
         # data column is retained instead of being mislabeled as private RSS.
+        $memorySampleCleanup = if ($NoDeviceDeletion) { ':' } else {
+            "rm -f $remoteMemoryProcessSample"
+        }
         $remoteMemoryWait = (
             'test ! -e {3}; start=$SECONDS; i=0; ' +
             'while [ $(expr $SECONDS - $start) -lt {0} ]; do ' +
@@ -862,12 +875,12 @@ try {
             'if [ -n "$n" ]; then pidin -p $n -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
             'if [ -z "$u" ] || [ -z "$w" ] || [ -z "$n" ]; then ' +
             'echo MEMORY_CORE_EXITED index=$i; echo MEMORY_SAMPLE_END; ' +
-            'rm -f {3}; exit 0; fi; ' +
+            '{4}; exit 0; fi; ' +
             'echo MEMORY_SAMPLE_END; sleep {1}; ' +
-            'i=$(expr "$i" + 1); done; rm -f {3}; ' +
+            'i=$(expr "$i" + 1); done; {4}; ' +
             'echo MEMORY_WAIT_LIMIT elapsed=$(expr $SECONDS - $start); exit 0'
         ) -f $WaitSeconds, $MemoryPollSeconds, $DName,
-            $remoteMemoryProcessSample
+            $remoteMemoryProcessSample, $memorySampleCleanup
         $memoryTimeline = Invoke-Device $remoteMemoryWait -AllowFailure
         if (@($memoryTimeline | Where-Object {
                     "$($_)" -match '^MEMORY_CORE_EXITED\b'
@@ -898,14 +911,18 @@ try {
     # three processes started fresh at launch, so collection-time totals are
     # this run's CPU cost without needing a start sample. Network-noise
     # resistant companion to wall-clock load times.
+    $cpuSampleCleanup = if ($NoDeviceDeletion) { ':' } else {
+        "rm -f $remoteCpuProcessSample"
+    }
     $cpuUsage = @(Invoke-Device (
-        'pidin ar 2>/dev/null > /tmp/st-cpu-map.txt; ' +
-        'u=$(grep '' {0}$'' /tmp/st-cpu-map.txt | awk ''{{ print $1; exit }}''); ' +
-        'w=$(grep ''WPEWebProcess[.]bin'' /tmp/st-cpu-map.txt | awk ''{{ print $1; exit }}''); ' +
-        'n=$(grep ''WPENetworkProcess[.]bin'' /tmp/st-cpu-map.txt | awk ''{{ print $1; exit }}''); ' +
+        'pidin ar 2>/dev/null > {1}; ' +
+        'u=$(grep '' {0}$'' {1} | awk ''{{ print $1; exit }}''); ' +
+        'w=$(grep ''WPEWebProcess[.]bin'' {1} | awk ''{{ print $1; exit }}''); ' +
+        'n=$(grep ''WPENetworkProcess[.]bin'' {1} | awk ''{{ print $1; exit }}''); ' +
         'for p in "$u" "$w" "$n"; do ' +
         'if [ -n "$p" ]; then pidin -p "$p" -F %a,%n,%u,%v 2>/dev/null | sed -n ''2p''; fi; ' +
-        'done; rm -f /tmp/st-cpu-map.txt' -f $DName) -AllowFailure)
+        'done; {2}' -f $DName, $remoteCpuProcessSample,
+            $cpuSampleCleanup) -AllowFailure)
     if (-not $requiredTextFoundInRawEvidence -and
             -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
         $requiredTextFoundInRawEvidence =
@@ -956,7 +973,7 @@ finally {
         $restoreFailure = ''
         $relaunchFailure = ''
         try {
-            if ($PreserveDeviceArtifacts) {
+            if ($preserveDeviceArtifactsEffective) {
                 $restore = Invoke-Device "test ! -e $remoteRestoreTemp; cp -p $remoteBackup $remoteRestoreTemp; chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync"
             } else {
                 $restore = Invoke-Device "rm -f $remoteRestoreTemp; cp -p $remoteBackup $remoteRestoreTemp; chmod 644 $remoteRestoreTemp; mv $remoteRestoreTemp $remoteSettings; sync"
@@ -973,7 +990,7 @@ finally {
             $primaryRestoreFailure =
                 Protect-SensitiveText -Text $_.Exception.Message
             try {
-                $fallbackRestoreTemp = if ($PreserveDeviceArtifacts) {
+                $fallbackRestoreTemp = if ($preserveDeviceArtifactsEffective) {
                     $remoteRestoreFallback
                 } else {
                     $remoteRestoreTemp
@@ -1018,15 +1035,17 @@ finally {
                     Protect-SensitiveText -Text $_.Exception.Message
             }
         }
-        if (-not $PreserveDeviceArtifacts) {
+        if (-not $preserveDeviceArtifactsEffective) {
             Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
         }
-        Invoke-Device "rm -f $remoteMemoryProcessSample" `
-            -AllowFailure | Out-Null
+        if (-not $NoDeviceDeletion) {
+            Invoke-Device "rm -f $remoteMemoryProcessSample $remoteCpuProcessSample" `
+                -AllowFailure | Out-Null
+        }
         # Preserve the on-device backup whenever either half of recovery
         # fails. It is the only independent rollback source if a later launch
         # or manual investigation is required.
-        if (-not $PreserveDeviceArtifacts -and
+        if (-not $preserveDeviceArtifactsEffective -and
                 -not $restoreFailure -and -not $relaunchFailure) {
             Invoke-Device "rm -f $remoteBackup" -AllowFailure | Out-Null
         }
@@ -1329,13 +1348,14 @@ $result = [ordered]@{
             "$($_)" -match '^MEMORY_CORE_EXITED\b'
         }).Count -gt 0
     diagnostic_trace = [bool]$DiagnosticTrace
-    preserve_device_artifacts = [bool]$PreserveDeviceArtifacts
-    preserved_shared_directory = if ($PreserveDeviceArtifacts) {
+    preserve_device_artifacts = $preserveDeviceArtifactsEffective
+    no_device_deletion = [bool]$NoDeviceDeletion
+    preserved_shared_directory = if ($preserveDeviceArtifactsEffective) {
         $remotePreserveSharedDir
     } else {
         ''
     }
-    preserved_ram_directory = if ($PreserveDeviceArtifacts) {
+    preserved_ram_directory = if ($preserveDeviceArtifactsEffective) {
         $remotePreserveRamDir
     } else {
         ''

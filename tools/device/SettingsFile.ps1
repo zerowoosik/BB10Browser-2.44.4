@@ -3,12 +3,17 @@ function Set-BB10Browser44ConsolidatedSettings {
         [Parameter(Mandatory = $true)]
         [hashtable]$Values,
         [string]$Device = '169.254.0.1',
-        [string]$SeedProfile = 'p1-optimized'
+        [string]$SeedProfile = 'p1-optimized',
+        [switch]$NoDeviceDeletion
     )
 
     $remoteDir = '/accounts/1000/shared/misc/BB10Browser44'
     $remoteFile = "$remoteDir/settings.conf"
-    $remoteTemporary = "$remoteDir/settings.conf.new"
+    $remoteTemporary = if ($NoDeviceDeletion) {
+        "$remoteDir/settings.conf.new-$([Guid]::NewGuid().ToString('N'))"
+    } else {
+        "$remoteDir/settings.conf.new"
+    }
     $plink = 'C:\bb10dev\bb10ssh\putty\PLINK.EXE'
     $pscp = 'C:\bb10dev\bb10ssh\putty\PSCP.EXE'
     $key = 'C:\bb10dev\bb10ssh\private.ppk'
@@ -51,7 +56,9 @@ function Set-BB10Browser44ConsolidatedSettings {
         }
         [IO.File]::WriteAllLines($temporary, $lines, [Text.Encoding]::ASCII)
 
-        & $plink -batch -ssh "root@$Device" -i $key "rm -f $remoteTemporary" | Out-Null
+        if (-not $NoDeviceDeletion) {
+            & $plink -batch -ssh "root@$Device" -i $key "rm -f $remoteTemporary" | Out-Null
+        }
         & $pscp -batch -scp -i $key $temporary "root@${Device}:$remoteTemporary" | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not upload consolidated settings' }
         & $plink -batch -ssh "root@$Device" -i $key (
