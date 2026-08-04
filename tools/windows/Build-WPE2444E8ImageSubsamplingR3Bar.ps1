@@ -12,16 +12,19 @@ param(
         'bb10browser-2444-artifacts-e8-image-subsampling-r3-static-safe'
 )
 
-# E8 r3 is a reversible engine-only overlay over the audited B191 E3 app BAR.
+# E8 r3 is a reversible engine-only overlay over an audited E3 app BAR.
 # The app executable and product settings remain byte-identical. Runtime A/B
-# routes independent JPEG and static-WebP levels through the B191 app; both
-# remain fail-closed at level 0 until device evidence selects a winner.
+# routes independent JPEG and static-WebP levels through the app. B191 keeps
+# both fail-closed; B192 promotes only the measured JPEG winner.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$expectedBaseAppCommit =
+$expectedBaseAppCommit = if ($BuildId -ge 192) {
+    'bf6f6d1e7fea94f2e136250d4cd8ff7d513c0ff2'
+} else {
     '9afe5b2b91497745d502d8eb71589d539174f328'
+}
 $expectedBaseEngineSha256 =
     'ec1759fc538eef44d260fe364df6e7dbc7543f28ee676ff21abc3d9493c83ea5'
 $expectedE8SourceEngineSha256 =
@@ -32,8 +35,11 @@ $expectedE8BuildManifestSha256 =
     '48871ee70f1dd702758c4248ccab242d0fda845cc983e234bf4516aa30b0e1e1'
 $expectedE8CompleteSha256 =
     'e1f6855219f065c522ea3392148b8302a5965346644a8706eb1e9237b40d722d'
-$expectedSettingsSha256 =
+$expectedSettingsSha256 = if ($BuildId -ge 192) {
+    '88a0b3e0e0aae1176991d4b26bbe15d69ff6ff2c3dc167b1a79fd2d1b38d79aa'
+} else {
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
+}
 $expectedE8ArtifactVolume =
     'bb10browser-2444-artifacts-e8-image-subsampling-r3-static-safe'
 $toolchainVolume = 'bb10browser-2444-toolchain-r1'
@@ -43,8 +49,8 @@ $evidenceNames = @(
     'E8_IMAGE_SUBSAMPLING_R3_COMPLETE.sha256'
 )
 
-if ($BuildId -ne 191) {
-    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 only.'
+if ($BuildId -notin @(191, 192)) {
+    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 and 192 only.'
 }
 $candidatePackageProfile = "b$BuildId-e8-image-subsampling-r3"
 if ($E8ArtifactVolume -cne $expectedE8ArtifactVolume) {
@@ -195,13 +201,13 @@ foreach ($baseHash in @(
     $baseEntrySha256
 )) {
     if ($baseHash -cnotmatch '^[0-9a-f]{64}$') {
-        throw 'Base B191/E3 provenance contains a malformed SHA-256 value'
+        throw "Base B$BuildId/E3 provenance contains a malformed SHA-256 value"
     }
 }
 if (-not $baseStaging.StartsWith(
         "$root\", [StringComparison]::OrdinalIgnoreCase) -or
         -not (Test-Path -LiteralPath $baseStaging -PathType Container)) {
-    throw 'Base B191/E3 staging is missing or escapes the app root'
+    throw "Base B$BuildId/E3 staging is missing or escapes the app root"
 }
 if ($baseAppCommit -cne $expectedBaseAppCommit -or
         $baseBarSha256 -cne (Get-LowerSha256 $baseBar) -or
@@ -283,7 +289,7 @@ try {
             $_.FullName -ceq $baseDescriptorEntry
         })
         if ($descriptorEntries.Count -ne 1) {
-            throw 'Base B191/E3 BAR does not contain its exact descriptor'
+            throw "Base B$BuildId/E3 BAR does not contain its exact descriptor"
         }
         $stream = $descriptorEntries[0].Open()
         $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
@@ -293,7 +299,7 @@ try {
     finally { $baseArchive.Dispose() }
     $baseStagingLeaf = Split-Path $baseStaging -Leaf
     if (-not $descriptorText.Contains($baseStagingLeaf)) {
-        throw 'Base B191/E3 descriptor does not reference its staging tree'
+        throw "Base B$BuildId/E3 descriptor does not reference its staging tree"
     }
     $descriptorText = $descriptorText.Replace($baseStagingLeaf, $stagingLeaf)
     [IO.File]::WriteAllText(
@@ -403,6 +409,17 @@ echo "E8_R3_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate
     )) {
         Add-UniquePackageRow $packageLines $row.key $row.value
     }
+    if ($BuildId -ge 192) {
+        foreach ($row in @(
+            [pscustomobject]@{ key = 'product_fcp_image_admission'; value = 'off' },
+            [pscustomobject]@{ key = 'product_image_async_decode_threshold_kb'; value = '256' },
+            [pscustomobject]@{ key = 'product_image_decode_telemetry'; value = 'off' },
+            [pscustomobject]@{ key = 'product_jpeg_subsampling_level'; value = '1' },
+            [pscustomobject]@{ key = 'product_webp_subsampling_level'; value = '0' }
+        )) {
+            Add-UniquePackageRow $packageLines $row.key $row.value
+        }
+    }
     [IO.File]::WriteAllLines(
         $packageInputsPath, $packageLines, [Text.Encoding]::ASCII)
 
@@ -460,6 +477,11 @@ echo "E8_R3_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate
         webp_subsampling_levels = '0..3'
         jpeg_subsampling_default_level = 0
         webp_subsampling_default_level = 0
+        product_jpeg_subsampling_level = if ($BuildId -ge 192) { 1 } else { 0 }
+        product_webp_subsampling_level = 0
+        product_image_async_decode_threshold_kb = if ($BuildId -ge 192) { 256 } else { 500 }
+        product_fcp_image_admission = 'off'
+        product_image_decode_telemetry = 'off'
         image_selector = 'never-upscale-floor-log2'
         image_decode_telemetry_default = 'off'
         image_decode_telemetry_limit = 128

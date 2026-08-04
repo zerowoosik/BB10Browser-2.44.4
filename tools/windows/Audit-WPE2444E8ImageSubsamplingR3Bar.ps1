@@ -13,7 +13,7 @@ param(
 )
 
 # Delta audit for the E8 r3 overlay. The only payload changes allowed over the
-# audited B191 E3 app BAR are the engine DSO, two package provenance manifests,
+# audited E3 app BAR are the engine DSO, two package provenance manifests,
 # and two r3 evidence files. The app executable and settings stay identical.
 
 $ErrorActionPreference = 'Stop'
@@ -27,12 +27,15 @@ $expectedBuildManifestSha256 =
     '48871ee70f1dd702758c4248ccab242d0fda845cc983e234bf4516aa30b0e1e1'
 $expectedCompleteSha256 =
     'e1f6855219f065c522ea3392148b8302a5965346644a8706eb1e9237b40d722d'
-$expectedSettingsSha256 =
+$expectedSettingsSha256 = if ($ExpectedBuildId -ge 192) {
+    '88a0b3e0e0aae1176991d4b26bbe15d69ff6ff2c3dc167b1a79fd2d1b38d79aa'
+} else {
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
+}
 $candidatePackageProfile =
     "b$ExpectedBuildId-e8-image-subsampling-r3"
-if ($ExpectedBuildId -ne 191) {
-    throw 'The E8 r3 image-subsampling audit supports BuildId 191 only.'
+if ($ExpectedBuildId -notin @(191, 192)) {
+    throw 'The E8 r3 image-subsampling audit supports BuildId 191 and 192 only.'
 }
 $evidenceRelativeRoot = 'lib/build-provenance/e8-image-subsampling-r3'
 $evidenceNames = @(
@@ -326,6 +329,36 @@ foreach ($requiredRow in @(
     if ([regex]::Matches(
             $packageInputs, "(?m)^$([regex]::Escape($requiredRow))\r?$").Count -ne 1) {
         throw "E8 PACKAGE_INPUTS row is missing or duplicated: $requiredRow"
+    }
+}
+if ($ExpectedBuildId -ge 192) {
+    foreach ($requiredWinnerRow in @(
+        'product_fcp_image_admission=off',
+        'product_image_async_decode_threshold_kb=256',
+        'product_image_decode_telemetry=off',
+        'product_jpeg_subsampling_level=1',
+        'product_webp_subsampling_level=0'
+    )) {
+        if ([regex]::Matches(
+                $packageInputs,
+                "(?m)^$([regex]::Escape($requiredWinnerRow))\r?$").Count -ne 1) {
+            throw "E8 winner PACKAGE_INPUTS row is missing or duplicated: $requiredWinnerRow"
+        }
+    }
+    $settingsText = [IO.File]::ReadAllText(
+        $candidateFiles[$settingsRelative].path)
+    foreach ($requiredWinnerSetting in @(
+        'fcp-image-admission=off',
+        'image-async-decode-threshold-kb=256',
+        'image-decode-telemetry=off',
+        'jpeg-subsampling-max-level=1',
+        'webp-subsampling-max-level=0'
+    )) {
+        if ([regex]::Matches(
+                $settingsText,
+                "(?m)^$([regex]::Escape($requiredWinnerSetting))\r?$").Count -ne 1) {
+            throw "E8 winner setting is missing or duplicated: $requiredWinnerSetting"
+        }
     }
 }
 if ([regex]::Matches(
