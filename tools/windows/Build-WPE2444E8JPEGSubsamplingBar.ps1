@@ -12,14 +12,20 @@ param(
         'bb10browser-2444-artifacts-e8-jpeg-subsampling-r1'
 )
 
-# E8 is a reversible engine-only overlay over the already-audited B189/E7
-# package. The app executable and production settings remain byte-identical.
-# Runtime A/B is controlled by the E8 shared knobs and defaults to level 0.
+# E8 is a reversible engine-only overlay over an already-audited E7 package.
+# The app executable and production settings remain byte-identical.
+# Runtime A/B is controlled by B190 settings routed into the WebProcess
+# environment, with the E8 shared files retained as a fallback. Level 0 is
+# still the fail-closed default.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$expectedBaseAppCommit = '44d15a03b6ae7351992149b0eddbe53f83b8168c'
+$expectedBaseAppCommit = if ($BuildId -ge 190) {
+    '390d2abcee141b4f9b8808fa19e7c17fac6ba903'
+} else {
+    '44d15a03b6ae7351992149b0eddbe53f83b8168c'
+}
 $expectedBaseEngineSha256 =
     '8bea1ffd24642be52d533d930c530b8010f58f134d273da6f1b70a2392dfd5d8'
 $expectedE8SourceEngineSha256 =
@@ -41,9 +47,10 @@ $evidenceNames = @(
     'E8_JPEG_SUBSAMPLING_COMPLETE.sha256'
 )
 
-if ($BuildId -ne 189) {
-    throw 'The isolated E8 JPEG experiment overlays BuildId 189 only.'
+if ($BuildId -notin @(189, 190)) {
+    throw 'The isolated E8 JPEG experiment overlays BuildId 189 and 190 only.'
 }
+$candidatePackageProfile = "b$BuildId-e8-jpeg-subsampling-r1"
 if ($E8ArtifactVolume -cne $expectedE8ArtifactVolume) {
     throw "Unexpected E8 artifact volume: $E8ArtifactVolume"
 }
@@ -51,14 +58,14 @@ if ($E8ArtifactVolume -cne $expectedE8ArtifactVolume) {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($BaseBarRel)) {
     $BaseBarRel =
-        "BB10Browser44-WPE2444-B189-E7ImageAsync-$BuildFlavor-Rooted.bar"
+        "BB10Browser44-WPE2444-B$BuildId-E7ImageAsync-$BuildFlavor-Rooted.bar"
 }
 if ([string]::IsNullOrWhiteSpace($BaseProvenanceRel)) {
     $BaseProvenanceRel = "$BaseBarRel.provenance.json"
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
     $OutputBar =
-        "BB10Browser44-WPE2444-B189-E8JPEGSubsampling-$BuildFlavor-Rooted.bar"
+        "BB10Browser44-WPE2444-B$BuildId-E8JPEGSubsampling-$BuildFlavor-Rooted.bar"
 }
 $safeOutput = (
     [IO.Path]::GetFileNameWithoutExtension($OutputBar) -replace
@@ -75,7 +82,7 @@ $descriptorPath = Join-Path $root $descriptorName
 $descriptorEntry = "native/$descriptorName"
 if ([string]::IsNullOrWhiteSpace($ContainerName)) {
     $ContainerName =
-        "bb10browser44-e8-b189-$($BuildFlavor.ToLowerInvariant())-$stamp"
+        "bb10browser44-e8-b$BuildId-$($BuildFlavor.ToLowerInvariant())-$stamp"
 }
 if ($ContainerName -cnotmatch '^[a-z0-9][a-z0-9_.-]{0,62}$') {
     throw "Unsafe E8 overlay container name: $ContainerName"
@@ -177,16 +184,30 @@ $baseDescriptorName =
     "$(Get-RequiredProperty $baseProvenance 'package_descriptor_name')"
 $baseDescriptorEntry =
     "$(Get-RequiredProperty $baseProvenance 'package_descriptor_entry')"
-$baseExpectedBarSha256 = if ($BuildFlavor -eq 'Debug') {
+$baseExpectedBarSha256 = if ($BuildId -ge 190) {
+    $baseBarSha256
+} elseif ($BuildFlavor -eq 'Debug') {
     'ac4330222f2c4a3a949c043d341e92926d60254e93710dfff3a462acff5811b1'
 } else {
     'ab63c6774571f5eacaf0c15f34d6908f6eb1925caa6d36e2225e53c66aee9f0e'
 }
-$baseExpectedEntrySha256 = if ($BuildFlavor -eq 'Debug') {
+$baseExpectedEntrySha256 = if ($BuildId -ge 190 -and
+        $BuildFlavor -eq 'Debug') {
+    '0ee3dde0c46ecba9b5ce7d39eaee2fe3846e42e4c494cf9dc04d4b9b55d6252e'
+} elseif ($BuildId -ge 190) {
+    '5baad69e1fa1e816fc17e6085f66f73a09ce271c1a8e34403ffb90ab391058fa'
+} elseif ($BuildFlavor -eq 'Debug') {
     '0ea5989500d3abe67bcdbc3e5a3c2b1960d8ca36944225dce0d56da39795802a'
 } else {
     'e97f0ef5667d4fa4b13660191a062737424e2cea298cefaf6bbb5017f3ccb0d7'
 }
+$expectedB190E5BarSha256 = if ($BuildFlavor -eq 'Debug') {
+    '9639ecfef7c6adb5ee194a999d386763d97ba115db75b32f8266027fa6058c3c'
+} else {
+    '873525d60024833ede5e0670770dc563cb2b1e7f8eaf9d00a592ce1d58bffb26'
+}
+$baseE5BarSha256 =
+    "$(Get-RequiredProperty $baseProvenance 'base_bar_sha256')".ToLowerInvariant()
 if (-not $baseStaging.StartsWith(
         "$root\", [StringComparison]::OrdinalIgnoreCase) -or
         -not (Test-Path -LiteralPath $baseStaging -PathType Container)) {
@@ -198,15 +219,17 @@ if ($baseAppCommit -cne $expectedBaseAppCommit -or
         $baseEngineSha256 -cne $expectedBaseEngineSha256 -or
         $baseSettingsSha256 -cne $expectedSettingsSha256 -or
         $baseEntrySha256 -cne $baseExpectedEntrySha256 -or
+        ($BuildId -ge 190 -and
+            $baseE5BarSha256 -cne $expectedB190E5BarSha256) -or
         "$(Get-RequiredProperty $baseProvenance 'schema')" -cne
             'wpe2444-e7-image-async-bar-v1' -or
-        [int](Get-RequiredProperty $baseProvenance 'build_id') -ne 189 -or
+        [int](Get-RequiredProperty $baseProvenance 'build_id') -ne $BuildId -or
         "$(Get-RequiredProperty $baseProvenance 'build_flavor')" -cne
             $BuildFlavor -or
         "$(Get-RequiredProperty $baseProvenance 'package_profile')" -cne
-            'b189-e7-image-async-r1' -or
+            "b$BuildId-e7-image-async-r1" -or
         $baseDescriptorEntry -cne "native/$baseDescriptorName") {
-    throw 'Base B189/E7 provenance does not match the pinned contract'
+    throw "Base B$BuildId/E7 provenance does not match the pinned contract"
 }
 foreach ($baseFile in @(
     [pscustomobject]@{
@@ -224,7 +247,7 @@ foreach ($baseFile in @(
 )) {
     if (-not (Test-Path -LiteralPath $baseFile.path -PathType Leaf) -or
             (Get-LowerSha256 $baseFile.path) -cne $baseFile.sha256) {
-        throw "Base B189/E7 staging hash mismatch: $($baseFile.path)"
+        throw "Base B$BuildId/E7 staging hash mismatch: $($baseFile.path)"
     }
 }
 
@@ -355,7 +378,7 @@ echo "E8_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
         $packageLines.Add("$line")
     }
     Set-ExactPackageRow $packageLines 'package_profile' `
-        'b189-e8-jpeg-subsampling-r1'
+        $candidatePackageProfile
     Set-ExactPackageRow $packageLines 'package_descriptor_name' $descriptorName
     Set-ExactPackageRow $packageLines 'package_descriptor_entry' $descriptorEntry
     foreach ($row in @(
@@ -405,7 +428,9 @@ echo "E8_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
     & (Join-Path $PSScriptRoot 'Audit-WPE2444E8JPEGSubsamplingBar.ps1') `
         -BarRel $OutputBar -StagingDir $staging `
         -BaseStagingDir $baseStaging -DescriptorPath $descriptorPath `
-        -ExpectedFlavor $BuildFlavor -ExpectedToolCommit $toolCommit
+        -ExpectedBuildId $BuildId -ExpectedFlavor $BuildFlavor `
+        -ExpectedEntrySha256 $baseEntrySha256 `
+        -ExpectedToolCommit $toolCommit
     if ($LASTEXITCODE -ne 0) { throw 'E8 BAR audit failed' }
 
     $barSha256 = Get-LowerSha256 $barPath
@@ -414,12 +439,12 @@ echo "E8_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
         status = 'pass'
         app_commit = $expectedBaseAppCommit
         overlay_tool_commit = $toolCommit
-        build_id = 189
+        build_id = $BuildId
         build_flavor = $BuildFlavor
         diagnostic_profile = if ($BuildFlavor -eq 'Debug') {
             'debug-opt-in'
         } else { 'release-off' }
-        package_profile = 'b189-e8-jpeg-subsampling-r1'
+        package_profile = $candidatePackageProfile
         bar_sha256 = $barSha256
         entry_sha256 = $baseEntrySha256
         settings_sha256 = $expectedSettingsSha256
@@ -449,7 +474,7 @@ echo "E8_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
     $packaged = $true
     Write-Output (
         'E8_JPEG_SUBSAMPLING_BAR_BUILD_OK ' +
-        "flavor=$BuildFlavor build_id=189 bar_sha256=$barSha256 " +
+        "flavor=$BuildFlavor build_id=$BuildId bar_sha256=$barSha256 " +
         "engine_sha256=$expectedE8StagedEngineSha256")
     Write-Output "BAR=$barPath"
     Write-Output "PROVENANCE=$barPath.provenance.json"

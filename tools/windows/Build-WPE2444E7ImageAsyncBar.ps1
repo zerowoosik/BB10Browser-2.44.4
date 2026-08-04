@@ -31,7 +31,11 @@ $expectedE7BuildManifestSha256 =
     '83fe4d05dbae5a66d175c928b0e711b25ee8344f50ee26a4f02faaa7c2cf1f5e'
 $expectedE7CompleteSha256 =
     '419dca6bfb5671e6716da10054ee3a0bb61112f7a6292f6c59dafacccdb61b1c'
-$expectedAppCommit = '44d15a03b6ae7351992149b0eddbe53f83b8168c'
+$expectedAppCommit = if ($BuildId -ge 190) {
+    '390d2abcee141b4f9b8808fa19e7c17fac6ba903'
+} else {
+    '44d15a03b6ae7351992149b0eddbe53f83b8168c'
+}
 $expectedSettingsSha256 =
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
 $expectedBaseArtifactVolume =
@@ -52,13 +56,13 @@ $evidenceNames = @(
 
 if (-not $contractFinalized) {
     throw (
-        'B189 E7 packaging is not finalized. Pin the exact source and ' +
+        'E7 packaging is not finalized. Pin the exact source and ' +
         'stripped engine SHA-256 values before use.'
     )
 }
 
-if ($BuildId -ne 189) {
-    throw 'The isolated E7 image-async experiment supports BuildId 189 only.'
+if ($BuildId -notin @(189, 190)) {
+    throw 'The isolated E7 image-async experiment supports BuildId 189 and 190 only.'
 }
 $candidatePackageProfile = "b$BuildId-e7-image-async-r1"
 $expectedBasePackageProfile = "b$BuildId-e5-consolidated-r1"

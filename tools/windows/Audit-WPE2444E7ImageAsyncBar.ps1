@@ -58,12 +58,12 @@ $mutableBaseFiles = @(
 
 if (-not $contractFinalized) {
     throw (
-        'B189 E7 audit is not finalized. Pin the exact source and stripped ' +
+        'E7 audit is not finalized. Pin the exact source and stripped ' +
         'engine SHA-256 values before use.'
     )
 }
-if ($ExpectedBuildId -ne 189) {
-    throw 'The E7 image-async audit supports BuildId 189 only.'
+if ($ExpectedBuildId -notin @(189, 190)) {
+    throw 'The E7 image-async audit supports BuildId 189 and 190 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e7-image-async-r1"
 

@@ -3,14 +3,17 @@ param(
     [Parameter(Mandatory = $true)][string]$StagingDir,
     [Parameter(Mandatory = $true)][string]$BaseStagingDir,
     [Parameter(Mandatory = $true)][string]$DescriptorPath,
+    [ValidateRange(1, 65535)][int]$ExpectedBuildId = 189,
     [Parameter(Mandatory = $true)]
     [ValidateSet('Debug', 'Release')][string]$ExpectedFlavor,
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedEntrySha256,
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedToolCommit
 )
 
-# Delta audit for the B189/E8 overlay. The only payload changes allowed over
-# B189/E7 are the engine DSO, two package provenance manifests, and two E8
+# Delta audit for an E8 overlay. The only payload changes allowed over E7 are
+# the engine DSO, two package provenance manifests, and two E8
 # evidence files. The app executable and settings must stay byte-identical.
 
 $ErrorActionPreference = 'Stop'
@@ -26,10 +29,10 @@ $expectedCompleteSha256 =
     '172b5d186b7f024f5fa9c5f123ba8ad370fa8bf542be21c0a10946019c864805'
 $expectedSettingsSha256 =
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
-$expectedEntrySha256 = if ($ExpectedFlavor -eq 'Debug') {
-    '0ea5989500d3abe67bcdbc3e5a3c2b1960d8ca36944225dce0d56da39795802a'
-} else {
-    'e97f0ef5667d4fa4b13660191a062737424e2cea298cefaf6bbb5017f3ccb0d7'
+$candidatePackageProfile =
+    "b$ExpectedBuildId-e8-jpeg-subsampling-r1"
+if ($ExpectedBuildId -notin @(189, 190)) {
+    throw 'The E8 JPEG audit supports BuildId 189 and 190 only.'
 }
 $evidenceRelativeRoot = 'lib/build-provenance/e8-jpeg-subsampling'
 $evidenceNames = @(
@@ -186,7 +189,7 @@ if ($baseFiles[$engineRelative].sha256 -cne $expectedBaseEngineSha256 -or
             $expectedE8StagedEngineSha256 -or
         $candidateFiles[$settingsRelative].sha256 -cne
             $expectedSettingsSha256 -or
-        $candidateFiles[$entryRelative].sha256 -cne $expectedEntrySha256) {
+        $candidateFiles[$entryRelative].sha256 -cne $ExpectedEntrySha256) {
     throw 'E8 engine/app/settings hash contract failed'
 }
 
@@ -249,7 +252,7 @@ $packageInputs = [IO.File]::ReadAllText(
 $descriptorName = Split-Path $descriptor -Leaf
 $descriptorEntry = "native/$descriptorName"
 foreach ($requiredRow in @(
-    'package_profile=b189-e8-jpeg-subsampling-r1',
+    "package_profile=$candidatePackageProfile",
     "package_descriptor_name=$descriptorName",
     "package_descriptor_entry=$descriptorEntry",
     'e8_jpeg_subsampling_overlay=on',
@@ -312,5 +315,6 @@ if (-not $descriptorText.Contains($stagingLeaf)) {
 
 Write-Output (
     'E8_JPEG_SUBSAMPLING_BAR_AUDIT_OK ' +
-    "flavor=$ExpectedFlavor tool_commit=$ExpectedToolCommit " +
+    "flavor=$ExpectedFlavor build_id=$ExpectedBuildId " +
+    "tool_commit=$ExpectedToolCommit " +
     "engine_sha256=$expectedE8StagedEngineSha256")
