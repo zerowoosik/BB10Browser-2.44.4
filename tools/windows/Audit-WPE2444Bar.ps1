@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 180) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 192) {
+    '88a0b3e0e0aae1176991d4b26bbe15d69ff6ff2c3dc167b1a79fd2d1b38d79aa'
+} elseif ($ExpectedBuildId -ge 180) {
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
 } elseif ($ExpectedBuildId -ge 175) {
     '70141bfde095ae4429ad07a6c44ebf5f1240502d49bd52c778689e305bb22227'
@@ -109,7 +111,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 180) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 180) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 192) {
+    [long]4243
+} elseif ($ExpectedBuildId -ge 180) {
     [long]4098
 } elseif ($ExpectedBuildId -ge 175) {
     [long]4243
@@ -6282,6 +6286,22 @@ if ($ExpectedBuildId -ge 176) {
         if ($settingsText -match
                 '(?m)^webp-subsampling-max-level=[1-3]\s*$') {
             throw 'Packaged B191 product settings must leave WebP subsampling fail-closed until device A/B passes'
+        }
+    }
+    if ($ExpectedBuildId -ge 192) {
+        foreach ($expectedB192Setting in @(
+            'fcp-image-admission=off',
+            'image-async-decode-threshold-kb=256',
+            'image-decode-telemetry=off',
+            'jpeg-subsampling-max-level=1',
+            'webp-subsampling-max-level=0'
+        )) {
+            $expectedB192Pattern =
+                '(?m)^' + [regex]::Escape($expectedB192Setting) + '\r?$'
+            if ([regex]::Matches(
+                    $settingsText, $expectedB192Pattern).Count -ne 1) {
+                throw "Packaged B192 must contain the selected image winner exactly once: $expectedB192Setting"
+            }
         }
     }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
