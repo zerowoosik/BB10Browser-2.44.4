@@ -60,6 +60,8 @@ param(
     [int]$RuliwebRuns = 1,
     [ValidateRange(0, 10)]
     [int]$RedditRuns = 0,
+    [ValidateRange(0, 10)]
+    [int]$DogdripRuns = 0,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
     [ValidateSet(16, 33)]
@@ -1242,7 +1244,8 @@ $roundMeasure = @(
     $DcInsideRuns,
     $NamuwikiRuns,
     $RuliwebRuns,
-    $RedditRuns
+    $RedditRuns,
+    $DogdripRuns
 ) |
     Measure-Object -Maximum
 $roundCount = [int]$roundMeasure.Maximum
@@ -1285,6 +1288,11 @@ for ($round = 1; $round -le $roundCount; $round++) {
         Add-WorkloadRow $workloads 'reddit' `
             'https://www.reddit.com/r/blackberry/' `
             'https://www.reddit.com' $round 45
+    }
+    if ($round -le $DogdripRuns) {
+        Add-WorkloadRow $workloads 'dogdrip' `
+            'https://www.dogdrip.net/' `
+            'https://www.dogdrip.net' $round 45
     }
 }
 # Slack stays last because its authenticated SPA can replace WebProcess during
@@ -1654,7 +1662,8 @@ try {
 
         $script:CurrentStage = 'timing-evidence'
         if ($terminal.State -ceq 'finished') {
-            $timingTimeoutSeconds = if ($workload.Name -ceq 'reddit') {
+            $timingTimeoutSeconds = if ($workload.Name -in @(
+                    'reddit', 'dogdrip')) {
                 120
             } else { 30 }
             $timing = Get-TimingEvidence -Generation $generation `

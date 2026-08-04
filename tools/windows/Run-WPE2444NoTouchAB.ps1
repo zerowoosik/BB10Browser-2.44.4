@@ -67,6 +67,8 @@ param(
     [int]$RuliwebRuns = 1,
     [ValidateRange(0, 10)]
     [int]$RedditRuns = 0,
+    [ValidateRange(0, 10)]
+    [int]$DogdripRuns = 0,
     [ValidateRange(90, 300)]
     [int]$ControllerReadyTimeoutSeconds = 90,
     [switch]$PreserveDeviceArtifacts,
@@ -650,6 +652,7 @@ try {
             -SlackRuns $SlackRuns -GoogleRuns $GoogleRuns `
             -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
             -RuliwebRuns $RuliwebRuns -RedditRuns $RedditRuns `
+            -DogdripRuns $DogdripRuns `
             -IdleFrameMilliseconds `
                 ([int]$profileSettings['idle-frame-ms']) `
             -IdleAnimationFrameMilliseconds `
