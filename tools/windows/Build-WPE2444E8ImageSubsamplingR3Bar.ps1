@@ -15,12 +15,15 @@ param(
 # E8 r3 is a reversible engine-only overlay over an audited E3 app BAR.
 # The app executable and product settings remain byte-identical. Runtime A/B
 # routes independent JPEG and static-WebP levels through the app. B191 keeps
-# both fail-closed; B192 promotes only the measured JPEG winner.
+# both fail-closed; B192 promotes only the measured JPEG winner; B193 retains
+# that engine and adds the independently reversible Naver telemetry filter.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$expectedBaseAppCommit = if ($BuildId -ge 192) {
+$expectedBaseAppCommit = if ($BuildId -ge 193) {
+    '6d3b8c73bdd38daf754b3c8c440847ec20d528c9'
+} elseif ($BuildId -ge 192) {
     'bf6f6d1e7fea94f2e136250d4cd8ff7d513c0ff2'
 } else {
     '9afe5b2b91497745d502d8eb71589d539174f328'
@@ -35,7 +38,9 @@ $expectedE8BuildManifestSha256 =
     '48871ee70f1dd702758c4248ccab242d0fda845cc983e234bf4516aa30b0e1e1'
 $expectedE8CompleteSha256 =
     'e1f6855219f065c522ea3392148b8302a5965346644a8706eb1e9237b40d722d'
-$expectedSettingsSha256 = if ($BuildId -ge 192) {
+$expectedSettingsSha256 = if ($BuildId -ge 193) {
+    '056b09ee374a69eb707bc830a42c9f1918c05d1c614d7525f4f8c4f1fe46edbf'
+} elseif ($BuildId -ge 192) {
     '88a0b3e0e0aae1176991d4b26bbe15d69ff6ff2c3dc167b1a79fd2d1b38d79aa'
 } else {
     '3f7c1f7f3154c1479d681dd74a2401a076f23912563415708df5237176cb5628'
@@ -49,8 +54,8 @@ $evidenceNames = @(
     'E8_IMAGE_SUBSAMPLING_R3_COMPLETE.sha256'
 )
 
-if ($BuildId -notin @(191, 192)) {
-    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 and 192 only.'
+if ($BuildId -notin @(191, 192, 193)) {
+    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 through 193 only.'
 }
 $candidatePackageProfile = "b$BuildId-e8-image-subsampling-r3"
 if ($E8ArtifactVolume -cne $expectedE8ArtifactVolume) {
