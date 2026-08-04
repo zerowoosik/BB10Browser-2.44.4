@@ -29,6 +29,8 @@ param(
         'production-style-cache',
         'production-style-coalesce',
         'production-dns-naver',
+        'production-naver-telemetry-filter-off',
+        'production-naver-telemetry-filter-on',
         'production-dns-link',
         'production-preconnect-naver',
         'production-worker-32',
@@ -1519,6 +1521,7 @@ $profileValues = [ordered]@{
     'loading-style-frame-coalesce' = 'off'
     'worker-microtask-budget' = '0'
     'messageport-handler-coalescing' = 'off'
+    'naver-telemetry-filter' = 'on'
     'preconnect' = 'off'
     'scroll-first-raster' = 'on'
     'cull-offscreen-tiles' = 'on'
@@ -1620,6 +1623,15 @@ switch ($TestProfile) {
     }
     'production-dns-naver' {
         $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-naver-telemetry-filter-off' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
+        $profileValues['naver-telemetry-filter'] = 'off'
+    }
+    'production-naver-telemetry-filter-on' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
     }
     'production-dns-link' {
         $profileValues['webprocess-prewarm'] = 'on'
