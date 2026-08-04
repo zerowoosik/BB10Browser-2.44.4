@@ -207,6 +207,12 @@ if ($ExpectedBuildId -ge 189) {
         'BB10_WPE_IMAGE_ASYNC_DECODE_THRESHOLD_KB'
     )
 }
+if ($ExpectedBuildId -ge 190) {
+    $requiredAppMarkers += @(
+        'BB10_WPE_JPEG_SUBSAMPLING_MAX_LEVEL',
+        'BB10_WPE_IMAGE_DECODE_TELEMETRY'
+    )
+}
 if (-not $contractFinalized) {
     throw (
         'B161 E5 audit contract is not finalized. Pin the immutable E5 ' +
@@ -214,8 +220,8 @@ if (-not $contractFinalized) {
         'markers, and manifest rows before use.'
     )
 }
-if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189)) {
-    throw 'The consolidated E5 candidate supports BuildId 161 through 189 only.'
+if ($ExpectedBuildId -notin @(161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190)) {
+    throw 'The consolidated E5 candidate supports BuildId 161 through 190 only.'
 }
 $candidatePackageProfile = "b$ExpectedBuildId-e5-consolidated-r1"
 

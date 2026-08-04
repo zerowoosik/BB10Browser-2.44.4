@@ -1976,6 +1976,7 @@ static bool build_diagnostic_profile_lookup(const char *key,
          * thread for hundreds of milliseconds and therefore invalidate an
          * input-latency run.  Keep the explicit dom-probe knob available. */
         "interaction-metrics",
+        "image-decode-telemetry",
         "jsc-compile-report",
         "jsc-gc-telemetry",
         "keyboard-metrics",
@@ -3729,6 +3730,8 @@ static void configure_e1_runtime_environment(void)
     bool fcp_image_admission;
     bool image_decoder_priority_boost;
     long image_async_decode_threshold_kb;
+    long jpeg_subsampling_max_level;
+    bool image_decode_telemetry;
     bool loading_visible_tiles_only;
     bool loading_style_frame_coalesce;
     bool render_timer_fallback;
@@ -3779,6 +3782,10 @@ static void configure_e1_runtime_environment(void)
         e1_boolean_setting("image-decoder-priority-boost", false);
     image_async_decode_threshold_kb = e1_integer_setting(
             "image-async-decode-threshold-kb", 0, 64, 4096);
+    jpeg_subsampling_max_level = e1_integer_setting(
+            "jpeg-subsampling-max-level", 0, 0, 3);
+    image_decode_telemetry =
+        e1_boolean_setting("image-decode-telemetry", false);
     loading_visible_tiles_only =
         e1_boolean_setting("loading-visible-tiles-only", true);
     loading_style_frame_coalesce =
@@ -3843,6 +3850,10 @@ static void configure_e1_runtime_environment(void)
     } else {
         unsetenv("BB10_WPE_IMAGE_ASYNC_DECODE_THRESHOLD_KB");
     }
+    e1_set_integer_environment("BB10_WPE_JPEG_SUBSAMPLING_MAX_LEVEL",
+            jpeg_subsampling_max_level);
+    setenv("BB10_WPE_IMAGE_DECODE_TELEMETRY",
+            image_decode_telemetry ? "1" : "0", 1);
     setenv("BB10_WPE_LOADING_VISIBLE_TILES_ONLY",
             loading_visible_tiles_only ? "1" : "0", 1);
     setenv("BB10_WPE_LOADING_STYLE_FRAME_COALESCE",
@@ -3993,7 +4004,7 @@ static void configure_e1_runtime_environment(void)
     e1_set_integer_environment("BB10_WPE_WEBCORE_PHASE_REPORT_MS",
             phase_report_ms);
 
-    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d fcp_image_admission=%d image_decoder_priority=%d image_async_env_kb=%ld visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d keyboard_native_counter=%d phase_telemetry=%d slow_script_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
+    app_log("GATE21_E1_RUNTIME allocator=%s mimalloc_collect=%d worker_budget=%ld messageport_coalescing=%d style_cache=%ld selector_cache=%ld preserve_hits=%d large_image_async=%d fcp_image_admission=%d image_decoder_priority=%d image_async_env_kb=%ld jpeg_subsampling_max=%ld image_decode_telemetry=%d visible_tiles_only=%d style_frame_coalesce=%d timer_fallback=%d keyboard=%d keyboard_observation=%d keyboard_state_bytes=%d keyboard_offsets=%d,%d,%d keyboard_ms=%d,%ld,%ld keyboard_tiles=%ld keyboard_frame_ms=%ld keyboard_visible=%d keyboard_force=%d keyboard_metrics=%d keyboard_native_counter=%d phase_telemetry=%d slow_script_telemetry=%d phase_report_ms=%ld defaults=baseline-opt-in",
             allocator, mimalloc_collect ? 1 : 0, worker_budget,
             messageport_coalescing ? 1 : 0, style_cache_entries,
             selector_cache_entries, preserve_dom_cache_hits ? 1 : 0,
@@ -4001,6 +4012,8 @@ static void configure_e1_runtime_environment(void)
             fcp_image_admission ? 1 : 0,
             image_decoder_priority_boost ? 1 : 0,
             image_async_decode_threshold_kb,
+            jpeg_subsampling_max_level,
+            image_decode_telemetry ? 1 : 0,
             loading_visible_tiles_only ? 1 : 0,
             loading_style_frame_coalesce ? 1 : 0,
             render_timer_fallback ? 1 : 0,

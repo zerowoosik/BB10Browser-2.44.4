@@ -6243,6 +6243,26 @@ if ($ExpectedBuildId -ge 176) {
             throw 'Packaged B189 must derive a centered media contain rectangle, route the reversible E7 image threshold, and keep opt-in slow-script telemetry WebProcess-only and RAM-backed'
         }
     }
+    if ($ExpectedBuildId -ge 190) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'BB10_WPE_JPEG_SUBSAMPLING_MAX_LEVEL',
+                'BB10_WPE_IMAGE_DECODE_TELEMETRY'
+            )
+        if (-not $mainSourceText.Contains(
+                    '"jpeg-subsampling-max-level", 0, 0, 3') -or
+                -not $mainSourceText.Contains(
+                    '"BB10_WPE_JPEG_SUBSAMPLING_MAX_LEVEL",') -or
+                -not $mainSourceText.Contains(
+                    '"image-decode-telemetry", false') -or
+                -not $mainSourceText.Contains(
+                    '"BB10_WPE_IMAGE_DECODE_TELEMETRY",') -or
+                -not $mainSourceText.Contains(
+                    '"image-decode-telemetry",')) {
+            throw 'Packaged B190 must route reversible JPEG level and Release-quiet image telemetry into the WebProcess environment'
+        }
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or
