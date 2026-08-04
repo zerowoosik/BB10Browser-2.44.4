@@ -35,6 +35,7 @@ param(
         'production-naver-prepaint-3610',
         'production-naver-ua-safari',
         'production-naver-ua-chromium',
+        'production-naver-fcp-image-on',
         'production-dns-link',
         'production-preconnect-naver',
         'production-worker-32',
@@ -1657,6 +1658,11 @@ switch ($TestProfile) {
         $profileValues['webprocess-prewarm'] = 'on'
         $profileValues['jpeg-subsampling-max-level'] = '1'
         $profileValues['ua'] = 'chromium'
+    }
+    'production-naver-fcp-image-on' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['jpeg-subsampling-max-level'] = '1'
+        $profileValues['fcp-image-admission'] = 'on'
     }
     'production-dns-link' {
         $profileValues['webprocess-prewarm'] = 'on'

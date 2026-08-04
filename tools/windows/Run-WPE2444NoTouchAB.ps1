@@ -39,6 +39,7 @@ param(
         'production-naver-prepaint-3610',
         'production-naver-ua-safari',
         'production-naver-ua-chromium',
+        'production-naver-fcp-image-on',
         'production-dns-link',
         'production-preconnect-naver',
         'production-worker-32',
@@ -539,6 +540,11 @@ function Get-ProfileSettings {
             $values['webprocess-prewarm'] = 'on'
             $values['jpeg-subsampling-max-level'] = '1'
             $values['ua'] = 'chromium'
+        }
+        'production-naver-fcp-image-on' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
+            $values['fcp-image-admission'] = 'on'
         }
         'production-dns-link' {
             $values['webprocess-prewarm'] = 'on'
