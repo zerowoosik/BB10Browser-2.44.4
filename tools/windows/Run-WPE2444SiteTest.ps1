@@ -601,6 +601,7 @@ $sessionPreserved = $false
 $settingsBeforeSha256 = ''
 $settingsTestSha256 = ''
 $childLogIsolation = 'not-reached'
+$childLogBaseline = @{}
 $cpuUsage = @()
 $requiredTextFoundInRawEvidence =
     [string]::IsNullOrWhiteSpace($RequiredDomText)
@@ -795,7 +796,23 @@ try {
     $childLogLeftover = @(Invoke-Device `
         'ls /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure |
         Where-Object { $_ -match 'wpe-child' })
-    if ($childLogLeftover.Count -gt 0) {
+    if ($NoDeviceDeletion) {
+        $baselineLines = @(Invoke-Device (
+            'for f in /dev/shmem/wpe-child-*.stderr.log; do ' +
+            '[ -f "$f" ] || continue; wc -c "$f"; done') -AllowFailure)
+        foreach ($baselineLine in $baselineLines) {
+            if ("$baselineLine" -match
+                    '^\s*([0-9]+)\s+(/dev/shmem/wpe-child-[A-Za-z0-9_.-]+[.]stderr[.]log)\s*$') {
+                $childLogBaseline[$Matches[2]] = [int64]$Matches[1]
+            }
+        }
+        $childLogIsolation = if ($childLogBaseline.Count -gt 0) {
+            'delta-baseline-recorded'
+        } else {
+            'delta-baseline-empty'
+        }
+        "SITE_TEST_CHILD_LOG_BASELINE name=$safeOutputName files=$($childLogBaseline.Count) bytes=$((@($childLogBaseline.Values) | Measure-Object -Sum).Sum)"
+    } elseif ($childLogLeftover.Count -gt 0) {
         $childLogIsolation = 'leftover-detected'
         "SITE_TEST_CHILD_LOG_LEFTOVER name=$safeOutputName files=$($childLogLeftover -join ',')"
     }
@@ -905,7 +922,41 @@ try {
     $debug = Invoke-Device "cat $remoteDir/debug.log 2>/dev/null" -AllowFailure
     $stderr = Invoke-Device "cat $remoteDir/stderr.log 2>/dev/null" -AllowFailure
     $timing = Invoke-Device 'cat /dev/shmem/bb10browser44-timing.log 2>/dev/null' -AllowFailure
-    $children = Invoke-Device 'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' -AllowFailure
+    if ($NoDeviceDeletion) {
+        $childPaths = @(Invoke-Device (
+            'for f in /dev/shmem/wpe-child-*.stderr.log; do ' +
+            '[ -f "$f" ] || continue; echo "$f"; done') -AllowFailure |
+            ForEach-Object { "$($_)".Trim() } |
+            Where-Object {
+                $_ -match
+                    '^/dev/shmem/wpe-child-[A-Za-z0-9_.-]+[.]stderr[.]log$'
+            } | Sort-Object -Unique)
+        $childDeltaCommands = @()
+        foreach ($childPath in $childPaths) {
+            $baselineBytes = if ($childLogBaseline.ContainsKey($childPath)) {
+                [int64]$childLogBaseline[$childPath]
+            } else {
+                0L
+            }
+            $firstByte = $baselineBytes + 1L
+            $childDeltaCommands += (
+                'echo CHILD_LOG_DELTA_BEGIN path={0} baseline_bytes={1}; ' +
+                's=$(wc -c < {0}); ' +
+                'if [ "$s" -ge {1} ]; then tail -c +{2} {0}; ' +
+                'else cat {0}; fi; echo; ' +
+                'echo CHILD_LOG_DELTA_END path={0} current_bytes=$s' -f
+                    $childPath, $baselineBytes, $firstByte)
+        }
+        $children = if ($childDeltaCommands.Count -gt 0) {
+            Invoke-Device ($childDeltaCommands -join '; ') -AllowFailure
+        } else {
+            @()
+        }
+    } else {
+        $children = Invoke-Device `
+            'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' `
+            -AllowFailure
+    }
     $processes = Invoke-Device 'pidin ar 2>/dev/null | grep BB10Browser44' -AllowFailure
     # b166 harness: cumulative user/system CPU seconds per core process. All
     # three processes started fresh at launch, so collection-time totals are

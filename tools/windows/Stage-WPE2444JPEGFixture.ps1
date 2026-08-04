@@ -81,6 +81,7 @@ if ($jpegBytes.Length -lt 4 -or
         $jpegBytes[2] -ne 0xFF) {
     throw "Fixture download is not a JPEG: bytes=$($jpegBytes.Length)"
 }
+$jpegBase64 = [Convert]::ToBase64String($jpegBytes)
 
 $html = @"
 <!doctype html>
@@ -92,7 +93,12 @@ html,body { margin: 0; background: #eee; }
 img { display: block; width: ${CssWidth}px; height: auto; margin: 16px; }
 </style>
 </head>
-<body><img src="image.jpg" alt="jpeg-fixture"></body>
+<body>
+<p id="status">jpeg-fixture-pending</p>
+<img src="data:image/jpeg;base64,$jpegBase64" alt="jpeg-fixture"
+ onload="document.getElementById('status').textContent='jpeg-fixture-loaded-'+this.naturalWidth+'x'+this.naturalHeight"
+ onerror="document.getElementById('status').textContent='jpeg-fixture-error'">
+</body>
 </html>
 "@
 [IO.File]::WriteAllText($localHtml, $html, [Text.Encoding]::UTF8)
@@ -118,6 +124,7 @@ $result = [ordered]@{
     name = $safeName
     css_width = $CssWidth
     jpeg_bytes = $jpegBytes.Length
+    jpeg_embedded_in_html = $true
     jpeg_sha256 =
         (Get-FileHash -Algorithm SHA256 $localJpeg).Hash.ToLowerInvariant()
     html_sha256 =
