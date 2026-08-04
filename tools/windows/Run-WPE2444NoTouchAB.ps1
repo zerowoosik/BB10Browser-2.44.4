@@ -35,6 +35,8 @@ param(
         'production-dns-naver',
         'production-naver-telemetry-filter-off',
         'production-naver-telemetry-filter-on',
+        'production-naver-prepaint-246',
+        'production-naver-prepaint-3610',
         'production-dns-link',
         'production-preconnect-naver',
         'production-worker-32',
@@ -513,6 +515,17 @@ function Get-ProfileSettings {
             $values['naver-telemetry-filter'] = 'off'
         }
         'production-naver-telemetry-filter-on' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
+        }
+        'production-naver-prepaint-246' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
+            $values['idle-prepaint-viewports'] = '2'
+            $values['idle-prepaint-viewports-mid'] = '4'
+            $values['idle-prepaint-viewports-max'] = '6'
+        }
+        'production-naver-prepaint-3610' {
             $values['webprocess-prewarm'] = 'on'
             $values['jpeg-subsampling-max-level'] = '1'
         }
