@@ -21,6 +21,8 @@ if ($uri.Scheme -cne 'https' -or [string]::IsNullOrWhiteSpace($uri.Host)) {
     [Net.SecurityProtocolType]::Tls12
 $client = [Net.WebClient]::new()
 try {
+    $client.Headers['User-Agent'] =
+        'BB10Browser44-JPEG-Fixture/1.0 (local performance test)'
     $jpegBytes = $client.DownloadData($uri)
 }
 finally {
