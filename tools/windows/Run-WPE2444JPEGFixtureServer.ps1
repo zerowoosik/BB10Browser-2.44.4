@@ -6,7 +6,7 @@ param(
     [ValidateRange(1, 2048)]
     [int]$CssWidth = 128,
     [string]$ImageUrl =
-        'https://upload.wikimedia.org/wikipedia/commons/thumb/3/3f/Fronalpstock_big.jpg/1024px-Fronalpstock_big.jpg'
+        'https://www.gstatic.com/webp/gallery/1.jpg'
 )
 
 $ErrorActionPreference = 'Stop'
