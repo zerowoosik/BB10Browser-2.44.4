@@ -6263,6 +6263,27 @@ if ($ExpectedBuildId -ge 176) {
             throw 'Packaged B190 must route reversible JPEG level and Release-quiet image telemetry into the WebProcess environment'
         }
     }
+    if ($ExpectedBuildId -ge 191) {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'webp-subsampling-max-level',
+                'BB10_WPE_WEBP_SUBSAMPLING_MAX_LEVEL',
+                'webp_subsampling_max='
+            )
+        if (-not $mainSourceText.Contains(
+                    '"webp-subsampling-max-level", 0, 0, 3') -or
+                -not $mainSourceText.Contains(
+                    '"BB10_WPE_WEBP_SUBSAMPLING_MAX_LEVEL",') -or
+                -not $mainSourceText.Contains(
+                    'webp_subsampling_max=%ld')) {
+            throw 'Packaged B191 must route the reversible static-WebP level into the WebProcess environment'
+        }
+        if ($settingsText -match
+                '(?m)^webp-subsampling-max-level=[1-3]\s*$') {
+            throw 'Packaged B191 product settings must leave WebP subsampling fail-closed until device A/B passes'
+        }
+    }
 } elseif ($integrationText -notmatch 'function\s+installYouTubeListMode\s*\(' -or
         $integrationText -notmatch 'unsupported-element-factory' -or
         $integrationText -notmatch 'var\s+AudioConstructor\s*=\s*function\s+Audio\s*\(' -or

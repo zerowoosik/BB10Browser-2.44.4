@@ -1368,6 +1368,11 @@ $cleanTimingReady = if ($slackPublicRedirectMode) {
         ($timingText -match 'event=NAV_COMMIT\b' -and
          $timingText -match 'event=NAV_LOAD_FINISHED\b')
 }
+$recordedSettingOverrides = [ordered]@{}
+foreach ($overrideKey in @($SettingOverrides.Keys | Sort-Object)) {
+    $recordedSettingOverrides["$overrideKey"] =
+        "$($SettingOverrides[$overrideKey])"
+}
 $success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
     $captchaEvidenceSatisfied -and $cleanTimingReady -and
@@ -1398,6 +1403,7 @@ $result = [ordered]@{
     slow_script_telemetry = $effectiveSlowScriptTelemetry
     image_decoder_priority_boost = $ImageDecoderPriorityBoost
     image_async_decode_threshold_kb = $ImageAsyncDecodeThresholdKB
+    setting_overrides = $recordedSettingOverrides
     jsc_regexp_jit = $effectiveJscRegexpJit
     jsc_ram_mb = $effectiveJscRamMB
     jsc_baseline_threshold = $effectiveJscBaselineThreshold
