@@ -509,10 +509,12 @@ function Get-ProfileSettings {
         }
         'production-naver-telemetry-filter-off' {
             $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
             $values['naver-telemetry-filter'] = 'off'
         }
         'production-naver-telemetry-filter-on' {
             $values['webprocess-prewarm'] = 'on'
+            $values['jpeg-subsampling-max-level'] = '1'
         }
         'production-dns-link' {
             $values['webprocess-prewarm'] = 'on'
