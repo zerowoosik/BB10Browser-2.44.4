@@ -776,6 +776,13 @@ try {
     Copy-FromDevice $remoteSettings $settingsTest | Out-Null
     $settingsTestSha256 =
         (Get-FileHash -Algorithm SHA256 $settingsTest).Hash.ToLowerInvariant()
+    if ($NoDeviceDeletion) {
+        Invoke-Device (
+            "test ! -e $remoteChildLogDir; " +
+            "mkdir -p $remoteChildLogDir; chmod 777 $remoteChildLogDir; " +
+            "test -d $remoteChildLogDir; test ! -L $remoteChildLogDir") |
+            Out-Null
+    }
 
     & $pscp -batch -scp -i $KeyPath $launchFile "${target}:$remoteLaunch" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not upload navigator launch payload' }
