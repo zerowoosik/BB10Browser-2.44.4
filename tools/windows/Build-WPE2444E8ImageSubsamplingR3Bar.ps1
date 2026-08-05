@@ -22,11 +22,14 @@ param(
 # stages foreground restore/media teardown to harden WebProcess resume. B196
 # preserves operator-owned test sessions and hardens signal-driven shutdown.
 # B197 bounds Adreno command-queue pressure with the measured fence interval.
+# B198 separately bounds queue growth during low-latency direct scrolling.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$expectedBaseAppCommit = if ($BuildId -ge 197) {
+$expectedBaseAppCommit = if ($BuildId -ge 198) {
+    'ebacf94737a1331b5852ed007110acde61fcb003'
+} elseif ($BuildId -ge 197) {
     '2eef7cc478db1a5473d080d14bb0ecc4683e23ab'
 } elseif ($BuildId -ge 196) {
     'eb4372756df64553072fecc5cca0f52c866aa5ca'
@@ -51,7 +54,9 @@ $expectedE8BuildManifestSha256 =
     '48871ee70f1dd702758c4248ccab242d0fda845cc983e234bf4516aa30b0e1e1'
 $expectedE8CompleteSha256 =
     'e1f6855219f065c522ea3392148b8302a5965346644a8706eb1e9237b40d722d'
-$expectedSettingsSha256 = if ($BuildId -ge 197) {
+$expectedSettingsSha256 = if ($BuildId -ge 198) {
+    '31557cb0d334a42ce8ed910bb95a3a663c6c7ffeb47bfd72166373bf17025cb6'
+} elseif ($BuildId -ge 197) {
     'a1fc933371d20c58b0f8153dcc42d65e45385796e8e4c6d7d2924fa64c37f832'
 } elseif ($BuildId -ge 193) {
     '056b09ee374a69eb707bc830a42c9f1918c05d1c614d7525f4f8c4f1fe46edbf'
@@ -69,8 +74,8 @@ $evidenceNames = @(
     'E8_IMAGE_SUBSAMPLING_R3_COMPLETE.sha256'
 )
 
-if ($BuildId -notin @(191, 192, 193, 194, 195, 196, 197)) {
-    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 through 197 only.'
+if ($BuildId -notin @(191, 192, 193, 194, 195, 196, 197, 198)) {
+    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 through 198 only.'
 }
 $candidatePackageProfile = "b$BuildId-e8-image-subsampling-r3"
 if ($E8ArtifactVolume -cne $expectedE8ArtifactVolume) {
