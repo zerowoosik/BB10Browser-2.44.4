@@ -3026,7 +3026,7 @@ fi
     /project/tools/runtime/wpe-bb10-backend.c \
     -o "$runtime/lib/libWPEBackend-bb10.so" \
     "${link_paths[@]}" -lwpe-1.0 -lscreen -lEGL -lsocket
-grep -aFq 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V4' \
+grep -aFq 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V5' \
     "$runtime/lib/libWPEBackend-bb10.so"
 grep -aFq 'BB10_BACKEND_SCROLL_STATE_V9' \
     "$runtime/lib/libWPEBackend-bb10.so"

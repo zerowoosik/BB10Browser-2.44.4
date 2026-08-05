@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 197) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 198) {
+    '31557cb0d334a42ce8ed910bb95a3a663c6c7ffeb47bfd72166373bf17025cb6'
+} elseif ($ExpectedBuildId -ge 197) {
     'a1fc933371d20c58b0f8153dcc42d65e45385796e8e4c6d7d2924fa64c37f832'
 } elseif ($ExpectedBuildId -ge 193) {
     '056b09ee374a69eb707bc830a42c9f1918c05d1c614d7525f4f8c4f1fe46edbf'
@@ -115,7 +117,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 197) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 197) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 198) {
+    [long]4295
+} elseif ($ExpectedBuildId -ge 197) {
     [long]4269
 } elseif ($ExpectedBuildId -ge 193) {
     [long]4269
@@ -826,6 +830,14 @@ if ($ExpectedBuildId -ge 196) {
             ' sender_pid=0x',
             'GATE9_EXIT_QUIESCE done mode=signal-fast signal=%d drain_ms=0',
             'main-loop-before-memory')
+}
+if ($ExpectedBuildId -ge 198) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_WPE_GPU_DIRECT_SCROLL_FENCE',
+            'GATE9_GPU_FENCE interval=%d direct_scroll_interval=%d sources=%s,%s'
+        )
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
     Assert-FileContainsAsciiPatternsLowMemory `
@@ -5761,6 +5773,14 @@ if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
+if ($ExpectedBuildId -ge 198 -and
+        $backendText -notmatch 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V5') {
+    throw 'Packaged B198 backend must bound direct-scroll GPU queue depth'
+}
+if ($ExpectedBuildId -ge 198 -and
+        $backendText -notmatch 'bounded_fence_waits=%llu') {
+    throw 'Packaged B198 backend must expose direct-scroll fence telemetry'
+}
 if ($backendText -notmatch 'BB10_BACKEND_MULTI_VIEW_CHROME_V2') {
     throw 'Packaged BB10 WPE backend must retain independent Site and Chrome renderer clients'
 }
@@ -6066,6 +6086,19 @@ if ($settingsText -notmatch '(?m)^memory-resource-cache-mb=128\s*$' -or
         $settingsText -notmatch '(?m)^painting-outstanding-cap=2\s*$' -or
         $settingsText -notmatch '(?m)^texture-budget-mb=160\s*$') {
     throw 'Packaged settings must use the B124 InputR8 engine-max-128MB/2-thread/cap-2/160MB resource profile'
+}
+if ($ExpectedBuildId -ge 198) {
+    foreach ($expectedB198GpuSetting in @(
+        'gpu-fence=2',
+        'gpu-direct-scroll-fence=8'
+    )) {
+        $expectedB198GpuPattern =
+            '(?m)^' + [regex]::Escape($expectedB198GpuSetting) + '\r?$'
+        if ([regex]::Matches(
+                $settingsText, $expectedB198GpuPattern).Count -ne 1) {
+            throw "Packaged B198 must contain the selected GPU queue bound exactly once: $expectedB198GpuSetting"
+        }
+    }
 }
 if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^scroll-raster-fast-interval-ms=64\s*$' -or

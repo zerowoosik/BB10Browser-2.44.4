@@ -5902,15 +5902,21 @@ static void configure_wpe_child_environment(void)
                 settling_animation_source ? settling_animation_source :
                     "default-16");
     }
-    /* GPU completion fence (glFinish before selected frame-complete acks).
-     * gpu-fence.txt=0 disables; N waits every Nth frame. */
+    /* GPU completion fences (glFinish before selected frame-complete acks).
+     * gpu-fence.txt=0 disables ordinary waits; N waits every Nth frame.
+     * Direct scrolling has a separate, less frequent bound so the old
+     * Adreno queue cannot grow forever while preserving low input latency. */
     {
-        /* Current P1 profile disables frame-complete glFinish. Keep the
-         * interval knob for immediate rollback if a driver queue issue returns. */
+        /* Keep both intervals reversible so driver stability and scroll
+         * latency can be compared without rebuilding the app. */
         char fence_buf[16];
         const char *fence_source = NULL;
+        char direct_fence_buf[16];
+        const char *direct_fence_source = NULL;
         static char fence_env[8];
+        static char direct_fence_env[8];
         int fence_interval = 0;
+        int direct_fence_interval = 8;
 
         if (read_config_text(LOG_DIR "/gpu-fence.txt", "data/gpu-fence.txt",
                     fence_buf, sizeof(fence_buf), &fence_source)) {
@@ -5919,10 +5925,25 @@ static void configure_wpe_child_environment(void)
             if (end != fence_buf && parsed >= 0 && parsed <= 30)
                 fence_interval = (int)parsed;
         }
+        if (read_config_text(LOG_DIR "/gpu-direct-scroll-fence.txt",
+                    "data/gpu-direct-scroll-fence.txt",
+                    direct_fence_buf, sizeof(direct_fence_buf),
+                    &direct_fence_source)) {
+            char *end = NULL;
+            long parsed = strtol(direct_fence_buf, &end, 10);
+            if (end != direct_fence_buf && *end == '\0' &&
+                    parsed >= 0 && parsed <= 30)
+                direct_fence_interval = (int)parsed;
+        }
         snprintf(fence_env, sizeof(fence_env), "%d", fence_interval);
+        snprintf(direct_fence_env, sizeof(direct_fence_env), "%d",
+                direct_fence_interval);
         setenv("BB10_WPE_GPU_FENCE", fence_env, 1);
-        app_log("GATE9_GPU_FENCE interval=%d source=%s", fence_interval,
-                fence_source ? fence_source : "default");
+        setenv("BB10_WPE_GPU_DIRECT_SCROLL_FENCE", direct_fence_env, 1);
+        app_log("GATE9_GPU_FENCE interval=%d direct_scroll_interval=%d sources=%s,%s",
+                fence_interval, direct_fence_interval,
+                fence_source ? fence_source : "default",
+                direct_fence_source ? direct_fence_source : "default-8");
     }
     /* GPU live-texture budget for the WebKit backpressure patch. The proven
      * device profile is 128MB. b59 widens the permitted range to 256MB so the
@@ -8270,6 +8291,12 @@ static bool browser_live_benchmark_profile_is_clean(void)
     static const char *const worker_microtask_budget_values[] = {
         "0", "32", "64", "96", "128", "256", "512"
     };
+    static const char *const gpu_fence_values[] = {
+        "0", "1", "2"
+    };
+    static const char *const gpu_direct_scroll_fence_values[] = {
+        "0", "4", "8"
+    };
     static const struct {
         const char *key;
         const char *value;
@@ -8399,7 +8426,15 @@ static bool browser_live_benchmark_profile_is_clean(void)
             !browser_live_benchmark_setting_is_one_of(
                 "selector-query-cache-entries", selector_cache_values,
                 sizeof(selector_cache_values) /
-                    sizeof(selector_cache_values[0]))) {
+                    sizeof(selector_cache_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "gpu-fence", gpu_fence_values,
+                sizeof(gpu_fence_values) /
+                    sizeof(gpu_fence_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
+                "gpu-direct-scroll-fence", gpu_direct_scroll_fence_values,
+                sizeof(gpu_direct_scroll_fence_values) /
+                    sizeof(gpu_direct_scroll_fence_values[0]))) {
         return false;
     }
     if (!browser_live_benchmark_setting_is_one_of(

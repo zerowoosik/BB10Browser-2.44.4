@@ -84,6 +84,8 @@ param(
     [int]$DogdripPostDwellSeconds = 30,
     [ValidateRange(0, 60)]
     [int]$GpuFence = 2,
+    [ValidateRange(0, 30)]
+    [int]$GpuDirectScrollFence = 8,
     [ValidateRange(90, 300)]
     [int]$ControllerReadyTimeoutSeconds = 90,
     [switch]$PreserveDeviceArtifacts,
@@ -414,6 +416,7 @@ function Get-ProfileSettings {
         'test-auto-start-url' = 'off'
         'texture-budget-mb' = '160'
         'gpu-fence' = "$GpuFence"
+        'gpu-direct-scroll-fence' = "$GpuDirectScrollFence"
         'ua' = 'safari'
         'webassembly' = 'off'
         'webfont-block' = 'on'
@@ -722,6 +725,7 @@ try {
             -DogdripUrls $DogdripUrls `
             -DogdripPostDwellSeconds $DogdripPostDwellSeconds `
             -GpuFence $GpuFence `
+            -GpuDirectScrollFence $GpuDirectScrollFence `
             -IdleFrameMilliseconds `
                 ([int]$profileSettings['idle-frame-ms']) `
             -IdleAnimationFrameMilliseconds `
@@ -760,6 +764,7 @@ $manifest = [pscustomobject]@{
     profile_restart_strategy = 'exact-dname-sigterm-navigator'
     profiles = $Profiles
     gpu_fence = $GpuFence
+    gpu_direct_scroll_fence = $GpuDirectScrollFence
     dogdrip_article_url_count = $DogdripUrls.Count
     dogdrip_post_dwell_seconds = $DogdripPostDwellSeconds
     executed_profiles = $executedProfiles.ToArray()

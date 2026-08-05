@@ -77,6 +77,8 @@ param(
     [int]$DogdripPostDwellSeconds = 30,
     [ValidateRange(0, 60)]
     [int]$GpuFence = 2,
+    [ValidateRange(0, 30)]
+    [int]$GpuDirectScrollFence = 8,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
     [ValidateSet(16, 33)]
@@ -1827,6 +1829,7 @@ $requiredSettings = [ordered]@{
     'test-auto-start-url' = 'off'
     'texture-budget-mb' = '160'
     'gpu-fence' = "$GpuFence"
+    'gpu-direct-scroll-fence' = "$GpuDirectScrollFence"
     'ua' = $profileValues['ua']
     'webassembly' = 'off'
     'webcore-phase-telemetry' = 'off'
@@ -2420,6 +2423,7 @@ finally {
         test_profile = $TestProfile
         profile_settings = $profileValues
         gpu_fence = $GpuFence
+        gpu_direct_scroll_fence = $GpuDirectScrollFence
         dogdrip_article_url_count = $DogdripUrls.Count
         dogdrip_post_dwell_seconds = $DogdripPostDwellSeconds
         ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })

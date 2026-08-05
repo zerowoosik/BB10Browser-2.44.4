@@ -37,7 +37,7 @@
 #undef __WPE_H_INSIDE__
 
 #define BB10_BACKEND_RAM_PACING_MARKER "BB10_BACKEND_RAM_PACING_V2"
-#define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V4"
+#define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V5"
 #define BB10_BACKEND_SCROLL_STATE_V9_MARKER "BB10_BACKEND_SCROLL_STATE_V9"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
 #define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
@@ -99,6 +99,8 @@ typedef struct {
     int64_t direct_scroll_total_interval_ms;
     int64_t direct_scroll_max_gap_ms;
     uint64_t direct_scroll_fence_skips;
+    uint64_t direct_scroll_fence_waits;
+    uint64_t direct_scroll_frames_since_fence;
     int is_chrome;
 } BB10RendererTargetEGL;
 
@@ -543,7 +545,8 @@ static int bb10_direct_scroll_active(void)
 }
 
 static void bb10_record_direct_scroll_frame(BB10RendererTargetEGL* target,
-        int direct_active, int fence_skipped, const struct timespec* now)
+        int direct_active, int fence_skipped, int fence_waited,
+        const struct timespec* now)
 {
     int64_t gap_ms;
 
@@ -558,6 +561,7 @@ static void bb10_record_direct_scroll_frame(BB10RendererTargetEGL* target,
             target->direct_scroll_total_interval_ms = 0;
             target->direct_scroll_max_gap_ms = 0;
             target->direct_scroll_fence_skips = fence_skipped ? 1 : 0;
+            target->direct_scroll_fence_waits = fence_waited ? 1 : 0;
             return;
         }
 
@@ -571,6 +575,8 @@ static void bb10_record_direct_scroll_frame(BB10RendererTargetEGL* target,
         target->direct_scroll_frames++;
         if (fence_skipped)
             target->direct_scroll_fence_skips++;
+        if (fence_waited)
+            target->direct_scroll_fence_waits++;
         return;
     }
 
@@ -583,13 +589,15 @@ static void bb10_record_direct_scroll_frame(BB10RendererTargetEGL* target,
         int64_t fps_x10 = duration_ms > 0 && target->direct_scroll_frames > 1 ?
             (int64_t)(target->direct_scroll_frames - 1) * 10000 / duration_ms : 0;
 
-        bb10_log("direct-scroll-telemetry frames=%llu duration_ms=%lld avg_interval_ms=%lld max_gap_ms=%lld fps_x10=%lld fence_skips=%llu",
+        bb10_log("direct-scroll-telemetry frames=%llu duration_ms=%lld avg_interval_ms=%lld max_gap_ms=%lld fps_x10=%lld fence_skips=%llu bounded_fence_waits=%llu residual_frames=%llu",
                 (unsigned long long)target->direct_scroll_frames,
                 (long long)duration_ms,
                 (long long)average_interval_ms,
                 (long long)target->direct_scroll_max_gap_ms,
                 (long long)fps_x10,
-                (unsigned long long)target->direct_scroll_fence_skips);
+                (unsigned long long)target->direct_scroll_fence_skips,
+                (unsigned long long)target->direct_scroll_fence_waits,
+                (unsigned long long)target->direct_scroll_frames_since_fence);
         target->direct_scroll_active = 0;
     }
 }
@@ -1286,6 +1294,7 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
     struct timespec now;
     int direct_scroll_active;
     int direct_scroll_fence_skipped = 0;
+    int direct_scroll_fence_waited = 0;
 
     if (!target || !target->target)
         return;
@@ -1303,10 +1312,11 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
      * BB10_WPE_GPU_FENCE=0 (gpu-fence.txt) disables. */
     {
         /* b54: BB10_WPE_GPU_FENCE is now an interval — 0 off, 1 every frame
-         * (hard backpressure, lowest throughput), N every Nth frame. Lets
-         * gpu-fence.txt trade paint throughput against queue depth without
-         * a rebuild. */
+         * (hard backpressure, lowest throughput), N every Nth frame. The
+         * direct-scroll interval separately bounds the old Adreno queue while
+         * avoiding a glFinish on every input-driven frame. */
         static int bb10_fence_interval = -1;
+        static int bb10_direct_fence_interval = -1;
         static unsigned bb10_fence_counter;
         static void (*bb10_gl_finish)(void);
         if (bb10_fence_interval < 0) {
@@ -1315,7 +1325,13 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
                 bb10_fence_interval = 0;
             if (bb10_fence_interval > 16)
                 bb10_fence_interval = 16;
-            if (bb10_fence_interval) {
+            bb10_direct_fence_interval =
+                bb10_env_int("BB10_WPE_GPU_DIRECT_SCROLL_FENCE", 0);
+            if (bb10_direct_fence_interval < 0)
+                bb10_direct_fence_interval = 0;
+            if (bb10_direct_fence_interval > 30)
+                bb10_direct_fence_interval = 30;
+            if (bb10_fence_interval || bb10_direct_fence_interval) {
                 /* b51: RTLD_DEFAULT missed glFinish (WebKit reaches GL via
                  * the epoxy dispatcher, not global symbols). Open the driver
                  * library directly, same as the backend does at init. */
@@ -1325,24 +1341,41 @@ static void bb10_renderer_target_egl_frame_rendered(void* data)
                     if (gles)
                         bb10_gl_finish = (void (*)(void))(uintptr_t)dlsym(gles, "glFinish");
                 }
-                bb10_trace("gpu-fence: interval=%d glFinish=%p",
-                        bb10_fence_interval, (void*)(uintptr_t)bb10_gl_finish);
+                bb10_trace("gpu-fence: interval=%d direct_scroll_interval=%d glFinish=%p",
+                        bb10_fence_interval, bb10_direct_fence_interval,
+                        (void*)(uintptr_t)bb10_gl_finish);
             } else {
                 bb10_trace("gpu-fence: disabled by env");
             }
         }
-        if (bb10_fence_interval && bb10_gl_finish &&
-                (++bb10_fence_counter % (unsigned)bb10_fence_interval) == 0) {
-            if (direct_scroll_active)
-                direct_scroll_fence_skipped = 1;
-            else
+        if (bb10_gl_finish) {
+            int regular_fence_due = bb10_fence_interval &&
+                (++bb10_fence_counter %
+                    (unsigned)bb10_fence_interval) == 0;
+
+            if (direct_scroll_active) {
+                target->direct_scroll_frames_since_fence++;
+                if (bb10_direct_fence_interval &&
+                        target->direct_scroll_frames_since_fence >=
+                            (uint64_t)bb10_direct_fence_interval) {
+                    bb10_gl_finish();
+                    target->direct_scroll_frames_since_fence = 0;
+                    direct_scroll_fence_waited = 1;
+                } else if (regular_fence_due) {
+                    direct_scroll_fence_skipped = 1;
+                }
+            } else if ((bb10_direct_fence_interval &&
+                            target->direct_scroll_frames_since_fence) ||
+                    regular_fence_due) {
                 bb10_gl_finish();
+                target->direct_scroll_frames_since_fence = 0;
+            }
         }
     }
 
     clock_gettime(CLOCK_MONOTONIC, &now);
     bb10_record_direct_scroll_frame(target, direct_scroll_active,
-            direct_scroll_fence_skipped, &now);
+            direct_scroll_fence_skipped, direct_scroll_fence_waited, &now);
 
     /* The UI may update pacing while this frame is being rendered. Re-read
      * before sleeping so a touch never pays the old idle/deep-idle delay. */
