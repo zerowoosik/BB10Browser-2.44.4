@@ -77,6 +77,7 @@ param(
     [switch]$SlackCaptchaProbe,
     [switch]$RequireCaptchaResponse,
     [switch]$WaitForCaptchaResponse,
+    [switch]$LeaveAppRunning,
     [switch]$PrivacySelfTest,
     [ValidateRange(20, 1800)]
     [int]$WaitSeconds = 75,
@@ -1088,14 +1089,32 @@ finally {
                     "primary=$primaryRestoreFailure fallback=$fallbackRestoreFailure"
             }
         }
-        if ($WaitForCaptchaResponse -and
-                $waitOutcome -eq 'captcha-response') {
+        $leaveRequestedSessionAlive = $false
+        if ($LeaveAppRunning -and $testStarted) {
+            try {
+                $leaveRequestedSessionAlive =
+                    Test-AppProcessPresent -ProcessDName $DName
+            }
+            catch {
+                $leaveRequestedSessionAlive = $false
+            }
+        }
+        if (($WaitForCaptchaResponse -and
+                $waitOutcome -eq 'captcha-response') -or
+                $leaveRequestedSessionAlive) {
             # The settings file is already restored byte-for-byte above. Keep
-            # the successful in-memory Slack session alive so the operator can
-            # inspect the page reached after CAPTCHA. The next natural app
-            # launch will read the restored production settings.
+            # the successful in-memory session alive so the operator can
+            # inspect or keep using it. The next natural app launch will read
+            # the restored production settings. This explicit path prevents a
+            # completed timed test from killing a page the operator has begun
+            # using while evidence collection was still running.
             $sessionPreserved = $true
-            "SITE_TEST_SESSION_PRESERVED name=$safeOutputName reason=captcha-response"
+            $sessionPreserveReason = if ($leaveRequestedSessionAlive) {
+                'operator-live-session'
+            } else {
+                'captcha-response'
+            }
+            "SITE_TEST_SESSION_PRESERVED name=$safeOutputName reason=$sessionPreserveReason"
         } else {
             try {
                 # Re-upload the known launch payload so relaunch never depends
@@ -1446,6 +1465,7 @@ $result = [ordered]@{
     slack_captcha_probe = [bool]$SlackCaptchaProbe
     require_captcha_response = [bool]$RequireCaptchaResponse
     wait_for_captcha_response = [bool]$WaitForCaptchaResponse
+    leave_app_running = [bool]$LeaveAppRunning
     wait_outcome = $waitOutcome
     session_preserved = [bool]$sessionPreserved
     captcha_probe_log_present = [bool]$captchaProbeLogPresent

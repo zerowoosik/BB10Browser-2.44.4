@@ -318,6 +318,11 @@ $foregroundWakeProfile = if ($BuildId -ge 195) {
 } else {
     'lifecycle-four-pass-idle-activity-only-r5'
 }
+$signalShutdownProfile = if ($BuildId -ge 196) {
+    'sender-evidence+interruptible-memory+signal-fast-quiesce-r1'
+} else {
+    'legacy-bounded-quiesce-r0'
+}
 if ($RequireQnxInteractiveQoSV13 -and -not $RequireScrollPriorityV12) {
     throw 'QNX interactive QoS V13 requires -RequireScrollPriorityV12.'
 }
@@ -4824,6 +4829,7 @@ Assert-AppSourcePinned
     "input_scheduler=bounded-glib-main-loop-r1"
     "compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1"
     "foreground_wake=$foregroundWakeProfile"
+    "signal_shutdown=$signalShutdownProfile"
     "standard_fd_guard=navigator-stdio-ebadf-r1"
     "telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2"
     "ram_cache_policy=session-only+qnx-reopen-scan+clear-http-dom-on-telegram-stall-r2"
@@ -5359,6 +5365,7 @@ $provenance = [pscustomobject]@{
     input_scheduler = 'bounded-glib-main-loop-r1'
     compact_chrome_geometry = 'translate-crop-native-r2+internal-webapp-overlay-r1'
     foreground_wake = $foregroundWakeProfile
+    signal_shutdown = $signalShutdownProfile
     telegram_stall_watchdog = 'ui8+bootstrap3x30s+worker2x60s+probe20s-r2'
     ram_cache_policy = 'session-only+qnx-reopen-scan+clear-http-dom-on-telegram-stall-r2'
     build_id = $effectiveBuildId

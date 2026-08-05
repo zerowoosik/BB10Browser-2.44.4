@@ -278,6 +278,11 @@ $expectedForegroundWakeProfile = if ($ExpectedBuildId -ge 195) {
 } else {
     'lifecycle-four-pass-idle-activity-only-r5'
 }
+$expectedSignalShutdownProfile = if ($ExpectedBuildId -ge 196) {
+    'sender-evidence+interruptible-memory+signal-fast-quiesce-r1'
+} else {
+    'legacy-bounded-quiesce-r0'
+}
 $expectedParentE1ArtifactVolume = $expectedE1AppOnlyArtifactVolume
 $expectedParentE1GitHead =
     'e1496090f830ced6f7e86426ffeec6737eac3ba8'
@@ -807,6 +812,16 @@ if ($ExpectedBuildId -ge 195) {
             'BB10_BROWSER_FOREGROUND_STABILITY_R6|restore=visible-after-96ms-single-pass|coalesce=paired-navigator-events|media=stop-background-and-webprocess-death|critical=termination-lifecycle-v1',
             'GATE9_NAVIGATOR_RESTORE pass=%d activity=0x%x size=%dx%d policy=staged-single-pass-r6',
             'APP CRITICAL ')
+}
+if ($ExpectedBuildId -ge 196) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_BROWSER_SIGNAL_SHUTDOWN_R1|term=sender-evidence|main-loop=multi-check|memory-guard=interruptible|quiesce=signal-fast',
+            'APP TERMINATION_SIGNAL signal=',
+            ' sender_pid=0x',
+            'GATE9_EXIT_QUIESCE done mode=signal-fast signal=%d drain_ms=0',
+            'main-loop-before-memory')
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
     Assert-FileContainsAsciiPatternsLowMemory `
@@ -5512,6 +5527,7 @@ foreach ($v12PackageSetting in @(
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1',
     "foreground_wake=$expectedForegroundWakeProfile",
+    "signal_shutdown=$expectedSignalShutdownProfile",
     'standard_fd_guard=navigator-stdio-ebadf-r1',
     'telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2',
     'ram_cache_policy=session-only+qnx-reopen-scan+clear-http-dom-on-telegram-stall-r2',

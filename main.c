@@ -935,6 +935,11 @@ static app_state_t g_state;
  * The BB10 KGSL driver does not reliably reclaim abruptly orphaned EGL
  * contexts, so never route SIGTERM through the crash handler's _exit(). */
 static volatile sig_atomic_t g_graceful_termination_signal;
+/* Preserve the consumed signal through app_shutdown.  The live test harness
+ * has a short escalation deadline, so signal-driven teardown must not spend
+ * another 400ms draining optional compositor work after the request has
+ * already waited behind a busy WebKit/main-loop pass. */
+static volatile sig_atomic_t g_shutdown_signal;
 static FILE *g_debug_log;
 static FILE *g_touch_log;
 /* Master production knob. Off suppresses app/touch logs and all optional
@@ -1107,6 +1112,13 @@ static const char g_browser_foreground_stability_contract[]
     "coalesce=paired-navigator-events|"
     "media=stop-background-and-webprocess-death|"
     "critical=termination-lifecycle-v1";
+static const char g_browser_signal_shutdown_contract[]
+        __attribute__((used)) =
+    "BB10_BROWSER_SIGNAL_SHUTDOWN_R1|"
+    "term=sender-evidence|"
+    "main-loop=multi-check|"
+    "memory-guard=interruptible|"
+    "quiesce=signal-fast";
 static long long g_media_last_poll_ms;
 static bool g_chrome_toolbar_visible;
 static bool g_chrome_touch_captured;
@@ -1337,7 +1349,7 @@ static char *crash_append_dec3(char *out, unsigned value)
 static void crash_signal_handler(int signal_number, siginfo_t *info, void *context)
 {
     if (signal_number == SIGTERM || signal_number == SIGINT) {
-        char termination_line[64];
+        char termination_line[128];
         char *termination_out = termination_line;
 
         g_graceful_termination_signal = signal_number;
@@ -1345,6 +1357,17 @@ static void crash_signal_handler(int signal_number, siginfo_t *info, void *conte
                 "APP TERMINATION_SIGNAL signal=");
         termination_out = crash_append_dec3(termination_out,
                 signal_number >= 0 ? (unsigned)signal_number : 0);
+        termination_out = crash_append_text(termination_out, " code=0x");
+        termination_out = crash_append_hex32(termination_out,
+                info ? (uintptr_t)info->si_code : 0);
+        termination_out = crash_append_text(termination_out,
+                " sender_pid=0x");
+        termination_out = crash_append_hex32(termination_out,
+                info ? (uintptr_t)info->si_pid : 0);
+        termination_out = crash_append_text(termination_out,
+                " sender_uid=0x");
+        termination_out = crash_append_hex32(termination_out,
+                info ? (uintptr_t)info->si_uid : 0);
         *termination_out++ = '\n';
         if (g_crash_shared_fd >= 0) {
             write(g_crash_shared_fd, termination_line,
@@ -1558,6 +1581,7 @@ static bool consume_graceful_termination(const char *stage)
     if (!signal_number) {
         return false;
     }
+    g_shutdown_signal = signal_number;
     g_graceful_termination_signal = 0;
     g_state.exit_requested = true;
     app_log("GATE0_GRACEFUL_TERMINATION signal=%d stage=%s",
@@ -16195,7 +16219,8 @@ static void browser_check_memory_guard(app_state_t *state)
     bool prev_set;
     bool interaction_priority;
 
-    if (!state || !state->browser_ready || state->browser_engine_parked ||
+    if (!state || g_graceful_termination_signal ||
+            !state->browser_ready || state->browser_engine_parked ||
             state->browser_mem_guard_mb <= 0) {
         return;
     }
@@ -16213,7 +16238,7 @@ static void browser_check_memory_guard(app_state_t *state)
     state->browser_last_memcheck_ms = now;
 
     free_mb = device_free_memory_mb();
-    if (free_mb < 0) {
+    if (free_mb < 0 || g_graceful_termination_signal) {
         return;
     }
 
@@ -16252,6 +16277,8 @@ static void browser_check_memory_guard(app_state_t *state)
         app_log("GATE7_MEM_DRAIN_DUMP seq=%d drop_mb=%lld freemem_mb=%lld rc=%d",
                 state->browser_memdump_seq % 2, drop_mb, free_mb, dump_rc);
         state->browser_memdump_seq++;
+        if (g_graceful_termination_signal)
+            return;
     }
 
     log_interval_ms = state->browser_load_in_progress ? 2000 : 10000;
@@ -16270,8 +16297,14 @@ static void browser_check_memory_guard(app_state_t *state)
      * cancelling kinetic input, or enqueueing cache work. Those governor and
      * drain actions are useful only while enough RAM remains to recover. */
     if (free_mb >= emergency_mb) {
+        if (g_graceful_termination_signal)
+            return;
         browser_run_memory_governor(state, free_mb, now);
+        if (g_graceful_termination_signal)
+            return;
         browser_run_drain_watchdog(state, free_mb, now);
+        if (g_graceful_termination_signal)
+            return;
     }
 
     busy_grace = state->browser_load_in_progress || state->browser_editor_active ||
@@ -24686,6 +24719,9 @@ int main(int argc, char *argv[])
         g_state.browser_main_loop_last_ms = loop_started_ms;
         g_native_loop_count++;
 
+        if (consume_graceful_termination("main-loop-enter"))
+            break;
+
         for (;;) {
             int wait_ms = events_processed == 0 ?
                 browser_pending_input_wait_ms(&g_state, 16) : 0;
@@ -24802,12 +24838,16 @@ int main(int argc, char *argv[])
             g_state.browser_vkb_resume_ms = 0;
             browser_governor_resume_page(&g_state, "drain-stopped");
         }
+        if (consume_graceful_termination("main-loop-before-memory"))
+            break;
         browser_check_memory_guard(&g_state);
         if (g_native_surface_check_pending) {
             query_surface_size(&g_state);
             g_native_surface_check_pending = false;
         }
         present_native_overlay(&g_state, false);
+        if (consume_graceful_termination("main-loop-tail"))
+            break;
         if (!interaction_priority) {
             log_native_overlay_stats_if_due();
             flush_runtime_logs_if_due(false);
@@ -24830,14 +24870,17 @@ app_shutdown:
         browser_end_input_streams(&g_state, false, "main-exit");
         browser_stop_kinetic_scroll(&g_state, false);
         browser_governor_suspend_page(&g_state, device_free_memory_mb());
-        {
+        if (!g_shutdown_signal) {
             long long quiesce_start = now_ms();
             while (now_ms() - quiesce_start < 400) {
                 pump_glib_main_context("exit-quiesce", 2);
                 usleep(50000);
             }
+            app_log("GATE9_EXIT_QUIESCE done mode=normal drain_ms=400");
+        } else {
+            app_log("GATE9_EXIT_QUIESCE done mode=signal-fast signal=%d drain_ms=0",
+                    (int)g_shutdown_signal);
         }
-        app_log("GATE9_EXIT_QUIESCE done");
     }
     if (g_webkit_file_chooser_request) {
         if (g_webkit_file_chooser_request_cancel_fn) {
