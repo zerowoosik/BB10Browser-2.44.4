@@ -79,6 +79,11 @@ param(
     [int]$RedditRuns = 0,
     [ValidateRange(0, 10)]
     [int]$DogdripRuns = 0,
+    [string[]]$DogdripUrls = @(),
+    [ValidateRange(15, 300)]
+    [int]$DogdripPostDwellSeconds = 30,
+    [ValidateRange(0, 60)]
+    [int]$GpuFence = 2,
     [ValidateRange(90, 300)]
     [int]$ControllerReadyTimeoutSeconds = 90,
     [switch]$PreserveDeviceArtifacts,
@@ -408,6 +413,7 @@ function Get-ProfileSettings {
         'telegram-worker-mode' = 'main'
         'test-auto-start-url' = 'off'
         'texture-budget-mb' = '160'
+        'gpu-fence' = "$GpuFence"
         'ua' = 'safari'
         'webassembly' = 'off'
         'webfont-block' = 'on'
@@ -713,6 +719,9 @@ try {
             -DcInsideRuns $DcInsideRuns -NamuwikiRuns $NamuwikiRuns `
             -RuliwebRuns $RuliwebRuns -RedditRuns $RedditRuns `
             -DogdripRuns $DogdripRuns `
+            -DogdripUrls $DogdripUrls `
+            -DogdripPostDwellSeconds $DogdripPostDwellSeconds `
+            -GpuFence $GpuFence `
             -IdleFrameMilliseconds `
                 ([int]$profileSettings['idle-frame-ms']) `
             -IdleAnimationFrameMilliseconds `
@@ -750,6 +759,9 @@ $manifest = [pscustomobject]@{
     installed_engine_sha256 = $installedEngineSha256
     profile_restart_strategy = 'exact-dname-sigterm-navigator'
     profiles = $Profiles
+    gpu_fence = $GpuFence
+    dogdrip_article_url_count = $DogdripUrls.Count
+    dogdrip_post_dwell_seconds = $DogdripPostDwellSeconds
     executed_profiles = $executedProfiles.ToArray()
     original_settings_sha256 = $originalHash
     preserve_device_artifacts = [bool]$PreserveDeviceArtifacts

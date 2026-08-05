@@ -72,6 +72,11 @@ param(
     [int]$RedditRuns = 0,
     [ValidateRange(0, 10)]
     [int]$DogdripRuns = 0,
+    [string[]]$DogdripUrls = @(),
+    [ValidateRange(15, 300)]
+    [int]$DogdripPostDwellSeconds = 30,
+    [ValidateRange(0, 60)]
+    [int]$GpuFence = 2,
     [ValidateRange(250, 5000)]
     [int]$PollMilliseconds = 1000,
     [ValidateSet(16, 33)]
@@ -135,6 +140,14 @@ if ($DName -notmatch '^com\.example\.BB10Browser44Debug\.') {
     throw 'The live benchmark controller is available only in Debug builds.'
 }
 New-Item -ItemType Directory -Force -Path $resultRoot | Out-Null
+
+foreach ($dogdripUrl in $DogdripUrls) {
+    if ($dogdripUrl -notmatch
+            '^https://www[.]dogdrip[.]net/[0-9]+(?:[?][^\s]*)?$' -or
+            $dogdripUrl.Length -ge 384) {
+        throw "Unsafe Dogdrip article URL: $dogdripUrl"
+    }
+}
 
 function Write-Utf8Text {
     param(
@@ -1478,6 +1491,11 @@ for ($round = 1; $round -le $roundCount; $round++) {
             'https://www.dogdrip.net' $round 45
     }
 }
+for ($articleRun = 0; $articleRun -lt $DogdripUrls.Count; $articleRun++) {
+    Add-WorkloadRow $workloads 'dogdrip-post' `
+        $DogdripUrls[$articleRun] 'https://www.dogdrip.net' `
+        ($articleRun + 1) $DogdripPostDwellSeconds
+}
 # Slack stays last because its authenticated SPA can replace WebProcess during
 # long hydration and should remain visible when the unattended run completes.
 for ($slackRun = 1; $slackRun -le $SlackRuns; $slackRun++) {
@@ -1808,6 +1826,7 @@ $requiredSettings = [ordered]@{
     'telegram-worker-mode' = 'main'
     'test-auto-start-url' = 'off'
     'texture-budget-mb' = '160'
+    'gpu-fence' = "$GpuFence"
     'ua' = $profileValues['ua']
     'webassembly' = 'off'
     'webcore-phase-telemetry' = 'off'
@@ -1825,6 +1844,24 @@ try {
         -TimeoutSeconds $ControllerReadyTimeoutSeconds
     Write-Utf8Text -Path (Join-Path $resultRoot 'initial-device.txt') `
         -Text $initial.Raw
+    $mapCommands = [Collections.Generic.List[string]]::new()
+    $mapCommands.Add("echo UI_PID:$($initial.UiPid)")
+    $mapCommands.Add("pidin -p $($initial.UiPid) map 2>/dev/null")
+    $mapCommands.Add("pidin -p $($initial.UiPid) libs 2>/dev/null")
+    foreach ($webPid in $initial.WebPids) {
+        $mapCommands.Add("echo WEB_PID:$webPid")
+        $mapCommands.Add("pidin -p $webPid map 2>/dev/null")
+        $mapCommands.Add("pidin -p $webPid libs 2>/dev/null")
+    }
+    foreach ($networkPid in $initial.NetworkPids) {
+        $mapCommands.Add("echo NETWORK_PID:$networkPid")
+        $mapCommands.Add("pidin -p $networkPid map 2>/dev/null")
+        $mapCommands.Add("pidin -p $networkPid libs 2>/dev/null")
+    }
+    $initialMaps = Invoke-Device -Command ($mapCommands -join '; ') `
+        -AllowFailure
+    Write-Utf8Text -Path (Join-Path $resultRoot 'initial-maps.txt') `
+        -Text $initialMaps.Text
     $remoteControl = "$remoteControlPrefix-$($initial.UiPid)"
     $remoteAck = "$remoteAckPrefix-$($initial.UiPid)"
 
@@ -1902,7 +1939,7 @@ try {
         $script:CurrentStage = 'timing-evidence'
         if ($terminal.State -ceq 'finished') {
             $timingTimeoutSeconds = if ($workload.Name -in @(
-                    'reddit', 'dogdrip')) {
+                    'reddit', 'dogdrip', 'dogdrip-post')) {
                 120
             } else { 30 }
             $timing = Get-TimingEvidence -Generation $generation `
@@ -1939,6 +1976,13 @@ try {
         $memory = Get-DeviceMemorySnapshot -Snapshot $lastHealth
         Write-Utf8Text -Path (Join-Path $runDir 'memory-final.txt') `
             -Text $memory.Raw
+        $gpuSlog = Invoke-Device -Command (
+            "slog2info 2>/dev/null | " +
+            "grep -e 'hang_check' -e 'Too large command set' " +
+            "-e 'GPU is alive' | tail -n 240"
+        ) -AllowFailure
+        Write-Utf8Text -Path (Join-Path $runDir 'gpu-slog-tail.txt') `
+            -Text $gpuSlog.Text
 
         $navigationSuccess = $terminal.State -ceq 'finished' -and
             $timing.EvidenceComplete -and
@@ -2298,6 +2342,21 @@ catch {
         # Preserve the original failure; a disconnected phone is already
         # represented by the UNKNOWN count and the PLINK output above.
     }
+    try {
+        $failureLogs = Invoke-Device -Command (
+            "echo SHARED_DEBUG; " +
+            "tail -n 240 /accounts/1000/shared/misc/BB10Browser44/debug.log 2>/dev/null; " +
+            "echo APP_STDERR; " +
+            "tail -n 240 /accounts/1000/appdata/$DName/data/logs/stderr.log 2>/dev/null; " +
+            "echo SYSTEM_SLOG; slog2info 2>/dev/null | tail -n 500"
+        ) -AllowFailure
+        Write-Utf8Text -Path (Join-Path $resultRoot 'failure-logs.txt') `
+            -Text $failureLogs.Text
+    }
+    catch {
+        # The primary failure remains authoritative if log collection races
+        # process teardown or the USB transport is temporarily unavailable.
+    }
 }
 finally {
     $resultArray = [object[]]$results.ToArray()
@@ -2360,6 +2419,9 @@ finally {
         dname = $DName
         test_profile = $TestProfile
         profile_settings = $profileValues
+        gpu_fence = $GpuFence
+        dogdrip_article_url_count = $DogdripUrls.Count
+        dogdrip_post_dwell_seconds = $DogdripPostDwellSeconds
         ui_pid = $(if ($null -ne $initial) { $initial.UiPid } else { $null })
         controller_ready = $(if ($null -ne $ready) { $ready.State } else { $null })
         controller_profile = $(if ($null -ne $ready) { $ready.Profile } else { $null })
