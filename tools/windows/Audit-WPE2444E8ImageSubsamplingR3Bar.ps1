@@ -36,8 +36,8 @@ $expectedSettingsSha256 = if ($ExpectedBuildId -ge 193) {
 }
 $candidatePackageProfile =
     "b$ExpectedBuildId-e8-image-subsampling-r3"
-if ($ExpectedBuildId -notin @(191, 192, 193, 194, 195)) {
-    throw 'The E8 r3 image-subsampling audit supports BuildId 191 through 195 only.'
+if ($ExpectedBuildId -notin @(191, 192, 193, 194, 195, 196)) {
+    throw 'The E8 r3 image-subsampling audit supports BuildId 191 through 196 only.'
 }
 $evidenceRelativeRoot = 'lib/build-provenance/e8-image-subsampling-r3'
 $evidenceNames = @(
