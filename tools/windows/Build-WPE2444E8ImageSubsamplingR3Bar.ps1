@@ -18,12 +18,15 @@ param(
 # both fail-closed; B192 promotes only the measured JPEG winner; B193 retains
 # that engine and adds the independently reversible Naver telemetry filter.
 # B194 keeps the same engine/settings and quiesces only Naver's placeholder
-# animation in the app document-start policy.
+# animation in the app document-start policy. B195 keeps that payload and
+# stages foreground restore/media teardown to harden WebProcess resume.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$expectedBaseAppCommit = if ($BuildId -ge 194) {
+$expectedBaseAppCommit = if ($BuildId -ge 195) {
+    '38d4e81c8a7dde6968d1d2170a2d88705e0185f0'
+} elseif ($BuildId -ge 194) {
     'da380e5878707f3ae3d0d9b2de24dfb111491265'
 } elseif ($BuildId -ge 193) {
     '6d3b8c73bdd38daf754b3c8c440847ec20d528c9'
@@ -58,8 +61,8 @@ $evidenceNames = @(
     'E8_IMAGE_SUBSAMPLING_R3_COMPLETE.sha256'
 )
 
-if ($BuildId -notin @(191, 192, 193, 194)) {
-    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 through 194 only.'
+if ($BuildId -notin @(191, 192, 193, 194, 195)) {
+    throw 'The E8 r3 image-subsampling overlay supports BuildId 191 through 195 only.'
 }
 $candidatePackageProfile = "b$BuildId-e8-image-subsampling-r3"
 if ($E8ArtifactVolume -cne $expectedE8ArtifactVolume) {
