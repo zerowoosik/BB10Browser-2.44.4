@@ -117,6 +117,8 @@
 #define MEDIA_URL_MAX_BYTES 4096
 #define MEDIA_WINDOW_ID_PREFIX "BB10Browser44-Media-"
 #define MEDIA_WINDOW_ZORDER 100
+#define BROWSER_FOREGROUND_RESTORE_DELAY_MS 96
+#define BROWSER_FOREGROUND_INPUT_RESTORE_DELAY_MS 16
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 262144
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
@@ -819,6 +821,7 @@ typedef struct {
     int browser_web_window_count;
     bool browser_navigator_active;
     long long browser_background_entered_ms;
+    long long browser_foreground_entered_ms;
     long long browser_foreground_resume_grace_until_ms;
     bool browser_foreground_input_wake_pending;
     long long browser_navigator_restore_due_ms;
@@ -1094,8 +1097,16 @@ static int g_media_screen_width;
 static int g_media_screen_height;
 static bool g_media_screen_visible;
 static bool g_media_screen_fullscreen;
+static bool g_media_stopped_for_background;
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
+static const char g_browser_foreground_stability_contract[]
+        __attribute__((used)) =
+    "BB10_BROWSER_FOREGROUND_STABILITY_R6|"
+    "restore=visible-after-96ms-single-pass|"
+    "coalesce=paired-navigator-events|"
+    "media=stop-background-and-webprocess-death|"
+    "critical=termination-lifecycle-v1";
 static long long g_media_last_poll_ms;
 static bool g_chrome_toolbar_visible;
 static bool g_chrome_touch_captured;
@@ -2378,6 +2389,39 @@ static void app_log(const char *format, ...)
     va_end(args);
 }
 
+/* Keep one compact post-mortem record even when normal diagnostics are off.
+ * WebProcess termination is delivered to the still-running UI process, so it
+ * never reaches the app signal handler and previously left only the parked UI
+ * text as evidence. This path runs only on a terminal engine event. */
+static void browser_critical_event_log(const char *format, ...)
+{
+    char line[640];
+    int prefix_length;
+    int body_length;
+    size_t length;
+    va_list args;
+
+    if (!format)
+        return;
+    prefix_length = snprintf(line, sizeof(line), "APP CRITICAL ");
+    if (prefix_length < 0 || (size_t)prefix_length >= sizeof(line))
+        return;
+    va_start(args, format);
+    body_length = vsnprintf(line + prefix_length,
+            sizeof(line) - (size_t)prefix_length, format, args);
+    va_end(args);
+    if (body_length < 0)
+        return;
+    length = (size_t)prefix_length + (size_t)body_length;
+    if (length >= sizeof(line) - 1)
+        length = sizeof(line) - 2;
+    line[length++] = '\n';
+    if (g_crash_shared_fd >= 0)
+        (void)write(g_crash_shared_fd, line, length);
+    if (g_crash_sandbox_fd >= 0)
+        (void)write(g_crash_sandbox_fd, line, length);
+}
+
 static void touch_log(const char *format, ...)
 {
     va_list args;
@@ -2583,6 +2627,8 @@ static void open_app_logs(void)
             fcntl(STDIN_FILENO, F_GETFD) >= 0,
             fcntl(STDOUT_FILENO, F_GETFD) >= 0,
             fcntl(STDERR_FILENO, F_GETFD) >= 0);
+    app_log("GATE9_FOREGROUND_STABILITY contract=%s",
+            g_browser_foreground_stability_contract);
 }
 
 static void log_path_probe(const char *label, const char *path)
@@ -14151,6 +14197,8 @@ static void browser_media_stop(const char *reason)
 {
     bool was_loaded = bb10_media_player_is_loaded(g_media_player);
 
+    if (!reason || strcmp(reason, "navigator-background") != 0)
+        g_media_stopped_for_background = false;
     g_media_screen_visible = false;
     if (g_media_screen_window)
         (void)browser_media_apply_screen_window(reason ? reason : "stop");
@@ -14696,10 +14744,20 @@ static void browser_recover_after_web_process_death(const char *cause)
     /* The renderer is already dead: clear local phase/touch ownership without
      * dispatching an End/UP into a stale backend. */
     browser_abandon_input_streams(state, "web-process-death");
+    browser_media_stop("web-process-death");
     state->browser_load_in_progress = false;
     state->browser_load_committed = false;
     state->browser_page_suspended = false;
     state->browser_engine_parked = true;
+    state->browser_navigator_restore_due_ms = 0;
+    state->browser_navigator_restore_pass = 0;
+    state->browser_webview_reassert_due_ms = 0;
+    state->browser_webview_reassert_pass = 0;
+    memset(state->browser_web_windows, 0,
+            sizeof(state->browser_web_windows));
+    memset(state->browser_web_window_geometry_failures, 0,
+            sizeof(state->browser_web_window_geometry_failures));
+    state->browser_web_window_count = 0;
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
     g_loading_surface_ready = false;
@@ -14760,6 +14818,14 @@ static void webkit_web_process_terminated_cb(void *web_view, int reason, void *u
     const char *reason_name = reason == 0 ? "crashed" :
         reason == 1 ? "exceeded-memory-limit" :
         reason == 2 ? "terminated-by-api" : "unknown";
+    long long callback_now = now_ms();
+    long long background_age_ms = g_state.browser_background_entered_ms > 0 ?
+        callback_now - g_state.browser_background_entered_ms : -1;
+    long long foreground_age_ms = g_state.browser_foreground_entered_ms > 0 ?
+        callback_now - g_state.browser_foreground_entered_ms : -1;
+    bool media_loaded = bb10_media_player_is_loaded(g_media_player);
+    const char *view_role = web_view == g_chrome_webkit_view ? "chrome" :
+        web_view == g_webkit_view ? "site" : "unknown";
 
     (void)user_data;
     app_log("GATE7_WEB_PROCESS_TERMINATED view=%p reason=%d name=%s freemem_mb=%lld",
@@ -14767,6 +14833,16 @@ static void webkit_web_process_terminated_cb(void *web_view, int reason, void *u
     startup_timing_log("event=WEB_PROCESS_TERMINATED generation=%u reason=%d name=%s free_mb=%lld",
             g_browser_navigation_generation, reason, reason_name,
             device_free_memory_mb());
+    browser_critical_event_log(
+            "WEB_PROCESS_TERMINATED role=%s reason=%d name=%s generation=%u "
+            "navigator_active=%d background_age_ms=%lld "
+            "foreground_age_ms=%lld restore_pass=%d media_loaded=%d "
+            "free_mb=%lld",
+            view_role, reason, reason_name, g_browser_navigation_generation,
+            g_state.browser_navigator_active ? 1 : 0,
+            background_age_ms, foreground_age_ms,
+            g_state.browser_navigator_restore_pass,
+            media_loaded ? 1 : 0, device_free_memory_mb());
 
     if (web_view == g_chrome_webkit_view) {
         g_chrome_view_ready = false;
@@ -14891,7 +14967,8 @@ static void browser_governor_suspend_page(app_state_t *state, long long free_mb)
     app_log("GATE9_GOVERNOR_SUSPEND freemem_mb=%lld", free_mb);
 }
 
-static void browser_governor_resume_page(app_state_t *state, const char *reason)
+static void browser_governor_resume_page_internal(app_state_t *state,
+        const char *reason, bool defer_visible)
 {
     if (state->browser_engine_parked || !state->browser_page_suspended ||
             !g_wpe_view_backend ||
@@ -14915,13 +14992,21 @@ static void browser_governor_resume_page(app_state_t *state, const char *reason)
         return;
     }
 
-    g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
-            WPE_VIEW_ACTIVITY_STATE_VISIBLE);
     state->browser_page_suspended = false;
-    browser_force_repaint("governor-resume");
+    if (!defer_visible) {
+        g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
+                WPE_VIEW_ACTIVITY_STATE_VISIBLE);
+        browser_force_repaint("governor-resume");
+    }
     set_browser_status(state, "Resumed");
-    app_log("GATE9_GOVERNOR_RESUME reason=%s freemem_mb=%lld",
-            reason, device_free_memory_mb());
+    app_log("GATE9_GOVERNOR_RESUME reason=%s freemem_mb=%lld visible_deferred=%d",
+            reason, device_free_memory_mb(), defer_visible ? 1 : 0);
+}
+
+static void browser_governor_resume_page(app_state_t *state,
+        const char *reason)
+{
+    browser_governor_resume_page_internal(state, reason, false);
 }
 
 /* Keep memory usage inside a healthy band instead of running into hard caps:
@@ -15351,7 +15436,7 @@ static void browser_force_repaint(const char *reason)
         WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
     int flush_rc = 0;
 
-    if (!g_wpe_view_backend) {
+    if (!g_wpe_view_backend || g_state.browser_engine_parked) {
         return;
     }
     if (g_state.browser_navigator_active &&
@@ -15384,12 +15469,11 @@ static void browser_force_repaint(const char *reason)
             flush_rc);
 }
 
-/* b36: Navigator can leave the WebKit child window alive but detached from
- * visible composition while the application is covered. The three WPE
- * processes then continue to accept input with no new visible frame. Mirror
- * the BB10 window lifecycle into WPE, and after Navigator finishes reattaching
- * our group reassert the child window plus a same-size/repaint invalidation.
- * Two delayed passes avoid racing the WINDOW_ACTIVE/COVER_EXIT event burst. */
+/* Navigator can leave the WebKit child window alive but detached from visible
+ * composition while the application is covered. Mirror the lifecycle into
+ * WPE, coalesce the paired ACTIVE/COVER_EXIT burst, and reattach once after
+ * APS has resumed the child. The destination helper then performs its own
+ * bounded late-window checks without repeating a full compositor wake. */
 static void browser_restore_web_windows(app_state_t *state, const char *reason)
 {
     /* Navigator lifecycle events must not override the progressive paint
@@ -15624,13 +15708,23 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
 
     switch (code) {
     case NAVIGATOR_WINDOW_INACTIVE:
-    case NAVIGATOR_WINDOW_COVER_ENTER:
+    case NAVIGATOR_WINDOW_COVER_ENTER: {
+        bool media_was_loaded;
+
         lifecycle_now = now_ms();
+        if (!state->browser_navigator_active) {
+            app_log("GATE9_NAVIGATOR_BACKGROUND_COALESCED code=%d",
+                    code);
+            break;
+        }
         /* End while the navigator/backend still belongs to the foreground.
          * Raw touch termination deliberately refuses to send UP after the
          * navigator becomes inactive, because that could target a replacement
          * page. */
         browser_end_input_streams(state, false, "navigator-background");
+        media_was_loaded = bb10_media_player_is_loaded(g_media_player);
+        browser_media_stop("navigator-background");
+        g_media_stopped_for_background = media_was_loaded;
         state->browser_navigator_active = false;
         state->browser_background_entered_ms = lifecycle_now;
         state->browser_foreground_resume_grace_until_ms = 0;
@@ -15690,14 +15784,21 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
                     WPE_VIEW_ACTIVITY_STATE_VISIBLE |
                     WPE_VIEW_ACTIVITY_STATE_FOCUSED);
         }
-        app_log("GATE9_NAVIGATOR_BACKGROUND code=%d activity_removed=visible,focused",
-                code);
+        app_log("GATE9_NAVIGATOR_BACKGROUND code=%d activity_removed=visible,focused media_quiesced=%d",
+                code, media_was_loaded ? 1 : 0);
         break;
+    }
 
     case NAVIGATOR_WINDOW_ACTIVE:
     case NAVIGATOR_WINDOW_COVER_EXIT:
         lifecycle_now = now_ms();
+        if (state->browser_navigator_active) {
+            app_log("GATE9_NAVIGATOR_FOREGROUND_COALESCED code=%d",
+                    code);
+            break;
+        }
         state->browser_navigator_active = true;
+        state->browser_foreground_entered_ms = lifecycle_now;
         state->browser_foreground_resume_grace_until_ms = lifecycle_now +
             browser_foreground_resume_grace_ms();
         if (state->browser_governor_interaction_grace_until_ms <
@@ -15711,11 +15812,11 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
          * activity flags. Routine cache clearing is also deferred through
          * the foreground grace; the emergency path remains available below
          * the soft-suspend floor. */
-        browser_governor_resume_page(state, "navigator-foreground");
+        browser_governor_resume_page_internal(state,
+                "navigator-foreground", true);
         state->browser_navigator_restore_pass = 0;
-        state->browser_navigator_restore_due_ms = lifecycle_now;
-        if (!state->browser_page_suspended)
-            foreground_flags |= WPE_VIEW_ACTIVITY_STATE_VISIBLE;
+        state->browser_navigator_restore_due_ms = lifecycle_now +
+            BROWSER_FOREGROUND_RESTORE_DELAY_MS;
         if (g_wpe_view_backend &&
                 g_wpe_view_backend_add_activity_state_fn) {
             g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
@@ -15725,12 +15826,10 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
                 g_wpe_view_backend_add_activity_state_fn) {
             g_wpe_view_backend_add_activity_state_fn(
                     g_chrome_wpe_view_backend,
-                    WPE_VIEW_ACTIVITY_STATE_VISIBLE |
-                    WPE_VIEW_ACTIVITY_STATE_FOCUSED |
-                    WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
+                    foreground_flags);
         }
         /* Reassert both the native window idle policy and the renderer pacing
-         * before the delayed repaint passes. A stopped process must not wait
+         * before the delayed repaint pass. A stopped process must not wait
          * for the next ordinary idle-pacing tick to become interactive. */
         configure_native_keep_awake();
         {
@@ -15742,8 +15841,10 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
                     active_frame_ms,
                     pacing_written ? "ram" : "ram-failed-static");
         }
-        app_log("GATE9_NAVIGATOR_FOREGROUND code=%d activity_added=0x%x restore_due_ms=0 grace_ms=%d background_ms=%lld",
-                code, foreground_flags, browser_foreground_resume_grace_ms(),
+        app_log("GATE9_NAVIGATOR_FOREGROUND code=%d activity_added=0x%x visible_deferred=1 restore_due_ms=%d grace_ms=%d background_ms=%lld policy=staged-single-pass-r6",
+                code, foreground_flags,
+                BROWSER_FOREGROUND_RESTORE_DELAY_MS,
+                browser_foreground_resume_grace_ms(),
                 state->browser_background_entered_ms > 0 ?
                 lifecycle_now - state->browser_background_entered_ms : -1);
         break;
@@ -15763,7 +15864,8 @@ static void browser_reassert_foreground_activity_for_input(app_state_t *state,
     int restore_delay_ms;
     int restore_passes;
 
-    if (!state || !state->browser_navigator_active)
+    if (!state || !state->browser_navigator_active ||
+            state->browser_engine_parked)
         return;
     now = now_ms();
     input_idle_ms = state->browser_last_touch_ms > 0 ?
@@ -15792,16 +15894,23 @@ static void browser_reassert_foreground_activity_for_input(app_state_t *state,
                 WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
     }
     /* Keep the expensive repaint outside the input callback. An explicit
-     * lifecycle transition retains the four bounded recovery passes. A
-     * time-only fallback is ambiguous: it is commonly just a foreground
+     * lifecycle transition advances the single staged restore if the user
+     * interacts before its normal 96ms deadline. A time-only fallback is
+     * ambiguous: it is commonly just a foreground
      * reading pause. Activity state is already reasserted above and the
      * caller restores 16ms pacing immediately, so do not schedule a Screen
      * window/geometry recovery for this case. R10 called one navigator pass,
      * but that pass also scheduled three POSITION reassertions and visibly
      * competed with the first post-idle gesture. */
     if (lifecycle_wake) {
-        restore_delay_ms = 0;
-        restore_passes = 4;
+        long long input_restore_due = now +
+            BROWSER_FOREGROUND_INPUT_RESTORE_DELAY_MS;
+        if (state->browser_navigator_restore_due_ms <= 0 ||
+                state->browser_navigator_restore_due_ms > input_restore_due) {
+            state->browser_navigator_restore_due_ms = input_restore_due;
+        }
+        restore_delay_ms = BROWSER_FOREGROUND_INPUT_RESTORE_DELAY_MS;
+        restore_passes = 1;
     } else {
         restore_delay_ms = 0;
         restore_passes = 0;
@@ -15813,7 +15922,6 @@ static void browser_reassert_foreground_activity_for_input(app_state_t *state,
 
 static void browser_run_navigator_restore(app_state_t *state)
 {
-    static const int retry_delays_ms[] = { 32, 96, 256 };
     long long now;
     uint32_t activity_flags = WPE_VIEW_ACTIVITY_STATE_FOCUSED |
         WPE_VIEW_ACTIVITY_STATE_IN_WINDOW;
@@ -15823,21 +15931,39 @@ static void browser_run_navigator_restore(app_state_t *state)
     if (!state || !state->browser_navigator_active ||
             state->browser_navigator_restore_due_ms <= 0)
         return;
+    if (state->browser_engine_parked) {
+        state->browser_navigator_restore_due_ms = 0;
+        state->browser_navigator_restore_pass = 0;
+        return;
+    }
     now = now_ms();
     if (now < state->browser_navigator_restore_due_ms)
         return;
 
-    state->browser_navigator_restore_pass++;
+    state->browser_navigator_restore_due_ms = 0;
+    state->browser_navigator_restore_pass = 1;
     if (!state->browser_page_suspended)
         activity_flags |= WPE_VIEW_ACTIVITY_STATE_VISIBLE;
     if (g_wpe_view_backend && g_wpe_view_backend_add_activity_state_fn)
         g_wpe_view_backend_add_activity_state_fn(g_wpe_view_backend,
                 activity_flags);
+    if (g_chrome_wpe_view_backend &&
+            g_wpe_view_backend_add_activity_state_fn) {
+        g_wpe_view_backend_add_activity_state_fn(g_chrome_wpe_view_backend,
+                WPE_VIEW_ACTIVITY_STATE_VISIBLE |
+                WPE_VIEW_ACTIVITY_STATE_FOCUSED |
+                WPE_VIEW_ACTIVITY_STATE_IN_WINDOW);
+    }
     snprintf(restore_reason, sizeof(restore_reason), "foreground-pass-%d",
             state->browser_navigator_restore_pass);
     browser_restore_web_windows(state, restore_reason);
     browser_restore_chrome_window(restore_reason);
     browser_force_repaint(restore_reason);
+    if (g_media_stopped_for_background) {
+        g_media_stopped_for_background = false;
+        browser_media_publish_event("paused", 0);
+        app_log("GATE10_MEDIA_BACKGROUND_SYNC event=paused");
+    }
 
     active_frame_ms = browser_active_frame_ms();
     if (state->browser_pacing_ms != active_frame_ms) {
@@ -15848,17 +15974,9 @@ static void browser_run_navigator_restore(app_state_t *state)
                 active_frame_ms,
                 pacing_written ? "ram" : "ram-failed-static");
     }
-    app_log("GATE9_NAVIGATOR_RESTORE pass=%d activity=0x%x size=%dx%d",
+    app_log("GATE9_NAVIGATOR_RESTORE pass=%d activity=0x%x size=%dx%d policy=staged-single-pass-r6",
             state->browser_navigator_restore_pass, activity_flags,
             state->browser_view_width, state->browser_view_height);
-
-    if (state->browser_navigator_restore_pass <=
-            (int)(sizeof(retry_delays_ms) / sizeof(retry_delays_ms[0]))) {
-        state->browser_navigator_restore_due_ms = now +
-            retry_delays_ms[state->browser_navigator_restore_pass - 1];
-    } else {
-        state->browser_navigator_restore_due_ms = 0;
-    }
 }
 
 static void browser_update_idle_pacing(app_state_t *state)

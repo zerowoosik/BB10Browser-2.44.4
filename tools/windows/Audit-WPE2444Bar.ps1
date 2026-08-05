@@ -273,6 +273,11 @@ $expectedAppVersion = if ($RequireE2PgoGenerate) {
     "b$ExpectedBuildId-legacy-r1"
 }
 $expectedRuntimeAppVersion = 'b141-e1-runtime-r1'
+$expectedForegroundWakeProfile = if ($ExpectedBuildId -ge 195) {
+    'lifecycle-staged-coalesced-media-quiesce-r6'
+} else {
+    'lifecycle-four-pass-idle-activity-only-r5'
+}
 $expectedParentE1ArtifactVolume = $expectedE1AppOnlyArtifactVolume
 $expectedParentE1GitHead =
     'e1496090f830ced6f7e86426ffeec6737eac3ba8'
@@ -795,6 +800,14 @@ Assert-FileContainsAsciiPatternsLowMemory `
         'BB10_WPE_WEBPROCESS_ALLOCATOR',
         'BB10_WPE_KEYBOARD_STATE_FILE',
         'BB10_WPE_WEBCORE_PHASE_TELEMETRY')
+if ($ExpectedBuildId -ge 195) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_BROWSER_FOREGROUND_STABILITY_R6|restore=visible-after-96ms-single-pass|coalesce=paired-navigator-events|media=stop-background-and-webprocess-death|critical=termination-lifecycle-v1',
+            'GATE9_NAVIGATOR_RESTORE pass=%d activity=0x%x size=%dx%d policy=staged-single-pass-r6',
+            'APP CRITICAL ')
+}
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
@@ -5498,7 +5511,7 @@ foreach ($v12PackageSetting in @(
     'trackpad_resampler=group96-capture160-nearest-residual-webcore-handoff-r7',
     'input_scheduler=bounded-glib-main-loop-r1',
     'compact_chrome_geometry=translate-crop-native-r2+internal-webapp-overlay-r1',
-    'foreground_wake=lifecycle-four-pass-idle-activity-only-r5',
+    "foreground_wake=$expectedForegroundWakeProfile",
     'standard_fd_guard=navigator-stdio-ebadf-r1',
     'telegram_stall_watchdog=ui8+bootstrap3x30s+worker2x60s+probe20s-r2',
     'ram_cache_policy=session-only+qnx-reopen-scan+clear-http-dom-on-telegram-stall-r2',
