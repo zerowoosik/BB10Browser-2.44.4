@@ -854,7 +854,9 @@ if ($ExpectedBuildId -ge 199) {
 }
 if ($ExpectedBuildId -ge 200) {
     $expectedNativeMediaHostContract = if (
-            $BarRel -match 'B202-.*R2-') {
+            $BarRel -match 'B202-.*R3-') {
+        'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|youtube-hidden-geometry-fallback=app-slot|youtube-chrome-sync=on|javascript-playback-bridge=off'
+    } elseif ($BarRel -match 'B202-.*R2-') {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|youtube-hidden-geometry-fallback=app-slot|javascript-playback-bridge=off'
     } else {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|javascript-playback-bridge=off'
@@ -867,12 +869,20 @@ if ($ExpectedBuildId -ge 200) {
             'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d selected=%d',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off formats=h264-aac-mp4-hls'
         )
-    if ($BarRel -match 'B202-.*R2-') {
+    if ($BarRel -match 'B202-.*R[23]-') {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
                 'GATE10_YOUTUBE_GEOMETRY_FALLBACK id=%s slot=%d,%d/%dx%d reason=%s playback_owner=webcore',
                 'webcore-youtube-hidden-fallback'
+            )
+    }
+    if ($BarRel -match 'B202-.*R3-') {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'GATE10_YOUTUBE_GEOMETRY_SYNC slot=%d,%d/%dx%d reason=%s',
+                'webcore-youtube-chrome-sync'
             )
     }
 }

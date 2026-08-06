@@ -1130,6 +1130,7 @@ static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
     "geometry=texturemapper-shmem|"
     "geometry-record=140-v1|"
     "youtube-hidden-geometry-fallback=app-slot|"
+    "youtube-chrome-sync=on|"
     "javascript-playback-bridge=off";
 static const char g_browser_foreground_stability_contract[]
         __attribute__((used)) =
@@ -1155,6 +1156,8 @@ static int g_chrome_touch_start_x;
 static int g_chrome_touch_start_y;
 static void browser_restore_chrome_window(const char *reason);
 static void browser_media_stop(const char *reason);
+static void browser_media_sync_youtube_fallback_to_webview(
+        const char *reason);
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
 static WebKitWebContextGetWebsiteDataManagerFn
@@ -6604,6 +6607,7 @@ static bool browser_sync_webview_destination(app_state_t *state, bool force,
         state->browser_webview_destination_height = destination_height;
         state->browser_webview_destination_dirty = false;
         state->browser_webview_destination_retry_after_ms = 0;
+        browser_media_sync_youtube_fallback_to_webview(reason);
     } else {
         state->browser_webview_destination_dirty = true;
         state->browser_webview_destination_retry_after_ms = now_ms() + 64;
@@ -14385,6 +14389,54 @@ static bool browser_media_apply_youtube_geometry_fallback(
             reason ? reason : "hidden-compositor");
     return browser_media_apply_screen_window(
             "webcore-youtube-hidden-fallback");
+}
+
+/* The native video plane is not a child of the WPE Screen window. When the
+ * compact top tab translates that window, keep an active YouTube fallback
+ * plane on the same destination origin. Do not restart aspect probing here:
+ * only the slot moved and the decoded frame dimensions did not change. */
+static void browser_media_sync_youtube_fallback_to_webview(
+        const char *reason)
+{
+    int destination_y;
+    int destination_width;
+    int destination_height;
+    int player_height;
+
+    if (!g_media_screen_youtube_geometry_fallback ||
+            !g_media_screen_is_webcore || !g_media_screen_window ||
+            !g_media_screen_visible ||
+            !browser_url_is_youtube_media_route(
+                g_state.browser_committed_url))
+        return;
+
+    destination_y = g_state.browser_webview_destination_y;
+    destination_width = g_state.screen_width > 0 ?
+        g_state.screen_width : BROWSER_DEFAULT_VIEW_WIDTH;
+    destination_height = g_state.browser_webview_destination_height > 0 ?
+        g_state.browser_webview_destination_height :
+        (g_state.screen_height > 0 ? g_state.screen_height :
+         BROWSER_DEFAULT_VIEW_WIDTH);
+    player_height = (destination_width * 9 + 8) / 16;
+    if (player_height > destination_height)
+        player_height = destination_height;
+    if (destination_width < 64 || player_height < 64 ||
+            (g_media_screen_x == 0 &&
+             g_media_screen_y == destination_y &&
+             g_media_screen_width == destination_width &&
+             g_media_screen_height == player_height))
+        return;
+
+    g_media_screen_x = 0;
+    g_media_screen_y = destination_y;
+    g_media_screen_width = destination_width;
+    g_media_screen_height = player_height;
+    app_log("GATE10_YOUTUBE_GEOMETRY_SYNC slot=%d,%d/%dx%d reason=%s",
+            g_media_screen_x, g_media_screen_y,
+            g_media_screen_width, g_media_screen_height,
+            reason ? reason : "webview-destination");
+    (void)browser_media_apply_screen_window(
+            "webcore-youtube-chrome-sync");
 }
 
 static bool browser_media_geometry_record_valid(
