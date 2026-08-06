@@ -854,6 +854,9 @@ if ($ExpectedBuildId -ge 199) {
 }
 if ($ExpectedBuildId -ge 200) {
     $expectedNativeMediaHostContract = if (
+            $BarRel -match 'B202-.*R4-') {
+        'BB10_WEBCORE_NATIVE_MEDIA_HOST_V2|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-holepunch|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
+    } elseif (
             $BarRel -match 'B202-.*R3-') {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|youtube-hidden-geometry-fallback=app-slot|youtube-chrome-sync=on|javascript-playback-bridge=off'
     } elseif ($BarRel -match 'B202-.*R2-') {
@@ -884,6 +887,21 @@ if ($ExpectedBuildId -ge 200) {
                 'GATE10_YOUTUBE_GEOMETRY_SYNC slot=%d,%d/%dx%d reason=%s',
                 'webcore-youtube-chrome-sync'
             )
+    }
+    if ($BarRel -match 'B202-.*R4-') {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'composition=below-rgba-holepunch',
+                'youtube-hidden-geometry-fallback=off',
+                'GATE10_MEDIA_PLACEHOLDER_DEFER source=%dx%d probe=%u/10 reason=%s'
+            )
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'GATE10_YOUTUBE_GEOMETRY_FALLBACK',
+                'GATE10_YOUTUBE_GEOMETRY_SYNC'
+            ) -MustBeAbsent
     }
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
@@ -1034,6 +1052,10 @@ $backendText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
 if (-not $backendText.Contains('GATE6_WEBVIEW_RESIZE_SKIP role=%s target=%p size=%ux%u reason=unchanged')) {
     throw 'BB10 backend must skip unchanged Screen resize transactions'
 }
+if ($BarRel -match 'B202-.*R4-' -and
+        -not $backendText.Contains('BB10_WPE_HOLEPUNCH_SITE_ALPHA_V1')) {
+    throw 'B202 R4 backend is missing the RGBA hole-punch composition contract'
+}
 $integrationPath = Join-Path $staging 'assets\browser-integration.js'
 $integrationMaxBytes = 262144
 $integrationBytes = [IO.File]::ReadAllBytes($integrationPath)
@@ -1066,12 +1088,22 @@ if ($ExpectedBuildId -ge 201) {
         )
 }
 if ($ExpectedBuildId -ge 202) {
-    foreach ($expectedB202YouTubeGeometryToken in @(
+    $expectedB202YouTubeGeometryTokens = @(
         '__bb10_youtube_native_media_geometry',
-        "nativeState.youtubeGeometryPolicy = 'visible-player-slot';",
         'video.html5-main-video{',
         'left:0!important;top:0!important;'
-    )) {
+    )
+    if ($BarRel -match 'B202-.*R4-') {
+        $expectedB202YouTubeGeometryTokens += @(
+            "'visible-player-slot-holepunch-v2';",
+            'object-fit:contain!important;'
+        )
+    } else {
+        $expectedB202YouTubeGeometryTokens +=
+            "nativeState.youtubeGeometryPolicy = 'visible-player-slot';"
+    }
+    foreach ($expectedB202YouTubeGeometryToken in
+            $expectedB202YouTubeGeometryTokens) {
         if ($integrationText.IndexOf(
                 $expectedB202YouTubeGeometryToken,
                 [StringComparison]::Ordinal) -lt 0) {

@@ -873,7 +873,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
 {
     BB10RendererTargetEGL* target = (BB10RendererTargetEGL*)data;
     BB10RendererBackendEGL* backend = (BB10RendererBackendEGL*)backend_data;
-    int format = SCREEN_FORMAT_RGBX8888;
+    int format = SCREEN_FORMAT_RGBA8888;
+    int transparency = SCREEN_TRANSPARENCY_SOURCE_OVER;
     int usage = SCREEN_USAGE_OPENGL_ES2 | SCREEN_USAGE_ROTATION;
     int sensitivity = SCREEN_SENSITIVITY_NEVER;
     int size[2];
@@ -893,6 +894,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     target->is_chrome = bb10_env_int("BB10_WPE_CHROME_SMOKE", 0) &&
         width == 720 && height == 50;
     if (target->is_chrome) {
+        format = SCREEN_FORMAT_RGBX8888;
         target->x = 0;
         target->y = 0;
         target->defer_visibility = 0;
@@ -971,6 +973,20 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     if (screen_set_window_property_iv(target->screen_window, SCREEN_PROPERTY_FORMAT, &format) != 0) {
         bb10_log("SCREEN_PROPERTY_FORMAT failed errno=%d %s", errno, strerror(errno));
         fail_step = "format";
+        goto fail;
+    }
+
+    /* WebCore's external-hole-punch layer writes transparent black into the
+     * video rectangle.  Keep the site surface alpha-capable and composite it
+     * source-over so the native mm-renderer plane below the site can show
+     * through that rectangle while page controls remain above it.  Chrome is
+     * a separate opaque surface and deliberately stays RGBX. */
+    if (!target->is_chrome &&
+            screen_set_window_property_iv(target->screen_window,
+                SCREEN_PROPERTY_TRANSPARENCY, &transparency) != 0) {
+        bb10_log("SCREEN_PROPERTY_TRANSPARENCY failed errno=%d %s",
+                errno, strerror(errno));
+        fail_step = "transparency";
         goto fail;
     }
 
@@ -1072,6 +1088,9 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
             source_size[0], source_size[1], size[0], size[1], fallback_group);
     bb10_trace("GATE6_WINDOW_VISIBLE visible=%d zorder=%d window=%p native_window=%p",
             visible, zorder, (void*)target->screen_window, (void*)target->native_window);
+    if (!target->is_chrome)
+        bb10_trace("GATE10_HOLEPUNCH_SITE_COMPOSITION format=rgba8888 transparency=source-over zorder=%d contract=BB10_WPE_HOLEPUNCH_SITE_ALPHA_V1",
+                zorder);
     return;
 
 fail:

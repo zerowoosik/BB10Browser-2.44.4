@@ -1705,15 +1705,27 @@
                 nativeGeometryStyle.id =
                     '__bb10_youtube_native_media_geometry';
                 nativeGeometryStyle.textContent =
+                    '#player-container-id #player,' +
+                    '#player-container-id #movie_player,' +
+                    '#player-container-id .html5-video-container{' +
+                    'position:absolute!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'transform:none!important;}' +
                     '#player-container-id .html5-video-container>' +
                     'video.html5-main-video{' +
-                    'left:0!important;top:0!important;}';
+                    'display:block!important;visibility:visible!important;' +
+                    'opacity:1!important;position:absolute!important;' +
+                    'inset:0!important;left:0!important;top:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'transform:none!important;object-fit:contain!important;}';
                 if (!appendEarly(nativeGeometryStyle)) {
                     setTimeout(function () {
                         appendEarly(nativeGeometryStyle);
                     }, 0);
                 }
-                nativeState.youtubeGeometryPolicy = 'visible-player-slot';
+                nativeState.youtubeGeometryPolicy =
+                    'visible-player-slot-holepunch-v2';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;

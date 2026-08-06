@@ -172,10 +172,12 @@ if ($candidateFiles.Count -ne $baseFiles.Count + $allowedEvidence.Count) {
 }
 
 $engineRelative = 'lib/libWPEWebKit-2.0.so.1'
+$backendRelative = 'lib/libWPEBackend-bb10.so'
 $settingsRelative = 'data/settings.conf'
 $entryRelative = 'BB10Browser44'
 foreach ($relative in @(
     $engineRelative,
+    $backendRelative,
     $settingsRelative,
     $entryRelative,
     'lib/build-provenance/PACKAGE_INPUTS.txt',
@@ -218,7 +220,9 @@ Assert-FileContainsAsciiPatternsLowMemory $enginePath @(
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path $candidateFiles[$entryRelative].path `
     -Patterns @(
-        $(if ($BarRel -match 'B202-E9QnxNativeMediaR3-') {
+        $(if ($BarRel -match 'B202-E9QnxNativeMediaR4-') {
+            'BB10_WEBCORE_NATIVE_MEDIA_HOST_V2|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-holepunch|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
+        } elseif ($BarRel -match 'B202-E9QnxNativeMediaR3-') {
             'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|youtube-hidden-geometry-fallback=app-slot|youtube-chrome-sync=on|javascript-playback-bridge=off'
         } elseif ($BarRel -match 'B202-E9QnxNativeMediaR2-') {
             'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|youtube-hidden-geometry-fallback=app-slot|javascript-playback-bridge=off'
@@ -242,6 +246,17 @@ if ($BarRel -match 'B202-E9QnxNativeMediaR3-') {
             'GATE10_YOUTUBE_GEOMETRY_SYNC slot=%d,%d/%dx%d reason=%s',
             'webcore-youtube-chrome-sync'
         )
+}
+if ($BarRel -match 'B202-E9QnxNativeMediaR4-') {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path $candidateFiles[$entryRelative].path `
+        -Patterns @(
+            'GATE10_YOUTUBE_GEOMETRY_FALLBACK',
+            'GATE10_YOUTUBE_GEOMETRY_SYNC'
+        ) -MustBeAbsent
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path $candidateFiles[$backendRelative].path `
+        -Patterns @('BB10_WPE_HOLEPUNCH_SITE_ALPHA_V1')
 }
 
 $settingsText = [IO.File]::ReadAllText(
