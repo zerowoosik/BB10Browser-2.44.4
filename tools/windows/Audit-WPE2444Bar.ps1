@@ -1032,6 +1032,15 @@ if ($ExpectedBuildId -ge 200) {
         }
     }
 }
+if ($ExpectedBuildId -ge 201) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            '__bb10FastPolicyMedia',
+            "wn?'webcore-native':'defer'",
+            'media=webcore-native-aware'
+        )
+}
 $inputBridgeText = [IO.File]::ReadAllText(
     (Join-Path $staging 'assets\input-bridge.js'))
 $chromeText = [IO.File]::ReadAllText(

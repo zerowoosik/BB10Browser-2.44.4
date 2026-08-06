@@ -13945,10 +13945,11 @@ static void browser_install_document_start_policy(void)
             pinch_source ? pinch_source : "default-on");
 }
 
-/* b85/b100: product-page lightening fallback. Network ad/tracker blocking is
- * now handled before dispatch by WebKit's compiled content filter. This small
- * script keeps media quiescent and single-tab navigation intact without a
- * permanent whole-DOM observer or site-specific selectors. */
+/* b85/b100/b201: product-page lightening fallback. Network ad/tracker
+ * blocking is handled before dispatch by WebKit's compiled content filter.
+ * Legacy builds keep media quiescent, but the B200 WebCore/mm-renderer path
+ * owns preload and playback state and must never be paused by this app-side
+ * policy. Single-tab navigation remains independent of that media branch. */
 static void browser_apply_fast_page_policy(const char *reason)
 {
     static const char *script =
@@ -13959,9 +13960,12 @@ static void browser_apply_fast_page_policy(const char *reason)
         "video:not([controls]),audio:not([controls]){display:none!important;}\";h.appendChild(s);}"
         "var q=d.querySelectorAll(\"link[rel='preload'][as='font']\");"
         "for(var i=0;i<q.length;i++){if(q[i].parentNode)q[i].parentNode.removeChild(q[i]);}"
-        "q=d.querySelectorAll('video,audio');"
+        "var nm=window.__bb10WebCoreNativeMedia;"
+        "var wn=!!(nm&&nm.javascriptPlaybackBridge===false);"
+        "window.__bb10FastPolicyMedia=wn?'webcore-native':'defer';"
+        "if(!wn){q=d.querySelectorAll('video,audio');"
         "for(i=0;i<q.length;i++){try{q[i].autoplay=false;q[i].preload='none';"
-        "if(q[i].getAttribute('data-bb10-media-ready')!=='1')q[i].pause();}catch(x){}}"
+        "if(q[i].getAttribute('data-bb10-media-ready')!=='1')q[i].pause();}catch(x){}}}"
         "if(!window.__bb10_single_tab_nav){window.__bb10_single_tab_nav=1;"
         "d.addEventListener('click',function(ev){var n=ev.target;"
         "while(n&&n!==d&&String(n.tagName).toLowerCase()!=='a')n=n.parentNode;"
@@ -13977,7 +13981,7 @@ static void browser_apply_fast_page_policy(const char *reason)
     }
 
     g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
-    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=defer ads=network-filter single_tab=1",
+    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=webcore-native-aware ads=network-filter single_tab=1",
             reason ? reason : "unknown");
 }
 
