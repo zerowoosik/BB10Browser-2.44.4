@@ -55,6 +55,19 @@ static screen_display_t screen_disp;
 static int nbuffers = 2;
 static int initialized = 0;
 
+/* BB10_NATIVE_UI_GPU_BATCH_V1
+ *
+ * The Q20 Adreno driver aborts after the native chrome submits one large
+ * command set (observed as clear(50) draw(11)).  The product overlay is only
+ * 720x96, so bounded glFinish checkpoints are cheaper than leaving a poisoned
+ * KGSL queue that later kills WebProcess and the UI process.  Safe defaults
+ * apply to the startup frame before settings.conf has been parsed. */
+static unsigned native_gpu_command_batch = 16;
+static unsigned native_gpu_commands_in_batch;
+static int native_gpu_present_fence = 1;
+static unsigned long long native_gpu_batch_fences;
+static unsigned long long native_gpu_present_fences;
+
 #ifdef USING_GL20
 static GLuint text_rendering_program;
 static int text_program_initialized = 0;
@@ -331,10 +344,55 @@ bbutil_terminate() {
 
 void
 bbutil_swap() {
-    int rc = eglSwapBuffers(egl_disp, egl_surf);
+    int rc;
+
+    if (native_gpu_present_fence) {
+        glFinish();
+        native_gpu_present_fences++;
+    }
+    native_gpu_commands_in_batch = 0;
+    rc = eglSwapBuffers(egl_disp, egl_surf);
     if (rc != EGL_TRUE) {
         bbutil_egl_perror("eglSwapBuffers");
     }
+}
+
+void
+bbutil_native_gpu_configure(int command_batch, int present_fence) {
+    if (command_batch < 0)
+        command_batch = 0;
+    if (command_batch > 64)
+        command_batch = 64;
+    native_gpu_command_batch = (unsigned)command_batch;
+    native_gpu_present_fence = present_fence ? 1 : 0;
+    native_gpu_commands_in_batch = 0;
+}
+
+void
+bbutil_native_gpu_frame_begin(void) {
+    native_gpu_commands_in_batch = 0;
+}
+
+void
+bbutil_native_gpu_command_checkpoint(void) {
+    if (!native_gpu_command_batch)
+        return;
+    native_gpu_commands_in_batch++;
+    if (native_gpu_commands_in_batch < native_gpu_command_batch)
+        return;
+    glFinish();
+    native_gpu_commands_in_batch = 0;
+    native_gpu_batch_fences++;
+}
+
+unsigned long long
+bbutil_native_gpu_batch_fence_count(void) {
+    return native_gpu_batch_fences;
+}
+
+unsigned long long
+bbutil_native_gpu_present_fence_count(void) {
+    return native_gpu_present_fences;
 }
 
 int
@@ -459,6 +517,11 @@ bbutil_present_chrome_overlay(void) {
 
     if (!screen_chrome_win || egl_chrome_surf == EGL_NO_SURFACE)
         return EXIT_FAILURE;
+    if (native_gpu_present_fence) {
+        glFinish();
+        native_gpu_present_fences++;
+    }
+    native_gpu_commands_in_batch = 0;
     if (eglSwapBuffers(egl_disp, egl_chrome_surf) != EGL_TRUE) {
         bbutil_egl_perror("eglSwapBuffers(native chrome)");
         result = EXIT_FAILURE;
@@ -1254,6 +1317,7 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
     glBindTexture(GL_TEXTURE_2D, font->font_texture);
 
     glDrawElements(GL_TRIANGLES, 6 * msg_len, GL_UNSIGNED_SHORT, indices);
+    bbutil_native_gpu_command_checkpoint();
 
     glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -1306,6 +1370,7 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
 
        //Draw the string
     glDrawElements(GL_TRIANGLES, (GLsizei)(6u * msg_len), GL_UNSIGNED_SHORT, indices);
+    bbutil_native_gpu_command_checkpoint();
 
     glDisableVertexAttribArray(positionLoc);
     glDisableVertexAttribArray(texcoordLoc);
@@ -1353,6 +1418,7 @@ int bbutil_render_texture(unsigned int tex, float tex_x, float tex_y,
         glTexCoordPointer(2, GL_FLOAT, 0, texture_coords);
         glBindTexture(GL_TEXTURE_2D, tex);
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+        bbutil_native_gpu_command_checkpoint();
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
         glDisable(GL_TEXTURE_2D);
@@ -1405,6 +1471,7 @@ int bbutil_render_texture(unsigned int tex, float tex_x, float tex_y,
         glVertexAttribPointer(texcoordLoc, 2, GL_FLOAT, GL_FALSE, 0,
                 texture_coords);
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+        bbutil_native_gpu_command_checkpoint();
         glDisableVertexAttribArray(texcoordLoc);
         glDisableVertexAttribArray(positionLoc);
         glDisable(GL_BLEND);

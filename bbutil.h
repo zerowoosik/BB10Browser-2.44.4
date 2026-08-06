@@ -51,6 +51,23 @@ void bbutil_terminate();
 void bbutil_swap();
 
 /**
+ * Bounds the number of native UI GLES operations submitted as one command
+ * set. A zero batch disables mid-frame fences; present_fence drains the
+ * remaining work before swapping either native surface.
+ */
+void bbutil_native_gpu_configure(int command_batch, int present_fence);
+
+/** Starts a fresh native UI command batch for the current EGL surface. */
+void bbutil_native_gpu_frame_begin(void);
+
+/** Accounts for one native UI clear/draw and fences when the batch is full. */
+void bbutil_native_gpu_command_checkpoint(void);
+
+/** Cumulative native UI fence counters used by the low-rate runtime log. */
+unsigned long long bbutil_native_gpu_batch_fence_count(void);
+unsigned long long bbutil_native_gpu_present_fence_count(void);
+
+/**
  * Creates a small RGBA child window in the default application's Screen
  * group.  It uses the existing EGL context and is intended for independent
  * native browser chrome drawn above renderer child windows.

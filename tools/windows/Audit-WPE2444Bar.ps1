@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 198) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 199) {
+    'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
+} elseif ($ExpectedBuildId -ge 198) {
     '31557cb0d334a42ce8ed910bb95a3a663c6c7ffeb47bfd72166373bf17025cb6'
 } elseif ($ExpectedBuildId -ge 197) {
     'a1fc933371d20c58b0f8153dcc42d65e45385796e8e4c6d7d2924fa64c37f832'
@@ -117,7 +119,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 198) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 198) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 199) {
+    [long]4349
+} elseif ($ExpectedBuildId -ge 198) {
     [long]4295
 } elseif ($ExpectedBuildId -ge 197) {
     [long]4269
@@ -837,6 +841,15 @@ if ($ExpectedBuildId -ge 198) {
         -Patterns @(
             'BB10_WPE_GPU_DIRECT_SCROLL_FENCE',
             'GATE9_GPU_FENCE interval=%d direct_scroll_interval=%d sources=%s,%s'
+        )
+}
+if ($ExpectedBuildId -ge 199) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_NATIVE_UI_GPU_BATCH_V1',
+            'GATE9_NATIVE_UI_GPU command_batch=%d present_fence=%d sources=%s,%s marker=BB10_NATIVE_UI_GPU_BATCH_V1',
+            'GATE9_NATIVE_UI_GPU batch_fences=%llu present_fences=%llu marker=BB10_NATIVE_UI_GPU_BATCH_V1'
         )
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
@@ -6097,6 +6110,19 @@ if ($ExpectedBuildId -ge 198) {
         if ([regex]::Matches(
                 $settingsText, $expectedB198GpuPattern).Count -ne 1) {
             throw "Packaged B198 must contain the selected GPU queue bound exactly once: $expectedB198GpuSetting"
+        }
+    }
+}
+if ($ExpectedBuildId -ge 199) {
+    foreach ($expectedB199NativeGpuSetting in @(
+        'native-ui-command-batch=16',
+        'native-ui-present-fence=on'
+    )) {
+        $expectedB199NativeGpuPattern =
+            '(?m)^' + [regex]::Escape($expectedB199NativeGpuSetting) + '\r?$'
+        if ([regex]::Matches(
+                $settingsText, $expectedB199NativeGpuPattern).Count -ne 1) {
+            throw "Packaged B199 must contain the native UI GPU bound exactly once: $expectedB199NativeGpuSetting"
         }
     }
 }

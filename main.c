@@ -5902,6 +5902,42 @@ static void configure_wpe_child_environment(void)
                 settling_animation_source ? settling_animation_source :
                     "default-16");
     }
+    /* The native UI owns a separate EGL context from WPE. B198 bounded only
+     * WebProcess frame completion, while the 720x96 chrome still submitted a
+     * single clear(50)/draw(11) command set and poisoned KGSL across later
+     * navigations. Split that small UI pass and drain its tail before swap. */
+    {
+        char batch_buf[16];
+        const char *batch_source = NULL;
+        char present_buf[16];
+        const char *present_source = NULL;
+        int command_batch = 16;
+        bool present_fence = true;
+
+        if (read_config_text(LOG_DIR "/native-ui-command-batch.txt",
+                    "data/native-ui-command-batch.txt",
+                    batch_buf, sizeof(batch_buf), &batch_source)) {
+            char *end = NULL;
+            long parsed = strtol(batch_buf, &end, 10);
+            if (end != batch_buf && *end == '\0' &&
+                    parsed >= 0 && parsed <= 64) {
+                command_batch = (int)parsed;
+            } else {
+                app_log("GATE9_NATIVE_UI_GPU_INVALID key=command-batch raw=%s fallback=16",
+                        batch_buf);
+            }
+        }
+        if (read_config_text(LOG_DIR "/native-ui-present-fence.txt",
+                    "data/native-ui-present-fence.txt",
+                    present_buf, sizeof(present_buf), &present_source)) {
+            present_fence = browser_text_is_true(present_buf);
+        }
+        bbutil_native_gpu_configure(command_batch, present_fence ? 1 : 0);
+        app_log("GATE9_NATIVE_UI_GPU command_batch=%d present_fence=%d sources=%s,%s marker=BB10_NATIVE_UI_GPU_BATCH_V1",
+                command_batch, present_fence ? 1 : 0,
+                batch_source ? batch_source : "default-16",
+                present_source ? present_source : "default-on");
+    }
     /* GPU completion fences (glFinish before selected frame-complete acks).
      * gpu-fence.txt=0 disables ordinary waits; N waits every Nth frame.
      * Direct scrolling has a separate, less frequent bound so the old
@@ -18635,6 +18671,7 @@ static void draw_solid_rect(int x, int y, int width, int height,
     glScissor(x, y, width, height);
     glClearColor(r, g, b, a);
     glClear(GL_COLOR_BUFFER_BIT);
+    bbutil_native_gpu_command_checkpoint();
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -19051,6 +19088,7 @@ static void draw_native_startup_splash(const app_state_t *state)
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0.965f, 0.976f, 0.988f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    bbutil_native_gpu_command_checkpoint();
     draw_native_app_icon(state, (state->screen_width - 192) / 2, 176, 192);
     progress = g_startup_progress_pct;
     if (progress < 4)
@@ -19095,6 +19133,7 @@ static void draw_native_home(const app_state_t *state)
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0.965f, 0.976f, 0.988f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    bbutil_native_gpu_command_checkpoint();
 
     draw_native_app_icon(state, 48, 28, 54);
     draw_line("BB10Browser", 118, native_y_from_top(state, 43, 24),
@@ -19198,6 +19237,7 @@ static void draw_progress_endpoint_circle_fallback(int endpoint_x,
         glScissor(endpoint_x - width / 2, base_y + row * 2,
                 width, 2);
         glClear(GL_COLOR_BUFFER_BIT);
+        bbutil_native_gpu_command_checkpoint();
     }
     glClearColor(0.88f, 0.92f, 0.94f, 1.0f);
     for (row = 0; row < 14; ++row) {
@@ -19205,6 +19245,7 @@ static void draw_progress_endpoint_circle_fallback(int endpoint_x,
         glScissor(endpoint_x - width / 2, base_y + 2 + row * 2,
                 width, 2);
         glClear(GL_COLOR_BUFFER_BIT);
+        bbutil_native_gpu_command_checkpoint();
     }
     glDisable(GL_SCISSOR_TEST);
 }
@@ -19678,6 +19719,8 @@ static bool render_native_chrome_overlay(const app_state_t *state)
         return false;
     }
 
+    bbutil_native_gpu_frame_begin();
+
     chrome_state = *state;
     chrome_state.screen_height = NATIVE_CHROME_OVERLAY_HEIGHT;
     glViewport(0, 0, chrome_state.screen_width,
@@ -19685,6 +19728,7 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    bbutil_native_gpu_command_checkpoint();
     draw_browser_top_tab(&chrome_state);
     draw_loading_cover_progress(&chrome_state);
     draw_keyboard_modifier_indicators(&chrome_state);
@@ -19710,6 +19754,7 @@ static bool render_native_chrome_overlay(const app_state_t *state)
 
 static void render_status(const app_state_t *state)
 {
+    bbutil_native_gpu_frame_begin();
     glViewport(0, 0, state->screen_width, state->screen_height);
 
     if (state->browser_home_visible) {
@@ -19726,6 +19771,7 @@ static void render_status(const app_state_t *state)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        bbutil_native_gpu_command_checkpoint();
         if (!bbutil_chrome_overlay_available() || g_web_address_bar_enabled)
             draw_loading_cover_progress(state);
         /* Normal navigation deliberately remains a clean white canvas. Only
@@ -19761,6 +19807,7 @@ static void render_status(const app_state_t *state)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        bbutil_native_gpu_command_checkpoint();
         draw_browser_top_tab(state);
         draw_loading_cover_progress(state);
 
@@ -19804,6 +19851,9 @@ static void log_native_overlay_stats_if_due(void)
     app_log("GATE9_NATIVE_OVERLAY loops=%llu swaps=%llu skipped=%llu dirty=%d",
             g_native_loop_count, g_native_overlay_swap_count,
             g_native_overlay_skip_count, g_native_overlay_dirty ? 1 : 0);
+    app_log("GATE9_NATIVE_UI_GPU batch_fences=%llu present_fences=%llu marker=BB10_NATIVE_UI_GPU_BATCH_V1",
+            bbutil_native_gpu_batch_fence_count(),
+            bbutil_native_gpu_present_fence_count());
 }
 
 static const char *screen_event_type_name(int type)
@@ -23777,11 +23827,13 @@ static int initialize_native_shell(app_state_t *state)
         /* Post a fully transparent first buffer before any WPE child joins;
          * otherwise an uninitialized RGBA buffer can flash black at startup. */
         if (bbutil_begin_chrome_overlay() == EXIT_SUCCESS) {
+            bbutil_native_gpu_frame_begin();
             glViewport(0, 0, state->screen_width,
                     NATIVE_CHROME_OVERLAY_HEIGHT);
             glDisable(GL_SCISSOR_TEST);
             glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
             glClear(GL_COLOR_BUFFER_BIT);
+            bbutil_native_gpu_command_checkpoint();
             bbutil_present_chrome_overlay();
         }
         /* This sibling becomes the topmost visible native window. Apply the
