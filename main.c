@@ -1117,6 +1117,7 @@ static int g_media_screen_height;
 static bool g_media_screen_visible;
 static bool g_media_screen_fullscreen;
 static bool g_media_screen_is_webcore;
+static bool g_media_screen_youtube_geometry_fallback;
 static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
@@ -1128,6 +1129,7 @@ static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
     "playback=webcore-mmrenderer|"
     "geometry=texturemapper-shmem|"
     "geometry-record=140-v1|"
+    "youtube-hidden-geometry-fallback=app-slot|"
     "javascript-playback-bridge=off";
 static const char g_browser_foreground_stability_contract[]
         __attribute__((used)) =
@@ -7127,6 +7129,27 @@ static bool browser_url_is_youtube_web(const char *url)
     return browser_url_host_matches_domain(url, "youtube.com", false) ||
         browser_url_host_matches_domain(url, "www.youtube.com", false) ||
         browser_url_host_matches_domain(url, "m.youtube.com", false);
+}
+
+static bool browser_url_is_youtube_media_route(const char *url)
+{
+    const char *scheme;
+    const char *path;
+
+    if (!url || !browser_url_is_youtube_web(url))
+        return false;
+    scheme = strstr(url, "://");
+    if (!scheme)
+        return false;
+    path = strpbrk(scheme + 3, "/?#");
+    if (!path || *path != '/')
+        return false;
+    if (strncmp(path, "/watch", 6) == 0 &&
+            (path[6] == '\0' || path[6] == '?' || path[6] == '#'))
+        return true;
+    return (strncmp(path, "/shorts/", 8) == 0 && path[8]) ||
+        (strncmp(path, "/embed/", 7) == 0 && path[7]) ||
+        (strncmp(path, "/live/", 6) == 0 && path[6]);
 }
 
 static bool browser_url_uses_internal_scroll_web_app(const char *url)
@@ -14310,6 +14333,60 @@ static void browser_media_hide_other_webcore_windows(
     }
 }
 
+/* YouTube's old mobile shell can leave a playing HTMLVideoElement one full
+ * frame above its player. WebCore then correctly publishes a hidden 0x0
+ * compositor hole even though mm-renderer is producing audible playback.
+ * Keep media loading, events and controls owned by HTMLMediaElement; this is
+ * only a Screen-plane placement fallback for an already-created native media
+ * window on an actual YouTube playback route. The next valid compositor
+ * rectangle immediately takes ownership again. */
+static bool browser_media_apply_youtube_geometry_fallback(
+        screen_window_t selected, const char *identifier, const char *reason)
+{
+    int destination_y;
+    int destination_width;
+    int destination_height;
+    int player_height;
+
+    if (!selected || !browser_url_is_youtube_media_route(
+                g_state.browser_committed_url))
+        return false;
+
+    destination_y = g_state.browser_webview_destination_y;
+    destination_width = g_state.screen_width > 0 ?
+        g_state.screen_width : BROWSER_DEFAULT_VIEW_WIDTH;
+    destination_height = g_state.browser_webview_destination_height > 0 ?
+        g_state.browser_webview_destination_height :
+        (g_state.screen_height > 0 ? g_state.screen_height :
+         BROWSER_DEFAULT_VIEW_WIDTH);
+    player_height = (destination_width * 9 + 8) / 16;
+    if (player_height > destination_height)
+        player_height = destination_height;
+    if (destination_width < 64 || player_height < 64)
+        return false;
+
+    browser_media_hide_other_webcore_windows(selected);
+    g_media_screen_window = selected;
+    g_media_screen_x = 0;
+    g_media_screen_y = destination_y;
+    g_media_screen_width = destination_width;
+    g_media_screen_height = player_height;
+    g_media_screen_visible = true;
+    g_media_screen_fullscreen = false;
+    g_media_screen_is_webcore = true;
+    g_media_screen_youtube_geometry_fallback = true;
+    g_media_screen_aspect_resolved = false;
+    g_media_screen_aspect_probe_count = 0;
+    g_media_screen_aspect_probe_due_ms = now_ms() + 100;
+    app_log("GATE10_YOUTUBE_GEOMETRY_FALLBACK id=%s slot=%d,%d/%dx%d reason=%s playback_owner=webcore",
+            identifier && identifier[0] ? identifier : "unknown",
+            g_media_screen_x, g_media_screen_y,
+            g_media_screen_width, g_media_screen_height,
+            reason ? reason : "hidden-compositor");
+    return browser_media_apply_screen_window(
+            "webcore-youtube-hidden-fallback");
+}
+
 static bool browser_media_geometry_record_valid(
         const BB10QNXMediaGeometryRecord *record)
 {
@@ -14391,6 +14468,10 @@ static void browser_media_poll_webcore_geometry(void)
         record.height >= record.viewportHeight;
 
     selected = browser_media_find_webcore_window(record.windowId);
+    if (!mapped_visible &&
+            browser_media_apply_youtube_geometry_fallback(selected,
+                record.windowId, "hidden-compositor"))
+        return;
     if (g_media_screen_window == selected &&
             g_media_screen_x == (int)mapped_left &&
             g_media_screen_y == (int)mapped_top &&
@@ -14400,6 +14481,7 @@ static void browser_media_poll_webcore_geometry(void)
             g_media_screen_fullscreen == mapped_fullscreen &&
             g_media_screen_aspect_resolved)
         return;
+    g_media_screen_youtube_geometry_fallback = false;
     g_media_screen_x = (int)mapped_left;
     g_media_screen_y = (int)mapped_top;
     g_media_screen_width = mapped_width;
@@ -14472,7 +14554,11 @@ static bool browser_media_register_screen_window(screen_window_t window)
         g_media_screen_aspect_resolved = false;
         g_media_screen_aspect_probe_count = 0;
         g_media_screen_aspect_probe_due_ms = now_ms() + 100;
-        if (strcmp(identifier, g_media_geometry_window_id) == 0) {
+        if (browser_media_apply_youtube_geometry_fallback(window,
+                    identifier, "window-create")) {
+            /* The compositor may publish a real rectangle on the next poll;
+             * until then the newest playback window is the safest candidate. */
+        } else if (strcmp(identifier, g_media_geometry_window_id) == 0) {
             g_media_screen_window = window;
             g_media_screen_is_webcore = true;
             (void)browser_media_apply_screen_window("webcore-window-create");
@@ -14580,6 +14666,7 @@ static void browser_media_stop(const char *reason)
     bb10_media_player_stop(g_media_player);
     g_media_screen_window = NULL;
     g_media_screen_is_webcore = false;
+    g_media_screen_youtube_geometry_fallback = false;
     g_media_screen_aspect_resolved = false;
     g_media_screen_aspect_probe_count = 0;
     g_media_screen_aspect_probe_due_ms = 0;
