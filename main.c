@@ -14075,10 +14075,13 @@ static void browser_apply_fast_page_policy(const char *reason)
     }
 
     g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
-    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=%s ads=network-filter single_tab=1",
-            reason ? reason : "unknown",
-            g_gstreamer_dom_media_enabled ?
-            "gstreamer-dom-site-owned" : "webcore-native-aware");
+    if (g_gstreamer_dom_media_enabled) {
+        app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=gstreamer-dom-site-owned ads=network-filter single_tab=1",
+                reason ? reason : "unknown");
+    } else {
+        app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=webcore-native-aware ads=network-filter single_tab=1",
+                reason ? reason : "unknown");
+    }
 }
 
 static void browser_startup_timing_finished_cb(void *source_object, void *result,

@@ -918,7 +918,8 @@ if ($ExpectedBuildId -ge 203) {
             'BB10_GSTREAMER_DOM_MEDIA_APP_V1|playback=html-media-element|video=webkitvideosink-cpu-texturemapper|audio=qnxaudiosink-qsa|overlay=off|javascript-playback-bridge=off',
             'GATE10_GSTREAMER_DOM_DOCUMENT_START installed=%d frames=top media_owner=webcore site_controls=unchanged',
             'GATE10_GSTREAMER_DOM_INTEGRATION legacy_media_removed=%u remaining_bytes=%u page_media=unchanged',
-            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-gstreamer-dom geometry=webkitvideosink-texturemapper javascript_playback_bridge=off formats=h264-aac-mp4-webm-mse'
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-gstreamer-dom geometry=webkitvideosink-texturemapper javascript_playback_bridge=off formats=h264-aac-mp4-webm-mse',
+            'GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=gstreamer-dom-site-owned ads=network-filter single_tab=1'
         )
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
