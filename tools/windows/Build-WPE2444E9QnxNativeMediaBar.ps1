@@ -18,13 +18,14 @@ param(
 # WebCore native media own preload/playback; B202 keeps YouTube's real video
 # element inside the visible player slot without restoring the JavaScript
 # playback bridge. B202 R2 also supplies a geometry-only Screen fallback when
-# that old YouTube shell leaves the native element clipped to 0x0.
+# that old YouTube shell leaves the native element clipped to 0x0. B202 R3
+# keeps that fallback plane synchronized with compact top-tab translation.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $expectedBaseAppCommit = switch ($BuildId) {
-    202 { '7fb9bf57fbf99e7893898665e2c81c6e4283c863' }
+    202 { '2087b69392585708ddef22b9e2e997e7ab69b33e' }
     201 { 'fe7268a4abf0b839ea99e0db9a507bcf3db3d388' }
     default { 'fc9758e07bb19b00367cebd6e8425c4baa6ad60a' }
 }
@@ -42,9 +43,9 @@ $expectedSettingsSha256 =
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
 $expectedEntrySha256 = if ($BuildId -ge 202 -and
         $BuildFlavor -eq 'Debug') {
-    '24230905dfe30efb972783c554f2af96d3bac62fcb0653e918196a8560d21fee'
+    '2e7e584e74056d476405e14056824037875a2f15d10aa9338728d9b46312b163'
 } elseif ($BuildId -ge 202) {
-    '488900753b377f0a1f744af99699164ff89089aff99c3d6f6f548651aeed53d9'
+    '673fefce0164346cbe51e669097aa0e41ec3c67ca9c620b3a7e2768a060f56f3'
 } elseif ($BuildId -ge 201 -and
         $BuildFlavor -eq 'Debug') {
     'd3471a87755bdbbd018020507daaf9764377ffda25e6d804ab78421fe4d3acb3'
@@ -74,7 +75,7 @@ if ($E9ArtifactVolume -cne $expectedE9ArtifactVolume) {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($BaseBarRel)) {
     $baseRevision = if ($BuildId -ge 202) {
-        'R2'
+        'R3'
     } elseif ($BuildId -ge 201) {
         'R1'
     } else {
@@ -88,7 +89,7 @@ if ([string]::IsNullOrWhiteSpace($BaseProvenanceRel)) {
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
     $outputRevision = if ($BuildId -ge 202) {
-        'R2'
+        'R3'
     } elseif ($BuildId -ge 201) {
         'R1'
     } else {
