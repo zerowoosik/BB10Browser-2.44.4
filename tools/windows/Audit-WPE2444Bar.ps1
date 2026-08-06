@@ -854,6 +854,7 @@ if ($ExpectedBuildId -ge 199) {
 }
 if ($ExpectedBuildId -ge 200) {
     $expectedNativeMediaHostContract = if (
+            $ExpectedBuildId -ge 203 -or
             $BarRel -match 'B202-.*R5-') {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V3|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=above-rgbx-native-plane|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
     } elseif ($BarRel -match 'B202-.*R4-') {
@@ -909,6 +910,16 @@ if ($ExpectedBuildId -ge 200) {
                 'GATE10_YOUTUBE_GEOMETRY_SYNC'
             ) -MustBeAbsent
     }
+}
+if ($ExpectedBuildId -ge 203) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_GSTREAMER_DOM_MEDIA_APP_V1|playback=html-media-element|video=webkitvideosink-cpu-texturemapper|audio=qnxaudiosink-qsa|overlay=off|javascript-playback-bridge=off',
+            'GATE10_GSTREAMER_DOM_DOCUMENT_START installed=%d frames=top media_owner=webcore site_controls=unchanged',
+            'GATE10_GSTREAMER_DOM_INTEGRATION legacy_media_removed=%u remaining_bytes=%u page_media=unchanged',
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-gstreamer-dom geometry=webkitvideosink-texturemapper javascript_playback_bridge=off formats=h264-aac-mp4-webm-mse'
+        )
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
     Assert-FileContainsAsciiPatternsLowMemory `
@@ -1107,7 +1118,8 @@ if ($ExpectedBuildId -ge 202) {
         'video.html5-main-video{',
         'left:0!important;top:0!important;'
     )
-    if ($BarRel -match 'B202-.*R5-') {
+    if ($ExpectedBuildId -ge 203 -or
+            $BarRel -match 'B202-.*R5-') {
         $expectedB202YouTubeGeometryTokens += @(
             "'visible-player-slot-native-plane-v3';",
             'object-fit:contain!important;'
@@ -1127,6 +1139,19 @@ if ($ExpectedBuildId -ge 202) {
                 $expectedB202YouTubeGeometryToken,
                 [StringComparison]::Ordinal) -lt 0) {
             throw "Packaged B202 integration is missing the YouTube native-media geometry token: $expectedB202YouTubeGeometryToken"
+        }
+    }
+}
+if ($ExpectedBuildId -ge 203) {
+    foreach ($expectedE10IntegrationToken in @(
+        'if (window.__bb10GStreamerDOMMedia === true)',
+        'Do not disable MSE, rewrite video geometry, replace media methods,',
+        'or add controls: the page and WebCore retain full ownership.'
+    )) {
+        if ($integrationText.IndexOf(
+                $expectedE10IntegrationToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "Packaged B203 integration is missing the E10 pass-through token: $expectedE10IntegrationToken"
         }
     }
 }
