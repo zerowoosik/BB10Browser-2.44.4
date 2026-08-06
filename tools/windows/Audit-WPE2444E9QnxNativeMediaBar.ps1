@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$StagingDir,
     [Parameter(Mandatory = $true)][string]$BaseStagingDir,
     [Parameter(Mandatory = $true)][string]$DescriptorPath,
-    [ValidateRange(1, 65535)][int]$ExpectedBuildId = 200,
+    [ValidateRange(1, 65535)][int]$ExpectedBuildId = 201,
     [Parameter(Mandatory = $true)]
     [ValidateSet('Debug', 'Release')][string]$ExpectedFlavor,
     [Parameter(Mandatory = $true)]
@@ -12,7 +12,7 @@ param(
     [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedToolCommit
 )
 
-# Delta audit for the B200/E9 engine overlay. The audited B200/E3 app BAR is
+# Delta audit for the B200/B201 E9 engine overlay. The audited E3 app BAR is
 # immutable except for the WebKit engine, package manifests, and the two E9
 # build-evidence files. This keeps Debug and Release behavior identical while
 # proving that page JavaScript no longer owns media playback.
@@ -30,7 +30,8 @@ $expectedCompleteSha256 =
     'a6368d54c646dc3a92decebe9abe4d74239053447abf9c9a14ffc8dec6909d4f'
 $expectedSettingsSha256 =
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
-$candidatePackageProfile = 'b200-e9-qnx-native-media-log2'
+$candidatePackageProfile =
+    "b$ExpectedBuildId-e9-qnx-native-media-log2"
 $evidenceRelativeRoot = 'lib/build-provenance/e9-qnx-native-media-log2'
 $evidenceNames = @(
     'E9_QNX_NATIVE_MEDIA_BUILD_MANIFEST.txt',
@@ -52,8 +53,8 @@ $exactDownloadMarker =
     '|scope=googlevideo-progressive-mp4|transport=libsoup3' +
     '|storage=/dev/shmem|limit-mb=192|decoder=mm-renderer'
 
-if ($ExpectedBuildId -ne 200) {
-    throw 'The E9 QNX native-media audit is pinned to BuildId 200.'
+if ($ExpectedBuildId -notin @(200, 201)) {
+    throw 'The E9 QNX native-media audit supports only BuildId 200 or 201.'
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $bar = Join-Path $root $BarRel
