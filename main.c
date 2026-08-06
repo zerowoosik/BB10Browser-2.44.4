@@ -1121,6 +1121,7 @@ static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
 static bool g_media_stopped_for_background;
+static bool g_gstreamer_dom_media_enabled;
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
@@ -1131,6 +1132,14 @@ static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
     "composition=above-rgbx-native-plane|"
     "youtube-hidden-geometry-fallback=off|"
     "initial-square=defer-1s|"
+    "javascript-playback-bridge=off";
+static const char g_bb10_gstreamer_dom_media_contract[]
+        __attribute__((used)) =
+    "BB10_GSTREAMER_DOM_MEDIA_APP_V1|"
+    "playback=html-media-element|"
+    "video=webkitvideosink-cpu-texturemapper|"
+    "audio=qnxaudiosink-qsa|"
+    "overlay=off|"
     "javascript-playback-bridge=off";
 static const char g_browser_foreground_stability_contract[]
         __attribute__((used)) =
@@ -4160,6 +4169,10 @@ static void configure_wpe_child_environment(void)
     char dbus_system_address[900];
     char xdg_cache_home[768];
     char fontconfig_cache_dir[900];
+    char gstreamer_plugin_dir[900];
+    char gstreamer_scanner[960];
+    char gstreamer_registry_dir[900];
+    char gstreamer_registry[960];
     char wpe_window_group[64];
     char wpe_web_x[16];
     char wpe_web_y[16];
@@ -4175,6 +4188,9 @@ static void configure_wpe_child_environment(void)
         app_log("wpe env skipped: HOME unset");
         return;
     }
+
+    g_gstreamer_dom_media_enabled =
+        browser_text_is_true(getenv("BB10_WPE_GSTREAMER_DOM_MEDIA"));
 
     /* b95: QNX exposes no usable locale catalogue on these devices, so
      * LANG=ko_KR.UTF-8 alone falls back to the C locale. LANGUAGE still feeds
@@ -5146,7 +5162,7 @@ static void configure_wpe_child_environment(void)
     snprintf(g_wpe_pacing_file, sizeof(g_wpe_pacing_file),
             "/dev/shmem/bb10browser-pacing-%ld.txt", (long)getpid());
     setenv("BB10_WPE_PACING_FILE", g_wpe_pacing_file, 1);
-    {
+    if (!g_gstreamer_dom_media_enabled) {
         BB10QNXMediaGeometryRecord empty_geometry;
         ssize_t geometry_written;
 
@@ -5177,6 +5193,10 @@ static void configure_wpe_child_environment(void)
                 g_media_geometry_file[0] ? g_media_geometry_file : "none",
                 (unsigned int)sizeof(BB10QNXMediaGeometryRecord),
                 g_bb10_webcore_media_contract);
+    } else {
+        unsetenv("BB10_WPE_MEDIA_GEOMETRY_FILE");
+        app_log("GATE10_WEBCORE_MEDIA_GEOMETRY ready=0 path=none backend=gstreamer-dom overlay=off contract=%s",
+                g_bb10_gstreamer_dom_media_contract);
     }
     {
         char smooth_buf[16];
@@ -6168,8 +6188,18 @@ static void configure_wpe_child_environment(void)
     snprintf(dbus_system_address, sizeof(dbus_system_address), "unix:path=%s/data/no-dbus-system", home ? home : ".");
     snprintf(xdg_cache_home, sizeof(xdg_cache_home), "%s/data/cache", home ? home : ".");
     snprintf(fontconfig_cache_dir, sizeof(fontconfig_cache_dir), "%s/fontconfig", xdg_cache_home);
+    snprintf(gstreamer_plugin_dir, sizeof(gstreamer_plugin_dir),
+            "%s/gstreamer-1.0", lib_dir);
+    snprintf(gstreamer_scanner, sizeof(gstreamer_scanner),
+            "%s/libexec/gstreamer-1.0/gst-plugin-scanner", native_dir);
+    snprintf(gstreamer_registry_dir, sizeof(gstreamer_registry_dir),
+            "%s/gstreamer-1.0", xdg_cache_home);
+    snprintf(gstreamer_registry, sizeof(gstreamer_registry),
+            "%s/registry.arm.bin", gstreamer_registry_dir);
     mkdir_if_needed(xdg_cache_home);
     mkdir_if_needed(fontconfig_cache_dir);
+    if (g_gstreamer_dom_media_enabled)
+        mkdir_if_needed(gstreamer_registry_dir);
 
     setenv("GIO_USE_VFS", "local", 1);
     setenv("GIO_USE_TLS", "openssl", 1);
@@ -6178,6 +6208,23 @@ static void configure_wpe_child_environment(void)
     setenv("XDG_CACHE_HOME", xdg_cache_home, 1);
     setenv("FONTCONFIG_CACHE_PATH", fontconfig_cache_dir, 1);
     setenv("FC_CACHEDIR", fontconfig_cache_dir, 1);
+    if (g_gstreamer_dom_media_enabled) {
+        setenv("GST_PLUGIN_SYSTEM_PATH_1_0", gstreamer_plugin_dir, 1);
+        unsetenv("GST_PLUGIN_PATH_1_0");
+        setenv("GST_PLUGIN_SCANNER_1_0", gstreamer_scanner, 1);
+        setenv("GST_REGISTRY_1_0", gstreamer_registry, 1);
+        setenv("GST_REGISTRY_FORK", "no", 1);
+        app_log("GATE10_GSTREAMER_DOM enabled=1 plugins=%s scanner=%s registry=%s registry_fork=0 contract=%s",
+                gstreamer_plugin_dir, gstreamer_scanner,
+                gstreamer_registry, g_bb10_gstreamer_dom_media_contract);
+    } else {
+        unsetenv("GST_PLUGIN_SYSTEM_PATH_1_0");
+        unsetenv("GST_PLUGIN_PATH_1_0");
+        unsetenv("GST_PLUGIN_SCANNER_1_0");
+        unsetenv("GST_REGISTRY_1_0");
+        unsetenv("GST_REGISTRY_FORK");
+        app_log("GATE10_GSTREAMER_DOM enabled=0 source=package-default");
+    }
     errno = 0;
     if (copy_file_contents(ca_cert_file, shared_ca_cert_file) == 0) {
         app_log("ca bundle staged source=%s dest=%s", ca_cert_file, shared_ca_cert_file);
@@ -13768,6 +13815,23 @@ static void browser_install_document_start_policy(void)
     }
     free(input_bridge_script);
 
+    if (g_gstreamer_dom_media_enabled && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        static const char *gstreamer_dom_media_script =
+            "(function(){'use strict';Object.defineProperty(window,"
+            "'__bb10GStreamerDOMMedia',{value:true,writable:false,"
+            "configurable:false,enumerable:false});})();";
+        content = NULL;
+        content = g_webkit_user_script_new_fn(
+                gstreamer_dom_media_script, 1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        app_log("GATE10_GSTREAMER_DOM_DOCUMENT_START installed=%d frames=top media_owner=webcore site_controls=unchanged",
+                content ? 1 : 0);
+    }
+
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
         content = NULL;
         content = g_webkit_user_script_new_fn(
@@ -13802,6 +13866,7 @@ static void browser_install_document_start_policy(void)
         size_t raw_length = integration_script_length;
         size_t address_removed = 0;
         size_t probe_removed = 0;
+        size_t legacy_media_removed = 0;
         int injected_frames = g_slack_captcha_probe_enabled ? 0 : 1;
 
         if (!g_web_address_bar_enabled) {
@@ -13813,6 +13878,11 @@ static void browser_install_document_start_policy(void)
             probe_removed = strip_script_section(integration_script,
                     "    /* CAPTCHA instrumentation is observation-only.",
                     "    /* The port intentionally has video playback disabled.");
+        }
+        if (g_gstreamer_dom_media_enabled) {
+            legacy_media_removed = strip_script_section(integration_script,
+                    "    /* Q20 hardware media bridge.",
+                    "}());");
         }
         integration_script_length = strlen(integration_script);
 
@@ -13841,6 +13911,11 @@ static void browser_install_document_start_policy(void)
                  "dom-address"),
                 g_slack_captcha_probe_enabled ? "slack-probe" :
                 "slack-probe-stripped");
+        if (g_gstreamer_dom_media_enabled) {
+            app_log("GATE10_GSTREAMER_DOM_INTEGRATION legacy_media_removed=%u remaining_bytes=%u page_media=unchanged",
+                    (unsigned int)legacy_media_removed,
+                    (unsigned int)integration_script_length);
+        }
     } else {
         app_log("GATE5_BROWSER_INTEGRATION installed=0 errno=%d max_bytes=%u path=%s",
                 errno, (unsigned int)BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
@@ -13955,7 +14030,7 @@ static void browser_install_document_start_policy(void)
  * policy. Single-tab navigation remains independent of that media branch. */
 static void browser_apply_fast_page_policy(const char *reason)
 {
-    static const char *script =
+    static const char *legacy_script =
         "(function(){try{"
         "var d=document,h=d.head||d.documentElement,s=d.getElementById('__bb10_fast_policy');"
         "if(!s&&h){s=d.createElement('style');s.id='__bb10_fast_policy';"
@@ -13975,6 +14050,22 @@ static void browser_apply_fast_page_policy(const char *reason)
         "if(n&&String(n.target).toLowerCase()==='_blank')n.target='_self';},true);}"
         "window.open=function(u){if(u){window.location.assign(String(u));return window;}return null;};"
         "}catch(e){}})();";
+    static const char *gstreamer_dom_script =
+        "(function(){try{"
+        "var d=document,h=d.head||d.documentElement,s=d.getElementById('__bb10_fast_policy');"
+        "if(!s&&h){s=d.createElement('style');s.id='__bb10_fast_policy';"
+        "s.textContent=\"html,body,button,input,textarea,select{font-family:'Malgun Gothic',Arial,sans-serif!important;}\";h.appendChild(s);}"
+        "var q=d.querySelectorAll(\"link[rel='preload'][as='font']\");"
+        "for(var i=0;i<q.length;i++){if(q[i].parentNode)q[i].parentNode.removeChild(q[i]);}"
+        "window.__bb10FastPolicyMedia='gstreamer-dom';"
+        "if(!window.__bb10_single_tab_nav){window.__bb10_single_tab_nav=1;"
+        "d.addEventListener('click',function(ev){var n=ev.target;"
+        "while(n&&n!==d&&String(n.tagName).toLowerCase()!=='a')n=n.parentNode;"
+        "if(n&&String(n.target).toLowerCase()==='_blank')n.target='_self';},true);}"
+        "window.open=function(u){if(u){window.location.assign(String(u));return window;}return null;};"
+        "}catch(e){}})();";
+    const char *script = g_gstreamer_dom_media_enabled ?
+        gstreamer_dom_script : legacy_script;
 
     if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn) {
         app_log("GATE6_FAST_PAGE_POLICY unavailable reason=%s view=%p run_js=%p",
@@ -13984,8 +14075,10 @@ static void browser_apply_fast_page_policy(const char *reason)
     }
 
     g_webkit_web_view_run_javascript_fn(g_webkit_view, script, NULL, NULL, NULL);
-    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=webcore-native-aware ads=network-filter single_tab=1",
-            reason ? reason : "unknown");
+    app_log("GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=%s ads=network-filter single_tab=1",
+            reason ? reason : "unknown",
+            g_gstreamer_dom_media_enabled ?
+            "gstreamer-dom-site-owned" : "webcore-native-aware");
 }
 
 static void browser_startup_timing_finished_cb(void *source_object, void *result,
@@ -17319,7 +17412,11 @@ static void connect_webkit_load_diagnostics(void *view)
          * the old callback linked only as an emergency rollback witness; no
          * page-visible script-message playback bridge is registered. */
         (void)browser_media_message_cb;
-        app_log("GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off formats=h264-aac-mp4-hls");
+        if (g_gstreamer_dom_media_enabled) {
+            app_log("GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-gstreamer-dom geometry=webkitvideosink-texturemapper javascript_playback_bridge=off formats=h264-aac-mp4-webm-mse");
+        } else {
+            app_log("GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off formats=h264-aac-mp4-hls");
+        }
     }
 #if BB10_BUILD_DIAGNOSTICS
     if (view == g_webkit_view && g_live_benchmark_enabled &&
@@ -25175,9 +25272,11 @@ int main(int argc, char *argv[])
         browser_refresh_chrome_window_tracking(&g_state);
         browser_run_navigator_restore(&g_state);
         pump_glib_main_context("main-loop", 2);
-        browser_media_poll();
-        browser_media_poll_webcore_geometry();
-        browser_media_poll_webcore_aspect();
+        if (!g_gstreamer_dom_media_enabled) {
+            browser_media_poll();
+            browser_media_poll_webcore_geometry();
+            browser_media_poll_webcore_aspect();
+        }
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());
         if (!interaction_priority) {

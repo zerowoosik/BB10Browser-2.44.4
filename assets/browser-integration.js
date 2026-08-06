@@ -1637,6 +1637,11 @@
      * bottom control strip uncovered, because the WPE surface is opaque and
      * DOM controls cannot be composited above a separate video plane. */
     function installNativeMediaBridge() {
+        /* E10 uses WebCore's ordinary GStreamer HTMLMediaElement backend.
+         * Do not disable MSE, rewrite video geometry, replace media methods,
+         * or add controls: the page and WebCore retain full ownership. */
+        if (window.__bb10GStreamerDOMMedia === true)
+            return;
         if (window.top !== window || window.__bb10NativeMediaBridge)
             return;
         var messageHandler = window.webkit && window.webkit.messageHandlers &&
