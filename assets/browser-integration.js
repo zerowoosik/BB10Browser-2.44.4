@@ -1641,6 +1641,60 @@
             return;
         var messageHandler = window.webkit && window.webkit.messageHandlers &&
             window.webkit.messageHandlers.bb10Media;
+        var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
+
+        /* B200 uses WebCore's QNX MediaPlayer backend. The page keeps its
+         * real HTMLMediaElement methods and controls; JavaScript no longer
+         * forwards play/pause/geometry to the UI process. YouTube still needs
+         * its progressive, muxed H.264/AAC fallback because the Q20 decoder
+         * cannot consume separate MSE/DASH tracks. */
+        if (!messageHandler) {
+            var nativeState = {
+                version: 2,
+                backend: 'webcore-qnx-mmrenderer',
+                codecPolicy: 'h264-aac-mp4-hls',
+                javascriptPlaybackBridge: false,
+                geometryOwner: 'texturemapper-holepunch',
+                youtubeMsePolicy: 'unchanged'
+            };
+            if (isYouTubeHost) {
+                var nativeMseNames = ['MediaSource', 'WebKitMediaSource',
+                    'ManagedMediaSource'];
+                var nativeMseDisabled = 0;
+                for (var nativeMseIndex = 0;
+                        nativeMseIndex < nativeMseNames.length;
+                        nativeMseIndex++) {
+                    try {
+                        if (typeof window[nativeMseNames[nativeMseIndex]] !==
+                                'undefined') {
+                            Object.defineProperty(window,
+                                nativeMseNames[nativeMseIndex], {
+                                    configurable: true,
+                                    writable: true,
+                                    value: undefined
+                                });
+                            if (typeof window[
+                                    nativeMseNames[nativeMseIndex]] ===
+                                    'undefined')
+                                nativeMseDisabled++;
+                        }
+                    } catch (ignoreNativeMse) {
+                        try {
+                            window[nativeMseNames[nativeMseIndex]] = undefined;
+                            if (typeof window[
+                                    nativeMseNames[nativeMseIndex]] ===
+                                    'undefined')
+                                nativeMseDisabled++;
+                        } catch (ignoreNativeMseAgain) {}
+                    }
+                }
+                nativeState.youtubeMsePolicy = 'progressive-native';
+                nativeState.youtubeMseDisabled = nativeMseDisabled;
+            }
+            window.__bb10WebCoreNativeMedia = nativeState;
+            window.__bb10NativeMediaBridge = nativeState;
+            return;
+        }
         var originalCreateElement = documentRef.createElement;
         var CONTROL_HEIGHT = 44;
         var states = [];
@@ -1651,7 +1705,6 @@
         var youtubeTimer = 0;
         var youtubeNavigationTimer = 0;
         var autoplayTimer = 0;
-        var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
         var youtubeRouteKey = '';
         var youtubeResourceFloorMs = 0;
         var youtubeRejectedUrls = {};

@@ -852,6 +852,16 @@ if ($ExpectedBuildId -ge 199) {
             'GATE9_NATIVE_UI_GPU batch_fences=%llu present_fences=%llu marker=BB10_NATIVE_UI_GPU_BATCH_V1'
         )
 }
+if ($ExpectedBuildId -ge 200) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_WEBCORE_NATIVE_MEDIA_HOST_V1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|javascript-playback-bridge=off',
+            'GATE10_WEBCORE_MEDIA_GEOMETRY ready=%d path=%s bytes=%u contract=%s',
+            'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d selected=%d',
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off formats=h264-aac-mp4-hls'
+        )
+}
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
@@ -1007,6 +1017,21 @@ if ($integrationBytes.Length -ge $integrationMaxBytes) {
     throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
 }
 $integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
+if ($ExpectedBuildId -ge 200) {
+    foreach ($expectedB200NativeMediaToken in @(
+        "backend: 'webcore-qnx-mmrenderer'",
+        'javascriptPlaybackBridge: false',
+        "geometryOwner: 'texturemapper-holepunch'",
+        "nativeState.youtubeMsePolicy = 'progressive-native';",
+        'window.__bb10WebCoreNativeMedia = nativeState;'
+    )) {
+        if ($integrationText.IndexOf(
+                $expectedB200NativeMediaToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "Packaged B200 integration is missing the WebCore native media token: $expectedB200NativeMediaToken"
+        }
+    }
+}
 $inputBridgeText = [IO.File]::ReadAllText(
     (Join-Path $staging 'assets\input-bridge.js'))
 $chromeText = [IO.File]::ReadAllText(
@@ -6180,7 +6205,29 @@ if ($settingsText -notmatch '(?m)^foreground-resume-grace-ms=30000\s*$') {
 if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
     throw 'Packaged settings must disable the expensive Slack CAPTCHA diagnostic probe by default'
 }
-if ($ExpectedBuildId -ge 176) {
+if ($ExpectedBuildId -ge 200) {
+    if ($settingsText -notmatch '(?m)^media-playback=on\s*$') {
+        throw 'Packaged B200 settings must enable WebCore-owned QNX media playback'
+    }
+    foreach ($expectedB200ImageSetting in @(
+        'fcp-image-admission=off',
+        'image-async-decode-threshold-kb=256',
+        'image-decode-telemetry=off',
+        'jpeg-subsampling-max-level=1',
+        'webp-subsampling-max-level=0'
+    )) {
+        $expectedB200ImagePattern =
+            '(?m)^' + [regex]::Escape($expectedB200ImageSetting) + '\r?$'
+        if ([regex]::Matches(
+                $settingsText, $expectedB200ImagePattern).Count -ne 1) {
+            throw "Packaged B200 must preserve the selected image winner exactly once: $expectedB200ImageSetting"
+        }
+    }
+    if ([regex]::Matches($settingsText,
+            '(?m)^naver-telemetry-filter=on\r?$').Count -ne 1) {
+        throw 'Packaged B200 must preserve the narrow Naver telemetry filter'
+    }
+} elseif ($ExpectedBuildId -ge 176) {
     if ($integrationText -notmatch 'function\s+installNativeMediaBridge\s*\(' -or
             $integrationText -notmatch "backend:\s*messageHandler\s*\?\s*'qnx-mmrenderer'" -or
             $integrationText -notmatch 'function\s+youtubeDirectUrl\s*\(' -or
