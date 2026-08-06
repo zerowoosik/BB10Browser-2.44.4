@@ -1725,7 +1725,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-plane-v3';
+                    'visible-player-slot-qnx-hole-v4';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;
