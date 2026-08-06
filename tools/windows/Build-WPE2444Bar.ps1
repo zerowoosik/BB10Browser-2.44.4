@@ -84,7 +84,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 205) {
+$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 206) {
+    'daf594ab1bb62405735893c20b88b49558106a5916e60bfaf77a94d3b06218ec'
+} elseif ($BuildId -ge 205) {
     '491eda8fea153fc81b67c1868caf912122625df9031686a9b7f40e90f4fbfe86'
 } elseif ($BuildId -ge 199) {
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
@@ -111,7 +113,9 @@ $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 205) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($BuildId -ge 205) {
+$expectedHotBaselineSettingsBytes = if ($BuildId -ge 206) {
+    [long]4402
+} elseif ($BuildId -ge 205) {
     [long]4374
 } elseif ($BuildId -ge 199) {
     [long]4349
@@ -5224,6 +5228,7 @@ Assert-AppSourcePinned
     "touch_tap_mode_default=wpe-touch"
     "touch_tap_slop_px_default=2"
     "touch_click_slop_px=8"
+    "media_video_frame_pacing_default=on"
     "youtube_mobile_mode_default=on"
     "webapp_overlay_chrome_default=on"
     "internal_webapp_scrollbar=hidden"
@@ -5834,6 +5839,7 @@ $provenance = [pscustomobject]@{
     touch_tap_mode_default = 'wpe-touch'
     touch_tap_slop_px_default = 2
     touch_click_slop_px = 8
+    media_video_frame_pacing_default = 'on'
     youtube_mobile_mode_default = 'on'
     webapp_overlay_chrome_default = 'on'
     internal_webapp_scrollbar = 'hidden'

@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 205) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 206) {
+    'daf594ab1bb62405735893c20b88b49558106a5916e60bfaf77a94d3b06218ec'
+} elseif ($ExpectedBuildId -ge 205) {
     '491eda8fea153fc81b67c1868caf912122625df9031686a9b7f40e90f4fbfe86'
 } elseif ($ExpectedBuildId -ge 199) {
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
@@ -121,7 +123,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 205) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 205) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 206) {
+    [long]4402
+} elseif ($ExpectedBuildId -ge 205) {
     [long]4374
 } elseif ($ExpectedBuildId -ge 199) {
     [long]4349
@@ -5803,6 +5807,22 @@ if ($ExpectedBuildId -ge 205) {
             'data/touch-tap-mode.txt'
         )
 }
+if ($ExpectedBuildId -ge 206) {
+    if (-not (Select-String -Path $packageInputs -SimpleMatch `
+            'media_video_frame_pacing_default=on' -Quiet)) {
+        throw 'Packaged B206 PACKAGE_INPUTS lacks media-active frame pacing'
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_GSTREAMER_DOM_MEDIA_PACING_APP_V1',
+            'GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=16 heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle',
+            'GATE10_MEDIA_FRAME_PACING_SCRIPT installed=%d frames=all events=standard-video heartbeat_ms=%d visibility=viewport',
+            'GATE10_MEDIA_FRAME_PACING_BRIDGE registered=%d connected=%d signal_id=%lu payload=int lease_ms=%d contract=%s',
+            'data/media-video-frame-pacing.txt',
+            'media-active'
+        )
+}
 $activeEnginePatterns = @(
     'BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD',
     'BB10_WPE_IDLE_UPLOAD_TILES',
@@ -6320,6 +6340,10 @@ if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
 if ($ExpectedBuildId -ge 205 -and
         $settingsText -notmatch '(?m)^touch-tap-mode=wpe-touch\s*$') {
     throw 'Packaged B205 settings must deliver content taps as standard WPE TouchEvents'
+}
+if ($ExpectedBuildId -ge 206 -and
+        $settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$') {
+    throw 'Packaged B206 settings must keep visible HTML video on 16ms pacing while playing'
 }
 if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
     throw 'Packaged settings must keep YouTube on the reduced mobile shell'

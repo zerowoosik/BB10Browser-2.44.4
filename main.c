@@ -112,6 +112,10 @@
 #define INPUT_BRIDGE_SCRIPT_FILE "assets/input-bridge.js"
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
+#define MEDIA_PACING_MESSAGE_HANDLER "bb10MediaPacing"
+#define MEDIA_PACING_HEARTBEAT_MS 1000
+#define MEDIA_PACING_ACTIVE_LEASE_MS 2500
+#define MEDIA_PACING_INACTIVE_GRACE_MS 1500
 #define LIVE_SCROLL_PROBE_MESSAGE_HANDLER "bb10LiveScrollProbe"
 #define MEDIA_MESSAGE_HANDLER "bb10Media"
 #define MEDIA_MESSAGE_MAX_BYTES 8192
@@ -839,6 +843,7 @@ typedef struct {
     bool browser_engine_parked;
     bool browser_editor_active;
     bool browser_editor_rich;
+    long long browser_media_video_active_until_ms;
     long long browser_editor_last_activity_ms;
     long long browser_last_keyboard_ms;
     long long browser_keyboard_priority_until_ms;
@@ -1127,6 +1132,8 @@ static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
 static bool g_media_stopped_for_background;
 static bool g_gstreamer_dom_media_enabled;
+static bool g_media_video_frame_pacing_enabled = true;
+static const char *g_media_video_frame_pacing_source = "default-on";
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
@@ -1146,6 +1153,14 @@ static const char g_bb10_gstreamer_dom_media_contract[]
     "audio=qnxaudiosink-qsa|"
     "overlay=off|"
     "javascript-playback-bridge=off";
+static const char g_bb10_gstreamer_dom_media_pacing_contract[]
+        __attribute__((used)) =
+    "BB10_GSTREAMER_DOM_MEDIA_PACING_APP_V1|"
+    "signal=standard-video-events-all-frames|"
+    "active=16ms-compositor|"
+    "inactive=existing-idle-policy|"
+    "heartbeat=1000ms|"
+    "lease=2500ms";
 static const char g_browser_foreground_stability_contract[]
         __attribute__((used)) =
     "BB10_BROWSER_FOREGROUND_STABILITY_R6|"
@@ -4196,6 +4211,24 @@ static void configure_wpe_child_environment(void)
 
     g_gstreamer_dom_media_enabled =
         browser_text_is_true(getenv("BB10_WPE_GSTREAMER_DOM_MEDIA"));
+
+    {
+        char pacing_buf[16];
+        const char *pacing_source = NULL;
+
+        if (read_config_text(LOG_DIR "/media-video-frame-pacing.txt",
+                    "data/media-video-frame-pacing.txt", pacing_buf,
+                    sizeof(pacing_buf), &pacing_source)) {
+            g_media_video_frame_pacing_enabled =
+                browser_text_is_true(pacing_buf);
+            g_media_video_frame_pacing_source = pacing_source;
+        }
+        app_log("GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=16 heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle",
+                g_media_video_frame_pacing_enabled ? 1 : 0,
+                g_media_video_frame_pacing_source,
+                MEDIA_PACING_HEARTBEAT_MS,
+                MEDIA_PACING_ACTIVE_LEASE_MS);
+    }
 
     /* b95: QNX exposes no usable locale catalogue on these devices, so
      * LANG=ko_KR.UTF-8 alone falls back to the C locale. LANGUAGE still feeds
@@ -8487,6 +8520,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "keep-awake", "on" },
         { "loading-frame-ms", "16" },
         { "media-playback", "on" },
+        { "media-video-frame-pacing", "on" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },
@@ -13850,6 +13884,79 @@ static void browser_install_document_start_policy(void)
         }
         app_log("GATE10_GSTREAMER_DOM_DOCUMENT_START installed=%d frames=top media_owner=webcore site_controls=unchanged",
                 content ? 1 : 0);
+
+        if (g_media_video_frame_pacing_enabled) {
+            static const char *gstreamer_dom_media_pacing_script =
+                "(function(){'use strict';if(window.__bb10MediaPacing)return;"
+                "try{Object.defineProperty(window,'__bb10MediaPacing',{value:1,writable:false,configurable:false,enumerable:false});}"
+                "catch(e){window.__bb10MediaPacing=1;}"
+                "var d=document,t=0,last=-1;"
+                "function visible(v){var r;try{if(v.paused||v.ended)return false;"
+                "r=v.getBoundingClientRect();return r.width>1&&r.height>1&&r.right>0&&r.bottom>0&&"
+                "r.left<(window.innerWidth||d.documentElement.clientWidth||1)&&"
+                "r.top<(window.innerHeight||d.documentElement.clientHeight||1);}catch(e){return false;}}"
+                "function active(){var q=d.getElementsByTagName('video'),i;"
+                "for(i=0;i<q.length;i++)if(visible(q[i]))return true;return false;}"
+                "function send(a){try{var w=window.webkit,m=w&&w.messageHandlers,"
+                "h=m&&m.bb10MediaPacing;if(h&&h.postMessage)h.postMessage(a?1:0);}catch(e){}}"
+                "function pulse(){var a;t=0;a=active()?1:0;if(a||a!==last){send(a);last=a;}"
+                "if(a)t=setTimeout(pulse,1000);}"
+                "function schedule(){if(!t)t=setTimeout(pulse,0);}"
+                "var n=['play','playing','pause','ended','emptied','abort','error','waiting','stalled'],i;"
+                "for(i=0;i<n.length;i++)d.addEventListener(n[i],schedule,true);"
+                "addEventListener('scroll',schedule,true);addEventListener('resize',schedule,false);"
+                "addEventListener('orientationchange',schedule,false);"
+                "addEventListener('pagehide',function(){send(0);last=0;if(t){clearTimeout(t);t=0;}},false);"
+                "schedule();})();";
+            content = NULL;
+            content = g_webkit_user_script_new_fn(
+                    gstreamer_dom_media_pacing_script, 0, 0, NULL, NULL);
+            if (content) {
+                g_webkit_user_content_manager_add_script_fn(manager, content);
+                g_webkit_user_script_unref_fn(content);
+            }
+            app_log("GATE10_MEDIA_FRAME_PACING_SCRIPT installed=%d frames=all events=standard-video heartbeat_ms=%d visibility=viewport",
+                    content ? 1 : 0, MEDIA_PACING_HEARTBEAT_MS);
+        } else {
+            app_log("GATE10_MEDIA_FRAME_PACING_SCRIPT installed=0 frames=none source=config-off");
+        }
+#if BB10_BUILD_DIAGNOSTICS
+        if (g_app_diagnostics_enabled) {
+            static const char *gstreamer_dom_frame_probe_script =
+                "(function(){'use strict';if(window.top!==window||window.__bb10MediaFrameProbe)return;"
+                "window.__bb10MediaFrameProbe=1;var d=document,v=null,frames=0,generation=0,meta=null;"
+                "function ensure(){if(meta)return meta;meta=d.createElement('meta');"
+                "meta.id='__bb10_media_frame_probe';(d.head||d.documentElement).appendChild(meta);return meta;}"
+                "function attach(next){if(v===next)return;v=next;frames=0;generation++;"
+                "if(!v||!v.requestVideoFrameCallback)return;var mine=generation;"
+                "function frame(){if(mine!==generation||v!==next)return;frames++;next.requestVideoFrameCallback(frame);}"
+                "next.requestVideoFrameCallback(frame);}"
+                "function select(){var q=d.getElementsByTagName('video'),i,first=q.length?q[0]:null;"
+                "for(i=0;i<q.length;i++)if(!q[i].paused&&!q[i].ended)return q[i];return first;}"
+                "function number(x){x=Number(x);return isFinite(x)?Math.round(x):0;}"
+                "function update(){var next=select(),q=null,m=ensure();attach(next);"
+                "if(v&&v.getVideoPlaybackQuality)try{q=v.getVideoPlaybackQuality();}catch(e){}"
+                "m.setAttribute('data-frames',String(frames));"
+                "m.setAttribute('data-total',String(number(q&&q.totalVideoFrames)));"
+                "m.setAttribute('data-dropped',String(number(q&&q.droppedVideoFrames)));"
+                "m.setAttribute('data-decoded',String(number(v&&(v.webkitDecodedFrameCount||v.decodedVideoFrames))));"
+                "m.setAttribute('data-current-ms',String(number(v&&v.currentTime*1000)));"
+                "m.setAttribute('data-width',String(number(v&&v.videoWidth)));"
+                "m.setAttribute('data-height',String(number(v&&v.videoHeight)));"
+                "m.setAttribute('data-ready',String(number(v&&v.readyState)));"
+                "m.setAttribute('data-paused',v?String(!!v.paused):'true');}"
+                "setInterval(update,1000);update();})();";
+            content = NULL;
+            content = g_webkit_user_script_new_fn(
+                    gstreamer_dom_frame_probe_script, 1, 0, NULL, NULL);
+            if (content) {
+                g_webkit_user_content_manager_add_script_fn(manager, content);
+                g_webkit_user_script_unref_fn(content);
+            }
+            app_log("GATE10_MEDIA_FRAME_PROBE installed=%d frames=top output=dom-meta diagnostics=on",
+                    content ? 1 : 0);
+        }
+#endif
     }
 
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
@@ -14926,6 +15033,7 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
                 load_event == 0 ? "load-started" : "load-changed");
         if (load_event == 0) {
             browser_media_stop("navigation-start");
+            g_state.browser_media_video_active_until_ms = 0;
             browser_end_input_streams(&g_state, false, "navigation-start");
             /* A stale Screen source crop from pinch zoom must never survive
              * into a new loading scene. Otherwise a 240x240 source region can
@@ -15262,6 +15370,7 @@ static void browser_recover_after_web_process_death(const char *cause)
      * dispatching an End/UP into a stale backend. */
     browser_abandon_input_streams(state, "web-process-death");
     browser_media_stop("web-process-death");
+    state->browser_media_video_active_until_ms = 0;
     state->browser_load_in_progress = false;
     state->browser_load_committed = false;
     state->browser_page_suspended = false;
@@ -16241,6 +16350,7 @@ static void browser_handle_navigator_lifecycle(app_state_t *state, int code)
         browser_end_input_streams(state, false, "navigator-background");
         media_was_loaded = bb10_media_player_is_loaded(g_media_player);
         browser_media_stop("navigator-background");
+        state->browser_media_video_active_until_ms = 0;
         g_media_stopped_for_background = media_was_loaded;
         state->browser_navigator_active = false;
         state->browser_background_entered_ms = lifecycle_now;
@@ -16524,6 +16634,16 @@ static void browser_update_idle_pacing(app_state_t *state)
     if (all_ms > 0) {
         target_ms = all_ms;
         phase = "all-override";
+    } else if (g_gstreamer_dom_media_enabled &&
+            g_media_video_frame_pacing_enabled &&
+            state->browser_media_video_active_until_ms > now) {
+        /* The fallback WebKit video sink waits for each WebCore/TextureMapper
+         * presentation. Applying the ordinary 33ms visible-idle cap while a
+         * video is playing therefore back-pressures the GStreamer stream and
+         * turns a 60fps source into visibly uneven 30fps output. Keep only a
+         * visible, actively playing HTML video on the normal 16ms path. */
+        target_ms = active_ms;
+        phase = "media-active";
     } else if (g_keyboard_interaction_enabled &&
             state->browser_keyboard_priority_until_ms > now) {
         target_ms = active_ms;
@@ -16922,6 +17042,57 @@ static void webkit_live_scroll_probe_message_cb(void *manager,
 }
 #endif
 
+static void webkit_media_pacing_message_cb(void *manager,
+        void *message_value, void *user_data)
+{
+    long long now;
+    long long previous_until;
+    int media_active;
+
+    (void)manager;
+    (void)user_data;
+    if (!g_gstreamer_dom_media_enabled ||
+            !g_media_video_frame_pacing_enabled || !message_value ||
+            !g_jsc_value_is_number_fn ||
+            !g_jsc_value_is_number_fn(message_value) ||
+            !g_jsc_value_to_int32_fn)
+        return;
+    media_active = (int)g_jsc_value_to_int32_fn(message_value);
+    if (media_active != 0 && media_active != 1)
+        return;
+
+    now = now_ms();
+    previous_until = g_state.browser_media_video_active_until_ms;
+    if (media_active) {
+        int active_frame_ms = browser_active_frame_ms();
+
+        g_state.browser_media_video_active_until_ms =
+            now + MEDIA_PACING_ACTIVE_LEASE_MS;
+        if (g_state.browser_ready && !g_state.browser_engine_parked &&
+                g_state.browser_pacing_ms != active_frame_ms) {
+            bool pacing_written = write_wpe_pacing_file(active_frame_ms,
+                    "media-active-immediate");
+            g_state.browser_pacing_ms = active_frame_ms;
+            app_log("GATE10_MEDIA_FRAME_PACING_WAKE min_frame_ms=%d transport=%s",
+                    active_frame_ms,
+                    pacing_written ? "ram" : "ram-failed-static");
+        }
+    } else if (previous_until > now + MEDIA_PACING_INACTIVE_GRACE_MS) {
+        /* Every frame owns an independent document-start observer. Do not let
+         * a paused advertisement iframe cancel a still-playing main video;
+         * an active frame refreshes the lease once per second. */
+        g_state.browser_media_video_active_until_ms =
+            now + MEDIA_PACING_INACTIVE_GRACE_MS;
+    }
+
+    if ((previous_until <= now) !=
+            (g_state.browser_media_video_active_until_ms <= now)) {
+        app_log("GATE10_MEDIA_FRAME_PACING_STATE active=%d lease_until_ms=%lld source=script-message",
+                media_active,
+                g_state.browser_media_video_active_until_ms);
+    }
+}
+
 static void webkit_input_focus_message_cb(void *manager,
         void *message_value, void *user_data)
 {
@@ -17317,6 +17488,7 @@ static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
     unsigned long input_focus_signal_id = 0;
+    unsigned long media_pacing_signal_id = 0;
 #if BB10_BUILD_DIAGNOSTICS
     unsigned long live_probe_signal_id = 0;
 #endif
@@ -17434,6 +17606,40 @@ static void connect_webkit_load_diagnostics(void *view)
                 input_focus_signal_id);
     } else if (view == g_webkit_view) {
         app_log("GATE9_INPUT_FOCUS_BRIDGE registered=0 connected=0 reason=api-missing");
+    }
+    if (view == g_webkit_view && g_gstreamer_dom_media_enabled &&
+            g_media_video_frame_pacing_enabled &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_is_number_fn && g_jsc_value_to_int32_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            media_pacing_signal_id = g_signal_connect_data_fn(manager,
+                    "script-message-received::"
+                    MEDIA_PACING_MESSAGE_HANDLER,
+                    (void *)webkit_media_pacing_message_cb,
+                    NULL,
+                    NULL,
+                    0);
+            if (media_pacing_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager, MEDIA_PACING_MESSAGE_HANDLER, NULL);
+            }
+        }
+        app_log("GATE10_MEDIA_FRAME_PACING_BRIDGE registered=%d connected=%d signal_id=%lu payload=int lease_ms=%d contract=%s",
+                registered ? 1 : 0,
+                media_pacing_signal_id ? 1 : 0,
+                media_pacing_signal_id,
+                MEDIA_PACING_ACTIVE_LEASE_MS,
+                g_bb10_gstreamer_dom_media_pacing_contract);
+    } else if (view == g_webkit_view) {
+        app_log("GATE10_MEDIA_FRAME_PACING_BRIDGE registered=0 connected=0 reason=%s",
+                g_media_video_frame_pacing_enabled ? "api-missing-or-media-off" :
+                "config-off");
     }
     if (view == g_webkit_view) {
         /* B200: HTMLMediaElement now owns mm-renderer inside WebCore. Keep
