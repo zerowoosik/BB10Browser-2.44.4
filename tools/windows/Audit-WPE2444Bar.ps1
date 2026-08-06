@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 199) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 205) {
+    '491eda8fea153fc81b67c1868caf912122625df9031686a9b7f40e90f4fbfe86'
+} elseif ($ExpectedBuildId -ge 199) {
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
 } elseif ($ExpectedBuildId -ge 198) {
     '31557cb0d334a42ce8ed910bb95a3a663c6c7ffeb47bfd72166373bf17025cb6'
@@ -119,7 +121,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 199) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 199) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 205) {
+    [long]4374
+} elseif ($ExpectedBuildId -ge 199) {
     [long]4349
 } elseif ($ExpectedBuildId -ge 198) {
     [long]4295
@@ -5786,6 +5790,19 @@ foreach ($v12PackageSetting in @(
         throw "Packaged PACKAGE_INPUTS lacks V12 setting evidence: $v12PackageSetting"
     }
 }
+if ($ExpectedBuildId -ge 205) {
+    if (-not (Select-String -Path $packageInputs -SimpleMatch `
+            'touch_tap_mode_default=wpe-touch' -Quiet)) {
+        throw 'Packaged B205 PACKAGE_INPUTS lacks the standard WPE touch-tap contract'
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'GATE10_TOUCH_TAP_MODE mode=%s source=%s fallback=pointer contract=standard-wpe-touch-v1',
+            'GATE9_TOUCH_TAP_CLICK web=%d,%d method=%s forgiving=%d movement=%d,%d click_slop_px=%d',
+            'data/touch-tap-mode.txt'
+        )
+}
 $activeEnginePatterns = @(
     'BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD',
     'BB10_WPE_IDLE_UPLOAD_TILES',
@@ -6299,6 +6316,10 @@ if ($ExpectedBuildId -ge 164) {
 }
 if ($settingsText -notmatch '(?m)^touch-tap-slop-px=2\s*$') {
     throw 'Packaged settings must use the low-latency two-pixel tap slop'
+}
+if ($ExpectedBuildId -ge 205 -and
+        $settingsText -notmatch '(?m)^touch-tap-mode=wpe-touch\s*$') {
+    throw 'Packaged B205 settings must deliver content taps as standard WPE TouchEvents'
 }
 if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
     throw 'Packaged settings must keep YouTube on the reduced mobile shell'

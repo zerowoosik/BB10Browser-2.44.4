@@ -84,7 +84,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 199) {
+$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 205) {
+    '491eda8fea153fc81b67c1868caf912122625df9031686a9b7f40e90f4fbfe86'
+} elseif ($BuildId -ge 199) {
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
 } elseif ($BuildId -ge 198) {
     '31557cb0d334a42ce8ed910bb95a3a663c6c7ffeb47bfd72166373bf17025cb6'
@@ -109,7 +111,9 @@ $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 199) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($BuildId -ge 199) {
+$expectedHotBaselineSettingsBytes = if ($BuildId -ge 205) {
+    [long]4374
+} elseif ($BuildId -ge 199) {
     [long]4349
 } elseif ($BuildId -ge 198) {
     [long]4295
@@ -5217,6 +5221,7 @@ Assert-AppSourcePinned
     "idle_prepaint_viewports_default=3"
     "idle_prepaint_viewports_mid=6"
     "idle_prepaint_viewports_max=10"
+    "touch_tap_mode_default=wpe-touch"
     "touch_tap_slop_px_default=2"
     "touch_click_slop_px=8"
     "youtube_mobile_mode_default=on"
@@ -5826,6 +5831,7 @@ $provenance = [pscustomobject]@{
     idle_prepaint_viewports_default = 3
     idle_prepaint_viewports_mid = 6
     idle_prepaint_viewports_max = 10
+    touch_tap_mode_default = 'wpe-touch'
     touch_tap_slop_px_default = 2
     touch_click_slop_px = 8
     youtube_mobile_mode_default = 'on'

@@ -244,6 +244,11 @@ static int g_scroll_indicator_mode = BROWSER_SCROLL_INDICATOR_COMPOSITOR;
 /* Physical-input candidates stay rollback-only until they are exercised on
  * the Q20.  Their defaults exactly preserve the P1 winner. */
 static int g_touch_tap_slop_px = 2;
+/* Mobile pages distinguish a real touch activation from a mouse click. Keep
+ * standards-correct WPE TouchEvents as the production tap transport while a
+ * packaged/shared setting can restore the historical pointer path without a
+ * rebuild. Chrome's own WPE view remains pointer-driven. */
+static bool g_wpe_touch_taps_enabled = true;
 static int g_touch_axis_decision_px = 24;
 /* b58: with tap-slop=2 the very first post-slop sample decided the axis, so
  * 2-4px of finger noise locked vertical scrolls into the horizontal
@@ -5220,6 +5225,7 @@ static void configure_wpe_child_environment(void)
         const char *kinetic_max_duration_source = NULL;
         const char *kinetic_stale_timeout_source = NULL;
         const char *touch_priority_source = NULL;
+        const char *tap_mode_source = NULL;
         const char *tap_slop_source = NULL;
         const char *axis_decision_source = NULL;
         const char *axis_min_source = NULL;
@@ -5356,6 +5362,17 @@ static void configure_wpe_child_environment(void)
             if (end != interaction_buf && !*end &&
                     parsed >= 100 && parsed <= 1000)
                 g_keyboard_interaction_ms = (int)parsed;
+        }
+        snprintf(touch_buf, sizeof(touch_buf), "wpe-touch");
+        if (read_config_text(LOG_DIR "/touch-tap-mode.txt",
+                    "data/touch-tap-mode.txt", touch_buf,
+                    sizeof(touch_buf), &tap_mode_source)) {
+            if (!strcasecmp(touch_buf, "pointer") ||
+                    !strcasecmp(touch_buf, "mouse") ||
+                    !strcasecmp(touch_buf, "off"))
+                g_wpe_touch_taps_enabled = false;
+            else
+                g_wpe_touch_taps_enabled = true;
         }
         if (read_config_text(LOG_DIR "/touch-tap-slop-px.txt",
                     "data/touch-tap-slop-px.txt", touch_buf,
@@ -5859,6 +5876,9 @@ static void configure_wpe_child_environment(void)
                 g_touch_horizontal_axis_min_px,
                 horizontal_axis_min_source ? horizontal_axis_min_source :
                     "default-16");
+        app_log("GATE10_TOUCH_TAP_MODE mode=%s source=%s fallback=pointer contract=standard-wpe-touch-v1",
+                g_wpe_touch_taps_enabled ? "wpe-touch" : "pointer",
+                tap_mode_source ? tap_mode_source : "default-wpe-touch");
     }
     /* Compositor frame pacing (backend BB10_WPE_MIN_FRAME_MS): naver's
      * JS animation storm right after commit is the prime suspect for the
@@ -22261,6 +22281,35 @@ static bool browser_dispatch_wpe_touch(enum wpe_input_touch_event_type type,
     return true;
 }
 
+static bool browser_dispatch_wpe_touch_tap(app_state_t *state, int touch_id,
+        int web_x, int web_y, uint32_t down_time, uint32_t up_time)
+{
+    void *backend;
+    unsigned int navigation_generation;
+
+    if (!state || !g_wpe_touch_taps_enabled ||
+            !g_wpe_view_backend_dispatch_touch_event_fn)
+        return false;
+    backend = g_wpe_view_backend;
+    navigation_generation = g_browser_navigation_generation;
+    if (!browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_DOWN,
+                touch_id, web_x, web_y, down_time))
+        return false;
+
+    /* Dispatch is synchronous. A touch handler may navigate, suspend, or
+     * replace the backend on DOWN. The activation was still delivered, so
+     * never follow it with a duplicate mouse click; only omit the orphan UP
+     * that would otherwise target the replacement page. */
+    if (backend != g_wpe_view_backend ||
+            navigation_generation != g_browser_navigation_generation ||
+            !state->browser_navigator_active || state->browser_engine_parked ||
+            state->browser_page_suspended)
+        return true;
+    browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
+            touch_id, web_x, web_y, up_time);
+    return true;
+}
+
 static bool browser_flush_pending_horizontal_touch(app_state_t *state,
         bool force)
 {
@@ -23248,11 +23297,20 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         }
         if (!state->browser_touch_moved &&
                 now_ms() - state->browser_touch_start_ms <= BROWSER_TOUCH_TAP_MAX_MS) {
-            browser_dispatch_click(state->browser_touch_start_x,
-                    state->browser_touch_start_y, event_time);
-            app_log("GATE9_TOUCH_TAP_CLICK web=%d,%d forgiving=%d movement=%d,%d click_slop_px=%d",
+            bool used_wpe_touch = browser_dispatch_wpe_touch_tap(state,
+                    effective_touch_id,
                     state->browser_touch_start_x,
                     state->browser_touch_start_y,
+                    (uint32_t)(state->browser_touch_start_ms & 0xffffffffu),
+                    event_time);
+            if (!used_wpe_touch) {
+                browser_dispatch_click(state->browser_touch_start_x,
+                        state->browser_touch_start_y, event_time);
+            }
+            app_log("GATE9_TOUCH_TAP_CLICK web=%d,%d method=%s forgiving=%d movement=%d,%d click_slop_px=%d",
+                    state->browser_touch_start_x,
+                    state->browser_touch_start_y,
+                    used_wpe_touch ? "wpe-touch" : "pointer-fallback",
                     forgiving_tap ? 1 : 0,
                     release_total_x, release_total_y,
                     BROWSER_TOUCH_CLICK_SLOP_PX);
