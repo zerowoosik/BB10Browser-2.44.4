@@ -14288,7 +14288,7 @@ static bool browser_media_apply_screen_window(const char *reason)
     bb10_media_aspect_fit_t aspect_fit = BB10_MEDIA_ASPECT_INVALID;
     const char *aspect_name = "unavailable";
 
-    if (!g_media_screen_window)
+    if (g_gstreamer_dom_media_enabled || !g_media_screen_window)
         return false;
     (void)g_bb10_media_aspect_contract[0];
     source_rc = screen_get_window_property_iv(g_media_screen_window,
@@ -14456,7 +14456,7 @@ static void browser_media_poll_webcore_geometry(void)
     bool mapped_fullscreen;
     ssize_t bytes;
 
-    if (g_media_geometry_fd < 0)
+    if (g_gstreamer_dom_media_enabled || g_media_geometry_fd < 0)
         return;
     bytes = pread(g_media_geometry_fd, &record, sizeof(record), 0);
     if (bytes != (ssize_t)sizeof(record) ||
@@ -14528,7 +14528,8 @@ static void browser_media_poll_webcore_geometry(void)
 
 static void browser_media_poll_webcore_aspect(void)
 {
-    if (!g_media_screen_is_webcore || !g_media_screen_window ||
+    if (g_gstreamer_dom_media_enabled || !g_media_screen_is_webcore ||
+            !g_media_screen_window ||
             !g_media_screen_visible || g_media_screen_aspect_resolved ||
             g_media_screen_aspect_probe_count >= 50 ||
             g_media_screen_aspect_probe_due_ms <= 0 ||
@@ -14547,7 +14548,7 @@ static bool browser_media_register_screen_window(screen_window_t window)
     int index;
     int empty_slot = -1;
 
-    if (!window)
+    if (g_gstreamer_dom_media_enabled || !window)
         return false;
     memset(identifier, 0, sizeof(identifier));
     if (screen_get_window_property_cv(window, SCREEN_PROPERTY_ID_STRING,
@@ -14683,7 +14684,11 @@ static bool browser_media_update_geometry(char **fields, int count,
 
 static void browser_media_stop(const char *reason)
 {
-    bool was_loaded = bb10_media_player_is_loaded(g_media_player);
+    bool was_loaded;
+
+    if (g_gstreamer_dom_media_enabled)
+        return;
+    was_loaded = bb10_media_player_is_loaded(g_media_player);
 
     if (!reason || strcmp(reason, "navigator-background") != 0)
         g_media_stopped_for_background = false;
