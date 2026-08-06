@@ -1690,6 +1690,30 @@
                 }
                 nativeState.youtubeMsePolicy = 'progressive-native';
                 nativeState.youtubeMseDisabled = nativeMseDisabled;
+
+                /* YouTube's current mobile shell parks the real video one
+                 * full frame above its visible player slot (for example
+                 * top:-270px on a 480x270 player) while switching sources.
+                 * Older WebKit leaves that inline offset in place after the
+                 * progressive source starts, so TextureMapper correctly
+                 * reports a clipped 0x0 hole even though mm-renderer audio is
+                 * playing. Keep playback and controls owned by WebCore; only
+                 * put the real HTMLMediaElement back in its existing player
+                 * slot so the compositor can publish visible geometry. */
+                var nativeGeometryStyle =
+                    documentRef.createElement('style');
+                nativeGeometryStyle.id =
+                    '__bb10_youtube_native_media_geometry';
+                nativeGeometryStyle.textContent =
+                    '#player-container-id .html5-video-container>' +
+                    'video.html5-main-video{' +
+                    'left:0!important;top:0!important;}';
+                if (!appendEarly(nativeGeometryStyle)) {
+                    setTimeout(function () {
+                        appendEarly(nativeGeometryStyle);
+                    }, 0);
+                }
+                nativeState.youtubeGeometryPolicy = 'visible-player-slot';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;

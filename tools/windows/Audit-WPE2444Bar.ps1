@@ -1041,6 +1041,20 @@ if ($ExpectedBuildId -ge 201) {
             'media=webcore-native-aware'
         )
 }
+if ($ExpectedBuildId -ge 202) {
+    foreach ($expectedB202YouTubeGeometryToken in @(
+        '__bb10_youtube_native_media_geometry',
+        "nativeState.youtubeGeometryPolicy = 'visible-player-slot';",
+        'video.html5-main-video{',
+        'left:0!important;top:0!important;'
+    )) {
+        if ($integrationText.IndexOf(
+                $expectedB202YouTubeGeometryToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "Packaged B202 integration is missing the YouTube native-media geometry token: $expectedB202YouTubeGeometryToken"
+        }
+    }
+}
 $inputBridgeText = [IO.File]::ReadAllText(
     (Join-Path $staging 'assets\input-bridge.js'))
 $chromeText = [IO.File]::ReadAllText(
