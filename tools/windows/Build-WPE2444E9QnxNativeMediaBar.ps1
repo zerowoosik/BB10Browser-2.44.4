@@ -17,13 +17,14 @@ param(
 # only libWPEWebKit, and adds the completed E9 build evidence. B201 lets
 # WebCore native media own preload/playback; B202 keeps YouTube's real video
 # element inside the visible player slot without restoring the JavaScript
-# playback bridge.
+# playback bridge. B202 R2 also supplies a geometry-only Screen fallback when
+# that old YouTube shell leaves the native element clipped to 0x0.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $expectedBaseAppCommit = switch ($BuildId) {
-    202 { 'c8e2fa2d11df28609c0a7168850ee4b3ed7258fd' }
+    202 { '7fb9bf57fbf99e7893898665e2c81c6e4283c863' }
     201 { 'fe7268a4abf0b839ea99e0db9a507bcf3db3d388' }
     default { 'fc9758e07bb19b00367cebd6e8425c4baa6ad60a' }
 }
@@ -39,7 +40,12 @@ $expectedE9CompleteSha256 =
     'a6368d54c646dc3a92decebe9abe4d74239053447abf9c9a14ffc8dec6909d4f'
 $expectedSettingsSha256 =
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
-$expectedEntrySha256 = if ($BuildId -ge 201 -and
+$expectedEntrySha256 = if ($BuildId -ge 202 -and
+        $BuildFlavor -eq 'Debug') {
+    '24230905dfe30efb972783c554f2af96d3bac62fcb0653e918196a8560d21fee'
+} elseif ($BuildId -ge 202) {
+    '488900753b377f0a1f744af99699164ff89089aff99c3d6f6f548651aeed53d9'
+} elseif ($BuildId -ge 201 -and
         $BuildFlavor -eq 'Debug') {
     'd3471a87755bdbbd018020507daaf9764377ffda25e6d804ab78421fe4d3acb3'
 } elseif ($BuildId -ge 201) {
@@ -67,7 +73,13 @@ if ($E9ArtifactVolume -cne $expectedE9ArtifactVolume) {
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($BaseBarRel)) {
-    $baseRevision = if ($BuildId -ge 201) { 'R1' } else { 'R2' }
+    $baseRevision = if ($BuildId -ge 202) {
+        'R2'
+    } elseif ($BuildId -ge 201) {
+        'R1'
+    } else {
+        'R2'
+    }
     $BaseBarRel =
         "BB10Browser44-WPE2444-B$BuildId-E9AppBase$baseRevision-$BuildFlavor-Rooted.bar"
 }
@@ -75,7 +87,13 @@ if ([string]::IsNullOrWhiteSpace($BaseProvenanceRel)) {
     $BaseProvenanceRel = "$BaseBarRel.provenance.json"
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
-    $outputRevision = if ($BuildId -ge 201) { 'R1' } else { '' }
+    $outputRevision = if ($BuildId -ge 202) {
+        'R2'
+    } elseif ($BuildId -ge 201) {
+        'R1'
+    } else {
+        ''
+    }
     $OutputBar =
         "BB10Browser44-WPE2444-B$BuildId-E9QnxNativeMedia$outputRevision-$BuildFlavor-Rooted.bar"
 }
@@ -474,6 +492,11 @@ echo "E9_OVERLAY_ENGINE_OK source_sha256=$source_sha staged_sha256=$candidate_sh
         html_media_element = 'webcore-native'
         decoder = 'mm-renderer-hardware'
         geometry = 'texturemapper-shmem-screen'
+        youtube_geometry_fallback = if ($BuildId -ge 202) {
+            'app-screen-slot-hidden-compositor-only'
+        } else {
+            'none'
+        }
         javascript_playback_bridge = 'off'
         youtube_fallback = 'libsoup3-shmem-mmrenderer'
         qnx_recursive_log2 = 'eliminated-active-paths'
