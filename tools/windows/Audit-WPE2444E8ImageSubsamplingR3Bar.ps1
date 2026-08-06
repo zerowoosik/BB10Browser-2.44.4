@@ -27,7 +27,9 @@ $expectedBuildManifestSha256 =
     '48871ee70f1dd702758c4248ccab242d0fda845cc983e234bf4516aa30b0e1e1'
 $expectedCompleteSha256 =
     'e1f6855219f065c522ea3392148b8302a5965346644a8706eb1e9237b40d722d'
-$expectedSettingsSha256 = if ($ExpectedBuildId -ge 198) {
+$expectedSettingsSha256 = if ($ExpectedBuildId -ge 199) {
+    'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
+} elseif ($ExpectedBuildId -ge 198) {
     '31557cb0d334a42ce8ed910bb95a3a663c6c7ffeb47bfd72166373bf17025cb6'
 } elseif ($ExpectedBuildId -ge 197) {
     'a1fc933371d20c58b0f8153dcc42d65e45385796e8e4c6d7d2924fa64c37f832'
@@ -40,8 +42,8 @@ $expectedSettingsSha256 = if ($ExpectedBuildId -ge 198) {
 }
 $candidatePackageProfile =
     "b$ExpectedBuildId-e8-image-subsampling-r3"
-if ($ExpectedBuildId -notin @(191, 192, 193, 194, 195, 196, 197, 198)) {
-    throw 'The E8 r3 image-subsampling audit supports BuildId 191 through 198 only.'
+if ($ExpectedBuildId -notin @(191, 192, 193, 194, 195, 196, 197, 198, 199)) {
+    throw 'The E8 r3 image-subsampling audit supports BuildId 191 through 199 only.'
 }
 $evidenceRelativeRoot = 'lib/build-provenance/e8-image-subsampling-r3'
 $evidenceNames = @(
