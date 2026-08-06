@@ -220,7 +220,9 @@ Assert-FileContainsAsciiPatternsLowMemory $enginePath @(
 Assert-FileContainsAsciiPatternsLowMemory `
     -Path $candidateFiles[$entryRelative].path `
     -Patterns @(
-        $(if ($BarRel -match 'B202-E9QnxNativeMediaR5-') {
+        $(if ($BarRel -match 'B202-E9QnxNativeMediaR6-') {
+            'BB10_WEBCORE_NATIVE_MEDIA_HOST_V4|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-source-color-key0|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
+        } elseif ($BarRel -match 'B202-E9QnxNativeMediaR5-') {
             'BB10_WEBCORE_NATIVE_MEDIA_HOST_V3|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=above-rgbx-native-plane|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
         } elseif ($BarRel -match 'B202-E9QnxNativeMediaR4-') {
             'BB10_WEBCORE_NATIVE_MEDIA_HOST_V2|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-holepunch|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
@@ -273,6 +275,26 @@ if ($BarRel -match 'B202-E9QnxNativeMediaR5-') {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path $candidateFiles[$backendRelative].path `
         -Patterns @('BB10_WPE_HOLEPUNCH_SITE_ALPHA_V1') -MustBeAbsent
+}
+if ($BarRel -match 'B202-E9QnxNativeMediaR6-') {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path $candidateFiles[$entryRelative].path `
+        -Patterns @(
+            'GATE10_YOUTUBE_GEOMETRY_FALLBACK',
+            'GATE10_YOUTUBE_GEOMETRY_SYNC'
+        ) -MustBeAbsent
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path $candidateFiles[$backendRelative].path `
+        -Patterns @(
+            'BB10_WPE_NATIVE_MEDIA_SOURCE_COLOR_HOLE_V1',
+            'SCREEN_PROPERTY_REFERENCE_COLOR failed errno=%d %s'
+        )
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path $candidateFiles[$backendRelative].path `
+        -Patterns @(
+            'BB10_WPE_HOLEPUNCH_SITE_ALPHA_V1',
+            'BB10_WPE_NATIVE_MEDIA_ABOVE_SITE_V1'
+        ) -MustBeAbsent
 }
 
 $settingsText = [IO.File]::ReadAllText(

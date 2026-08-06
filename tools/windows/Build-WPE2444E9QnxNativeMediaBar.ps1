@@ -17,15 +17,16 @@ param(
 # only libWPEWebKit, and adds the completed E9 build evidence. B201 lets
 # WebCore native media own preload/playback; B202 keeps YouTube's real video
 # element inside the visible player slot without restoring the JavaScript
-# playback bridge. B202 R5 keeps WebCore's measured player geometry and
-# initial-square deferral, but restores the QNX native video plane above the
-# opaque RGBX site surface after the R4 below-surface experiment rendered white.
+# playback bridge. B202 R6 keeps WebCore's measured player geometry and
+# initial-square deferral, places the QNX native video plane below the RGBA
+# site surface, and uses Screen source-color key 0 for WebCore's transparent
+# video hole so the original DOM controls stay visible and interactive.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $expectedBaseAppCommit = switch ($BuildId) {
-    202 { 'be5c6f2ada70a46ce1581ed829bf432c0888e004' }
+    202 { 'e7c3be9245e9340c3c452ff99e5ec40ae3657781' }
     201 { 'fe7268a4abf0b839ea99e0db9a507bcf3db3d388' }
     default { 'fc9758e07bb19b00367cebd6e8425c4baa6ad60a' }
 }
@@ -43,9 +44,9 @@ $expectedSettingsSha256 =
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
 $expectedEntrySha256 = if ($BuildId -ge 202 -and
         $BuildFlavor -eq 'Debug') {
-    '3226f0f9081d14e4c5b3a2228c0ccb930a71f83420b58216ae20658084b5bdbe'
+    '51932d7549bb15d36eb59bb931f34d8afc7c39e410b70745cedf6cd04cc28889'
 } elseif ($BuildId -ge 202) {
-    '4261bc30dc9b107fe6f6106f7588c7c5a211d5f8ed4f710958d174b0adeee561'
+    '5518593300e4dc44ed97be0d8a0579753aae0253f8659fd2b21ec27ede222162'
 } elseif ($BuildId -ge 201 -and
         $BuildFlavor -eq 'Debug') {
     'd3471a87755bdbbd018020507daaf9764377ffda25e6d804ab78421fe4d3acb3'
@@ -75,7 +76,7 @@ if ($E9ArtifactVolume -cne $expectedE9ArtifactVolume) {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($BaseBarRel)) {
     $baseRevision = if ($BuildId -ge 202) {
-        'R5'
+        'R6'
     } elseif ($BuildId -ge 201) {
         'R1'
     } else {
@@ -89,7 +90,7 @@ if ([string]::IsNullOrWhiteSpace($BaseProvenanceRel)) {
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
     $outputRevision = if ($BuildId -ge 202) {
-        'R5'
+        'R6'
     } elseif ($BuildId -ge 201) {
         'R1'
     } else {
