@@ -1134,6 +1134,12 @@ static bool g_media_stopped_for_background;
 static bool g_gstreamer_dom_media_enabled;
 static bool g_media_video_frame_pacing_enabled = true;
 static const char *g_media_video_frame_pacing_source = "default-on";
+static int g_media_video_frame_ms = 25;
+static const char *g_media_video_frame_ms_source = "default-25";
+static bool g_media_video_frame_coalescing_enabled = true;
+static const char *g_media_video_frame_coalescing_source = "default-on";
+static int g_media_video_max_lateness_ms = 50;
+static const char *g_media_video_max_lateness_source = "default-50";
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
@@ -1155,9 +1161,11 @@ static const char g_bb10_gstreamer_dom_media_contract[]
     "javascript-playback-bridge=off";
 static const char g_bb10_gstreamer_dom_media_pacing_contract[]
         __attribute__((used)) =
-    "BB10_GSTREAMER_DOM_MEDIA_PACING_APP_V1|"
+    "BB10_GSTREAMER_DOM_MEDIA_PACING_APP_V2|"
     "signal=standard-video-events-all-frames|"
-    "active=16ms-compositor|"
+    "active=configured-compositor-16..50ms|"
+    "fallback=latest-frame-coalescing-runtime|"
+    "max-lateness=configured-16..250ms|"
     "inactive=existing-idle-policy|"
     "heartbeat=1000ms|"
     "lease=2500ms";
@@ -4214,7 +4222,14 @@ static void configure_wpe_child_environment(void)
 
     {
         char pacing_buf[16];
+        char frame_ms_buf[16];
+        char coalescing_buf[16];
+        char lateness_buf[16];
+        char lateness_env[16];
         const char *pacing_source = NULL;
+        const char *frame_ms_source = NULL;
+        const char *coalescing_source = NULL;
+        const char *lateness_source = NULL;
 
         if (read_config_text(LOG_DIR "/media-video-frame-pacing.txt",
                     "data/media-video-frame-pacing.txt", pacing_buf,
@@ -4223,9 +4238,49 @@ static void configure_wpe_child_environment(void)
                 browser_text_is_true(pacing_buf);
             g_media_video_frame_pacing_source = pacing_source;
         }
-        app_log("GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=16 heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle",
+        if (read_config_text(LOG_DIR "/media-video-frame-ms.txt",
+                    "data/media-video-frame-ms.txt", frame_ms_buf,
+                    sizeof(frame_ms_buf), &frame_ms_source)) {
+            char *end = NULL;
+            long parsed = strtol(frame_ms_buf, &end, 10);
+            if (end != frame_ms_buf && *end == '\0' &&
+                    parsed >= 16 && parsed <= 50) {
+                g_media_video_frame_ms = (int)parsed;
+                g_media_video_frame_ms_source = frame_ms_source;
+            }
+        }
+        if (read_config_text(LOG_DIR "/media-video-frame-coalescing.txt",
+                    "data/media-video-frame-coalescing.txt", coalescing_buf,
+                    sizeof(coalescing_buf), &coalescing_source)) {
+            g_media_video_frame_coalescing_enabled =
+                browser_text_is_true(coalescing_buf);
+            g_media_video_frame_coalescing_source = coalescing_source;
+        }
+        if (read_config_text(LOG_DIR "/media-video-max-lateness-ms.txt",
+                    "data/media-video-max-lateness-ms.txt", lateness_buf,
+                    sizeof(lateness_buf), &lateness_source)) {
+            char *end = NULL;
+            long parsed = strtol(lateness_buf, &end, 10);
+            if (end != lateness_buf && *end == '\0' &&
+                    parsed >= 16 && parsed <= 250) {
+                g_media_video_max_lateness_ms = (int)parsed;
+                g_media_video_max_lateness_source = lateness_source;
+            }
+        }
+        snprintf(lateness_env, sizeof(lateness_env), "%d",
+                g_media_video_max_lateness_ms);
+        setenv("BB10_WPE_GSTREAMER_FALLBACK_FRAME_COALESCE",
+                g_media_video_frame_coalescing_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_GSTREAMER_MAX_LATENESS_MS", lateness_env, 1);
+        app_log("GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=%d active_source=%s coalescing=%d coalescing_source=%s max_lateness_ms=%d lateness_source=%s heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle",
                 g_media_video_frame_pacing_enabled ? 1 : 0,
                 g_media_video_frame_pacing_source,
+                g_media_video_frame_ms,
+                g_media_video_frame_ms_source,
+                g_media_video_frame_coalescing_enabled ? 1 : 0,
+                g_media_video_frame_coalescing_source,
+                g_media_video_max_lateness_ms,
+                g_media_video_max_lateness_source,
                 MEDIA_PACING_HEARTBEAT_MS,
                 MEDIA_PACING_ACTIVE_LEASE_MS);
     }
@@ -8521,6 +8576,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "loading-frame-ms", "16" },
         { "media-playback", "on" },
         { "media-video-frame-pacing", "on" },
+        { "media-video-frame-ms", "25" },
+        { "media-video-frame-coalescing", "on" },
+        { "media-video-max-lateness-ms", "50" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },
@@ -16637,12 +16695,10 @@ static void browser_update_idle_pacing(app_state_t *state)
     } else if (g_gstreamer_dom_media_enabled &&
             g_media_video_frame_pacing_enabled &&
             state->browser_media_video_active_until_ms > now) {
-        /* The fallback WebKit video sink waits for each WebCore/TextureMapper
-         * presentation. Applying the ordinary 33ms visible-idle cap while a
-         * video is playing therefore back-pressures the GStreamer stream and
-         * turns a 60fps source into visibly uneven 30fps output. Keep only a
-         * visible, actively playing HTML video on the normal 16ms path. */
-        target_ms = active_ms;
+        /* E11 makes the QNX fallback sink non-blocking and keeps only its
+         * newest pending frame. Give visible playback a dedicated compositor
+         * budget without forcing every animated page onto that rate. */
+        target_ms = g_media_video_frame_ms;
         phase = "media-active";
     } else if (g_keyboard_interaction_enabled &&
             state->browser_keyboard_priority_until_ms > now) {
@@ -17064,7 +17120,7 @@ static void webkit_media_pacing_message_cb(void *manager,
     now = now_ms();
     previous_until = g_state.browser_media_video_active_until_ms;
     if (media_active) {
-        int active_frame_ms = browser_active_frame_ms();
+        int active_frame_ms = g_media_video_frame_ms;
 
         g_state.browser_media_video_active_until_ms =
             now + MEDIA_PACING_ACTIVE_LEASE_MS;

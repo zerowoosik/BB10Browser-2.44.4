@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 206) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 207) {
+    '2913034e1466f3359fb284277e7440df0b1583f07b49669f49ce99c87b26fa11'
+} elseif ($ExpectedBuildId -ge 206) {
     'daf594ab1bb62405735893c20b88b49558106a5916e60bfaf77a94d3b06218ec'
 } elseif ($ExpectedBuildId -ge 205) {
     '491eda8fea153fc81b67c1868caf912122625df9031686a9b7f40e90f4fbfe86'
@@ -123,7 +125,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 206) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 206) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 207) {
+    [long]4489
+} elseif ($ExpectedBuildId -ge 206) {
     [long]4402
 } elseif ($ExpectedBuildId -ge 205) {
     [long]4374
@@ -5807,7 +5811,34 @@ if ($ExpectedBuildId -ge 205) {
             'data/touch-tap-mode.txt'
         )
 }
-if ($ExpectedBuildId -ge 206) {
+if ($ExpectedBuildId -ge 207) {
+    foreach ($mediaPackageSetting in @(
+        'media_video_frame_pacing_default=on',
+        'media_video_frame_ms_default=25',
+        'media_video_frame_coalescing_default=on',
+        'media_video_max_lateness_ms_default=50'
+    )) {
+        if (-not (Select-String -Path $packageInputs -SimpleMatch `
+                $mediaPackageSetting -Quiet)) {
+            throw "Packaged B207 PACKAGE_INPUTS lacks media frame evidence: $mediaPackageSetting"
+        }
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_GSTREAMER_DOM_MEDIA_PACING_APP_V2',
+            'GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=%d active_source=%s coalescing=%d coalescing_source=%s max_lateness_ms=%d lateness_source=%s heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle',
+            'GATE10_MEDIA_FRAME_PACING_SCRIPT installed=%d frames=all events=standard-video heartbeat_ms=%d visibility=viewport',
+            'GATE10_MEDIA_FRAME_PACING_BRIDGE registered=%d connected=%d signal_id=%lu payload=int lease_ms=%d contract=%s',
+            'BB10_WPE_GSTREAMER_FALLBACK_FRAME_COALESCE',
+            'BB10_WPE_GSTREAMER_MAX_LATENESS_MS',
+            'data/media-video-frame-pacing.txt',
+            'data/media-video-frame-ms.txt',
+            'data/media-video-frame-coalescing.txt',
+            'data/media-video-max-lateness-ms.txt',
+            'media-active'
+        )
+} elseif ($ExpectedBuildId -ge 206) {
     if (-not (Select-String -Path $packageInputs -SimpleMatch `
             'media_video_frame_pacing_default=on' -Quiet)) {
         throw 'Packaged B206 PACKAGE_INPUTS lacks media-active frame pacing'
@@ -6341,7 +6372,14 @@ if ($ExpectedBuildId -ge 205 -and
         $settingsText -notmatch '(?m)^touch-tap-mode=wpe-touch\s*$') {
     throw 'Packaged B205 settings must deliver content taps as standard WPE TouchEvents'
 }
-if ($ExpectedBuildId -ge 206 -and
+if ($ExpectedBuildId -ge 207) {
+    if ($settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$' -or
+            $settingsText -notmatch '(?m)^media-video-frame-ms=25\s*$' -or
+            $settingsText -notmatch '(?m)^media-video-frame-coalescing=on\s*$' -or
+            $settingsText -notmatch '(?m)^media-video-max-lateness-ms=50\s*$') {
+        throw 'Packaged B207 settings must use coalesced 25ms/50ms visible HTML video pacing'
+    }
+} elseif ($ExpectedBuildId -ge 206 -and
         $settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$') {
     throw 'Packaged B206 settings must keep visible HTML video on 16ms pacing while playing'
 }
