@@ -12,7 +12,7 @@ param(
     [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedToolCommit
 )
 
-# Delta audit for the B200/B201 E9 engine overlay. The audited E3 app BAR is
+# Delta audit for the B200-B202 E9 engine overlay. The audited E3 app BAR is
 # immutable except for the WebKit engine, package manifests, and the two E9
 # build-evidence files. This keeps Debug and Release behavior identical while
 # proving that page JavaScript no longer owns media playback.
@@ -53,8 +53,8 @@ $exactDownloadMarker =
     '|scope=googlevideo-progressive-mp4|transport=libsoup3' +
     '|storage=/dev/shmem|limit-mb=192|decoder=mm-renderer'
 
-if ($ExpectedBuildId -notin @(200, 201)) {
-    throw 'The E9 QNX native-media audit supports only BuildId 200 or 201.'
+if ($ExpectedBuildId -notin @(200, 201, 202)) {
+    throw 'The E9 QNX native-media audit supports only BuildId 200, 201, or 202.'
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $bar = Join-Path $root $BarRel

@@ -12,18 +12,20 @@ param(
         'bb10browser-2444-artifacts-e9-qnx-native-media-log2-r1'
 )
 
-# B200/B201 E9 is an engine-only overlay over an audited E3 app BAR. It keeps
+# B200-B202 E9 is an engine-only overlay over an audited E3 app BAR. It keeps
 # the selected app executable and performance settings byte-identical, replaces
-# only libWPEWebKit, and adds the completed E9 build evidence. B201 differs
-# from B200 only by allowing WebCore native media to own preload/playback.
+# only libWPEWebKit, and adds the completed E9 build evidence. B201 lets
+# WebCore native media own preload/playback; B202 keeps YouTube's real video
+# element inside the visible player slot without restoring the JavaScript
+# playback bridge.
 
 $ErrorActionPreference = 'Stop'
 $expectedImageId =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
-$expectedBaseAppCommit = if ($BuildId -eq 201) {
-    'fe7268a4abf0b839ea99e0db9a507bcf3db3d388'
-} else {
-    'fc9758e07bb19b00367cebd6e8425c4baa6ad60a'
+$expectedBaseAppCommit = switch ($BuildId) {
+    202 { 'c8e2fa2d11df28609c0a7168850ee4b3ed7258fd' }
+    201 { 'fe7268a4abf0b839ea99e0db9a507bcf3db3d388' }
+    default { 'fc9758e07bb19b00367cebd6e8425c4baa6ad60a' }
 }
 $expectedBaseEngineSha256 =
     'ec1759fc538eef44d260fe364df6e7dbc7543f28ee676ff21abc3d9493c83ea5'
@@ -37,10 +39,10 @@ $expectedE9CompleteSha256 =
     'a6368d54c646dc3a92decebe9abe4d74239053447abf9c9a14ffc8dec6909d4f'
 $expectedSettingsSha256 =
     'a6dff5df31a76889922c864c242b72cdebd95436581d80dda636d16e61dd3914'
-$expectedEntrySha256 = if ($BuildId -eq 201 -and
+$expectedEntrySha256 = if ($BuildId -ge 201 -and
         $BuildFlavor -eq 'Debug') {
     'd3471a87755bdbbd018020507daaf9764377ffda25e6d804ab78421fe4d3acb3'
-} elseif ($BuildId -eq 201) {
+} elseif ($BuildId -ge 201) {
     '81ab7b65e8bac0913df3d0e3df70be0a465ec4f785bc3e1968e92763a102a4b0'
 } elseif ($BuildFlavor -eq 'Debug') {
     'b25c9521bfa00b90de95af57db1e09d025a810bdf62423508fa731b456caa315'
@@ -57,15 +59,15 @@ $evidenceNames = @(
 )
 $candidatePackageProfile = "b$BuildId-e9-qnx-native-media-log2"
 
-if ($BuildId -notin @(200, 201)) {
-    throw 'The E9 QNX native-media overlay supports only BuildId 200 or 201.'
+if ($BuildId -notin @(200, 201, 202)) {
+    throw 'The E9 QNX native-media overlay supports only BuildId 200, 201, or 202.'
 }
 if ($E9ArtifactVolume -cne $expectedE9ArtifactVolume) {
     throw "Unexpected E9 artifact volume: $E9ArtifactVolume"
 }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($BaseBarRel)) {
-    $baseRevision = if ($BuildId -eq 201) { 'R1' } else { 'R2' }
+    $baseRevision = if ($BuildId -ge 201) { 'R1' } else { 'R2' }
     $BaseBarRel =
         "BB10Browser44-WPE2444-B$BuildId-E9AppBase$baseRevision-$BuildFlavor-Rooted.bar"
 }
@@ -73,7 +75,7 @@ if ([string]::IsNullOrWhiteSpace($BaseProvenanceRel)) {
     $BaseProvenanceRel = "$BaseBarRel.provenance.json"
 }
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
-    $outputRevision = if ($BuildId -eq 201) { 'R1' } else { '' }
+    $outputRevision = if ($BuildId -ge 201) { 'R1' } else { '' }
     $OutputBar =
         "BB10Browser44-WPE2444-B$BuildId-E9QnxNativeMedia$outputRevision-$BuildFlavor-Rooted.bar"
 }
