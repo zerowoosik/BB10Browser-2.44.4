@@ -118,7 +118,7 @@
 #define MEDIA_URL_MAX_BYTES 4096
 #define MEDIA_WINDOW_ID_PREFIX "BB10Browser44-Media-"
 #define WEBCORE_MEDIA_WINDOW_ID_PREFIX "BB10Browser44-WebCoreMedia-"
-#define MEDIA_WINDOW_ZORDER 40
+#define MEDIA_WINDOW_ZORDER 100
 #define MEDIA_GEOMETRY_PATH_LEN 128
 #define MEDIA_WINDOW_SLOT_COUNT 8
 #define BROWSER_FOREGROUND_RESTORE_DELAY_MS 96
@@ -1124,11 +1124,11 @@ static bool g_media_stopped_for_background;
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
-    "BB10_WEBCORE_NATIVE_MEDIA_HOST_V2|"
+    "BB10_WEBCORE_NATIVE_MEDIA_HOST_V3|"
     "playback=webcore-mmrenderer|"
     "geometry=texturemapper-shmem|"
     "geometry-record=140-v1|"
-    "composition=below-rgba-holepunch|"
+    "composition=above-rgbx-native-plane|"
     "youtube-hidden-geometry-fallback=off|"
     "initial-square=defer-1s|"
     "javascript-playback-bridge=off";
