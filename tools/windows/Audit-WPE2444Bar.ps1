@@ -854,9 +854,7 @@ if ($ExpectedBuildId -ge 199) {
 }
 if ($ExpectedBuildId -ge 200) {
     $expectedNativeMediaHostContract = if (
-            $BarRel -match 'B202-.*R6-') {
-        'BB10_WEBCORE_NATIVE_MEDIA_HOST_V4|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-source-color-key0|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
-    } elseif ($BarRel -match 'B202-.*R5-') {
+            $BarRel -match 'B202-.*R5-') {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V3|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=above-rgbx-native-plane|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
     } elseif ($BarRel -match 'B202-.*R4-') {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V2|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-holepunch|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
@@ -892,13 +890,11 @@ if ($ExpectedBuildId -ge 200) {
                 'webcore-youtube-chrome-sync'
             )
     }
-    if ($BarRel -match 'B202-.*R[456]-') {
+    if ($BarRel -match 'B202-.*R[45]-') {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
-                $(if ($BarRel -match 'B202-.*R6-') {
-                    'composition=below-rgba-source-color-key0'
-                } elseif ($BarRel -match 'B202-.*R5-') {
+                $(if ($BarRel -match 'B202-.*R5-') {
                     'composition=above-rgbx-native-plane'
                 } else {
                     'composition=below-rgba-holepunch'
@@ -1074,24 +1070,6 @@ if ($BarRel -match 'B202-.*R5-') {
         throw 'B202 R5 backend still contains the failed RGBA hole-punch contract'
     }
 }
-if ($BarRel -match 'B202-.*R6-') {
-    foreach ($requiredSourceColorToken in @(
-        'BB10_WPE_NATIVE_MEDIA_SOURCE_COLOR_HOLE_V1',
-        'SCREEN_PROPERTY_REFERENCE_COLOR failed errno=%d %s'
-    )) {
-        if (-not $backendText.Contains($requiredSourceColorToken)) {
-            throw "B202 R6 backend is missing source-color hole token: $requiredSourceColorToken"
-        }
-    }
-    foreach ($retiredCompositionToken in @(
-        'BB10_WPE_HOLEPUNCH_SITE_ALPHA_V1',
-        'BB10_WPE_NATIVE_MEDIA_ABOVE_SITE_V1'
-    )) {
-        if ($backendText.Contains($retiredCompositionToken)) {
-            throw "B202 R6 backend still contains retired composition token: $retiredCompositionToken"
-        }
-    }
-}
 $integrationPath = Join-Path $staging 'assets\browser-integration.js'
 $integrationMaxBytes = 262144
 $integrationBytes = [IO.File]::ReadAllBytes($integrationPath)
@@ -1129,12 +1107,7 @@ if ($ExpectedBuildId -ge 202) {
         'video.html5-main-video{',
         'left:0!important;top:0!important;'
     )
-    if ($BarRel -match 'B202-.*R6-') {
-        $expectedB202YouTubeGeometryTokens += @(
-            "'visible-player-slot-qnx-hole-v4';",
-            'object-fit:contain!important;'
-        )
-    } elseif ($BarRel -match 'B202-.*R5-') {
+    if ($BarRel -match 'B202-.*R5-') {
         $expectedB202YouTubeGeometryTokens += @(
             "'visible-player-slot-native-plane-v3';",
             'object-fit:contain!important;'
