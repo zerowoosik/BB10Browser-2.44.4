@@ -5811,11 +5811,13 @@ if ($ExpectedBuildId -ge 205) {
             'data/touch-tap-mode.txt'
         )
 }
+$mediaFrameCoalescingDefault =
+    if ($ExpectedBuildId -ge 211) { 'off' } else { 'on' }
 if ($ExpectedBuildId -ge 207) {
     foreach ($mediaPackageSetting in @(
         'media_video_frame_pacing_default=on',
         'media_video_frame_ms_default=25',
-        'media_video_frame_coalescing_default=on',
+        "media_video_frame_coalescing_default=$mediaFrameCoalescingDefault",
         'media_video_max_lateness_ms_default=50'
     )) {
         if (-not (Select-String -Path $packageInputs -SimpleMatch `
@@ -6375,9 +6377,10 @@ if ($ExpectedBuildId -ge 205 -and
 if ($ExpectedBuildId -ge 207) {
     if ($settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$' -or
             $settingsText -notmatch '(?m)^media-video-frame-ms=25\s*$' -or
-            $settingsText -notmatch '(?m)^media-video-frame-coalescing=on\s*$' -or
+            $settingsText -notmatch
+                "(?m)^media-video-frame-coalescing=$mediaFrameCoalescingDefault\s*`$" -or
             $settingsText -notmatch '(?m)^media-video-max-lateness-ms=50\s*$') {
-        throw 'Packaged B207 settings must use coalesced 25ms/50ms visible HTML video pacing'
+        throw "Packaged media settings must use 25ms/50ms visible HTML video pacing with frame coalescing $mediaFrameCoalescingDefault"
     }
 } elseif ($ExpectedBuildId -ge 206 -and
         $settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$') {

@@ -5234,7 +5234,7 @@ Assert-AppSourcePinned
     "touch_click_slop_px=8"
     "media_video_frame_pacing_default=on"
     "media_video_frame_ms_default=25"
-    "media_video_frame_coalescing_default=on"
+    "media_video_frame_coalescing_default=off"
     "media_video_max_lateness_ms_default=50"
     "youtube_mobile_mode_default=on"
     "webapp_overlay_chrome_default=on"
@@ -5848,7 +5848,7 @@ $provenance = [pscustomobject]@{
     touch_click_slop_px = 8
     media_video_frame_pacing_default = 'on'
     media_video_frame_ms_default = 25
-    media_video_frame_coalescing_default = 'on'
+    media_video_frame_coalescing_default = 'off'
     media_video_max_lateness_ms_default = 50
     youtube_mobile_mode_default = 'on'
     webapp_overlay_chrome_default = 'on'

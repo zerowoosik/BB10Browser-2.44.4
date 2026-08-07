@@ -1136,8 +1136,8 @@ static bool g_media_video_frame_pacing_enabled = true;
 static const char *g_media_video_frame_pacing_source = "default-on";
 static int g_media_video_frame_ms = 25;
 static const char *g_media_video_frame_ms_source = "default-25";
-static bool g_media_video_frame_coalescing_enabled = true;
-static const char *g_media_video_frame_coalescing_source = "default-on";
+static bool g_media_video_frame_coalescing_enabled = false;
+static const char *g_media_video_frame_coalescing_source = "default-off";
 static int g_media_video_max_lateness_ms = 50;
 static const char *g_media_video_max_lateness_source = "default-50";
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
@@ -8577,7 +8577,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "media-playback", "on" },
         { "media-video-frame-pacing", "on" },
         { "media-video-frame-ms", "25" },
-        { "media-video-frame-coalescing", "on" },
+        { "media-video-frame-coalescing", "off" },
         { "media-video-max-lateness-ms", "50" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
