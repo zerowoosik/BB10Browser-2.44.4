@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 211) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 213) {
+    '81cee01f71263ea4d639913a87b6ae465964ea5255f07533686386855e8e395c'
+} elseif ($ExpectedBuildId -ge 211) {
     '57307cfe947cb02806d4d51efd9e2e3e1d95f89adddd52869175e147012f3b6f'
 } elseif ($ExpectedBuildId -ge 207) {
     '2913034e1466f3359fb284277e7440df0b1583f07b49669f49ce99c87b26fa11'
@@ -127,7 +129,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 211) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 211) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 213) {
+    [long]4508
+} elseif ($ExpectedBuildId -ge 211) {
     [long]4490
 } elseif ($ExpectedBuildId -ge 207) {
     [long]4489
@@ -6044,6 +6048,9 @@ if ($RequireE3PgoUse -or $RequireE1AppOnlyHotBaseline) {
         'jsc-regexp-jit' = 'off'
     }
 }
+if ($ExpectedBuildId -ge 213) {
+    $expectedJscSettings['jsc-llint-ics'] = 'off'
+}
 foreach ($expectedJscSetting in $expectedJscSettings.GetEnumerator()) {
     $jscSettingKeyPattern = [regex]::Escape($expectedJscSetting.Key)
     $jscSettingValuePattern = [regex]::Escape(
@@ -6061,6 +6068,19 @@ foreach ($expectedJscSetting in $expectedJscSettings.GetEnumerator()) {
             "$($expectedJscSetting.Key)=$($expectedJscSetting.Value)"
         )
     }
+}
+if ($ExpectedBuildId -ge 213) {
+    if (-not (Select-String -Path $packageInputs -SimpleMatch `
+            'jsc_llint_ics_default=off' -Quiet)) {
+        throw 'Packaged B213 PACKAGE_INPUTS lacks the LLInt IC safety default'
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'JSC_useLLIntICs',
+            'GATE8_JSC_LLINT_ICS enabled=%d source=%s contract=qnx-arm-stale-structureid-guard-v1',
+            'data/jsc-llint-ics.txt'
+        )
 }
 if ($settingsText -notmatch '(?m)^jsc-ram=768\s*$' -or
         $settingsText -notmatch '(?m)^page-cache=on\s*$' -or

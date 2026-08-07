@@ -4487,14 +4487,17 @@ static void configure_wpe_child_environment(void)
         char regexp_buf[16];
         char concurrent_buf[16];
         char webassembly_buf[16];
+        char llint_ics_buf[16];
         const char *jit_source = NULL;
         const char *regexp_source = NULL;
         const char *concurrent_source = NULL;
         const char *webassembly_source = NULL;
+        const char *llint_ics_source = NULL;
         bool jit_on = false;
         bool jit_dfg = false;
         bool regexp_jit = false;
         bool concurrent_jit = true;
+        bool llint_ics = false;
         /* QNX ARM32 builds compile JSC without ENABLE_JIT. Exposing the
          * WebAssembly LLInt in that configuration leaves its internal callee
          * table empty and crashes WPEWebProcess on module instantiation.
@@ -4534,6 +4537,23 @@ static void configure_wpe_child_environment(void)
                     "data/webassembly.txt",
                     webassembly_buf, sizeof(webassembly_buf), &webassembly_source))
             webassembly = browser_text_is_true(webassembly_buf);
+        /* B213: a B212 YouTube ad-to-content crash core faulted while
+         * slow_path_put_by_id decoded stale LLInt inline-cache StructureID
+         * metadata. Keep the proven Baseline JIT tier, but fail closed for
+         * LLInt property/call ICs until the QNX ARM metadata lifetime is
+         * independently proven. The file knob permits a process-restart A/B
+         * without rebuilding either the app or engine. */
+        if (read_config_text(LOG_DIR "/jsc-llint-ics.txt",
+                    "data/jsc-llint-ics.txt", llint_ics_buf,
+                    sizeof(llint_ics_buf), &llint_ics_source)) {
+            if (browser_text_is_true(llint_ics_buf))
+                llint_ics = true;
+            else if (e1_text_is_false(llint_ics_buf))
+                llint_ics = false;
+            else
+                app_log("GATE8_JSC_LLINT_ICS_INVALID raw=%s fallback=off",
+                        llint_ics_buf);
+        }
         setenv("JSC_useJIT", jit_on ? "true" : "false", 1);
         setenv("JSC_useBaselineJIT", jit_on ? "true" : "false", 1);
         setenv("JSC_usePollingTraps", jit_on ? "true" : "false", 1);
@@ -4542,6 +4562,7 @@ static void configure_wpe_child_environment(void)
         setenv("JSC_useOMGJIT", "false", 1);
         setenv("JSC_useRegExpJIT", (jit_on && regexp_jit) ? "true" : "false", 1);
         setenv("JSC_useConcurrentJIT", (jit_on && concurrent_jit) ? "true" : "false", 1);
+        setenv("JSC_useLLIntICs", llint_ics ? "true" : "false", 1);
         setenv("JSC_useWebAssembly", webassembly ? "true" : "false", 1);
         /* JSC 2.44's non-Cocoa environment parser assigns canonical option
          * values without setting the overridden bit. QNX ARM32 later runs
@@ -4589,6 +4610,12 @@ static void configure_wpe_child_environment(void)
                 (jit_on && regexp_jit) ? 1 : 0,
                 (jit_on && concurrent_jit) ? 1 : 0,
                 webassembly ? 1 : 0);
+        app_log("GATE8_JSC_LLINT_ICS enabled=%d source=%s contract=qnx-arm-stale-structureid-guard-v1",
+                llint_ics ? 1 : 0,
+                llint_ics_source ? llint_ics_source : "default-off");
+        startup_timing_log("event=JSC_LLINT_ICS enabled=%d source=%s",
+                llint_ics ? 1 : 0,
+                llint_ics_source ? llint_ics_source : "default-off");
     }
     {
         /* Diagnostic only. Compile-time reporting is disabled by default
@@ -8569,6 +8596,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "jsc-gc-markers", "auto" },
         { "jsc-gc-telemetry", "off" },
         { "jsc-jit-scale", "100" },
+        { "jsc-llint-ics", "off" },
         { "jsc-regexp-jit", "off" },
         { "jsc-ram", "768" },
         { "keyboard-metrics", "off" },
