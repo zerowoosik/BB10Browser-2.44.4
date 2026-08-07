@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 207) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 211) {
+    '57307cfe947cb02806d4d51efd9e2e3e1d95f89adddd52869175e147012f3b6f'
+} elseif ($ExpectedBuildId -ge 207) {
     '2913034e1466f3359fb284277e7440df0b1583f07b49669f49ce99c87b26fa11'
 } elseif ($ExpectedBuildId -ge 206) {
     'daf594ab1bb62405735893c20b88b49558106a5916e60bfaf77a94d3b06218ec'
@@ -125,7 +127,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 207) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 207) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 211) {
+    [long]4490
+} elseif ($ExpectedBuildId -ge 207) {
     [long]4489
 } elseif ($ExpectedBuildId -ge 206) {
     [long]4402
