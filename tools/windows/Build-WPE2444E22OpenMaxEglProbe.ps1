@@ -37,7 +37,7 @@ function Write-Descriptor(
     <id>$ApplicationId</id>
     <name>$ApplicationName</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>220</buildId>
+    <buildId>221</buildId>
     <description>Q20 OpenMAX AL Screen EGLImage 720-class 60fps probe</description>
     <author>BB10Browser44</author>
     <asset path="staging/$ExecutableName" entry="true" type="Qnx/Elf">$ExecutableName</asset>
@@ -51,6 +51,7 @@ $fixtureAssets
     </initialWindow>
     <permission system="true">run_native</permission>
     <permission>access_shared</permission>
+    <permission>run_when_backgrounded</permission>
 </qnx>
 "@
     [IO.File]::WriteAllText($Path, $xml, [Text.UTF8Encoding]::new($false))
