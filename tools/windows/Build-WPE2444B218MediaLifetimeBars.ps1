@@ -125,15 +125,10 @@ $script:text = $engineContractRegex.Replace(
         return $newEngineContract
     }, 1)
 
-$oldEvidenceExport = @'
-  E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt \
-  E17_QNX_LLINT_SAFE_COMPLETE.sha256 \
-'@
-$newEvidenceExport = @'
-  E21_MEDIA_LIFETIME_ENGINE_MANIFEST.txt \
-  E21_MEDIA_LIFETIME_COMPLETE.sha256 \
-'@
-Replace-Exact $oldEvidenceExport $newEvidenceExport 'engine evidence export'
+Replace-Exact 'E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt' `
+    'E21_MEDIA_LIFETIME_ENGINE_MANIFEST.txt' 'engine manifest evidence'
+Replace-Exact 'E17_QNX_LLINT_SAFE_COMPLETE.sha256' `
+    'E21_MEDIA_LIFETIME_COMPLETE.sha256' 'engine hash evidence'
 Replace-Exact `
     "grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' \"`$out/binaries/libWPEWebKit-2.0.so.1\"" `
     @"
