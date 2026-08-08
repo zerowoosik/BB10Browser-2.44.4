@@ -391,9 +391,17 @@ if ((Get-LowerSha256 `$integrationPath) -cne `$e23IntegrationSha256) {
 "@
 Replace-Exact $integrationGuardAnchor $integrationGuardContract `
     'staged E23 policy contract'
-Replace-Exact `
-    "[Regex]::Matches(`$descriptorText, 'WEBKIT_GST_DISABLE_GL_SINK').Count -ne 1 -or" `
-    "[Regex]::Matches(`$descriptorText, 'WEBKIT_GST_DISABLE_GL_SINK').Count -ne 1 -or`n        [Regex]::Matches(`n        `$descriptorText, 'BB10_WPE_E23_OPENMAX_TEXTUREMAPPER').Count -ne 1 -or" `
+$descriptorIdentityAnchor = @'
+        [Regex]::Matches(
+        $descriptorText, 'WEBKIT_GST_DISABLE_GL_SINK').Count -ne 1 -or
+'@
+$descriptorIdentityContract = @'
+        [Regex]::Matches(
+        $descriptorText, 'WEBKIT_GST_DISABLE_GL_SINK').Count -ne 1 -or
+        [Regex]::Matches(
+        $descriptorText, 'BB10_WPE_E23_OPENMAX_TEXTUREMAPPER').Count -ne 1 -or
+'@
+Replace-Exact $descriptorIdentityAnchor $descriptorIdentityContract `
     'descriptor E23 identity contract'
 
 $oldProvenanceRows = @'
