@@ -318,6 +318,8 @@ $packageFrameContract = @'
 Set-ExactPackageRow $packageLines `
     'pgo_stage_staged_engine_sha256' $stagedEngineSha256
 Set-ExactPackageRow $packageLines 'media_video_frame_ms_default' '16'
+Set-ExactPackageRow $packageLines 'hot_baseline_settings_sha256' `
+    $e23SettingsSha256
 '@
 Replace-Exact $packageFrameAnchor $packageFrameContract `
     'PACKAGE_INPUTS 16ms frame contract'
