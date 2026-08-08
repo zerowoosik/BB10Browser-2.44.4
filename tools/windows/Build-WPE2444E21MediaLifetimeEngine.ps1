@@ -16,16 +16,16 @@ $parentSourceSha256 =
 $parentEngineSha256 =
     '0d94ce66b83e27dad31c6787559db2be6f87732da981c48f667b9ead7bbf4732'
 $marker = 'BB10_WPE2444_QNX_GSTREAMER_COMPOSITOR_LIFETIME_E21'
-$scope = 'wpe2444-e21-gstreamer-compositor-lifetime'
+$scope = 'wpe2444-e21-gstreamer-compositor-lifetime-r2'
 $parentVolumes = [ordered]@{
     source = 'bb10browser-2444-source-e17-qnx-llint-safe-r1'
     build = 'bb10browser-2444-build-e17-qnx-llint-safe-r1'
     artifacts = 'bb10browser-2444-artifacts-e17-qnx-llint-safe-r1'
 }
 $volumes = [ordered]@{
-    source = 'bb10browser-2444-source-e21-media-lifetime-r1'
-    build = 'bb10browser-2444-build-e21-media-lifetime-r1'
-    artifacts = 'bb10browser-2444-artifacts-e21-media-lifetime-r1'
+    source = 'bb10browser-2444-source-e21-media-lifetime-r2'
+    build = 'bb10browser-2444-build-e21-media-lifetime-r2'
+    artifacts = 'bb10browser-2444-artifacts-e21-media-lifetime-r2'
 }
 $ccache = 'bb10browser-2444-ccache-e17-qnx-llint-safe-r1'
 $toolchain = 'bb10browser-2444-toolchain-r1'
@@ -92,7 +92,7 @@ printf '%s\n' \
 sync
 "@
         $encodedClone = [Convert]::ToBase64String(
-            [Text.Encoding]::UTF8.GetBytes($clone))
+            [Text.Encoding]::UTF8.GetBytes($clone.Replace("`r`n", "`n")))
         Invoke-Docker @(
             'run', '--rm', '--network', 'none', '--read-only',
             '--mount', "type=volume,src=$parent,dst=/from,readonly",
@@ -142,7 +142,7 @@ sync
 echo E21_SOURCE_PATCH_OK=1 source_sha256=`$after
 "@
 $encodedApplyPatch = [Convert]::ToBase64String(
-    [Text.Encoding]::UTF8.GetBytes($applyPatch))
+    [Text.Encoding]::UTF8.GetBytes($applyPatch.Replace("`r`n", "`n")))
 Invoke-Docker @(
     'run', '--rm', '--network', 'none', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=16777216',
@@ -260,7 +260,7 @@ step=manifest
 source_sha=`$(sha256sum "`$cpp" | awk '{print `$1}')
 {
   echo schema=wpe2444-e21-gstreamer-compositor-lifetime-engine-v1
-  echo stage=e21-media-lifetime-r1
+  echo stage=e21-media-lifetime-r2
   echo parent=e17-qnx-llint-safe-r1
   echo parent_engine_sha256=$parentEngineSha256
   echo engine_sha256=`$engine_sha
@@ -280,7 +280,7 @@ source_sha=`$(sha256sum "`$cpp" | awk '{print `$1}')
 echo WPE2444_E21_MEDIA_LIFETIME_ENGINE_OK=1 engine_sha256=`$engine_sha elapsed_seconds=`$build_elapsed plan_steps=`$plan_steps
 "@
 $encodedCompile = [Convert]::ToBase64String(
-    [Text.Encoding]::UTF8.GetBytes($compile))
+    [Text.Encoding]::UTF8.GetBytes($compile.Replace("`r`n", "`n")))
 Invoke-Docker @(
     'run', '--rm', '--network', 'none', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=1073741824',
