@@ -87,6 +87,8 @@ if ("`$(`$provenance.schema)" -cne 'wpe2444-e21-media-lifetime-bar-v1' -or
         "`$(`$provenance.e21_streaming_shutdown_guard)" -cne 'on' -or
         "`$(`$provenance.status)" -cne 'pass' -or
 "@
+$oldSchemaAnchor = $oldSchemaAnchor.Replace("`r`n", "`n")
+$newSchemaAnchor = $newSchemaAnchor.Replace("`r`n", "`n")
 Replace-Exact $oldSchemaAnchor $newSchemaAnchor 'E21 provenance contract'
 
 foreach ($required in @(

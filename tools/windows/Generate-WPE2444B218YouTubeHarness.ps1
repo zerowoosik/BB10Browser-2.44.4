@@ -89,6 +89,8 @@ $e21DroppedShutdownCallbacks = [Regex]::Matches(
     'BB10_WPE2444_QNX_GSTREAMER_COMPOSITOR_LIFETIME_E21 callback=dropped-shutdown').Count
 $fatalChild = $currentChild -match
 '@
+$oldInvalidFreeAnchor = $oldInvalidFreeAnchor.Replace("`r`n", "`n")
+$newInvalidFreeAnchor = $newInvalidFreeAnchor.Replace("`r`n", "`n")
 Replace-Exact ([ref]$observerText) $oldInvalidFreeAnchor `
     $newInvalidFreeAnchor 'E21 callback diagnostic'
 
@@ -101,6 +103,8 @@ $newSummaryAnchor = @'
     e21_dropped_shutdown_callback_count = $e21DroppedShutdownCallbacks
     fatal_child_observed = $fatalChild
 '@
+$oldSummaryAnchor = $oldSummaryAnchor.Replace("`r`n", "`n")
+$newSummaryAnchor = $newSummaryAnchor.Replace("`r`n", "`n")
 Replace-Exact ([ref]$observerText) $oldSummaryAnchor $newSummaryAnchor `
     'E21 callback summary'
 
