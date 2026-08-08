@@ -17,7 +17,7 @@ $headerTemplatePath = Join-Path $AppRoot `
 $patchSha256 =
     '47be7720b2697335fec5f79e7d900c4e9ccae53e44fd1911fbaf1307e5bf7551'
 $cppTemplateSha256 =
-    '0941d14cc7cc5bc64458971f1465e1dceb764e4081cd7d5588ef8a8da104977e'
+    '34c136ed55fd0d60e77b34af82216ca8cfc6ae6cd79aed59bb95af71b2a5e81f'
 $headerTemplateSha256 =
     'f00ed0f04fa87153a246b24d6b7d7efb9bbcd6c9ce1328e7c56845cbe8dd6cd7'
 $parentEngineSha256 =

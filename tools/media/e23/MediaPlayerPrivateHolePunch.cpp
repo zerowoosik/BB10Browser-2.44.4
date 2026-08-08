@@ -20,11 +20,8 @@
 #include <wtf/NeverDestroyed.h>
 
 #if USE(QNX_OPENMAX_VIDEO)
-#define GL_GLEXT_PROTOTYPES 1
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
-#include <GLES2/gl2.h>
-#include <GLES2/gl2ext.h>
+#include <epoxy/egl.h>
+#include <epoxy/gl.h>
 #include <OMXAL/OpenMAXAL.h>
 #include <OMXAL/OpenMAXAL_Android.h>
 #include <OMXAL/OpenMAXAL_QNX.h>
@@ -54,10 +51,10 @@ static const char qnxOpenMAXVideoContract[] __attribute__((used)) =
     "clock=openmax-position|pts=microseconds|target-max=720x720|"
     "target-fps=60|javascript-playback-bridge=off|screen-overlay=off";
 
-using CreateImageProc = EGLImageKHR(EGLAPIENTRYP)(
+using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
-using DestroyImageProc = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLImageKHR);
-using ImageTargetTextureProc = void(GL_APIENTRYP)(GLenum, GLeglImageOES);
+using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
+using ImageTargetTextureProc = void (*)(GLenum, GLeglImageOES);
 
 static bool xaSucceeded(XAresult result, const char* operation)
 {
