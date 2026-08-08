@@ -43,8 +43,8 @@ $expectedCompleteSha256 =
 $expectedVp9Sha256 =
     '41fb1aae29fa6e0c32aa7522616df0f2e13787aecb04b59c213ac623d533e3b3'
 $expectedBarSha256 = @{
-    Debug = 'a30f3e2933493a942134ec3fbc32eb1f5754e395bbe3e3aae5e11527de3dc486'
-    Release = 'aad8badc101f41796f87a832c50ab1e44449149ea29ef4e44fee93fe65a2e303'
+    Debug = '7180bdd6630add5e08f3da95797df438152a142fde9b1c4a120d8cddf955ab9b'
+    Release = '968ffad173094f235a64ed356493edb73423d023e4ca6bef9699b54f0e83753f'
 }
 
 function Get-LowerSha256 {
