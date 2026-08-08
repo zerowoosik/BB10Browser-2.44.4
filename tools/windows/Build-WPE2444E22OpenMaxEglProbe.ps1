@@ -41,6 +41,7 @@ function Write-Descriptor(
     <description>Q20 OpenMAX AL Screen EGLImage 720-class 60fps probe</description>
     <author>BB10Browser44</author>
     <asset path="staging/$ExecutableName" entry="true" type="Qnx/Elf">$ExecutableName</asset>
+    <asset path="staging/e22-display-on" type="Qnx/Elf">e22-display-on</asset>
 $fixtureAssets
     <asset path="staging/e22-probe-manifest.txt">e22-probe-manifest.txt</asset>
     <initialWindow>
@@ -98,6 +99,11 @@ arm-blackberry-qnx8eabi-gcc -O0 -g3 -DE22_BUILD_DEBUG=1 \
 arm-blackberry-qnx8eabi-gcc -O3 -DNDEBUG \
   "${common_flags[@]}" \
   -o /out/e22-openmax-egl-probe-release
+arm-blackberry-qnx8eabi-gcc -std=gnu11 -O2 -Wall -Wextra -Werror \
+  --sysroot="$qnx_target" -march=armv7-a -mthumb -mfpu=neon \
+  -mfloat-abi=softfp -I"$toolchain/include" \
+  /project/tools/device/bb10-display-on.c -o /out/e22-display-on \
+  -L"$qnx_target/lib" -L"$qnx_target/usr/lib" -Wl,-z,now -lscreen
 for binary in /out/e22-openmax-egl-probe-*; do
   arm-blackberry-qnx8eabi-readelf -h "$binary" \
     | grep -E 'Class:|Machine:|Type:'
@@ -107,6 +113,7 @@ for binary in /out/e22-openmax-egl-probe-*; do
     | grep -E 'xaCreateEngine|screen_attach_pixmap_buffer|eglGetProcAddress'
 done
 sha256sum /out/e22-openmax-egl-probe-*
+sha256sum /out/e22-display-on
 echo E22_OPENMAX_EGL_COMPILE_OK
 '@
 $compileScript = $compileScript.Replace("`r`n", "`n")
@@ -132,6 +139,9 @@ try {
     docker cp "${container}:/out/e22-openmax-egl-probe-release" `
         (Join-Path $outputDir 'e22-openmax-egl-probe-release')
     if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 Release binary' }
+    docker cp "${container}:/out/e22-display-on" `
+        (Join-Path $outputDir 'e22-display-on')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 display helper' }
 
     $commit = (& git -C $root rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') {
@@ -162,6 +172,8 @@ try {
         New-Item -ItemType Directory -Force $fixtures | Out-Null
         Copy-Item -LiteralPath (Join-Path $outputDir $flavor.Binary) `
             -Destination (Join-Path $staging $flavor.Binary) -Force
+        Copy-Item -LiteralPath (Join-Path $outputDir 'e22-display-on') `
+            -Destination (Join-Path $staging 'e22-display-on') -Force
         foreach ($name in $fixtureNames) {
             Copy-Item -LiteralPath (Join-Path $FixtureDir $name) `
                 -Destination (Join-Path $fixtures $name) -Force
@@ -178,6 +190,7 @@ try {
         $manifestRows.Add('render=screen-buffer-eglimage-gles2')
         $manifestRows.Add('ownership=glFinish-before-Done')
         $manifestRows.Add("entry_sha256=$(Get-LowerSha256 (Join-Path $staging $flavor.Binary))")
+        $manifestRows.Add("display_helper_sha256=$(Get-LowerSha256 (Join-Path $staging 'e22-display-on'))")
         foreach ($name in $fixtureNames) {
             $manifestRows.Add("fixture.$name.sha256=$(Get-LowerSha256 (Join-Path $fixtures $name))")
         }

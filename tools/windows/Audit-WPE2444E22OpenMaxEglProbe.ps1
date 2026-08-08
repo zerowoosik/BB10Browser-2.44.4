@@ -52,6 +52,7 @@ foreach ($candidate in $candidates) {
     $expected = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal)
     [void]$expected.Add($candidate.Entry)
+    [void]$expected.Add('native/e22-display-on')
     [void]$expected.Add('native/bar-descriptor.xml')
     [void]$expected.Add('native/blackberry-tablet-default-icon.png')
     [void]$expected.Add('native/e22-probe-manifest.txt')
