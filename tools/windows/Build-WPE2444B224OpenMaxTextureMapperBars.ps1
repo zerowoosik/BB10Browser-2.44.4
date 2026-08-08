@@ -114,6 +114,12 @@ Replace-Exact `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '218'" `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '224'" `
     'PACKAGE_INPUTS build ID'
+Replace-Exact `
+    "`$expectedAppCommit = 'aedf19307b6c59d73f942c62c7845d3dd751cd65'" `
+    "`$expectedAppCommit = 'aedf19307b6c59d73f942c62c7845d3dd751cd65'`n`$expectedToolCommit = 'c21872c0be00a205cefa355fe18e8bd9ced6f517'" `
+    'separate app and packaging tool commits'
+Replace-Exact '$toolCommit -cne $expectedAppCommit' `
+    '$toolCommit -cne $expectedToolCommit' 'packaging tool commit check'
 
 $policyVariableAnchor = @'
 $vp9PluginSourceSha256 =
@@ -343,6 +349,7 @@ $newPackageRows = @"
     [pscustomobject]@{ key = 'b224_youtube_policy'; value = 'progressive-h264-aac-with-mse-query-control' },
     [pscustomobject]@{ key = 'b224_youtube_policy_sha256'; value = '$policySha256' },
     [pscustomobject]@{ key = 'b224_browser_integration_sha256'; value = '$integrationSha256' },
+    [pscustomobject]@{ key = 'b224_packaging_tool_commit'; value = `$expectedToolCommit },
 "@
 Replace-Exact $oldPackageRow $newPackageRows 'E23 PACKAGE_INPUTS rows'
 
@@ -439,6 +446,7 @@ $newProvenanceRows = @"
     youtube_policy = 'progressive-h264-aac-with-mse-query-control'
     youtube_policy_sha256 = '$policySha256'
     browser_integration_sha256 = '$integrationSha256'
+    packaging_tool_commit = `$expectedToolCommit
 "@
 Replace-Exact $oldProvenanceRows $newProvenanceRows 'E23 provenance rows'
 Replace-Exact `
