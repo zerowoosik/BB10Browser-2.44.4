@@ -9,7 +9,8 @@ $fixtureNames = @(
     'square-720x720-60.mp4',
     'landscape-720x404-60.mp4',
     'portrait-404x720-60.mp4',
-    'square-720x720-30.mp4'
+    'square-720x720-30.mp4',
+    'square-720x720-60.h264'
 )
 $candidates = @(
     [pscustomobject]@{

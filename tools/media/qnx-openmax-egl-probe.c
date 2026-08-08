@@ -610,6 +610,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     XADataLocator_URI uri_locator;
     XADataLocator_QNXBufferQueue input_locator;
     XADataFormat_MIME mime_format;
+    XADataFormat_QNXEncoded encoded_format;
     XADataSource data_source;
     XADataLocator_QNXScreenBufferQueue video_locator;
     XADataSink video_sink;
@@ -684,13 +685,21 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
         fclose(input_file);
         input_locator.locatorType = XA_DATALOCATOR_QNXBUFFERQUEUE;
         input_locator.numBuffers = 2;
+        memset(&encoded_format, 0, sizeof(encoded_format));
+        encoded_format.formatType = XAQ_DATAFORMAT_ENCODED;
+        encoded_format.domainType = XA_DOMAINTYPE_VIDEO;
+        encoded_format.video_info.codecId = XA_VIDEOCODEC_AVC;
+        encoded_format.video_info.width = (XAuint32)fixture->expected_width;
+        encoded_format.video_info.height = (XAuint32)fixture->expected_height;
+        encoded_format.video_info.frameRate = (XAuint32)fixture->expected_fps;
         data_source.pLocator = &input_locator;
+        data_source.pFormat = &encoded_format;
     } else {
         uri_locator.locatorType = XA_DATALOCATOR_URI;
         uri_locator.pURI = (const XAchar *)uri;
         data_source.pLocator = &uri_locator;
+        data_source.pFormat = &mime_format;
     }
-    data_source.pFormat = &mime_format;
     video_locator.locatorType = XAQ_DATALOCATOR_SCREENBUFFERQUEUE;
     video_locator.hWindowContext = (XANativeHandle)state->screen_context;
     video_locator.hWindow = (XANativeHandle)decoder_window;
@@ -733,7 +742,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             !xa_ok((*input_queue)->Enqueue(input_queue, NULL, NULL, 0,
                 &eos_item, sizeof(eos_item)), "enqueue-video-eos"))
             goto cleanup;
-        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 container=mp4",
+        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 format=avc-annexb",
             fixture->file_name, (unsigned)input_size);
     }
 
@@ -921,6 +930,9 @@ int main(void)
         { "portrait-404x720-60.mp4", 404, 720, 60, 360 },
         { "square-720x720-30.mp4", 720, 720, 30, 180 }
     };
+    static const Fixture buffer_fixture = {
+        "square-720x720-60.h264", 720, 720, 60, 360
+    };
     RenderState renderer = { 0 };
     XAObjectItf engine_object = NULL;
     XAEngineItf engine = NULL;
@@ -954,7 +966,7 @@ int main(void)
             log_line("E22_FIXTURE_ABORT index=%u", (unsigned)index);
     }
     if (!g_stop_requested) {
-        if (run_fixture(&renderer, engine, &fixtures[0], true))
+        if (run_fixture(&renderer, engine, &buffer_fixture, true))
             ++passed;
         else
             log_line("E22_FIXTURE_ABORT index=%u source=qnx-buffer-queue",

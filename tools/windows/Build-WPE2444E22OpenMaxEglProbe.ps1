@@ -18,6 +18,8 @@ $fixtureNames = @(
     'portrait-404x720-60.mp4',
     'square-720x720-30.mp4'
 )
+$annexBFixtureName = 'square-720x720-60.h264'
+$allFixtureNames = @($fixtureNames) + @($annexBFixtureName)
 
 function Get-LowerSha256([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
@@ -28,7 +30,7 @@ function Write-Descriptor(
     [string]$ApplicationId,
     [string]$ApplicationName,
     [string]$ExecutableName) {
-    $fixtureAssets = ($fixtureNames | ForEach-Object {
+    $fixtureAssets = ($allFixtureNames | ForEach-Object {
         "    <asset path=`"staging/fixtures/$_`">fixtures/$_</asset>"
     }) -join "`n"
     $xml = @"
@@ -77,6 +79,10 @@ $compileScript = @'
 set -euo pipefail
 mkdir -p /project /out
 tar -xf /project.tar -C /project
+python3 /project/tools/media/extract-h264-annexb.py \
+  /fixture-square-720x720-60.mp4 \
+  /out/square-720x720-60.h264
+test -s /out/square-720x720-60.h264
 toolchain=/toolchain/qnx800
 qnx_target="$toolchain/arm-blackberry-qnx8eabi"
 export QNX_HOST="$toolchain/x86_64-linux"
@@ -132,6 +138,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not start E22 compile container' }
     docker cp $archive "${container}:/project.tar"
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage E22 source archive' }
+    docker cp (Join-Path $FixtureDir 'square-720x720-60.mp4') `
+        "${container}:/fixture-square-720x720-60.mp4"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stage E22 Annex-B source fixture' }
     docker exec $container bash -lc $compileScript
     if ($LASTEXITCODE -ne 0) { throw 'E22 OpenMAX/EGL compilation failed' }
     docker cp "${container}:/out/e22-openmax-egl-probe-debug" `
@@ -143,6 +152,9 @@ try {
     docker cp "${container}:/out/e22-display-on" `
         (Join-Path $outputDir 'e22-display-on')
     if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 display helper' }
+    docker cp "${container}:/out/$annexBFixtureName" `
+        (Join-Path $outputDir $annexBFixtureName)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 Annex-B fixture' }
 
     $commit = (& git -C $root rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') {
@@ -175,8 +187,13 @@ try {
             -Destination (Join-Path $staging $flavor.Binary) -Force
         Copy-Item -LiteralPath (Join-Path $outputDir 'e22-display-on') `
             -Destination (Join-Path $staging 'e22-display-on') -Force
-        foreach ($name in $fixtureNames) {
-            Copy-Item -LiteralPath (Join-Path $FixtureDir $name) `
+        foreach ($name in $allFixtureNames) {
+            $source = if ($name -eq $annexBFixtureName) {
+                Join-Path $outputDir $name
+            } else {
+                Join-Path $FixtureDir $name
+            }
+            Copy-Item -LiteralPath $source `
                 -Destination (Join-Path $fixtures $name) -Force
         }
 
@@ -187,13 +204,13 @@ try {
         $manifestRows.Add("build_flavor=$($flavor.Name)")
         $manifestRows.Add('target_max_dimensions=720x720')
         $manifestRows.Add('target_fps=60')
-        $manifestRows.Add('input_modes=uri,qnx-buffer-queue-mp4')
+        $manifestRows.Add('input_modes=uri,qnx-buffer-queue-avc-annexb')
         $manifestRows.Add('decoder=OpenMAXAL-AVC')
         $manifestRows.Add('render=screen-buffer-eglimage-gles2')
         $manifestRows.Add('ownership=glFinish-before-Done')
         $manifestRows.Add("entry_sha256=$(Get-LowerSha256 (Join-Path $staging $flavor.Binary))")
         $manifestRows.Add("display_helper_sha256=$(Get-LowerSha256 (Join-Path $staging 'e22-display-on'))")
-        foreach ($name in $fixtureNames) {
+        foreach ($name in $allFixtureNames) {
             $manifestRows.Add("fixture.$name.sha256=$(Get-LowerSha256 (Join-Path $fixtures $name))")
         }
         [IO.File]::WriteAllLines((Join-Path $staging 'e22-probe-manifest.txt'),
