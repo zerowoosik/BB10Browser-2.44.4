@@ -51,17 +51,36 @@ foreach ($required in @(
         throw "Missing E23 engine input: $required"
     }
 }
-$hashContracts = [ordered]@{
-    $patchPath = $patchSha256
-    $cppTemplatePath = $cppTemplateSha256
-    $headerTemplatePath = $headerTemplateSha256
-}
-foreach ($entry in $hashContracts.GetEnumerator()) {
-    $actual = (Get-FileHash -Algorithm SHA256 `
-        -LiteralPath $entry.Key).Hash.ToLowerInvariant()
-    if ($actual -cne $entry.Value) {
-        throw "Unexpected E23 input hash: $($entry.Key) actual=$actual"
+function Get-ByteSha256 {
+    param([byte[]]$Bytes)
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString(
+            $hasher.ComputeHash($Bytes))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
     }
+}
+
+$actualPatchSha256 = (Get-FileHash -Algorithm SHA256 `
+    -LiteralPath $patchPath).Hash.ToLowerInvariant()
+if ($actualPatchSha256 -cne $patchSha256) {
+    throw "Unexpected E23 patch hash: actual=$actualPatchSha256"
+}
+$cppTemplateText = [IO.File]::ReadAllText($cppTemplatePath)
+$cppTemplateText = $cppTemplateText.Replace("`r`n", "`n")
+$cppTemplateText = $cppTemplateText.Replace("`r", "`n")
+$headerTemplateText = [IO.File]::ReadAllText($headerTemplatePath)
+$headerTemplateText = $headerTemplateText.Replace("`r`n", "`n")
+$headerTemplateText = $headerTemplateText.Replace("`r", "`n")
+[byte[]]$cppTemplateBytes = [Text.Encoding]::UTF8.GetBytes($cppTemplateText)
+[byte[]]$headerTemplateBytes =
+    [Text.Encoding]::UTF8.GetBytes($headerTemplateText)
+if ((Get-ByteSha256 $cppTemplateBytes) -cne $cppTemplateSha256) {
+    throw 'Unexpected normalized E23 C++ template hash'
+}
+if ((Get-ByteSha256 $headerTemplateBytes) -cne $headerTemplateSha256) {
+    throw 'Unexpected normalized E23 header template hash'
 }
 
 function Invoke-Docker {
@@ -131,10 +150,8 @@ sync
 
 $encodedPatch = [Convert]::ToBase64String(
     [IO.File]::ReadAllBytes($patchPath))
-$encodedCpp = [Convert]::ToBase64String(
-    [IO.File]::ReadAllBytes($cppTemplatePath))
-$encodedHeader = [Convert]::ToBase64String(
-    [IO.File]::ReadAllBytes($headerTemplatePath))
+$encodedCpp = [Convert]::ToBase64String($cppTemplateBytes)
+$encodedHeader = [Convert]::ToBase64String($headerTemplateBytes)
 $applyPatch = @"
 set -euo pipefail
 patch=/tmp/e23.patch.sh
