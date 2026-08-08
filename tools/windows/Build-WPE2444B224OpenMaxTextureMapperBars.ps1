@@ -58,6 +58,8 @@ function Replace-Exact {
         [Parameter(Mandatory = $true)][string]$New,
         [Parameter(Mandatory = $true)][string]$Label
     )
+    $Old = $Old.Replace("`r`n", "`n").Replace("`r", "`n")
+    $New = $New.Replace("`r`n", "`n").Replace("`r", "`n")
     $count = [Regex]::Matches($script:text, [Regex]::Escape($Old)).Count
     if ($count -ne 1) {
         throw "B224 generator anchor mismatch label=$Label count=$count"
@@ -72,6 +74,8 @@ function Replace-AllExact {
         [Parameter(Mandatory = $true)][int]$ExpectedCount,
         [Parameter(Mandatory = $true)][string]$Label
     )
+    $Old = $Old.Replace("`r`n", "`n").Replace("`r", "`n")
+    $New = $New.Replace("`r`n", "`n").Replace("`r", "`n")
     $count = [Regex]::Matches($script:text, [Regex]::Escape($Old)).Count
     if ($count -ne $ExpectedCount) {
         throw "B224 generator anchor mismatch label=$Label count=$count"
