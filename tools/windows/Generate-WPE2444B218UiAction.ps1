@@ -85,7 +85,7 @@ $oldJsSizeAnchor =
 $newJsSizeAnchor = @'
         if ($Action -ceq 'js-play') {
             # Keep the QNX GDB memory write below the remote packet limit.
-            $jsPlayScript = '(function(){var v=document.querySelector(''video'');if(v){v.muted=true;v.playsInline=true;try{v.play();}catch(e){}}})();'
+            $jsPlayScript = '(function(){var d=document,p=d.getElementById(''movie_player''),b=d.querySelector(''.ytp-large-play-button,.player-controls-play-pause-icon,.icon-button.player-control-play-pause-icon''),v=d.querySelector(''video'');try{if(p&&p.playVideo)p.playVideo();}catch(e){}try{if(b)b.click();}catch(e){}if(v){v.muted=true;v.playsInline=true;try{v.play();}catch(e){}}})();'
         }
         $jsPlayBytes = [Text.Encoding]::UTF8.GetByteCount($jsPlayScript) + 1
 '@
