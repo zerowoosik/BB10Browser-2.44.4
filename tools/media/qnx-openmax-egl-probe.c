@@ -608,9 +608,9 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     XAAndroidBufferQueueItf input_queue = NULL;
     screen_window_t decoder_window = NULL;
     XADataLocator_URI uri_locator;
-    XADataLocator_QNXBufferQueue input_locator;
+    XADataLocator_AndroidBufferQueue input_locator;
     XADataFormat_MIME mime_format;
-    XADataFormat_QNXEncoded encoded_format;
+    XADataFormat_MIME input_mime_format;
     XADataSource data_source;
     XADataLocator_QNXScreenBufferQueue video_locator;
     XADataSink video_sink;
@@ -683,17 +683,13 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             goto cleanup;
         }
         fclose(input_file);
-        input_locator.locatorType = XA_DATALOCATOR_QNXBUFFERQUEUE;
+        input_locator.locatorType = XA_DATALOCATOR_ANDROIDBUFFERQUEUE;
         input_locator.numBuffers = 2;
-        memset(&encoded_format, 0, sizeof(encoded_format));
-        encoded_format.formatType = XAQ_DATAFORMAT_ENCODED;
-        encoded_format.domainType = XA_DOMAINTYPE_VIDEO;
-        encoded_format.video_info.codecId = XA_VIDEOCODEC_AVC;
-        encoded_format.video_info.width = (XAuint32)fixture->expected_width;
-        encoded_format.video_info.height = (XAuint32)fixture->expected_height;
-        encoded_format.video_info.frameRate = (XAuint32)fixture->expected_fps;
+        input_mime_format.formatType = XA_DATAFORMAT_MIME;
+        input_mime_format.pMimeType = (const XAchar *)"video/mp2t";
+        input_mime_format.containerType = XA_CONTAINERTYPE_MPEG_TS;
         data_source.pLocator = &input_locator;
-        data_source.pFormat = &encoded_format;
+        data_source.pFormat = &input_mime_format;
     } else {
         uri_locator.locatorType = XA_DATALOCATOR_URI;
         uri_locator.pURI = (const XAchar *)uri;
@@ -744,7 +740,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             !xa_ok((*input_queue)->Enqueue(input_queue, NULL, NULL, 0,
                 &eos_item, sizeof(eos_item)), "enqueue-video-eos"))
             goto cleanup;
-        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 format=avc-annexb",
+        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 format=mpeg2ts-avc",
             fixture->file_name, (unsigned)input_size);
     }
 
@@ -933,7 +929,7 @@ int main(void)
         { "square-720x720-30.mp4", 720, 720, 30, 180 }
     };
     static const Fixture buffer_fixture = {
-        "square-720x720-60.h264", 720, 720, 60, 360
+        "square-720x720-60.ts", 720, 720, 60, 360
     };
     RenderState renderer = { 0 };
     XAObjectItf engine_object = NULL;

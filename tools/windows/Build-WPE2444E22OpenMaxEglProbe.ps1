@@ -18,8 +18,8 @@ $fixtureNames = @(
     'portrait-404x720-60.mp4',
     'square-720x720-30.mp4'
 )
-$annexBFixtureName = 'square-720x720-60.h264'
-$allFixtureNames = @($fixtureNames) + @($annexBFixtureName)
+$bufferQueueFixtureName = 'square-720x720-60.ts'
+$allFixtureNames = @($fixtureNames) + @($bufferQueueFixtureName)
 
 function Get-LowerSha256([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
@@ -80,9 +80,10 @@ set -euo pipefail
 mkdir -p /project /out
 tar -xf /project.tar -C /project
 python3 /project/tools/media/extract-h264-annexb.py \
+  --format mpegts --frame-rate 60 \
   /fixture-square-720x720-60.mp4 \
-  /out/square-720x720-60.h264
-test -s /out/square-720x720-60.h264
+  /out/square-720x720-60.ts
+test -s /out/square-720x720-60.ts
 toolchain=/toolchain/qnx800
 qnx_target="$toolchain/arm-blackberry-qnx8eabi"
 export QNX_HOST="$toolchain/x86_64-linux"
@@ -152,9 +153,9 @@ try {
     docker cp "${container}:/out/e22-display-on" `
         (Join-Path $outputDir 'e22-display-on')
     if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 display helper' }
-    docker cp "${container}:/out/$annexBFixtureName" `
-        (Join-Path $outputDir $annexBFixtureName)
-    if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 Annex-B fixture' }
+    docker cp "${container}:/out/$bufferQueueFixtureName" `
+        (Join-Path $outputDir $bufferQueueFixtureName)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve E22 MPEG-TS fixture' }
 
     $commit = (& git -C $root rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') {
@@ -188,7 +189,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $outputDir 'e22-display-on') `
             -Destination (Join-Path $staging 'e22-display-on') -Force
         foreach ($name in $allFixtureNames) {
-            $source = if ($name -eq $annexBFixtureName) {
+            $source = if ($name -eq $bufferQueueFixtureName) {
                 Join-Path $outputDir $name
             } else {
                 Join-Path $FixtureDir $name
@@ -204,7 +205,7 @@ try {
         $manifestRows.Add("build_flavor=$($flavor.Name)")
         $manifestRows.Add('target_max_dimensions=720x720')
         $manifestRows.Add('target_fps=60')
-        $manifestRows.Add('input_modes=uri,qnx-buffer-queue-avc-annexb')
+        $manifestRows.Add('input_modes=uri,android-buffer-queue-mpeg2ts-avc')
         $manifestRows.Add('decoder=OpenMAXAL-AVC')
         $manifestRows.Add('render=screen-buffer-eglimage-gles2')
         $manifestRows.Add('ownership=glFinish-before-Done')

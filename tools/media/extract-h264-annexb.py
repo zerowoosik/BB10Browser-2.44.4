@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract an AVC track from a non-fragmented MP4 as Annex-B H.264.
+"""Extract an AVC track from a non-fragmented MP4 as Annex-B or MPEG-TS.
 
 This intentionally implements only the small ISO BMFF surface required by the
 deterministic E22 fixtures.  It rejects fragmented files and malformed sample
@@ -206,17 +206,167 @@ def to_annex_b(sample: bytes, length_size: int) -> bytes:
     return bytes(output)
 
 
-def extract(source: Path, destination: Path) -> tuple[int, int]:
+def mpeg_crc32(payload: bytes) -> int:
+    value = 0xFFFFFFFF
+    for byte in payload:
+        value ^= byte << 24
+        for _ in range(8):
+            value = ((value << 1) ^ 0x04C11DB7) & 0xFFFFFFFF \
+                if value & 0x80000000 else (value << 1) & 0xFFFFFFFF
+    return value
+
+
+def psi_packet(pid: int, section: bytes, continuity: int) -> bytes:
+    payload = b"\x00" + section
+    if len(payload) > 184:
+        raise MP4Error("PSI section does not fit one TS packet")
+    header = bytes((0x47, 0x40 | ((pid >> 8) & 31), pid & 255,
+                    0x10 | (continuity & 15)))
+    return header + payload + b"\xFF" * (184 - len(payload))
+
+
+def pat_packet(continuity: int) -> bytes:
+    body = bytes((
+        0x00, 0xB0, 0x0D,
+        0x00, 0x01, 0xC1, 0x00, 0x00,
+        0x00, 0x01, 0xF0, 0x00,
+    ))
+    section = body + struct.pack(">I", mpeg_crc32(body))
+    return psi_packet(0x0000, section, continuity)
+
+
+def pmt_packet(continuity: int) -> bytes:
+    body = bytes((
+        0x02, 0xB0, 0x12,
+        0x00, 0x01, 0xC1, 0x00, 0x00,
+        0xE1, 0x00,
+        0xF0, 0x00,
+        0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    ))
+    section = body + struct.pack(">I", mpeg_crc32(body))
+    return psi_packet(0x1000, section, continuity)
+
+
+def encoded_pts(value: int) -> bytes:
+    value &= (1 << 33) - 1
+    return bytes((
+        0x20 | (((value >> 30) & 7) << 1) | 1,
+        (value >> 22) & 255,
+        (((value >> 15) & 127) << 1) | 1,
+        (value >> 7) & 255,
+        ((value & 127) << 1) | 1,
+    ))
+
+
+def encoded_pcr(value: int) -> bytes:
+    base = value & ((1 << 33) - 1)
+    packed = (base << 15) | (0x3F << 9)
+    return packed.to_bytes(6, "big")
+
+
+def pes_packets(payload: bytes, pts: int, continuity: int) -> tuple[list[bytes], int]:
+    pes = (b"\x00\x00\x01\xE0\x00\x00\x80\x80\x05" +
+           encoded_pts(pts) + payload)
+    packets: list[bytes] = []
+    offset = 0
+    first = True
+    while offset < len(pes):
+        remaining = len(pes) - offset
+        minimum_adaptation = 7 if first else 0
+        maximum_payload = 183 - minimum_adaptation
+        take = min(remaining, maximum_payload if first else 184)
+        needs_adaptation = first or take < 184
+        control = 0x30 if needs_adaptation else 0x10
+        header = bytes((
+            0x47,
+            (0x40 if first else 0x00) | 0x01,
+            0x00,
+            control | (continuity & 15),
+        ))
+        continuity = (continuity + 1) & 15
+        packet = bytearray(header)
+        if needs_adaptation:
+            adaptation_length = 183 - take
+            if adaptation_length < minimum_adaptation:
+                raise MP4Error("invalid TS adaptation length")
+            packet.append(adaptation_length)
+            if adaptation_length:
+                packet.append(0x10 if first else 0x00)
+                used = 1
+                if first:
+                    packet.extend(encoded_pcr(pts))
+                    used += 6
+                packet.extend(b"\xFF" * (adaptation_length - used))
+        packet.extend(pes[offset:offset + take])
+        if len(packet) != 188:
+            raise MP4Error(f"internal TS packet size error: {len(packet)}")
+        packets.append(bytes(packet))
+        offset += take
+        first = False
+    return packets, continuity
+
+
+def sample_nal_types(sample: bytes, length_size: int) -> set[int]:
+    kinds: set[int] = set()
+    offset = 0
+    while offset < len(sample):
+        if offset + length_size > len(sample):
+            raise MP4Error("truncated AVC sample while classifying NAL units")
+        size = int.from_bytes(sample[offset:offset + length_size], "big")
+        offset += length_size
+        if not size or offset + size > len(sample):
+            raise MP4Error("invalid AVC sample while classifying NAL units")
+        kinds.add(sample[offset] & 31)
+        offset += size
+    return kinds
+
+
+def write_mpeg_ts(destination: Path, parameter_sets: list[bytes],
+                  samples: list[bytes], length_size: int,
+                  frame_rate: int) -> None:
+    if frame_rate <= 0 or 90000 % frame_rate:
+        raise MP4Error("fixture frame rate must divide the 90 kHz TS clock")
+    pat_continuity = 0
+    pmt_continuity = 0
+    video_continuity = 0
+    clock_step = 90000 // frame_rate
+    parameter_payload = b"".join(
+        b"\x00\x00\x00\x01" + value for value in parameter_sets)
+    access_unit_delimiter = b"\x00\x00\x00\x01\x09\xF0"
+    with destination.open("wb") as output:
+        for index, sample in enumerate(samples):
+            if index % frame_rate == 0:
+                output.write(pat_packet(pat_continuity))
+                output.write(pmt_packet(pmt_continuity))
+                pat_continuity = (pat_continuity + 1) & 15
+                pmt_continuity = (pmt_continuity + 1) & 15
+            kinds = sample_nal_types(sample, length_size)
+            access_unit = access_unit_delimiter
+            if index == 0 or 5 in kinds:
+                access_unit += parameter_payload
+            access_unit += to_annex_b(sample, length_size)
+            packets, video_continuity = pes_packets(
+                access_unit, index * clock_step, video_continuity)
+            for packet in packets:
+                output.write(packet)
+
+
+def extract(source: Path, destination: Path, output_format: str,
+            frame_rate: int) -> tuple[int, int]:
     data = source.read_bytes()
     stbl, sample_entry = find_avc_track(data)
     length_size, parameter_sets = avcc_parameters(data, sample_entry)
     samples = ordered_samples(data, stbl)
-    with destination.open("wb") as output:
-        for parameter_set in parameter_sets:
-            output.write(b"\x00\x00\x00\x01")
-            output.write(parameter_set)
-        for sample in samples:
-            output.write(to_annex_b(sample, length_size))
+    if output_format == "mpegts":
+        write_mpeg_ts(destination, parameter_sets, samples, length_size,
+                      frame_rate)
+    else:
+        with destination.open("wb") as output:
+            for parameter_set in parameter_sets:
+                output.write(b"\x00\x00\x00\x01")
+                output.write(parameter_set)
+            for sample in samples:
+                output.write(to_annex_b(sample, length_size))
     return len(samples), destination.stat().st_size
 
 
@@ -224,10 +374,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--format", choices=("annexb", "mpegts"),
+                        default="annexb")
+    parser.add_argument("--frame-rate", type=int, default=60)
     arguments = parser.parse_args()
-    samples, output_bytes = extract(arguments.source, arguments.destination)
-    print(f"H264_ANNEXB_EXTRACT_OK samples={samples} bytes={output_bytes} "
-          f"output={arguments.destination}")
+    samples, output_bytes = extract(arguments.source, arguments.destination,
+                                    arguments.format, arguments.frame_rate)
+    print(f"H264_FIXTURE_EXTRACT_OK format={arguments.format} "
+          f"samples={samples} bytes={output_bytes} output={arguments.destination}")
     return 0
 
 
