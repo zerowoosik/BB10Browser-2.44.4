@@ -129,13 +129,14 @@ Replace-Exact 'E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt' `
     'E21_MEDIA_LIFETIME_ENGINE_MANIFEST.txt' 'engine manifest evidence'
 Replace-Exact 'E17_QNX_LLINT_SAFE_COMPLETE.sha256' `
     'E21_MEDIA_LIFETIME_COMPLETE.sha256' 'engine hash evidence'
-Replace-Exact `
-    "grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' \"`$out/binaries/libWPEWebKit-2.0.so.1\"" `
-    @"
+$oldRetainedMarker =
+    "grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' \"`$out/binaries/libWPEWebKit-2.0.so.1\""
+$newRetainedMarker = @"
 grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' "`$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_COMPOSITOR_LIFETIME_E21' "`$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq 'callback=dropped-shutdown' "`$out/binaries/libWPEWebKit-2.0.so.1"
-"@ 'retained engine marker'
+"@
+Replace-Exact $oldRetainedMarker $newRetainedMarker 'retained engine marker'
 
 $oldPackageRow = @'
     [pscustomobject]@{ key = 'b217_vp9_runtime_role'; value = 'retained-for-auto-fallback-only' },
@@ -154,9 +155,7 @@ $newPackageRow = @"
 "@
 Replace-Exact $oldPackageRow $newPackageRow 'E21 PACKAGE_INPUTS rows'
 
-Replace-Exact `
-    "    schema = 'wpe2444-e20-h264-policy-bar-v2'" `
-    @"
+$newProvenanceRows = @"
     schema = 'wpe2444-e21-media-lifetime-bar-v1'
     media_lifetime = 'weak-compositor-callbacks-plus-shutdown-guards-v1'
     e21_parent_engine_sha256 = '$parentEngineSha256'
@@ -166,7 +165,9 @@ Replace-Exact `
     e21_patch_sha256 = '$patchSha256'
     e21_weak_compositor_callbacks = 2
     e21_streaming_shutdown_guard = 'on'
-"@ 'E21 provenance rows'
+"@
+Replace-Exact "    schema = 'wpe2444-e20-h264-policy-bar-v2'" `
+    $newProvenanceRows 'E21 provenance rows'
 Replace-Exact `
     "    unstripped_install_engine_sha256 = '0d94ce66b83e27dad31c6787559db2be6f87732da981c48f667b9ead7bbf4732'" `
     "    unstripped_install_engine_sha256 = '$engineSha256'" `
