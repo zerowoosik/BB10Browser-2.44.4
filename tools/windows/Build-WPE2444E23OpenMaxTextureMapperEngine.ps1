@@ -9,33 +9,34 @@ Set-StrictMode -Version Latest
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $patchPath = Join-Path $AppRoot `
-    'tools\media\patch-wpe2444-qnx-openmax-routing-e23-r2.sh'
+    'tools\media\patch-wpe2444-qnx-openmax-ready-e23-r3.sh'
 $cppTemplatePath = Join-Path $AppRoot `
     'tools\media\e23\MediaPlayerPrivateHolePunch.cpp'
 $headerTemplatePath = Join-Path $AppRoot `
     'tools\media\e23\MediaPlayerPrivateHolePunch.h'
 $patchSha256 =
-    'd644ac02ad5290dc7efe6116b07cb89f3acc6faad2f0c74baa5f41e261593b47'
+    'b251d07c475bfab62766a200589860c3c75634f1ab5e991f934c04b386fdbfe0'
 $cppTemplateSha256 =
-    '0568663fa5b494b671eaeb76c2c7c7a3a4fa18c124293200ab9d98d524a730f0'
+    '74ec0a47a8d9202807c5d82f6e2ad166917c194a513984ccf5c775a8c399e5db'
 $headerTemplateSha256 =
-    'cb1e32ebbfb0db63fc8e1b014215fe651526c9c97009b4c48e160333534861ba'
+    '6cc5c66e79168089d8ca0f6d9063c30876267ea0b41ebdaadc11d0319d837937'
 $parentEngineSha256 =
-    '9168b69277c984dea88c6a7772b2486b8e4fb3dc36e85b0a2ed103d0fb209e50'
+    'e7f1baffe745cccdf9d8aecd3e1c96e259180e5b33741a27d0d5358ff645e173'
 $marker = 'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23'
 $downloadMarker = 'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23'
 $routingMarker = 'BB10_WPE2444_QNX_OPENMAX_ROUTING_E23_R2'
-$selectionMarker = 'BB10_WPE2444_QNX_OPENMAX_ENGINE_SELECTION_E23_R2'
-$scope = 'wpe2444-e23-openmax-routing-r2'
+$selectionMarker = 'BB10_WPE2444_QNX_OPENMAX_ENGINE_SELECTION_E23_R3'
+$readyMarker = 'BB10_WPE2444_QNX_OPENMAX_READY_E23_R3'
+$scope = 'wpe2444-e23-openmax-ready-r3'
 $parentVolumes = [ordered]@{
-    source = 'bb10browser-2444-source-e23-openmax-texturemapper-r1'
-    build = 'bb10browser-2444-build-e23-openmax-texturemapper-r1'
-    artifacts = 'bb10browser-2444-artifacts-e23-openmax-texturemapper-r1'
-}
-$volumes = [ordered]@{
     source = 'bb10browser-2444-source-e23-openmax-routing-r2'
     build = 'bb10browser-2444-build-e23-openmax-routing-r2'
     artifacts = 'bb10browser-2444-artifacts-e23-openmax-routing-r2'
+}
+$volumes = [ordered]@{
+    source = 'bb10browser-2444-source-e23-openmax-ready-r3'
+    build = 'bb10browser-2444-build-e23-openmax-ready-r3'
+    artifacts = 'bb10browser-2444-artifacts-e23-openmax-ready-r3'
 }
 $ccache = 'bb10browser-2444-ccache-e17-qnx-llint-safe-r1'
 $toolchain = 'bb10browser-2444-toolchain-r1'
@@ -125,11 +126,11 @@ test -z "`$(find /to -mindepth 1 -print -quit)"
 cp -a /from/. /to/
 sync
 printf '%s\n' \
-  'schema=wpe2444-e23-r2-volume-clone-v1' \
+  'schema=wpe2444-e23-r3-volume-clone-v1' \
   'role=$role' \
   'parent=$parent' \
   'patch_sha256=$patchSha256' \
-  'status=complete' > /to/.bb10-e23-r2-clone-complete
+  'status=complete' > /to/.bb10-e23-r3-clone-complete
 sync
 "@
         $encodedClone = [Convert]::ToBase64String(
@@ -154,28 +155,32 @@ $applyPatch = @"
 set -euo pipefail
 patch=/tmp/e23.patch.sh
 cpp_template=/tmp/MediaPlayerPrivateHolePunch.cpp
+header_template=/tmp/MediaPlayerPrivateHolePunch.h
 input_root=/inputs
 cpp=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp
 header=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h
 media_player=/source/Source/WebCore/platform/graphics/MediaPlayer.cpp
 download=/source/Source/WebCore/platform/graphics/holepunch/MediaDownloadQNX.c
-test -s /source/.bb10-e23-openmax-texturemapper-complete
-test -s /source/.bb10-e23-r2-clone-complete
-grep -Fxq role=source /source/.bb10-e23-r2-clone-complete
-cp "`$input_root/tools/media/patch-wpe2444-qnx-openmax-routing-e23-r2.sh" "`$patch"
+test -s /source/.bb10-e23-openmax-routing-r2-complete
+test -s /source/.bb10-e23-r3-clone-complete
+grep -Fxq role=source /source/.bb10-e23-r3-clone-complete
+cp "`$input_root/tools/media/patch-wpe2444-qnx-openmax-ready-e23-r3.sh" "`$patch"
 sed 's/\r`$//' "`$input_root/tools/media/e23/MediaPlayerPrivateHolePunch.cpp" > "`$cpp_template"
+sed 's/\r`$//' "`$input_root/tools/media/e23/MediaPlayerPrivateHolePunch.h" > "`$header_template"
 test "`$(sha256sum "`$patch" | awk '{print `$1}')" = '$patchSha256'
 test "`$(sha256sum "`$cpp_template" | awk '{print `$1}')" = '$cppTemplateSha256'
-bash "`$patch" /source "`$cpp_template"
+test "`$(sha256sum "`$header_template" | awk '{print `$1}')" = '$headerTemplateSha256'
+bash "`$patch" /source "`$cpp_template" "`$header_template"
 test "`$(grep -Fc '$marker' "`$cpp")" = 1
 test "`$(grep -Fc '$routingMarker' "`$cpp")" = 1
+test "`$(grep -Fc '$readyMarker' "`$cpp")" = 1
 test "`$(grep -Fc '$downloadMarker' "`$download")" = 1
-test "`$(grep -Fc '$selectionMarker' "`$media_player")" = 1
+test "`$(grep -Fc '$selectionMarker' "`$media_player")" = 2
 test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256'
 test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$headerTemplateSha256'
 printf '%s\n' \
-  'schema=wpe2444-e23-openmax-routing-source-v2' \
-  'parent=e23-openmax-texturemapper-r1' \
+  'schema=wpe2444-e23-openmax-ready-source-v3' \
+  'parent=e23-openmax-routing-r2' \
   'patch_sha256=$patchSha256' \
   'cpp_sha256=$cppTemplateSha256' \
   'header_sha256=$headerTemplateSha256' \
@@ -185,10 +190,12 @@ printf '%s\n' \
   'clock=openmax-position-pts-us' \
   'target_max=720x720' \
   'target_fps=60' \
-  'direct_mp4_selection=url-aware-before-mime' \
-  'status=pass' > /source/.bb10-e23-openmax-routing-r2-complete
+  'direct_mp4_selection=empty-deferred-attempts-cleared' \
+  'preload=auto-start' \
+  'prepare_to_play=download-start' \
+  'status=pass' > /source/.bb10-e23-openmax-ready-r3-complete
 sync
-echo E23_R2_SOURCE_PATCH_OK=1 cpp_sha256=$cppTemplateSha256
+echo E23_R3_SOURCE_PATCH_OK=1 cpp_sha256=$cppTemplateSha256
 "@
 $encodedApplyPatch = [Convert]::ToBase64String(
     [Text.Encoding]::UTF8.GetBytes($applyPatch.Replace("`r`n", "`n")))
@@ -199,7 +206,7 @@ Invoke-Docker @(
     '--mount', "type=volume,src=$($volumes.source),dst=/source",
     $image, 'bash', '-lc',
     "printf %s $encodedApplyPatch|base64 -d|bash"
-) 'apply-openmax-routing-r2-patch'
+) 'apply-openmax-ready-r3-patch'
 
 $compile = @"
 set -Eeuo pipefail
@@ -240,11 +247,11 @@ parent_engine=`$parent_root/install/lib/libWPEWebKit-2.0.so.1.3.5
 
 step=preflight
 for role in source build artifacts; do
-  test -s "/`$role/.bb10-e23-r2-clone-complete"
-  grep -Fxq "role=`$role" "/`$role/.bb10-e23-r2-clone-complete"
+  test -s "/`$role/.bb10-e23-r3-clone-complete"
+  grep -Fxq "role=`$role" "/`$role/.bb10-e23-r3-clone-complete"
 done
-test -s /source/.bb10-e23-openmax-routing-r2-complete
-grep -Fxq status=pass /source/.bb10-e23-openmax-routing-r2-complete
+test -s /source/.bb10-e23-openmax-ready-r3-complete
+grep -Fxq status=pass /source/.bb10-e23-openmax-ready-r3-complete
 test -s "`$build_root/build.ninja"
 test -s "`$contract"
 test -s "`$profile"
@@ -252,6 +259,7 @@ test "`$(sha256sum "`$parent_engine" | awk '{print `$1}')" = '$parentEngineSha25
 test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256'
 grep -Fq '$marker' "`$cpp"
 grep -Fq '$routingMarker' "`$cpp"
+grep -Fq '$readyMarker' "`$cpp"
 grep -Fq '$selectionMarker' /source/Source/WebCore/platform/graphics/MediaPlayer.cpp
 grep -Fq '$downloadMarker' "`$download"
 
@@ -310,7 +318,9 @@ engine_sha=`$(sha256sum "`$engine" | awk '{print `$1}')
 test "`$engine_sha" != '$parentEngineSha256'
 grep -aFq '$marker' "`$engine"
 grep -aFq '$routingMarker' "`$engine"
+grep -aFq '$readyMarker' "`$engine"
 grep -aFq '$downloadMarker' "`$engine"
+grep -aFq 'BB10_QNX_OPENMAX_E23_R3 stage=play status=begin' "`$engine"
 grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_COMPOSITOR_LIFETIME_E21' "`$engine"
 grep -aFq 'stage=playback-summary decoded=%llu presented=%llu' "`$engine"
 grep -aFq webkitglvideosink "`$engine"
@@ -334,9 +344,9 @@ post_plan_steps=`$(grep -Ec '^\[[0-9]+/[0-9]+\]' "`$artifact_root/e23-post-build
 
 step=manifest
 {
-  echo schema=wpe2444-e23-openmax-routing-engine-v2
-  echo stage=e23-openmax-routing-r2
-  echo parent=e23-openmax-texturemapper-r1
+  echo schema=wpe2444-e23-openmax-ready-engine-v3
+  echo stage=e23-openmax-ready-r3
+  echo parent=e23-openmax-routing-r2
   echo parent_engine_sha256=$parentEngineSha256
   echo engine_sha256=`$engine_sha
   echo patch_sha256=$patchSha256
@@ -355,8 +365,11 @@ step=manifest
   echo standard_frame_metrics=decoded-plus-dropped
   echo standard_fullscreen=on
   echo metadata_dimensions=first-decoded-frame
-  echo direct_mp4_selection=url-aware-before-mime
+  echo direct_mp4_selection=empty-deferred-attempts-cleared
   echo type_less_video_src=on
+  echo preload_auto=download-before-play
+  echo prepare_to_play=download-start
+  echo ready_state=session-created
   echo gstreamer_fallback=non-mp4-mse-stream
   echo gstreamer=on
   echo media_source=on
@@ -367,9 +380,9 @@ step=manifest
   echo post_build_plan_steps=`$post_plan_steps
   echo build_elapsed_seconds=`$build_elapsed
   echo status=pass
-} > "`$artifact_root/E23_OPENMAX_ROUTING_R2_ENGINE_MANIFEST.txt"
-(cd "`$artifact_root" && find install gstreamer-runtime -type f -print0 | sort -z | xargs -0 sha256sum > E23_OPENMAX_ROUTING_R2_COMPLETE.sha256)
-echo WPE2444_E23_OPENMAX_ROUTING_R2_ENGINE_OK=1 engine_sha256=`$engine_sha elapsed_seconds=`$build_elapsed plan_steps=`$plan_steps
+} > "`$artifact_root/E23_OPENMAX_READY_R3_ENGINE_MANIFEST.txt"
+(cd "`$artifact_root" && find install gstreamer-runtime -type f -print0 | sort -z | xargs -0 sha256sum > E23_OPENMAX_READY_R3_COMPLETE.sha256)
+echo WPE2444_E23_OPENMAX_READY_R3_ENGINE_OK=1 engine_sha256=`$engine_sha elapsed_seconds=`$build_elapsed plan_steps=`$plan_steps
 "@
 $encodedCompile = [Convert]::ToBase64String(
     [Text.Encoding]::UTF8.GetBytes($compile.Replace("`r`n", "`n")))
@@ -387,8 +400,8 @@ Invoke-Docker @(
     '--mount', "type=volume,src=$profile,dst=/pgo-profile,readonly",
     $image, 'bash', '-lc',
     "printf %s $encodedCompile|base64 -d|bash"
-) 'compile-openmax-routing-r2-engine'
+) 'compile-openmax-ready-r3-engine'
 
 Write-Output (
-    'E23_R2_ENGINE_BUILD_COMPLETE=1 ' +
+    'E23_R3_ENGINE_BUILD_COMPLETE=1 ' +
     "artifact_volume=$($volumes.artifacts)")

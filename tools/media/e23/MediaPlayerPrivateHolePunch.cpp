@@ -57,6 +57,12 @@ static const char qnxOpenMAXRoutingR2Contract[] __attribute__((used)) =
     "empty-mime=direct-file-http-mp4|typed=h264-aac-mp4|"
     "mse-stream-non-mp4=gstreamer-fallback";
 
+static const char qnxOpenMAXReadyR3Contract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_READY_E23_R3|contract=v1|"
+    "empty-player=no-engine-poison|new-load=clear-attempted-engines|"
+    "preload=auto-start|prepare-to-play=download-start|"
+    "ready=session-created|play=html-media-element-owned";
+
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
@@ -494,6 +500,7 @@ MediaPlayerPrivateHolePunch::MediaPlayerPrivateHolePunch(MediaPlayer* player)
     m_download = bb10QNXMediaDownloadCreate();
     (void)qnxOpenMAXVideoContract[0];
     (void)qnxOpenMAXRoutingR2Contract[0];
+    (void)qnxOpenMAXReadyR3Contract[0];
     std::fprintf(stderr,
         "BB10_QNX_OPENMAX_E23_R2 stage=engine-create status=pass\n");
     std::fflush(stderr);
@@ -702,6 +709,15 @@ void MediaPlayerPrivateHolePunch::load(const String& url)
     m_seeking = false;
     setReadyState(MediaPlayer::ReadyState::HaveNothing);
     setNetworkState(MediaPlayer::NetworkState::Loading);
+#if USE(QNX_OPENMAX_VIDEO)
+    if (m_preload == MediaPlayer::Preload::Auto && !ensureMediaReady()) {
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23_R3 stage=preload status=fail uri=%s\n",
+            loggedURL.data());
+        std::fflush(stderr);
+        setNetworkState(MediaPlayer::NetworkState::DecodeError);
+    }
+#endif
 }
 
 void MediaPlayerPrivateHolePunch::cancelLoad()
@@ -715,6 +731,15 @@ void MediaPlayerPrivateHolePunch::cancelLoad()
 }
 
 #if USE(QNX_OPENMAX_VIDEO)
+
+bool MediaPlayerPrivateHolePunch::ensureMediaReady()
+{
+    if (m_session || m_downloadPending)
+        return true;
+    if (m_url.startsWith("file://"_s))
+        return createSession(m_url.utf8());
+    return startDownload();
+}
 
 bool MediaPlayerPrivateHolePunch::startDownload()
 {
@@ -780,12 +805,21 @@ bool MediaPlayerPrivateHolePunch::createSession(const CString& inputURI)
     m_session->setVolume(m_volume, m_muted);
     m_duration = m_session->durationSeconds();
     setNetworkState(MediaPlayer::NetworkState::Loaded);
+    setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
+    if (auto player = m_player.get()) {
+        if (m_duration > 0)
+            player->durationChanged();
+        player->sizeChanged();
+    }
     if (m_playWhenReady) {
         if (!m_session->play()) {
             m_session = nullptr;
             return false;
         }
+        m_paused = false;
         m_pollTimer.startRepeating(8_ms);
+        if (auto player = m_player.get())
+            player->playbackStateChanged();
     } else
         m_pollTimer.stop();
     return true;
@@ -1087,9 +1121,26 @@ unsigned MediaPlayerPrivateHolePunch::droppedFrameCount() const
 #endif
 }
 
+void MediaPlayerPrivateHolePunch::prepareToPlay()
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    m_playWhenReady = true;
+    if (!ensureMediaReady()) {
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23_R3 stage=prepare-to-play status=fail\n");
+        std::fflush(stderr);
+        setNetworkState(MediaPlayer::NetworkState::DecodeError);
+    }
+#endif
+}
+
 void MediaPlayerPrivateHolePunch::play()
 {
 #if USE(QNX_OPENMAX_VIDEO)
+    std::fprintf(stderr,
+        "BB10_QNX_OPENMAX_E23_R3 stage=play status=begin session=%d download=%d\n",
+        m_session ? 1 : 0, m_downloadPending ? 1 : 0);
+    std::fflush(stderr);
     m_playWhenReady = true;
     bool started = false;
     if (m_session) {
@@ -1099,10 +1150,8 @@ void MediaPlayerPrivateHolePunch::play()
     } else if (m_downloadPending) {
         m_pollTimer.startRepeating(50_ms);
         started = true;
-    } else if (m_url.startsWith("file://"_s))
-        started = createSession(m_url.utf8());
-    else
-        started = startDownload();
+    } else
+        started = ensureMediaReady();
     if (!started) {
         m_paused = true;
         setNetworkState(MediaPlayer::NetworkState::DecodeError);
@@ -1171,6 +1220,16 @@ void MediaPlayerPrivateHolePunch::setMuted(bool muted)
 #if USE(QNX_OPENMAX_VIDEO)
     if (m_session)
         (void)m_session->setVolume(m_volume, m_muted);
+#endif
+}
+
+void MediaPlayerPrivateHolePunch::setPreload(MediaPlayer::Preload preload)
+{
+    m_preload = preload;
+#if USE(QNX_OPENMAX_VIDEO)
+    if (m_preload == MediaPlayer::Preload::Auto && !m_url.isEmpty()
+        && !ensureMediaReady())
+        setNetworkState(MediaPlayer::NetworkState::DecodeError);
 #endif
 }
 

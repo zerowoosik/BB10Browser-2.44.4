@@ -72,6 +72,7 @@ public:
 #endif
     void cancelLoad() final;
 
+    void prepareToPlay() final;
     void play() final;
     void pause() final;
     bool paused() const final { return m_paused; }
@@ -88,6 +89,7 @@ public:
 
     void setVolume(float) final;
     void setMuted(bool) final;
+    void setPreload(MediaPlayer::Preload) final;
     void setPageIsVisible(bool, String&&) final;
 
     MediaPlayer::NetworkState networkState() const final { return m_networkState; }
@@ -118,6 +120,7 @@ private:
     void pushBlankBuffer();
 
 #if USE(QNX_OPENMAX_VIDEO)
+    bool ensureMediaReady();
     bool startDownload();
     bool finishDownloadIfNeeded();
     bool createSession(const CString&);
@@ -146,6 +149,7 @@ private:
     double m_currentTime { 0 };
     float m_volume { 1 };
     bool m_muted { false };
+    MediaPlayer::Preload m_preload { MediaPlayer::Preload::Auto };
 
 #if USE(QNX_OPENMAX_VIDEO)
     String m_url;
