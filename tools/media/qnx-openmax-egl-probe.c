@@ -600,21 +600,28 @@ static bool make_fixture_uri(const char *file_name, char *uri,
 }
 
 static bool run_fixture(RenderState *state, XAEngineItf engine,
-    const Fixture *fixture)
+    const Fixture *fixture, bool buffer_source)
 {
     XAObjectItf player_object = NULL;
     XAPlayItf play = NULL;
     XAQNXBufferQueueSinkItf queue = NULL;
+    XAAndroidBufferQueueItf input_queue = NULL;
     screen_window_t decoder_window = NULL;
     XADataLocator_URI uri_locator;
+    XADataLocator_QNXBufferQueue input_locator;
     XADataFormat_MIME mime_format;
     XADataSource data_source;
     XADataLocator_QNXScreenBufferQueue video_locator;
     XADataSink video_sink;
-    XAInterfaceID interfaces[2];
-    XAboolean required[2] = { XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE };
+    XAInterfaceID interfaces[3];
+    XAboolean required[3] = {
+        XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE
+    };
+    XAAndroidBufferItem eos_item;
     PlaybackSignals signals;
     char uri[1400];
+    unsigned char *input_bytes = NULL;
+    size_t input_size = 0;
     int64_t frame_times[E22_MAX_FRAMES];
     int frame_count = 0;
     int import_failures = 0;
@@ -643,12 +650,46 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
         !create_decoder_window(state, &decoder_window))
         goto cleanup;
 
-    uri_locator.locatorType = XA_DATALOCATOR_URI;
-    uri_locator.pURI = (const XAchar *)uri;
     mime_format.formatType = XA_DATAFORMAT_MIME;
     mime_format.pMimeType = (const XAchar *)"video/mp4";
     mime_format.containerType = XA_CONTAINERTYPE_MP4;
-    data_source.pLocator = &uri_locator;
+    if (buffer_source) {
+        FILE *input_file;
+        long file_size;
+
+        if (strncmp(uri, "file://", 7) != 0) {
+            log_line("E22_IO_ERROR operation=buffer-source-uri uri=%s", uri);
+            goto cleanup;
+        }
+        input_file = fopen(uri + 7, "rb");
+        if (!input_file || fseek(input_file, 0, SEEK_END) != 0 ||
+                (file_size = ftell(input_file)) <= 0 ||
+                file_size > 64 * 1024 * 1024L ||
+                fseek(input_file, 0, SEEK_SET) != 0) {
+            log_line("E22_IO_ERROR operation=buffer-source-open path=%s errno=%d",
+                uri + 7, errno);
+            if (input_file)
+                fclose(input_file);
+            goto cleanup;
+        }
+        input_size = (size_t)file_size;
+        input_bytes = malloc(input_size);
+        if (!input_bytes ||
+                fread(input_bytes, 1, input_size, input_file) != input_size) {
+            log_line("E22_IO_ERROR operation=buffer-source-read path=%s bytes=%u errno=%d",
+                uri + 7, (unsigned)input_size, errno);
+            fclose(input_file);
+            goto cleanup;
+        }
+        fclose(input_file);
+        input_locator.locatorType = XA_DATALOCATOR_QNXBUFFERQUEUE;
+        input_locator.numBuffers = 2;
+        data_source.pLocator = &input_locator;
+    } else {
+        uri_locator.locatorType = XA_DATALOCATOR_URI;
+        uri_locator.pURI = (const XAchar *)uri;
+        data_source.pLocator = &uri_locator;
+    }
     data_source.pFormat = &mime_format;
     video_locator.locatorType = XAQ_DATALOCATOR_SCREENBUFFERQUEUE;
     video_locator.hWindowContext = (XANativeHandle)state->screen_context;
@@ -657,13 +698,16 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     video_sink.pFormat = NULL;
     interfaces[0] = XA_IID_PLAY;
     interfaces[1] = XA_IID_QNXVIDEOBUFFERQUEUESINK;
+    interfaces[2] = XA_IID_ANDROIDVIDEOBUFFERQUEUESOURCE;
 
-    log_line("E22_FIXTURE_BEGIN file=%s expected=%dx%d@%d uri=%s",
+    log_line("E22_FIXTURE_BEGIN file=%s expected=%dx%d@%d source=%s uri=%s",
         fixture->file_name, fixture->expected_width,
-        fixture->expected_height, fixture->expected_fps, uri);
+        fixture->expected_height, fixture->expected_fps,
+        buffer_source ? "qnx-buffer-queue" : "uri", uri);
     if (!xa_ok((*engine)->CreateMediaPlayer(engine, &player_object,
             &data_source, NULL, NULL, &video_sink, NULL, NULL,
-            2, interfaces, required), "create-media-player") ||
+            buffer_source ? 3 : 2, interfaces, required),
+            "create-media-player") ||
         !xa_ok((*player_object)->Realize(player_object, XA_BOOLEAN_FALSE),
             "realize-media-player") ||
         !xa_ok((*player_object)->GetInterface(player_object, XA_IID_PLAY,
@@ -677,6 +721,21 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             XA_PLAYEVENT_HEADATEND | XA_PLAYEVENT_HEADSTALLED),
             "set-play-callback-mask"))
         goto cleanup;
+    if (buffer_source) {
+        memset(&eos_item, 0, sizeof(eos_item));
+        eos_item.itemKey = XA_ANDROID_ITEMKEY_EOS;
+        if (!xa_ok((*player_object)->GetInterface(player_object,
+                XA_IID_ANDROIDVIDEOBUFFERQUEUESOURCE, &input_queue),
+                "get-video-input-buffer-queue") ||
+            !xa_ok((*input_queue)->Enqueue(input_queue, input_bytes,
+                input_bytes, (XAuint32)input_size, NULL, 0),
+                "enqueue-video-input") ||
+            !xa_ok((*input_queue)->Enqueue(input_queue, NULL, NULL, 0,
+                &eos_item, sizeof(eos_item)), "enqueue-video-eos"))
+            goto cleanup;
+        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 container=mp4",
+            fixture->file_name, (unsigned)input_size);
+    }
 
     (void)getrusage(RUSAGE_SELF, &usage_start);
     start_ns = monotonic_ns();
@@ -823,6 +882,7 @@ cleanup:
         (*player_object)->Destroy(player_object);
     if (decoder_window)
         (void)screen_destroy_window(decoder_window);
+    free(input_bytes);
     return passed;
 }
 
@@ -888,10 +948,17 @@ int main(void)
     for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); ++index) {
         if (g_stop_requested)
             break;
-        if (run_fixture(&renderer, engine, &fixtures[index]))
+        if (run_fixture(&renderer, engine, &fixtures[index], false))
             ++passed;
         else
             log_line("E22_FIXTURE_ABORT index=%u", (unsigned)index);
+    }
+    if (!g_stop_requested) {
+        if (run_fixture(&renderer, engine, &fixtures[0], true))
+            ++passed;
+        else
+            log_line("E22_FIXTURE_ABORT index=%u source=qnx-buffer-queue",
+                (unsigned)(sizeof(fixtures) / sizeof(fixtures[0])));
     }
 
 cleanup:
@@ -903,9 +970,9 @@ cleanup:
         bps_shutdown();
     }
     log_line("E22_PROBE_RESULT status=%s passed=%d total=%u stop=%d",
-        passed == (int)(sizeof(fixtures) / sizeof(fixtures[0])) ? "pass" : "fail",
-        passed, (unsigned)(sizeof(fixtures) / sizeof(fixtures[0])),
+        passed == (int)(sizeof(fixtures) / sizeof(fixtures[0])) + 1 ? "pass" : "fail",
+        passed, (unsigned)(sizeof(fixtures) / sizeof(fixtures[0])) + 1,
         g_stop_requested ? 1 : 0);
-    return passed == (int)(sizeof(fixtures) / sizeof(fixtures[0])) ?
+    return passed == (int)(sizeof(fixtures) / sizeof(fixtures[0])) + 1 ?
         EXIT_SUCCESS : EXIT_FAILURE;
 }

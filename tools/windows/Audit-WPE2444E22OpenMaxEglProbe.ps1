@@ -39,7 +39,7 @@ foreach ($candidate in $candidates) {
     $unfolded = $text -replace "`r?`n[ `t]+", ''
     if ($text -notmatch '(?m)^Application-Development-Mode:\s*false\s*$' -or
         $text -notmatch '(?m)^Package-Id:\s*testRel_' -or
-        $text -notmatch '(?m)^(?:Application|Package)-Version:\s*1\.0\.0\.221\s*$' -or
+        $text -notmatch '(?m)^(?:Application|Package)-Version:\s*1\.0\.0\.222\s*$' -or
         $text -notmatch "(?m)^Application-Name:\s*$([regex]::Escape($candidate.ApplicationName))\s*$") {
         throw "E22 $($candidate.Flavor) identity contract failed"
     }

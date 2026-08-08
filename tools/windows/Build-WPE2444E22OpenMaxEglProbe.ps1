@@ -37,8 +37,8 @@ function Write-Descriptor(
     <id>$ApplicationId</id>
     <name>$ApplicationName</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>221</buildId>
-    <description>Q20 OpenMAX AL Screen EGLImage 720-class 60fps probe</description>
+    <buildId>222</buildId>
+    <description>Q20 OpenMAX AL URI and buffer-queue Screen EGLImage 720-class 60fps probe</description>
     <author>BB10Browser44</author>
     <asset path="staging/$ExecutableName" entry="true" type="Qnx/Elf">$ExecutableName</asset>
     <asset path="staging/e22-display-on" type="Qnx/Elf">e22-display-on</asset>
@@ -181,12 +181,13 @@ try {
         }
 
         $manifestRows = [Collections.Generic.List[string]]::new()
-        $manifestRows.Add('schema=e22-openmax-egl-probe-v1')
+        $manifestRows.Add('schema=e22-openmax-egl-probe-v2')
         $manifestRows.Add('status=pass')
         $manifestRows.Add("source_commit=$commit")
         $manifestRows.Add("build_flavor=$($flavor.Name)")
         $manifestRows.Add('target_max_dimensions=720x720')
         $manifestRows.Add('target_fps=60')
+        $manifestRows.Add('input_modes=uri,qnx-buffer-queue-mp4')
         $manifestRows.Add('decoder=OpenMAXAL-AVC')
         $manifestRows.Add('render=screen-buffer-eglimage-gles2')
         $manifestRows.Add('ownership=glFinish-before-Done')
