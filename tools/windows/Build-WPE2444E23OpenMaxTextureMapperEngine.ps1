@@ -17,9 +17,9 @@ $headerTemplatePath = Join-Path $AppRoot `
 $patchSha256 =
     '47be7720b2697335fec5f79e7d900c4e9ccae53e44fd1911fbaf1307e5bf7551'
 $cppTemplateSha256 =
-    '34c136ed55fd0d60e77b34af82216ca8cfc6ae6cd79aed59bb95af71b2a5e81f'
+    'c5baa612c596f63378d6180e7c961a5a109671ead5a6136c323b51b42456dc1c'
 $headerTemplateSha256 =
-    'f3b3a85d665b95829cbe616cbb85b9958e12050d17ce73aa8d2efd4b6500f70f'
+    '45c951bc5ca0a61d1fc879b8001bb81c831ce9d165a34bfe7051a6a3eb01d4b5'
 $parentEngineSha256 =
     '6b0e907465e5838e521ccd51a97e2640c6a5bcfd987b0c1c0b97567c026e5ccc'
 $marker = 'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23'
@@ -310,6 +310,7 @@ test "`$engine_sha" != '$parentEngineSha256'
 grep -aFq '$marker' "`$engine"
 grep -aFq '$downloadMarker' "`$engine"
 grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_COMPOSITOR_LIFETIME_E21' "`$engine"
+grep -aFq 'stage=playback-summary decoded=%llu presented=%llu' "`$engine"
 grep -aFq webkitglvideosink "`$engine"
 
 step=abi
@@ -348,6 +349,9 @@ step=manifest
   echo external_holepunch=on-backend-registration-only
   echo external_screen_overlay=off
   echo javascript_playback_bridge=off
+  echo standard_repaint_notification=on
+  echo standard_frame_metrics=decoded-plus-dropped
+  echo standard_fullscreen=on
   echo gstreamer=on
   echo media_source=on
   echo web_audio=on

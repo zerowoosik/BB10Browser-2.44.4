@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <screen/screen.h>
 #include <unistd.h>
 #include <wtf/ThreadSafeRefCounted.h>
@@ -787,15 +788,18 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
         (void)unlink(m_localMediaPath);
         m_localMediaPath[0] = '\0';
     }
-    if (m_presentedFrames || m_lateDroppedFrames || m_coalescedFrames) {
+    if (m_decodedFrames || m_presentedFrames || m_lateDroppedFrames
+        || m_coalescedFrames) {
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23 stage=playback-summary presented=%llu late_dropped=%llu coalesced=%llu\n",
+            "BB10_QNX_OPENMAX_E23 stage=playback-summary decoded=%llu presented=%llu late_dropped=%llu coalesced=%llu\n",
+            static_cast<unsigned long long>(m_decodedFrames),
             static_cast<unsigned long long>(m_presentedFrames),
             static_cast<unsigned long long>(m_lateDroppedFrames),
             static_cast<unsigned long long>(m_coalescedFrames));
         std::fflush(stderr);
     }
     m_seenFirstFrame = false;
+    m_decodedFrames = 0;
     m_presentedFrames = 0;
     m_lateDroppedFrames = 0;
     m_coalescedFrames = 0;
@@ -980,6 +984,7 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
             frame = QNXOpenMAXFrame::create(Ref { *m_session }, item);
             if (!frame)
                 continue;
+            ++m_decodedFrames;
         }
 
         if (frame->size().width() > 720 || frame->size().height() > 720) {
@@ -1009,8 +1014,11 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
             continue;
         }
         if (m_pageVisible
-            && scheduleFrameForCompositor(frame.releaseNonNull()))
+            && scheduleFrameForCompositor(frame.releaseNonNull())) {
             ++m_presentedFrames;
+            if (auto player = m_player.get())
+                player->repaint();
+        }
         break;
     }
 
@@ -1034,6 +1042,27 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
 }
 
 #endif // USE(QNX_OPENMAX_VIDEO)
+
+unsigned MediaPlayerPrivateHolePunch::decodedFrameCount() const
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    return static_cast<unsigned>(std::min<uint64_t>(m_decodedFrames,
+        std::numeric_limits<unsigned>::max()));
+#else
+    return 0;
+#endif
+}
+
+unsigned MediaPlayerPrivateHolePunch::droppedFrameCount() const
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    auto dropped = m_lateDroppedFrames + m_coalescedFrames;
+    return static_cast<unsigned>(std::min<uint64_t>(dropped,
+        std::numeric_limits<unsigned>::max()));
+#else
+    return 0;
+#endif
+}
 
 void MediaPlayerPrivateHolePunch::play()
 {

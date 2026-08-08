@@ -100,6 +100,8 @@ public:
     bool supportsFullscreen() const final { return true; }
     bool supportsAcceleratedRendering() const final { return true; }
     bool shouldIgnoreIntrinsicSize() final { return false; }
+    unsigned decodedFrameCount() const final;
+    unsigned droppedFrameCount() const final;
 
     void swapBuffersIfNeeded() final;
 #if !USE(NICOSIA)
@@ -154,6 +156,7 @@ private:
     bool m_downloadPending { false };
     bool m_playWhenReady { false };
     bool m_seenFirstFrame { false };
+    uint64_t m_decodedFrames { 0 };
     uint64_t m_presentedFrames { 0 };
     uint64_t m_lateDroppedFrames { 0 };
     uint64_t m_coalescedFrames { 0 };
