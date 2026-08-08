@@ -866,7 +866,7 @@ void MediaPlayerPrivateHolePunch::pushTextureToCompositor()
         Locker locker { m_frameLock };
         frame = WTFMove(m_frameForUpload);
     }
-    if (!frame || !m_pageVisible)
+    if (!frame || !m_pageVisible.load(std::memory_order_acquire))
         return;
 
     EGLDisplay display = eglGetCurrentDisplay();
@@ -1013,7 +1013,7 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
             ++m_lateDroppedFrames;
             continue;
         }
-        if (m_pageVisible
+        if (m_pageVisible.load(std::memory_order_acquire)
             && scheduleFrameForCompositor(frame.releaseNonNull())) {
             ++m_presentedFrames;
             if (auto player = m_player.get())
@@ -1073,9 +1073,10 @@ void MediaPlayerPrivateHolePunch::play()
         started = m_session->play();
         if (started)
             m_pollTimer.startRepeating(8_ms);
-    } else if (m_downloadPending)
+    } else if (m_downloadPending) {
+        m_pollTimer.startRepeating(50_ms);
         started = true;
-    else if (m_url.startsWith("file://"_s))
+    } else if (m_url.startsWith("file://"_s))
         started = createSession(m_url.utf8());
     else
         started = startDownload();
@@ -1152,7 +1153,7 @@ void MediaPlayerPrivateHolePunch::setMuted(bool muted)
 
 void MediaPlayerPrivateHolePunch::setPageIsVisible(bool visible, String&&)
 {
-    m_pageVisible = visible;
+    m_pageVisible.store(visible, std::memory_order_release);
     if (!visible)
         pushBlankBuffer();
 }

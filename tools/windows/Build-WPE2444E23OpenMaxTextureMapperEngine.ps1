@@ -17,9 +17,9 @@ $headerTemplatePath = Join-Path $AppRoot `
 $patchSha256 =
     '47be7720b2697335fec5f79e7d900c4e9ccae53e44fd1911fbaf1307e5bf7551'
 $cppTemplateSha256 =
-    'c5baa612c596f63378d6180e7c961a5a109671ead5a6136c323b51b42456dc1c'
+    '97a91970702f8bdd1a8768d88cb40078db63c0bde232137be2c91a466e97a726'
 $headerTemplateSha256 =
-    '45c951bc5ca0a61d1fc879b8001bb81c831ce9d165a34bfe7051a6a3eb01d4b5'
+    'cb1e32ebbfb0db63fc8e1b014215fe651526c9c97009b4c48e160333534861ba'
 $parentEngineSha256 =
     '6b0e907465e5838e521ccd51a97e2640c6a5bcfd987b0c1c0b97567c026e5ccc'
 $marker = 'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23'

@@ -15,6 +15,7 @@
 
 #include "MediaPlayerPrivate.h"
 #include "PlatformLayer.h"
+#include <atomic>
 #include <wtf/Lock.h>
 #include <wtf/RefCounted.h>
 #include <wtf/RunLoop.h>
@@ -139,7 +140,7 @@ private:
     bool m_paused { true };
     bool m_hasVideo { true };
     bool m_hasAudio { true };
-    bool m_pageVisible { true };
+    std::atomic<bool> m_pageVisible { true };
     bool m_seeking { false };
     double m_duration { 0 };
     double m_currentTime { 0 };
