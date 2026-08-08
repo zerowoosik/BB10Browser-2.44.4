@@ -133,8 +133,8 @@ test -s /source/.bb10-e23-openmax-ready-r3-complete
 test -s /source/.bb10-e23-r4-clone-complete
 grep -Fxq role=source /source/.bb10-e23-r4-clone-complete
 test "`$(sha256sum "`$media_player" | awk '{print `$1}')" = '$parentMediaPlayerSha256'
-test "`$(sha256sum /artifacts/E23_OPENMAX_READY_R3_ENGINE_MANIFEST.txt | awk '{print `$1}')" = '$r3ManifestSha256'
-test "`$(sha256sum /artifacts/E23_OPENMAX_READY_R3_COMPLETE.sha256 | awk '{print `$1}')" = '$r3CompleteSha256'
+test "`$(sha256sum /artifacts/bootstrap/E23_OPENMAX_READY_R3_ENGINE_MANIFEST.txt | awk '{print `$1}')" = '$r3ManifestSha256'
+test "`$(sha256sum /artifacts/bootstrap/E23_OPENMAX_READY_R3_COMPLETE.sha256 | awk '{print `$1}')" = '$r3CompleteSha256'
 cp /inputs/tools/media/patch-wpe2444-qnx-openmax-untyped-e23-r4.sh "`$patch"
 sed -i 's/\r`$//' "`$patch"
 test "`$(sha256sum "`$patch" | awk '{print `$1}')" = '$patchSha256'
