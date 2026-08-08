@@ -47,4 +47,10 @@
             }
         });
     } catch (ignoredPolicyMarker) { }
+    try {
+        console.log('BB10_E23_YOUTUBE_POLICY mode=' +
+            (bypass ? 'mse-control' : 'progressive-h264-aac') +
+            ' mediasource_disabled=' + disabled +
+            ' html_media_element=unchanged controls=site-owned');
+    } catch (ignoredConsole) { }
 }());
