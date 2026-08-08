@@ -702,17 +702,21 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
         }
         buffer = (screen_buffer_t)item->pBufferData;
         /*
-         * QNX's Screen buffer queue returns an item with a null buffer and
-         * ETIMEDOUT after the final decoded frame on this device.  The play
-         * callback does not necessarily report HEADATEND before that drain
-         * marker.  Accept it only after the fixture's exact expected frame
-         * count; the same condition before then remains a hard failure.
+         * QNX's Screen buffer queue returns an item with a null buffer after
+         * the final decoded frame on this device.  It does not set errno and
+         * the play callback does not necessarily report HEADATEND first.
+         * Accept the empty item only after the fixture's exact expected frame
+         * count; the same item before then remains a hard failure.
          */
-        if (!buffer && errno == ETIMEDOUT &&
-                frame_count >= fixture->expected_frames) {
+        if (!buffer && frame_count >= fixture->expected_frames) {
             drained_after_expected_frames = 1;
-            log_line("E22_DRAIN file=%s frames=%d condition=expected-frames-timeout",
+            log_line("E22_DRAIN file=%s frames=%d condition=expected-frames-empty-item",
                 fixture->file_name, frame_count);
+            if (!xa_ok((*queue)->Done(queue, item),
+                    "return-video-drain-item")) {
+                drained_after_expected_frames = 0;
+                ++invalid_buffers;
+            }
             break;
         }
         if (!buffer || screen_get_buffer_property_iv(buffer,
