@@ -707,7 +707,9 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     video_sink.pFormat = NULL;
     interfaces[0] = XA_IID_PLAY;
     interfaces[1] = XA_IID_QNXVIDEOBUFFERQUEUESINK;
-    interfaces[2] = XA_IID_ANDROIDVIDEOBUFFERQUEUESOURCE;
+    /* The generic queue accepts encoded audio/video packets.  The VIDEO
+     * queue source is for already-decoded Screen/Camera video buffers. */
+    interfaces[2] = XA_IID_ANDROIDBUFFERQUEUESOURCE;
 
     log_line("E22_FIXTURE_BEGIN file=%s expected=%dx%d@%d source=%s uri=%s",
         fixture->file_name, fixture->expected_width,
@@ -734,7 +736,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
         memset(&eos_item, 0, sizeof(eos_item));
         eos_item.itemKey = XA_ANDROID_ITEMKEY_EOS;
         if (!xa_ok((*player_object)->GetInterface(player_object,
-                XA_IID_ANDROIDVIDEOBUFFERQUEUESOURCE, &input_queue),
+                XA_IID_ANDROIDBUFFERQUEUESOURCE, &input_queue),
                 "get-video-input-buffer-queue") ||
             !xa_ok((*input_queue)->Enqueue(input_queue, input_bytes,
                 input_bytes, (XAuint32)input_size, NULL, 0),
