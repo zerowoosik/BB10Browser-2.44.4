@@ -122,8 +122,7 @@ $vp9PluginSourceSha256 =
 $policyVariables = @"
 `$vp9PluginSourceSha256 =
     '12b3f8295ad3c83d9c2a9876277fff710de94f14d516a8a2b2642e0333559e8e'
-`$e23PolicyPath = Join-Path `$E23Root `
-    'tools\media\e23\e23-youtube-progressive-policy.js'
+`$e23PolicyPath = Join-Path `$E23Root 'tools\media\e23\e23-youtube-progressive-policy.js'
 `$e23PolicySha256 = '$policySha256'
 `$e23IntegrationSha256 = '$integrationSha256'
 `$e23SettingsSha256 = '$settingsSha256'
