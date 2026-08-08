@@ -184,6 +184,10 @@ Replace-Exact `
     "    'E21_B218_MEDIA_LIFETIME_R1_BAR_BUILD_OK ' +" `
     'success marker'
 
+# The generator itself is checked out with CRLF on Windows. Normalize every
+# inserted here-string before the generated Bash program is base64 encoded.
+$script:text = $script:text.Replace("`r`n", "`n")
+
 foreach ($required in @(
     '$baseBuildId = 217',
     '$buildId = 218',
