@@ -92,11 +92,11 @@ common_flags=(
   -L"$qnx_target/lib" -L"$qnx_target/usr/lib"
   -Wl,-z,now -lOpenMAXAL -lscreen -lEGL -lGLESv2 -lbps
 )
-arm-blackberry-qnx8eabi-gcc -O0 -g3 \
-  -DE22_BUILD_FLAVOR='"Debug"' "${common_flags[@]}" \
+arm-blackberry-qnx8eabi-gcc -O0 -g3 -DE22_BUILD_DEBUG=1 \
+  "${common_flags[@]}" \
   -o /out/e22-openmax-egl-probe-debug
 arm-blackberry-qnx8eabi-gcc -O3 -DNDEBUG \
-  -DE22_BUILD_FLAVOR='"Release"' "${common_flags[@]}" \
+  "${common_flags[@]}" \
   -o /out/e22-openmax-egl-probe-release
 for binary in /out/e22-openmax-egl-probe-*; do
   arm-blackberry-qnx8eabi-readelf -h "$binary" \
@@ -210,4 +210,3 @@ finally {
     }
     Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
 }
-

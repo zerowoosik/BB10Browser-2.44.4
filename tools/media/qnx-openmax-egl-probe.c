@@ -13,6 +13,7 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <OMXAL/OpenMAXAL.h>
+#include <OMXAL/OpenMAXAL_Android.h>
 #include <OMXAL/OpenMAXAL_QNX.h>
 #include <bps/bps.h>
 #include <bps/navigator.h>
@@ -26,12 +27,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
-#ifndef E22_BUILD_FLAVOR
-#define E22_BUILD_FLAVOR "Unknown"
+#ifdef E22_BUILD_DEBUG
+#define E22_BUILD_FLAVOR "Debug"
+#else
+#define E22_BUILD_FLAVOR "Release"
 #endif
 
 #define E22_DISPLAY_WIDTH 720
