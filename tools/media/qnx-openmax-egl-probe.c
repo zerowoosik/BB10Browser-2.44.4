@@ -80,11 +80,6 @@ typedef struct {
     volatile sig_atomic_t stalled;
 } PlaybackSignals;
 
-typedef struct {
-    volatile sig_atomic_t terminated;
-    volatile XAresult result;
-} ObjectSignals;
-
 static volatile sig_atomic_t g_stop_requested;
 
 static void log_line(const char *format, ...)
@@ -118,6 +113,16 @@ static void handle_signal(int signal_number)
     g_stop_requested = 1;
 }
 
+static void handle_realize_alarm(int signal_number)
+{
+    static const char message[] =
+        "E22_REALIZE_WATCHDOG status=timeout stage=sync-prequeued\n";
+
+    (void)signal_number;
+    (void)write(STDOUT_FILENO, message, sizeof(message) - 1);
+    _exit(124);
+}
+
 static void XAAPIENTRY play_callback(
     XAPlayItf caller, void *context, XAuint32 event)
 {
@@ -130,21 +135,6 @@ static void XAAPIENTRY play_callback(
         signals->reached_end = 1;
     if (event & XA_PLAYEVENT_HEADSTALLED)
         signals->stalled = 1;
-}
-
-static void XAAPIENTRY object_callback(
-    XAObjectItf caller, const void *context, XAuint32 event,
-    XAresult result, XAuint32 param, void *interface_pointer)
-{
-    ObjectSignals *signals = (ObjectSignals *)context;
-
-    (void)caller;
-    (void)param;
-    (void)interface_pointer;
-    if (!signals || event != XA_OBJECT_EVENT_ASYNC_TERMINATION)
-        return;
-    signals->result = result;
-    signals->terminated = 1;
 }
 
 static bool xa_ok(XAresult result, const char *operation)
@@ -640,7 +630,6 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     };
     XAAndroidBufferItem eos_item;
     PlaybackSignals signals;
-    ObjectSignals object_signals;
     char uri[1400];
     unsigned char *input_bytes = NULL;
     size_t input_size = 0;
@@ -662,11 +651,8 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     struct rusage usage_start;
     struct rusage usage_end;
     bool passed = false;
-    bool input_bytes_queued = false;
-    bool input_eos_queued = false;
 
     memset(&signals, 0, sizeof(signals));
-    memset(&object_signals, 0, sizeof(object_signals));
     memset(frame_times, 0, sizeof(frame_times));
     memset(&usage_start, 0, sizeof(usage_start));
     memset(&usage_end, 0, sizeof(usage_end));
@@ -745,95 +731,41 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
 
     if (buffer_source) {
         XAresult interface_result;
-        XAuint32 object_state = XA_OBJECT_STATE_UNREALIZED;
-        int64_t realize_deadline_ns = monotonic_ns() + 10000000000LL;
 
         memset(&eos_item, 0, sizeof(eos_item));
         eos_item.itemKey = XA_ANDROID_ITEMKEY_EOS;
-        if (!xa_ok((*player_object)->RegisterCallback(player_object,
-                object_callback, &object_signals),
-                "register-object-callback"))
-            goto cleanup;
-
-        /* On this BB10 OpenMAX AL implementation synchronous Realize waits
-         * for enough MPEG-TS input to identify the stream.  Start it
-         * asynchronously, obtain the requested source queue as soon as the
-         * implementation exposes it, and feed the stream while realization
-         * is in progress.  The deadline prevents another unkillable probe. */
         interface_result = (*player_object)->GetInterface(player_object,
             XA_IID_ANDROIDBUFFERQUEUESOURCE, &input_queue);
         log_line("E22_INPUT_INTERFACE file=%s phase=pre-realize result=0x%08x available=%d",
             fixture->file_name, (unsigned)interface_result,
             interface_result == XA_RESULT_SUCCESS ? 1 : 0);
-        if (interface_result != XA_RESULT_SUCCESS)
-            input_queue = NULL;
-        if (!xa_ok((*player_object)->Realize(player_object, XA_BOOLEAN_TRUE),
-                "realize-media-player-async"))
+        if (!xa_ok(interface_result, "get-video-input-buffer-queue") ||
+            !xa_ok((*input_queue)->Enqueue(input_queue, input_bytes,
+                input_bytes, (XAuint32)input_size, NULL, 0),
+                "enqueue-video-input-pre-realize") ||
+            !xa_ok((*input_queue)->Enqueue(input_queue, NULL, NULL, 0,
+                &eos_item, sizeof(eos_item)),
+                "enqueue-video-eos-pre-realize"))
             goto cleanup;
-        log_line("E22_REALIZE_ASYNC file=%s status=started deadline_ms=10000",
+        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 format=mpeg2ts-avc phase=pre-realize",
+            fixture->file_name, (unsigned)input_size);
+
+        /* This BB10 implementation exposes the encoded source queue before
+         * Realize but returns FEATURE_UNSUPPORTED for asynchronous Realize.
+         * Prequeue the complete bounded fixture, then use synchronous
+         * Realize.  SIGALRM exits this disposable probe if the vendor stack
+         * ever blocks despite having input, so it cannot remain hot in the
+         * background again. */
+        log_line("E22_REALIZE_SYNC file=%s status=starting watchdog_s=12 input=prequeued",
             fixture->file_name);
-
-        while (!g_stop_requested && monotonic_ns() < realize_deadline_ns) {
-            XAresult state_result;
-
-            if (!input_queue) {
-                interface_result = (*player_object)->GetInterface(player_object,
-                    XA_IID_ANDROIDBUFFERQUEUESOURCE, &input_queue);
-                if (interface_result != XA_RESULT_SUCCESS)
-                    input_queue = NULL;
-                else
-                    log_line("E22_INPUT_INTERFACE file=%s phase=realizing result=0x%08x available=1",
-                        fixture->file_name, (unsigned)interface_result);
-            }
-            if (input_queue && !input_bytes_queued) {
-                XAresult enqueue_result = (*input_queue)->Enqueue(input_queue,
-                    input_bytes, input_bytes, (XAuint32)input_size, NULL, 0);
-                if (enqueue_result == XA_RESULT_SUCCESS) {
-                    input_bytes_queued = true;
-                    log_line("E22_INPUT_BYTES file=%s bytes=%u status=queued",
-                        fixture->file_name, (unsigned)input_size);
-                }
-            }
-            if (input_queue && input_bytes_queued && !input_eos_queued) {
-                XAresult enqueue_result = (*input_queue)->Enqueue(input_queue,
-                    NULL, NULL, 0, &eos_item, sizeof(eos_item));
-                if (enqueue_result == XA_RESULT_SUCCESS) {
-                    input_eos_queued = true;
-                    log_line("E22_INPUT_EOS file=%s status=queued",
-                        fixture->file_name);
-                }
-            }
-
-            state_result = (*player_object)->GetState(player_object,
-                &object_state);
-            if (state_result != XA_RESULT_SUCCESS) {
-                log_line("E22_XA_ERROR operation=get-player-state result=0x%08x",
-                    (unsigned)state_result);
-                break;
-            }
-            if (object_state == XA_OBJECT_STATE_REALIZED &&
-                    input_bytes_queued && input_eos_queued)
-                break;
-            if (object_signals.terminated &&
-                    object_signals.result != XA_RESULT_SUCCESS)
-                break;
-            usleep(10000);
-        }
-        if (object_state != XA_OBJECT_STATE_REALIZED ||
-                !input_bytes_queued || !input_eos_queued) {
-            log_line("E22_REALIZE_TIMEOUT file=%s state=%u interface=%d bytes=%d eos=%d callback=%d result=0x%08x",
-                fixture->file_name, (unsigned)object_state,
-                input_queue ? 1 : 0, input_bytes_queued ? 1 : 0,
-                input_eos_queued ? 1 : 0,
-                object_signals.terminated ? 1 : 0,
-                (unsigned)object_signals.result);
-            (*player_object)->AbortAsyncOperation(player_object);
+        alarm(12);
+        interface_result = (*player_object)->Realize(player_object,
+            XA_BOOLEAN_FALSE);
+        alarm(0);
+        if (!xa_ok(interface_result, "realize-media-player-prequeued"))
             goto cleanup;
-        }
-        log_line("E22_REALIZE_COMPLETE file=%s state=%u callback=%d result=0x%08x",
-            fixture->file_name, (unsigned)object_state,
-            object_signals.terminated ? 1 : 0,
-            (unsigned)object_signals.result);
+        log_line("E22_REALIZE_COMPLETE file=%s mode=sync-prequeued",
+            fixture->file_name);
     } else if (!xa_ok((*player_object)->Realize(player_object,
             XA_BOOLEAN_FALSE), "realize-media-player")) {
         goto cleanup;
@@ -850,11 +782,6 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             XA_PLAYEVENT_HEADATEND | XA_PLAYEVENT_HEADSTALLED),
             "set-play-callback-mask"))
         goto cleanup;
-    if (buffer_source) {
-        log_line("E22_INPUT_QUEUE file=%s bytes=%u buffers=2 format=mpeg2ts-avc",
-            fixture->file_name, (unsigned)input_size);
-    }
-
     (void)getrusage(RUSAGE_SELF, &usage_start);
     start_ns = monotonic_ns();
     hard_deadline_ns = start_ns + 30000000000LL;
@@ -994,6 +921,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     }
 
 cleanup:
+    alarm(0);
     if (play)
         (void)(*play)->SetPlayState(play, XA_PLAYSTATE_STOPPED);
     if (player_object)
@@ -1052,6 +980,7 @@ int main(void)
     initialize_log();
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
+    signal(SIGALRM, handle_realize_alarm);
     log_line("E22_PROBE_BEGIN flavor=%s pid=%ld target_max=720x720 "
         "target_fps=60 ownership=gpu-finish-before-done",
         E22_BUILD_FLAVOR, (long)getpid());

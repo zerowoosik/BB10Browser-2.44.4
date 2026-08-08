@@ -79,7 +79,8 @@ do {
         "if [ -f $logPath ]; then tail -120 $logPath; else echo E22_LOG_PENDING; fi")
     if ($LASTEXITCODE -ne 0) { throw 'Could not collect E22 device log' }
     $result = $lines -join "`n"
-    if ($result -match '(?m)^E22_PROBE_RESULT\s+') { break }
+    if ($result -match '(?m)^E22_PROBE_RESULT\s+' -or
+        $result -match '(?m)^E22_REALIZE_WATCHDOG\s+') { break }
 } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 $watch.Stop()
 $result | Write-Output
@@ -97,6 +98,9 @@ if ($RestoreDName) {
 }
 
 if ($result -notmatch '(?m)^E22_PROBE_RESULT\s+') {
+    if ($result -match '(?m)^E22_REALIZE_WATCHDOG\s+') {
+        throw 'E22 buffer-queue synchronous Realize hit its 12-second watchdog'
+    }
     throw "E22 probe timed out after $TimeoutSeconds seconds"
 }
 if ($result -notmatch '(?m)^E22_PROBE_RESULT status=pass\s+') {
@@ -104,4 +108,3 @@ if ($result -notmatch '(?m)^E22_PROBE_RESULT status=pass\s+') {
 }
 "E22_DEVICE_VALIDATION_OK flavor=$Flavor dname=$dname seconds=$([math]::Round($watch.Elapsed.TotalSeconds, 1))" |
     Write-Output
-
