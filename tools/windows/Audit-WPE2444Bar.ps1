@@ -302,7 +302,9 @@ if ($RequireE3PgoUse -and $ExpectedBuildId -lt 143) {
 $expectedAppVersion = if ($RequireE2PgoGenerate) {
     "b$ExpectedBuildId-e2-pgo-generate-r4"
 } elseif ($RequireE3PgoUse) {
-    if ($ExpectedBuildId -ge 226) {
+    if ($ExpectedBuildId -ge 227) {
+        "b$ExpectedBuildId-e3-pgo-use-openmax-untyped-r4"
+    } elseif ($ExpectedBuildId -ge 226) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-ready-r3"
     } elseif ($ExpectedBuildId -ge 225) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-routing-r2"
@@ -6154,6 +6156,11 @@ if ($ExpectedBuildId -ge 224) {
         'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
         'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
         'stage=playback-summary decoded=%llu presented=%llu'
+    )
+}
+if ($ExpectedBuildId -ge 227) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_OPENMAX_UNTYPED_E23_R4'
     )
 }
 if ($settingsText -notmatch '(?m)^jsc-ram=768\s*$' -or
