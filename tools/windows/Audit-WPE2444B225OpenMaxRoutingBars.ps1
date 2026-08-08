@@ -19,7 +19,7 @@ $expectedIntegrationSha256 =
 $expectedPolicySha256 =
     '0ea8f1f83201a5f383a0ee13786c1402505b4304f7dbcfc8ce89825740e42297'
 $expectedEngineSha256 =
-    'a1f0736092a21b6a13f3c8e0cf431fd72c6ff1b4ad57f73b0db72eee53ab7a9b'
+    'b7a50585ced90b740a38401e99e2f007437a77a3a98ab714016e05ff3894243a'
 $expectedWebProcessSha256 =
     '67448f76a532f266edae3005e63fadac317a955725b00de380133751efc1a7e1'
 $expectedNetworkProcessSha256 =
@@ -43,8 +43,8 @@ $expectedCompleteSha256 =
 $expectedVp9Sha256 =
     '41fb1aae29fa6e0c32aa7522616df0f2e13787aecb04b59c213ac623d533e3b3'
 $expectedBarSha256 = @{
-    Debug = '7180bdd6630add5e08f3da95797df438152a142fde9b1c4a120d8cddf955ab9b'
-    Release = '968ffad173094f235a64ed356493edb73423d023e4ca6bef9699b54f0e83753f'
+    Debug = '1c88b4a9de3610894484cd3bda93482811a5ae458e2d4b608a8c1700cf764887'
+    Release = '8a75397650561a5efc3658acb0f66ac2df0e854787237358c7356863a2ab428a'
 }
 
 function Get-LowerSha256 {
