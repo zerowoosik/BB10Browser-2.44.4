@@ -129,8 +129,9 @@ Replace-Exact 'E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt' `
     'E21_MEDIA_LIFETIME_ENGINE_MANIFEST.txt' 'engine manifest evidence'
 Replace-Exact 'E17_QNX_LLINT_SAFE_COMPLETE.sha256' `
     'E21_MEDIA_LIFETIME_COMPLETE.sha256' 'engine hash evidence'
-$oldRetainedMarker =
-    "grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' \"`$out/binaries/libWPEWebKit-2.0.so.1\""
+$oldRetainedMarker = @'
+grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' "$out/binaries/libWPEWebKit-2.0.so.1"
+'@
 $newRetainedMarker = @"
 grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_FRAME_COALESCE_E11 latest-frame=coalesced-nonblocking-v1' "`$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq 'BB10_WPE2444_QNX_GSTREAMER_COMPOSITOR_LIFETIME_E21' "`$out/binaries/libWPEWebKit-2.0.so.1"
