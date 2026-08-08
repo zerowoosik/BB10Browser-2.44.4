@@ -52,6 +52,8 @@ foreach ($candidate in $candidates) {
     $expected = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal)
     [void]$expected.Add($candidate.Entry)
+    [void]$expected.Add('native/bar-descriptor.xml')
+    [void]$expected.Add('native/blackberry-tablet-default-icon.png')
     [void]$expected.Add('native/e22-probe-manifest.txt')
     foreach ($name in $fixtureNames) {
         [void]$expected.Add("native/fixtures/$name")
@@ -63,4 +65,3 @@ foreach ($candidate in $candidates) {
     "E22_BAR_AUDIT_OK flavor=$($candidate.Flavor) sha256=$sha assets=$($assets.Count)" |
         Write-Output
 }
-
