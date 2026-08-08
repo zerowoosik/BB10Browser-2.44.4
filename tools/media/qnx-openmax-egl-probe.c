@@ -73,6 +73,7 @@ typedef struct {
     int expected_height;
     int expected_fps;
     int expected_frames;
+    bool has_audio;
 } Fixture;
 
 typedef struct {
@@ -144,6 +145,65 @@ static bool xa_ok(XAresult result, const char *operation)
     log_line("E22_XA_ERROR operation=%s result=0x%08x", operation,
         (unsigned)result);
     return false;
+}
+
+static void log_buffer_metadata(const Fixture *fixture, int frame_index,
+    const XAQNXBufferItem *item)
+{
+    const unsigned char *cursor;
+    size_t remaining;
+    unsigned metadata_index = 0;
+
+    if (frame_index >= 4 || !item)
+        return;
+    log_line("E22_BUFFER_METADATA file=%s frame=%d bytes=%u pointer=%p",
+        fixture->file_name, frame_index, (unsigned)item->itemsLength,
+        (const void *)item->pItems);
+    if (!item->pItems || item->itemsLength < sizeof(XAAndroidBufferItem))
+        return;
+
+    cursor = (const unsigned char *)item->pItems;
+    remaining = item->itemsLength;
+    while (remaining >= sizeof(XAAndroidBufferItem) && metadata_index < 16) {
+        const XAAndroidBufferItem *metadata =
+            (const XAAndroidBufferItem *)cursor;
+        size_t total_size = sizeof(XAAndroidBufferItem) + metadata->itemSize;
+        char hexadecimal[65];
+        size_t displayed = metadata->itemSize < 16 ? metadata->itemSize : 16;
+        size_t index;
+
+        if (total_size > remaining) {
+            log_line("E22_BUFFER_METADATA_ERROR file=%s frame=%d index=%u "
+                "key=%u size=%u remaining=%u", fixture->file_name,
+                frame_index, metadata_index, (unsigned)metadata->itemKey,
+                (unsigned)metadata->itemSize, (unsigned)remaining);
+            break;
+        }
+        for (index = 0; index < displayed; ++index)
+            (void)snprintf(hexadecimal + index * 2,
+                sizeof(hexadecimal) - index * 2, "%02x",
+                (unsigned)metadata->itemData[index]);
+        hexadecimal[displayed * 2] = '\0';
+        if (metadata->itemKey == XAQ_ITEMKEY_TIMESTAMP &&
+            metadata->itemSize >= sizeof(XAAint64)) {
+            XAAint64 timestamp = 0;
+
+            memcpy(&timestamp, metadata->itemData, sizeof(timestamp));
+            log_line("E22_BUFFER_METADATA_ITEM file=%s frame=%d index=%u "
+                "key=timestamp size=%u value=%lld hex=%s",
+                fixture->file_name, frame_index, metadata_index,
+                (unsigned)metadata->itemSize, (long long)timestamp,
+                hexadecimal);
+        } else {
+            log_line("E22_BUFFER_METADATA_ITEM file=%s frame=%d index=%u "
+                "key=%u size=%u hex=%s", fixture->file_name, frame_index,
+                metadata_index, (unsigned)metadata->itemKey,
+                (unsigned)metadata->itemSize, hexadecimal);
+        }
+        cursor += total_size;
+        remaining -= total_size;
+        ++metadata_index;
+    }
 }
 
 static void log_egl_error(const char *operation)
@@ -610,10 +670,12 @@ static bool make_fixture_uri(const char *file_name, char *uri,
 }
 
 static bool run_fixture(RenderState *state, XAEngineItf engine,
-    const Fixture *fixture, bool buffer_source)
+    XAObjectItf output_mix, const Fixture *fixture, bool buffer_source)
 {
     XAObjectItf player_object = NULL;
     XAPlayItf play = NULL;
+    XASeekItf seek = NULL;
+    XAVolumeItf volume = NULL;
     XAQNXBufferQueueSinkItf queue = NULL;
     XAAndroidBufferQueueItf input_queue = NULL;
     screen_window_t decoder_window = NULL;
@@ -622,11 +684,14 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     XADataFormat_MIME mime_format;
     XADataFormat_MIME input_mime_format;
     XADataSource data_source;
+    XADataLocator_OutputMix audio_locator;
+    XADataSink audio_sink;
     XADataLocator_QNXScreenBufferQueue video_locator;
     XADataSink video_sink;
-    XAInterfaceID interfaces[3];
-    XAboolean required[3] = {
-        XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE
+    XAInterfaceID interfaces[5];
+    XAboolean required[5] = {
+        XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE, XA_BOOLEAN_FALSE,
+        XA_BOOLEAN_FALSE, XA_BOOLEAN_TRUE
     };
     XAAndroidBufferItem eos_item;
     PlaybackSignals signals;
@@ -651,6 +716,8 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     struct rusage usage_start;
     struct rusage usage_end;
     bool passed = false;
+    XAresult seek_interface_result = XA_RESULT_FEATURE_UNSUPPORTED;
+    XAresult volume_interface_result = XA_RESULT_FEATURE_UNSUPPORTED;
 
     memset(&signals, 0, sizeof(signals));
     memset(frame_times, 0, sizeof(frame_times));
@@ -711,19 +778,25 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     video_locator.hWindow = (XANativeHandle)decoder_window;
     video_sink.pLocator = &video_locator;
     video_sink.pFormat = NULL;
+    audio_locator.locatorType = XA_DATALOCATOR_OUTPUTMIX;
+    audio_locator.outputMix = output_mix;
+    audio_sink.pLocator = &audio_locator;
+    audio_sink.pFormat = NULL;
     interfaces[0] = XA_IID_PLAY;
     interfaces[1] = XA_IID_QNXVIDEOBUFFERQUEUESINK;
+    interfaces[2] = XA_IID_SEEK;
+    interfaces[3] = XA_IID_VOLUME;
     /* The generic queue accepts encoded audio/video packets.  The VIDEO
      * queue source is for already-decoded Screen/Camera video buffers. */
-    interfaces[2] = XA_IID_ANDROIDBUFFERQUEUESOURCE;
+    interfaces[4] = XA_IID_ANDROIDBUFFERQUEUESOURCE;
 
     log_line("E22_FIXTURE_BEGIN file=%s expected=%dx%d@%d source=%s uri=%s",
         fixture->file_name, fixture->expected_width,
         fixture->expected_height, fixture->expected_fps,
         buffer_source ? "qnx-buffer-queue" : "uri", uri);
     if (!xa_ok((*engine)->CreateMediaPlayer(engine, &player_object,
-            &data_source, NULL, NULL, &video_sink, NULL, NULL,
-            buffer_source ? 3 : 2, interfaces, required),
+            &data_source, NULL, &audio_sink, &video_sink, NULL, NULL,
+            buffer_source ? 5 : 4, interfaces, required),
             "create-media-player"))
         goto cleanup;
     log_line("E22_PLAYER_CREATED file=%s source=%s",
@@ -782,6 +855,25 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             XA_PLAYEVENT_HEADATEND | XA_PLAYEVENT_HEADSTALLED),
             "set-play-callback-mask"))
         goto cleanup;
+    seek_interface_result = (*player_object)->GetInterface(player_object,
+        XA_IID_SEEK, &seek);
+    volume_interface_result = (*player_object)->GetInterface(player_object,
+        XA_IID_VOLUME, &volume);
+    log_line("E22_PLAYER_INTERFACES file=%s seek_result=0x%08x seek=%d "
+        "volume_result=0x%08x volume=%d audio_track=%d output_mix=%d",
+        fixture->file_name, (unsigned)seek_interface_result,
+        seek_interface_result == XA_RESULT_SUCCESS ? 1 : 0,
+        (unsigned)volume_interface_result,
+        volume_interface_result == XA_RESULT_SUCCESS ? 1 : 0,
+        fixture->has_audio ? 1 : 0, output_mix ? 1 : 0);
+    if (volume) {
+        XAmillibel maximum_volume = 0;
+
+        (void)(*volume)->GetMaxVolumeLevel(volume, &maximum_volume);
+        (void)(*volume)->SetMute(volume, XA_BOOLEAN_TRUE);
+        log_line("E22_VOLUME file=%s muted=1 maximum_millibel=%d",
+            fixture->file_name, (int)maximum_volume);
+    }
     (void)getrusage(RUSAGE_SELF, &usage_start);
     start_ns = monotonic_ns();
     hard_deadline_ns = start_ns + 30000000000LL;
@@ -858,6 +950,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
                 (unsigned)item->dataSize, (unsigned)item->dataUsed,
                 item->pBufferContext, item->pBufferData);
         }
+        log_buffer_metadata(fixture, frame_count, item);
         rendered = render_screen_buffer(state, buffer, logical_width,
             logical_height, &used_external);
         if (!rendered)
@@ -887,6 +980,8 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     if (play)
         (void)(*play)->SetPlayState(play, XA_PLAYSTATE_STOPPED);
     {
+        XAmillisecond position = XA_TIME_UNKNOWN;
+        XAmillisecond duration = XA_TIME_UNKNOWN;
         double wall_seconds = (double)(end_ns - start_ns) / 1e9;
         double cpu_seconds =
             timeval_seconds(&usage_end.ru_utime) +
@@ -900,6 +995,10 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
         if (stored_frames > 1 && frame_times[stored_frames - 1] > frame_times[0])
             span_fps = (double)(stored_frames - 1) * 1e9 /
                 (double)(frame_times[stored_frames - 1] - frame_times[0]);
+        if (play) {
+            (void)(*play)->GetPosition(play, &position);
+            (void)(*play)->GetDuration(play, &duration);
+        }
         passed = frame_count >= fixture->expected_frames * 9 / 10 &&
             import_failures == 0 && invalid_buffers == 0 &&
             logical_width == fixture->expected_width &&
@@ -910,14 +1009,19 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             "cpu_s=%.3f cpu_pct=%.1f logical=%dx%d buffer=%dx%d "
             "reported_fps=%u format=%d "
             "external_frames=%d import_failures=%d invalid_buffers=%d "
-            "stalled=%d ended=%d drained=%d",
+            "stalled=%d ended=%d drained=%d position_ms=%u duration_ms=%u "
+            "seek=%d volume=%d audio_track=%d",
             fixture->file_name, passed ? "pass" : "fail", frame_count,
             fixture->expected_frames, wall_seconds, render_fps, span_fps,
             cpu_seconds, wall_seconds > 0.0 ? cpu_seconds * 100.0 / wall_seconds : 0.0,
             logical_width, logical_height, first_width, first_height,
             logical_fps, first_format, external_frames,
             import_failures, invalid_buffers, signals.stalled ? 1 : 0,
-            signals.reached_end ? 1 : 0, drained_after_expected_frames);
+            signals.reached_end ? 1 : 0, drained_after_expected_frames,
+            (unsigned)position, (unsigned)duration,
+            seek_interface_result == XA_RESULT_SUCCESS ? 1 : 0,
+            volume_interface_result == XA_RESULT_SUCCESS ? 1 : 0,
+            fixture->has_audio ? 1 : 0);
     }
 
 cleanup:
@@ -944,6 +1048,17 @@ static bool create_engine(XAObjectItf *engine_object, XAEngineItf *engine)
     return true;
 }
 
+static bool create_output_mix(XAEngineItf engine, XAObjectItf *output_mix)
+{
+    if (!xa_ok((*engine)->CreateOutputMix(engine, output_mix, 0, NULL, NULL),
+            "create-output-mix") ||
+        !xa_ok((**output_mix)->Realize(*output_mix, XA_BOOLEAN_FALSE),
+            "realize-output-mix"))
+        return false;
+    log_line("E22_OUTPUT_MIX status=ready");
+    return true;
+}
+
 static void initialize_log(void)
 {
     static const char debug_log[] =
@@ -962,27 +1077,32 @@ static void initialize_log(void)
 int main(void)
 {
     static const Fixture fixtures[] = {
-        { "square-720x720-60.mp4", 720, 720, 60, 360 },
-        { "landscape-720x404-60.mp4", 720, 404, 60, 360 },
-        { "portrait-404x720-60.mp4", 404, 720, 60, 360 },
-        { "square-720x720-30.mp4", 720, 720, 30, 180 }
+        { "square-720x720-60.mp4", 720, 720, 60, 360, false },
+        { "landscape-720x404-60.mp4", 720, 404, 60, 360, false },
+        { "portrait-404x720-60.mp4", 404, 720, 60, 360, false },
+        { "square-720x720-30.mp4", 720, 720, 30, 180, false },
+        { "webkit-test-av-320x240-30.mp4", 320, 240, 30, 182, true }
     };
     static const Fixture buffer_fixture = {
-        "square-720x720-60.ts", 720, 720, 60, 360
+        "square-720x720-60.ts", 720, 720, 60, 360, false
     };
     RenderState renderer = { 0 };
     XAObjectItf engine_object = NULL;
     XAEngineItf engine = NULL;
+    XAObjectItf output_mix = NULL;
     size_t index;
     int passed = 0;
     int bps_ready = 0;
+    int run_known_unsupported_buffer_source = 0;
+    unsigned expected_total =
+        (unsigned)(sizeof(fixtures) / sizeof(fixtures[0]));
 
     initialize_log();
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
     signal(SIGALRM, handle_realize_alarm);
     log_line("E22_PROBE_BEGIN flavor=%s pid=%ld target_max=720x720 "
-        "target_fps=60 ownership=gpu-finish-before-done",
+        "target_fps=60 ownership=gpu-finish-before-done audio=output-mix",
         E22_BUILD_FLAVOR, (long)getpid());
 
     if (bps_initialize() != BPS_SUCCESS) {
@@ -992,26 +1112,35 @@ int main(void)
     bps_ready = 1;
     (void)navigator_request_events(0);
     if (!initialize_renderer(&renderer) ||
-        !create_engine(&engine_object, &engine))
+        !create_engine(&engine_object, &engine) ||
+        !create_output_mix(engine, &output_mix))
         goto cleanup;
 
     for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); ++index) {
         if (g_stop_requested)
             break;
-        if (run_fixture(&renderer, engine, &fixtures[index], false))
+        if (run_fixture(&renderer, engine, output_mix, &fixtures[index],
+                false))
             ++passed;
         else
             log_line("E22_FIXTURE_ABORT index=%u", (unsigned)index);
     }
-    if (!g_stop_requested) {
-        if (run_fixture(&renderer, engine, &buffer_fixture, true))
+    run_known_unsupported_buffer_source =
+        getenv("E22_RUN_KNOWN_UNSUPPORTED_BUFFER_SOURCE") &&
+        !strcmp(getenv("E22_RUN_KNOWN_UNSUPPORTED_BUFFER_SOURCE"), "1");
+    if (!g_stop_requested && run_known_unsupported_buffer_source) {
+        ++expected_total;
+        if (run_fixture(&renderer, engine, output_mix, &buffer_fixture, true))
             ++passed;
         else
             log_line("E22_FIXTURE_ABORT index=%u source=qnx-buffer-queue",
                 (unsigned)(sizeof(fixtures) / sizeof(fixtures[0])));
-    }
+    } else
+        log_line("E22_BUFFER_SOURCE status=skipped reason=feature-unsupported-known");
 
 cleanup:
+    if (output_mix)
+        (*output_mix)->Destroy(output_mix);
     if (engine_object)
         (*engine_object)->Destroy(engine_object);
     destroy_renderer(&renderer);
@@ -1020,9 +1149,9 @@ cleanup:
         bps_shutdown();
     }
     log_line("E22_PROBE_RESULT status=%s passed=%d total=%u stop=%d",
-        passed == (int)(sizeof(fixtures) / sizeof(fixtures[0])) + 1 ? "pass" : "fail",
-        passed, (unsigned)(sizeof(fixtures) / sizeof(fixtures[0])) + 1,
+        passed == (int)expected_total ? "pass" : "fail",
+        passed, expected_total,
         g_stop_requested ? 1 : 0);
-    return passed == (int)(sizeof(fixtures) / sizeof(fixtures[0])) + 1 ?
+    return passed == (int)expected_total ?
         EXIT_SUCCESS : EXIT_FAILURE;
 }

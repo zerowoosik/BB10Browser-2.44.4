@@ -10,6 +10,7 @@ $fixtureNames = @(
     'landscape-720x404-60.mp4',
     'portrait-404x720-60.mp4',
     'square-720x720-30.mp4',
+    'webkit-test-av-320x240-30.mp4',
     'square-720x720-60.ts'
 )
 $candidates = @(
@@ -40,7 +41,7 @@ foreach ($candidate in $candidates) {
     $unfolded = $text -replace "`r?`n[ `t]+", ''
     if ($text -notmatch '(?m)^Application-Development-Mode:\s*false\s*$' -or
         $text -notmatch '(?m)^Package-Id:\s*testRel_' -or
-        $text -notmatch '(?m)^(?:Application|Package)-Version:\s*1\.0\.0\.222\s*$' -or
+        $text -notmatch '(?m)^(?:Application|Package)-Version:\s*1\.0\.0\.223\s*$' -or
         $text -notmatch "(?m)^Application-Name:\s*$([regex]::Escape($candidate.ApplicationName))\s*$") {
         throw "E22 $($candidate.Flavor) identity contract failed"
     }

@@ -16,10 +16,13 @@ $fixtureNames = @(
     'square-720x720-60.mp4',
     'landscape-720x404-60.mp4',
     'portrait-404x720-60.mp4',
-    'square-720x720-30.mp4'
+    'square-720x720-30.mp4',
+    'webkit-test-av-320x240-30.mp4'
 )
 $bufferQueueFixtureName = 'square-720x720-60.ts'
 $allFixtureNames = @($fixtureNames) + @($bufferQueueFixtureName)
+$expectedAVFixtureSha256 =
+    '90417c4bcffe64860eee7d072867c0618ee9c10d768828f644f52df99663977b'
 
 function Get-LowerSha256([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
@@ -39,8 +42,8 @@ function Write-Descriptor(
     <id>$ApplicationId</id>
     <name>$ApplicationName</name>
     <versionNumber>1.0.0</versionNumber>
-    <buildId>222</buildId>
-    <description>Q20 OpenMAX AL URI and buffer-queue Screen EGLImage 720-class 60fps probe</description>
+    <buildId>223</buildId>
+    <description>Q20 OpenMAX AL URI audio/video Screen EGLImage 720-class 60fps probe</description>
     <author>BB10Browser44</author>
     <asset path="staging/$ExecutableName" entry="true" type="Qnx/Elf">$ExecutableName</asset>
     <asset path="staging/e22-display-on" type="Qnx/Elf">e22-display-on</asset>
@@ -67,6 +70,11 @@ foreach ($name in $fixtureNames) {
     if ((Get-Item -LiteralPath $path).Length -lt 4096) {
         throw "E22 fixture is unexpectedly small: $path"
     }
+}
+$actualAVFixtureSha256 = Get-LowerSha256 (
+    Join-Path $FixtureDir 'webkit-test-av-320x240-30.mp4')
+if ($actualAVFixtureSha256 -cne $expectedAVFixtureSha256) {
+    throw "Unexpected WebKit H.264/AAC fixture hash: $actualAVFixtureSha256"
 }
 if (-not (docker image inspect $image 2>$null)) {
     throw "Required Docker image is missing: $image"
@@ -199,14 +207,17 @@ try {
         }
 
         $manifestRows = [Collections.Generic.List[string]]::new()
-        $manifestRows.Add('schema=e22-openmax-egl-probe-v2')
+        $manifestRows.Add('schema=e22-openmax-egl-probe-v3')
         $manifestRows.Add('status=pass')
         $manifestRows.Add("source_commit=$commit")
         $manifestRows.Add("build_flavor=$($flavor.Name)")
         $manifestRows.Add('target_max_dimensions=720x720')
         $manifestRows.Add('target_fps=60')
-        $manifestRows.Add('input_modes=uri,android-buffer-queue-mpeg2ts-avc')
+        $manifestRows.Add('input_modes=uri')
+        $manifestRows.Add('known_unsupported_input=android-buffer-queue-mpeg2ts-avc')
         $manifestRows.Add('decoder=OpenMAXAL-AVC')
+        $manifestRows.Add('audio=OpenMAXAL-output-mix-AAC')
+        $manifestRows.Add('timing=OpenMAXAL-buffer-metadata-and-play-position')
         $manifestRows.Add('render=screen-buffer-eglimage-gles2')
         $manifestRows.Add('ownership=glFinish-before-Done')
         $manifestRows.Add("entry_sha256=$(Get-LowerSha256 (Join-Path $staging $flavor.Binary))")
