@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 217) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 224) {
+    '6b20928fb52c81002273b27a1c4af2aa08d84c53f18d897075c40a833d84c515'
+} elseif ($ExpectedBuildId -ge 217) {
     'b3bb08b8f83a3a00227d4ccd4ebf9387f4dc2886434da9f1da8e35241bd6a78e'
 } elseif ($ExpectedBuildId -ge 213) {
     '81cee01f71263ea4d639913a87b6ae465964ea5255f07533686386855e8e395c'
@@ -131,7 +133,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 217) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 217) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 224) {
+    [long]4543
+} elseif ($ExpectedBuildId -ge 217) {
     [long]4543
 } elseif ($ExpectedBuildId -ge 213) {
     [long]4508
@@ -1124,6 +1128,34 @@ if ($integrationBytes.Length -ge $integrationMaxBytes) {
     throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
 }
 $integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
+if ($ExpectedBuildId -ge 224) {
+    foreach ($expectedE23YouTubePolicyToken in @(
+        '__bb10E23YouTubeMediaPolicy',
+        "mode: bypass ? 'mse-control' : 'progressive-h264-aac'",
+        "htmlMediaElementMethods: 'unchanged'",
+        "controls: 'site-owned'",
+        "geometry: 'site-owned'",
+        'BB10_E23_YOUTUBE_POLICY mode=',
+        'bb10_e23_mse=1'
+    )) {
+        if ($integrationText.IndexOf(
+                $expectedE23YouTubePolicyToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "Packaged B224 integration is missing the E23 YouTube policy token: $expectedE23YouTubePolicyToken"
+        }
+    }
+    foreach ($forbiddenE23YouTubeOverride in @(
+        'HTMLMediaElement.prototype.play =',
+        'HTMLVideoElement.prototype.requestFullscreen =',
+        '__bb10E23VideoGeometryOverride'
+    )) {
+        if ($integrationText.IndexOf(
+                $forbiddenE23YouTubeOverride,
+                [StringComparison]::Ordinal) -ge 0) {
+            throw "Packaged B224 integration contains a forbidden media override: $forbiddenE23YouTubeOverride"
+        }
+    }
+}
 if ($ExpectedBuildId -ge 200) {
     foreach ($expectedB200NativeMediaToken in @(
         "backend: 'webcore-qnx-mmrenderer'",
@@ -5836,10 +5868,11 @@ if ($ExpectedBuildId -ge 205) {
 }
 $mediaFrameCoalescingDefault =
     if ($ExpectedBuildId -ge 211) { 'off' } else { 'on' }
+$mediaFrameMsDefault = if ($ExpectedBuildId -ge 224) { '16' } else { '25' }
 if ($ExpectedBuildId -ge 207) {
     foreach ($mediaPackageSetting in @(
         'media_video_frame_pacing_default=on',
-        'media_video_frame_ms_default=25',
+        "media_video_frame_ms_default=$mediaFrameMsDefault",
         "media_video_frame_coalescing_default=$mediaFrameCoalescingDefault",
         'media_video_max_lateness_ms_default=50'
     )) {
@@ -6102,6 +6135,13 @@ if ($ExpectedBuildId -ge 213) {
             'GATE8_JSC_LLINT_ICS enabled=%d source=%s contract=qnx-arm-stale-structureid-guard-v1',
             'data/jsc-llint-ics.txt'
         )
+}
+if ($ExpectedBuildId -ge 224) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
+        'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
+        'stage=playback-summary decoded=%llu presented=%llu'
+    )
 }
 if ($settingsText -notmatch '(?m)^jsc-ram=768\s*$' -or
         $settingsText -notmatch '(?m)^page-cache=on\s*$' -or
@@ -6421,11 +6461,12 @@ if ($ExpectedBuildId -ge 205 -and
 }
 if ($ExpectedBuildId -ge 207) {
     if ($settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$' -or
-            $settingsText -notmatch '(?m)^media-video-frame-ms=25\s*$' -or
+            $settingsText -notmatch
+                "(?m)^media-video-frame-ms=$mediaFrameMsDefault\s*`$" -or
             $settingsText -notmatch
                 "(?m)^media-video-frame-coalescing=$mediaFrameCoalescingDefault\s*`$" -or
             $settingsText -notmatch '(?m)^media-video-max-lateness-ms=50\s*$') {
-        throw "Packaged media settings must use 25ms/50ms visible HTML video pacing with frame coalescing $mediaFrameCoalescingDefault"
+        throw "Packaged media settings must use $($mediaFrameMsDefault)ms/50ms visible HTML video pacing with frame coalescing $mediaFrameCoalescingDefault"
     }
 } elseif ($ExpectedBuildId -ge 206 -and
         $settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$') {
