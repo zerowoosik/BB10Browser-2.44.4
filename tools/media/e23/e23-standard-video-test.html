@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>E23 standard video test</title>
+<style>
+html, body {
+    margin: 0;
+    min-height: 100%;
+    color: #eee;
+    background: #111;
+    font: 18px sans-serif;
+}
+main {
+    display: flex;
+    min-height: 100vh;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+video {
+    display: block;
+    width: 100vw;
+    height: calc(100vh - 92px);
+    object-fit: contain;
+    background: #000;
+}
+#status {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 92px;
+    padding: 8px 12px;
+    overflow-wrap: anywhere;
+}
+</style>
+<main>
+  <video id="video" controls playsinline preload="auto" muted autoplay></video>
+  <div id="status">initializing</div>
+</main>
+<script>
+(function () {
+    'use strict';
+    var video = document.getElementById('video');
+    var status = document.getElementById('status');
+    var params = new URLSearchParams(location.search);
+    var source = params.get('src') || 'square-720x720-60.mp4';
+    var startedAt = performance.now();
+    var lastTime = 0;
+    var advancingSamples = 0;
+
+    function emit(eventName) {
+        var elapsed = Math.round(performance.now() - startedAt);
+        var detail = [
+            'event=' + eventName,
+            'elapsed_ms=' + elapsed,
+            'ready=' + video.readyState,
+            'paused=' + (video.paused ? 1 : 0),
+            'time_ms=' + Math.round((video.currentTime || 0) * 1000),
+            'duration_ms=' + Math.round((video.duration || 0) * 1000),
+            'size=' + video.videoWidth + 'x' + video.videoHeight,
+            'advancing=' + advancingSamples,
+            'error=' + (video.error ? video.error.code : 0)
+        ].join(' ');
+        status.textContent = detail;
+        console.log('BB10_E23_STANDARD_VIDEO ' + detail);
+    }
+
+    [
+        'loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'playing',
+        'pause', 'waiting', 'stalled', 'seeking', 'seeked', 'ended', 'error'
+    ].forEach(function (name) {
+        video.addEventListener(name, function () { emit(name); });
+    });
+
+    video.src = source;
+    video.play().then(function () {
+        emit('play-promise-resolved');
+    }, function (error) {
+        emit('play-promise-rejected-' + String(error && error.name || error));
+    });
+
+    setInterval(function () {
+        if (video.currentTime > lastTime + 0.01)
+            advancingSamples++;
+        lastTime = video.currentTime;
+        emit('sample');
+    }, 1000);
+}());
+</script>
+</html>
