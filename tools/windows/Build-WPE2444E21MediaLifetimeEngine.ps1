@@ -174,6 +174,8 @@ export CCACHE_DIR=/ccache
 export CCACHE_BASEDIR=/source
 export CCACHE_COMPILERCHECK=content
 export CCACHE_READONLY=1
+export CCACHE_TEMPDIR=/tmp/ccache
+mkdir -p "`$CCACHE_TEMPDIR"
 
 build_root=/build/bootstrap
 artifact_root=/artifacts/bootstrap
