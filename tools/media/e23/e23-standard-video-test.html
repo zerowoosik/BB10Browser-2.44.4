@@ -45,6 +45,7 @@ video {
     var params = new URLSearchParams(location.search);
     var source = params.get('src') || 'square-720x720-60.mp4';
     var teardownOnEnd = params.get('teardown') === '1';
+    var loopPlayback = params.get('loop') === '1';
     var startedAt = performance.now();
     var lastTime = 0;
     var advancingSamples = 0;
@@ -102,6 +103,7 @@ video {
     } else {
         video.src = source;
     }
+    video.loop = loopPlayback;
     video.play().then(function () {
         emit('play-promise-resolved');
     }, function (error) {
