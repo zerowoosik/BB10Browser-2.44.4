@@ -90,25 +90,6 @@ Replace-Exact `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '218'" `
     'PACKAGE_INPUTS build ID'
 
-$oldEngineContract = @'
-test -s "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq schema=wpe2444-e17-qnx-llint-safe-engine-v1 "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq engine_sha256=0d94ce66b83e27dad31c6787559db2be6f87732da981c48f667b9ead7bbf4732 "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq build_engine_sha256=d50ae4020f7ded7fd409c5cfae4ca6fbb71c2eb9251140df8f4aafb3380247c1 "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq parent_engine_sha256=bb7c06c6230d2fd6b08bedde134ef64db641849d45933aa1e684f7926b24dae0 "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq patch_sha256=0508063103eb1d361a4ec6fb31234d9859a819ba997118640e6cc6552bb05fb7 "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq llint_slow_paths_sha256=44b14656336fd006dddb1c8634d16246870c9218d7d41383067bb9222fadc0fb "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq call_link_info_sha256=1d00a8599e65f353a0273f2b2d3453daa739f946326436dcc12752b996adc1a1 "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq qnx_arm_property_ics=compiled-out "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq qnx_arm_call_ics=virtual-only "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq baseline_jit=unchanged-on "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq pgo_stage=e3-use "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-grep -Fxq status=pass "$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt"
-test -s "$root/E17_QNX_LLINT_SAFE_COMPLETE.sha256"
-test -s "$parent_root/E10_GSTREAMER_DOM_COMPLETE.sha256"
-(cd "$root" && sha256sum -c E17_QNX_LLINT_SAFE_COMPLETE.sha256)
-(cd "$parent_root" && sha256sum -c E10_GSTREAMER_DOM_COMPLETE.sha256)
-'@
 $newEngineContract = @"
 test -s "`$root/E21_MEDIA_LIFETIME_ENGINE_MANIFEST.txt"
 grep -Fxq schema=wpe2444-e21-gstreamer-compositor-lifetime-engine-v1 "`$root/E21_MEDIA_LIFETIME_ENGINE_MANIFEST.txt"
@@ -129,7 +110,20 @@ test -s "`$parent_root/E10_GSTREAMER_DOM_COMPLETE.sha256"
 (cd "`$root" && sha256sum -c E21_MEDIA_LIFETIME_COMPLETE.sha256)
 (cd "`$parent_root" && sha256sum -c E10_GSTREAMER_DOM_COMPLETE.sha256)
 "@
-Replace-Exact $oldEngineContract $newEngineContract 'E21 engine manifest contract'
+$engineContractPattern =
+    '(?ms)^test -s "\$root/E17_QNX_LLINT_SAFE_ENGINE_MANIFEST\.txt"\n' +
+    '.*?^\(cd "\$parent_root" && sha256sum -c ' +
+    'E10_GSTREAMER_DOM_COMPLETE\.sha256\)$'
+$engineContractRegex = [Regex]::new($engineContractPattern)
+$engineContractMatches = $engineContractRegex.Matches($script:text)
+if ($engineContractMatches.Count -ne 1) {
+    throw "B218 generator anchor mismatch label=E21 engine manifest contract count=$($engineContractMatches.Count)"
+}
+$script:text = $engineContractRegex.Replace(
+    $script:text, [Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        return $newEngineContract
+    }, 1)
 
 $oldEvidenceExport = @'
   E17_QNX_LLINT_SAFE_ENGINE_MANIFEST.txt \
