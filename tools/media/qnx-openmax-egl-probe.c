@@ -151,20 +151,18 @@ static void log_buffer_metadata(const Fixture *fixture, int frame_index,
     const XAQNXBufferItem *item)
 {
     const unsigned char *cursor;
-    size_t remaining;
     unsigned metadata_index = 0;
 
     if (frame_index >= 4 || !item)
         return;
-    log_line("E22_BUFFER_METADATA file=%s frame=%d bytes=%u pointer=%p",
+    log_line("E22_BUFFER_METADATA file=%s frame=%d items=%u pointer=%p",
         fixture->file_name, frame_index, (unsigned)item->itemsLength,
         (const void *)item->pItems);
-    if (!item->pItems || item->itemsLength < sizeof(XAAndroidBufferItem))
+    if (!item->pItems || !item->itemsLength)
         return;
 
     cursor = (const unsigned char *)item->pItems;
-    remaining = item->itemsLength;
-    while (remaining >= sizeof(XAAndroidBufferItem) && metadata_index < 16) {
+    while (metadata_index < item->itemsLength && metadata_index < 16) {
         const XAAndroidBufferItem *metadata =
             (const XAAndroidBufferItem *)cursor;
         size_t total_size = sizeof(XAAndroidBufferItem) + metadata->itemSize;
@@ -172,11 +170,11 @@ static void log_buffer_metadata(const Fixture *fixture, int frame_index,
         size_t displayed = metadata->itemSize < 16 ? metadata->itemSize : 16;
         size_t index;
 
-        if (total_size > remaining) {
+        if (metadata->itemSize > 1024) {
             log_line("E22_BUFFER_METADATA_ERROR file=%s frame=%d index=%u "
-                "key=%u size=%u remaining=%u", fixture->file_name,
+                "key=%u size=%u reason=oversize", fixture->file_name,
                 frame_index, metadata_index, (unsigned)metadata->itemKey,
-                (unsigned)metadata->itemSize, (unsigned)remaining);
+                (unsigned)metadata->itemSize);
             break;
         }
         for (index = 0; index < displayed; ++index)
@@ -200,8 +198,7 @@ static void log_buffer_metadata(const Fixture *fixture, int frame_index,
                 metadata_index, (unsigned)metadata->itemKey,
                 (unsigned)metadata->itemSize, hexadecimal);
         }
-        cursor += total_size;
-        remaining -= total_size;
+        cursor += (total_size + 3U) & ~3U;
         ++metadata_index;
     }
 }
@@ -1048,14 +1045,26 @@ static bool create_engine(XAObjectItf *engine_object, XAEngineItf *engine)
     return true;
 }
 
-static bool create_output_mix(XAEngineItf engine, XAObjectItf *output_mix)
+static bool create_output_mix(XAEngineItf engine, XAObjectItf *output_mix,
+    XAVolumeItf *output_volume)
 {
-    if (!xa_ok((*engine)->CreateOutputMix(engine, output_mix, 0, NULL, NULL),
+    XAInterfaceID interface_id = XA_IID_VOLUME;
+    XAboolean required = XA_BOOLEAN_FALSE;
+    XAresult volume_result;
+
+    if (!xa_ok((*engine)->CreateOutputMix(engine, output_mix, 1,
+            &interface_id, &required),
             "create-output-mix") ||
         !xa_ok((**output_mix)->Realize(*output_mix, XA_BOOLEAN_FALSE),
             "realize-output-mix"))
         return false;
-    log_line("E22_OUTPUT_MIX status=ready");
+    volume_result = (**output_mix)->GetInterface(*output_mix, XA_IID_VOLUME,
+        output_volume);
+    if (volume_result == XA_RESULT_SUCCESS && *output_volume)
+        (void)(**output_volume)->SetMute(*output_volume, XA_BOOLEAN_TRUE);
+    log_line("E22_OUTPUT_MIX status=ready volume_result=0x%08x volume=%d",
+        (unsigned)volume_result,
+        volume_result == XA_RESULT_SUCCESS ? 1 : 0);
     return true;
 }
 
@@ -1090,6 +1099,7 @@ int main(void)
     XAObjectItf engine_object = NULL;
     XAEngineItf engine = NULL;
     XAObjectItf output_mix = NULL;
+    XAVolumeItf output_volume = NULL;
     size_t index;
     int passed = 0;
     int bps_ready = 0;
@@ -1113,7 +1123,7 @@ int main(void)
     (void)navigator_request_events(0);
     if (!initialize_renderer(&renderer) ||
         !create_engine(&engine_object, &engine) ||
-        !create_output_mix(engine, &output_mix))
+        !create_output_mix(engine, &output_mix, &output_volume))
         goto cleanup;
 
     for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); ++index) {
