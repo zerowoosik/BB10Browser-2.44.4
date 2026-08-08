@@ -19,11 +19,11 @@ $expectedIntegrationSha256 =
 $expectedPolicySha256 =
     '0ea8f1f83201a5f383a0ee13786c1402505b4304f7dbcfc8ce89825740e42297'
 $expectedEngineSha256 =
-    '__B226_STRIPPED_ENGINE_SHA256__'
+    '9f06d0874cc1d8e792a5132c44d1c2a6faad415c916b30945b8f95ab11e2d327'
 $expectedWebProcessSha256 =
-    '__B226_WEBPROCESS_SHA256__'
+    '67448f76a532f266edae3005e63fadac317a955725b00de380133751efc1a7e1'
 $expectedNetworkProcessSha256 =
-    '__B226_NETWORKPROCESS_SHA256__'
+    'faa8284cf194d7906e5eab5d9136b3be0f125d7901cf08ba63bc015e82001db3'
 $expectedUnstrippedInstallEngineSha256 =
     '288be6d81a44ddae50678d01f84506c61de30bb4440c78e2e31e859141d44e96'
 $expectedUnstrippedBuildEngineSha256 =
@@ -43,8 +43,8 @@ $expectedCompleteSha256 =
 $expectedVp9Sha256 =
     '41fb1aae29fa6e0c32aa7522616df0f2e13787aecb04b59c213ac623d533e3b3'
 $expectedBarSha256 = @{
-    Debug = '__B226_DEBUG_BAR_SHA256__'
-    Release = '__B226_RELEASE_BAR_SHA256__'
+    Debug = '64abae0e459569d82c1ba14d2ba17e11f8c7d7c4057a318aaeb138124ebcfe7e'
+    Release = '1b7513a52f94bcd36ec4c5efbf6f8a3280de203eb43063f35d7be9a90c3b52b7'
 }
 
 function Get-LowerSha256 {
