@@ -21,7 +21,7 @@ $cppTemplateSha256 =
 $headerTemplateSha256 =
     'f00ed0f04fa87153a246b24d6b7d7efb9bbcd6c9ce1328e7c56845cbe8dd6cd7'
 $parentEngineSha256 =
-    '0d94ce66b83e27dad31c6787559db2be6f87732da981c48f667b9ead7bbf4732'
+    '6b0e907465e5838e521ccd51a97e2640c6a5bcfd987b0c1c0b97567c026e5ccc'
 $marker = 'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23'
 $downloadMarker = 'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23'
 $scope = 'wpe2444-e23-openmax-texturemapper-r1'
