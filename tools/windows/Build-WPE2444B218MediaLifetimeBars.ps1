@@ -85,6 +85,8 @@ Replace-Exact `
     'container name'
 Replace-AllExact 'b217-e3-pgo-use-r4' 'b218-e3-pgo-use-r4' 3 `
     'package profile'
+Replace-Exact "set -euo pipefail`nexport LD_LIBRARY_PATH=" `
+    "set -euxo pipefail`nexport LD_LIBRARY_PATH=" 'export trace policy'
 Replace-Exact `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '217'" `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '218'" `
