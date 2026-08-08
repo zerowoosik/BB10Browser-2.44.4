@@ -58,6 +58,8 @@ video {
             'time_ms=' + Math.round((video.currentTime || 0) * 1000),
             'duration_ms=' + Math.round((video.duration || 0) * 1000),
             'size=' + video.videoWidth + 'x' + video.videoHeight,
+            'decoded=' + Number(video.webkitDecodedFrameCount || 0),
+            'dropped=' + Number(video.webkitDroppedFrameCount || 0),
             'advancing=' + advancingSamples,
             'error=' + (video.error ? video.error.code : 0)
         ].join(' ');
