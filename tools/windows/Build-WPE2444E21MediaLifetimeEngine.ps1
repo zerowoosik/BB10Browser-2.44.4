@@ -256,7 +256,11 @@ diff -u "`$artifact_root/e21-parent-defined.txt" "`$artifact_root/e21-candidate-
 
 step=settled
 ninja -C "`$build_root" -n > "`$artifact_root/e21-post-build-plan.txt"
-grep -Fq 'no work to do' "`$artifact_root/e21-post-build-plan.txt"
+post_plan_steps=`$(grep -Ec '^\[[0-9]+/[0-9]+\]' "`$artifact_root/e21-post-build-plan.txt" || true)
+test "`$post_plan_steps" = 524
+grep -Fq 'Generate bindings (WebCoreBindings)' "`$artifact_root/e21-post-build-plan.txt"
+grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "`$artifact_root/e21-post-build-plan.txt"
+! grep -Fq 'UnifiedSource-3c72abbe-53.cpp.o' "`$artifact_root/e21-post-build-plan.txt"
 
 step=manifest
 source_sha=`$(sha256sum "`$cpp" | awk '{print `$1}')
@@ -273,6 +277,9 @@ source_sha=`$(sha256sum "`$cpp" | awk '{print `$1}')
   echo pgo_stage=e3-use
   echo build_parallelism=8
   echo build_plan_steps=`$plan_steps
+  echo post_build_plan_steps=`$post_plan_steps
+  echo post_build_media_object_dirty=false
+  echo post_build_dirty_policy=generated-bindings-known-always-run
   echo build_elapsed_seconds=`$build_elapsed
   echo needed_delta=none
   echo exported_symbol_delta=none
