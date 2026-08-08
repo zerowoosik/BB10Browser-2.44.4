@@ -626,6 +626,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
     int logical_height = 0;
     unsigned logical_fps = 0;
     int external_frames = 0;
+    int drained_after_expected_frames = 0;
     int64_t start_ns = 0;
     int64_t end_ns = 0;
     int64_t hard_deadline_ns = 0;
@@ -685,6 +686,7 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
         goto cleanup;
 
     while (!g_stop_requested && monotonic_ns() < hard_deadline_ns) {
+        errno = 0;
         XAQNXBufferItem *item = (*queue)->Get(queue);
         screen_buffer_t buffer;
         int buffer_size[2] = { 0, 0 };
@@ -699,6 +701,20 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             continue;
         }
         buffer = (screen_buffer_t)item->pBufferData;
+        /*
+         * QNX's Screen buffer queue returns an item with a null buffer and
+         * ETIMEDOUT after the final decoded frame on this device.  The play
+         * callback does not necessarily report HEADATEND before that drain
+         * marker.  Accept it only after the fixture's exact expected frame
+         * count; the same condition before then remains a hard failure.
+         */
+        if (!buffer && errno == ETIMEDOUT &&
+                frame_count >= fixture->expected_frames) {
+            drained_after_expected_frames = 1;
+            log_line("E22_DRAIN file=%s frames=%d condition=expected-frames-timeout",
+                fixture->file_name, frame_count);
+            break;
+        }
         if (!buffer || screen_get_buffer_property_iv(buffer,
                 SCREEN_PROPERTY_BUFFER_SIZE, buffer_size) != 0 ||
             screen_get_buffer_property_iv(buffer,
@@ -786,14 +802,14 @@ static bool run_fixture(RenderState *state, XAEngineItf engine,
             "cpu_s=%.3f cpu_pct=%.1f logical=%dx%d buffer=%dx%d "
             "reported_fps=%u format=%d "
             "external_frames=%d import_failures=%d invalid_buffers=%d "
-            "stalled=%d ended=%d",
+            "stalled=%d ended=%d drained=%d",
             fixture->file_name, passed ? "pass" : "fail", frame_count,
             fixture->expected_frames, wall_seconds, render_fps, span_fps,
             cpu_seconds, wall_seconds > 0.0 ? cpu_seconds * 100.0 / wall_seconds : 0.0,
             logical_width, logical_height, first_width, first_height,
             logical_fps, first_format, external_frames,
             import_failures, invalid_buffers, signals.stalled ? 1 : 0,
-            signals.reached_end ? 1 : 0);
+            signals.reached_end ? 1 : 0, drained_after_expected_frames);
     }
 
 cleanup:
