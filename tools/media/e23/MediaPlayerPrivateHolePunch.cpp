@@ -83,12 +83,9 @@ public:
 
     ~QNXOpenMAXSession()
     {
-        m_acceptCallbacks.store(false, std::memory_order_release);
-        if (m_play) {
-            (void)(*m_play)->SetCallbackEventsMask(m_play, 0);
-            (void)(*m_play)->RegisterCallback(m_play, nullptr, nullptr);
+        detachCallback();
+        if (m_play)
             (void)(*m_play)->SetPlayState(m_play, XA_PLAYSTATE_STOPPED);
-        }
         if (m_playerObject)
             (*m_playerObject)->Destroy(m_playerObject);
         if (m_outputMixObject)
@@ -200,11 +197,16 @@ public:
     void detachCallback()
     {
         m_acceptCallbacks.store(false, std::memory_order_release);
-        Locker locker { m_interfaceLock };
-        if (m_play) {
-            (void)(*m_play)->SetCallbackEventsMask(m_play, 0);
-            (void)(*m_play)->RegisterCallback(m_play, nullptr, nullptr);
+        {
+            Locker locker { m_interfaceLock };
+            if (m_play) {
+                (void)(*m_play)->SetCallbackEventsMask(m_play, 0);
+                (void)(*m_play)->RegisterCallback(m_play, nullptr, nullptr);
+            }
         }
+        // RegisterCallback(nullptr) prevents new callbacks. Taking this lock
+        // also waits for a callback that had already entered before teardown.
+        Locker callbackLocker { m_callbackLock };
     }
 
 private:
@@ -214,7 +216,10 @@ private:
         XAuint32 event)
     {
         auto* session = static_cast<QNXOpenMAXSession*>(context);
-        if (!session || !session->m_acceptCallbacks.load(
+        if (!session)
+            return;
+        Locker locker { session->m_callbackLock };
+        if (!session->m_acceptCallbacks.load(
                 std::memory_order_acquire))
             return;
         if (event & XA_PLAYEVENT_HEADATEND)
@@ -349,6 +354,7 @@ private:
     XAVolumeItf m_volume { nullptr };
     XAQNXBufferQueueSinkItf m_videoQueue { nullptr };
     Lock m_interfaceLock;
+    Lock m_callbackLock;
     std::atomic<bool> m_acceptCallbacks { false };
     std::atomic<bool> m_ended { false };
     std::atomic<bool> m_stalled { false };
