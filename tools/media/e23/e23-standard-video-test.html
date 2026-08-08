@@ -44,6 +44,7 @@ video {
     var status = document.getElementById('status');
     var params = new URLSearchParams(location.search);
     var source = params.get('src') || 'square-720x720-60.mp4';
+    var teardownOnEnd = params.get('teardown') === '1';
     var startedAt = performance.now();
     var lastTime = 0;
     var advancingSamples = 0;
@@ -73,6 +74,22 @@ video {
     ].forEach(function (name) {
         video.addEventListener(name, function () { emit(name); });
     });
+
+    // Optional validation-only teardown makes the media backend publish its
+    // decoded/presented/drop summary while the WebProcess is still alive.
+    if (teardownOnEnd) {
+        video.addEventListener('ended', function () {
+            setTimeout(function () {
+                emit('teardown-begin');
+                video.removeAttribute('src');
+                while (video.firstChild)
+                    video.removeChild(video.firstChild);
+                video.load();
+                video.remove();
+                emit('teardown-complete');
+            }, 250);
+        });
+    }
 
     // Default to the ordinary site-facing video.src path. typed=1 runs the
     // explicit <source type> control without maintaining a second fixture.
