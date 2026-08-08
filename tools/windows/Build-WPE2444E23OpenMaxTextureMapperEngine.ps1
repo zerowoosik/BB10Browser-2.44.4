@@ -148,15 +148,12 @@ sync
     }
 }
 
-$encodedPatch = [Convert]::ToBase64String(
-    [IO.File]::ReadAllBytes($patchPath))
-$encodedCpp = [Convert]::ToBase64String($cppTemplateBytes)
-$encodedHeader = [Convert]::ToBase64String($headerTemplateBytes)
 $applyPatch = @"
 set -euo pipefail
 patch=/tmp/e23.patch.sh
 cpp_template=/tmp/MediaPlayerPrivateHolePunch.cpp
 header_template=/tmp/MediaPlayerPrivateHolePunch.h
+input_root=/inputs
 cpp=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp
 header=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h
 download=/source/Source/WebCore/platform/graphics/holepunch/MediaDownloadQNX.c
@@ -165,9 +162,9 @@ platform=/source/Source/WebCore/PlatformWPE.cmake
 test -s /source/.bb10-e21-media-lifetime-complete
 test -s /source/.bb10-e23-clone-complete
 grep -Fxq role=source /source/.bb10-e23-clone-complete
-printf %s '$encodedPatch' | base64 -d > "`$patch"
-printf %s '$encodedCpp' | base64 -d > "`$cpp_template"
-printf %s '$encodedHeader' | base64 -d > "`$header_template"
+cp "`$input_root/tools/media/patch-wpe2444-qnx-openmax-texturemapper-e23.sh" "`$patch"
+sed 's/\r`$//' "`$input_root/tools/media/e23/MediaPlayerPrivateHolePunch.cpp" > "`$cpp_template"
+sed 's/\r`$//' "`$input_root/tools/media/e23/MediaPlayerPrivateHolePunch.h" > "`$header_template"
 test "`$(sha256sum "`$patch" | awk '{print `$1}')" = '$patchSha256'
 test "`$(sha256sum "`$cpp_template" | awk '{print `$1}')" = '$cppTemplateSha256'
 test "`$(sha256sum "`$header_template" | awk '{print `$1}')" = '$headerTemplateSha256'
@@ -199,6 +196,7 @@ $encodedApplyPatch = [Convert]::ToBase64String(
 Invoke-Docker @(
     'run', '--rm', '--network', 'none', '--read-only',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=33554432',
+    '--mount', "type=bind,src=$AppRoot,dst=/inputs,readonly",
     '--mount', "type=volume,src=$($volumes.source),dst=/source",
     $image, 'bash', '-lc',
     "printf %s $encodedApplyPatch|base64 -d|bash"
