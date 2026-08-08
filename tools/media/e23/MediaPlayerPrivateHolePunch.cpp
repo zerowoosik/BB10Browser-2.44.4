@@ -672,6 +672,7 @@ void MediaPlayerPrivateHolePunch::load(const String& url)
     }
     m_hasVideo = true;
     m_hasAudio = true;
+    m_naturalSize = defaultVideoSize;
     m_currentTime = 0;
     m_duration = 0;
     m_paused = true;
@@ -755,7 +756,6 @@ bool MediaPlayerPrivateHolePunch::createSession(const CString& inputURI)
     m_session = WTFMove(session);
     m_session->setVolume(m_volume, m_muted);
     m_duration = m_session->durationSeconds();
-    setReadyState(MediaPlayer::ReadyState::HaveMetadata);
     setNetworkState(MediaPlayer::NetworkState::Loaded);
     if (m_playWhenReady) {
         if (!m_session->play()) {
@@ -999,9 +999,9 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
         if (!m_seenFirstFrame) {
             m_seenFirstFrame = true;
             m_naturalSize = FloatSize(frame->size());
-            setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
             if (auto player = m_player.get())
                 player->sizeChanged();
+            setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
         }
 
         int64_t ptsUS = frame->presentationTimeUS();

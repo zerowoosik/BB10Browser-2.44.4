@@ -17,7 +17,7 @@ $headerTemplatePath = Join-Path $AppRoot `
 $patchSha256 =
     '47be7720b2697335fec5f79e7d900c4e9ccae53e44fd1911fbaf1307e5bf7551'
 $cppTemplateSha256 =
-    '97a91970702f8bdd1a8768d88cb40078db63c0bde232137be2c91a466e97a726'
+    '755c600f215a494bb4d72483b6ae2ffa4a6b9faf6080d50913b8c7855053fd00'
 $headerTemplateSha256 =
     'cb1e32ebbfb0db63fc8e1b014215fe651526c9c97009b4c48e160333534861ba'
 $parentEngineSha256 =
@@ -352,6 +352,7 @@ step=manifest
   echo standard_repaint_notification=on
   echo standard_frame_metrics=decoded-plus-dropped
   echo standard_fullscreen=on
+  echo metadata_dimensions=first-decoded-frame
   echo gstreamer=on
   echo media_source=on
   echo web_audio=on
