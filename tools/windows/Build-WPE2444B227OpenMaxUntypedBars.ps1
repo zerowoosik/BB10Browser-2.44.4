@@ -216,7 +216,7 @@ $script:text = $packageRowsRegex.Replace(
 
 $provenancePattern =
     "(?ms)^    schema = 'wpe2444-e23-openmax-ready-bar-v3'\n" +
-    ".*?^    packaging_tool_commit = \$expectedToolCommit$"
+    '.*?^    packaging_tool_commit = \$expectedToolCommit$'
 $provenanceRegex = [Regex]::new($provenancePattern)
 if ($provenanceRegex.Matches($script:text).Count -ne 1) {
     throw 'B227 generator anchor mismatch label=R4 provenance rows'
