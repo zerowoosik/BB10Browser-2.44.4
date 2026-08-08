@@ -529,19 +529,73 @@ static bool create_decoder_window(RenderState *state,
 static bool make_fixture_uri(const char *file_name, char *uri,
     size_t uri_capacity)
 {
+    static const char data_suffix[] = "/data";
+    const char *home = getenv("HOME");
+    const char *package_start = NULL;
+    const char *package_end = NULL;
+    char fixture_path[1280];
     char working_directory[1024];
     int length;
+
+    /* Navigator starts a native BB10 app in its writable appdata directory,
+     * while immutable BAR assets live under /apps/<dname>/native.  Resolve
+     * the installed package name from HOME before considering a development
+     * cwd fallback. */
+    if (home) {
+        size_t home_length = strlen(home);
+        size_t suffix_length = sizeof(data_suffix) - 1;
+
+        if (home_length > suffix_length &&
+            strcmp(home + home_length - suffix_length, data_suffix) == 0) {
+            package_end = home + home_length - suffix_length;
+            package_start = package_end;
+            while (package_start > home && package_start[-1] != '/')
+                --package_start;
+        }
+    }
+    if (package_start && package_end > package_start) {
+        length = snprintf(fixture_path, sizeof(fixture_path),
+            "/apps/%.*s/native/fixtures/%s",
+            (int)(package_end - package_start), package_start, file_name);
+        if (length >= 0 && (size_t)length < sizeof(fixture_path)) {
+            if (access(fixture_path, R_OK) == 0) {
+                length = snprintf(uri, uri_capacity, "file://%s",
+                    fixture_path);
+                if (length >= 0 && (size_t)length < uri_capacity) {
+                    log_line("E22_FIXTURE_PATH source=installed-native "
+                        "path=%s", fixture_path);
+                    return true;
+                }
+                log_line("E22_IO_ERROR operation=installed-fixture-uri "
+                    "reason=too-long");
+            } else {
+                log_line("E22_IO_ERROR operation=installed-fixture-access "
+                    "path=%s errno=%d", fixture_path, errno);
+            }
+        } else {
+            log_line("E22_IO_ERROR operation=installed-fixture-path "
+                "reason=too-long");
+        }
+    }
 
     if (!getcwd(working_directory, sizeof(working_directory))) {
         log_line("E22_IO_ERROR operation=getcwd errno=%d", errno);
         return false;
     }
-    length = snprintf(uri, uri_capacity, "file://%s/fixtures/%s",
+    length = snprintf(fixture_path, sizeof(fixture_path), "%s/fixtures/%s",
         working_directory, file_name);
+    if (length < 0 || (size_t)length >= sizeof(fixture_path) ||
+        access(fixture_path, R_OK) != 0) {
+        log_line("E22_IO_ERROR operation=cwd-fixture-access path=%s errno=%d",
+            fixture_path, errno);
+        return false;
+    }
+    length = snprintf(uri, uri_capacity, "file://%s", fixture_path);
     if (length < 0 || (size_t)length >= uri_capacity) {
         log_line("E22_IO_ERROR operation=fixture-uri reason=too-long");
         return false;
     }
+    log_line("E22_FIXTURE_PATH source=cwd path=%s", fixture_path);
     return true;
 }
 
