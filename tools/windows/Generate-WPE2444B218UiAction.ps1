@@ -83,7 +83,10 @@ $text = Replace-Exact $text $oldContract $newContract `
 $oldJsSizeAnchor =
     '        $jsPlayBytes = [Text.Encoding]::UTF8.GetByteCount($jsPlayScript) + 1'
 $newJsSizeAnchor = @'
-        if ($Action -ceq 'js-play') {
+        if ($Action -ceq 'js-probe') {
+            $jsPlayScript = '(function(){var b=document.querySelector(''.ytp-large-play-button,.player-controls-play-pause-icon''),r=b&&b.getBoundingClientRect(),h=document.documentElement;h.setAttribute(''data-e21-button'',r?[r.left,r.top,r.width,r.height].join('',''):''none'');})();'
+        }
+        elseif ($Action -ceq 'js-play') {
             # Keep the QNX GDB memory write below the remote packet limit.
             $jsPlayScript = '(function(){var d=document,p=d.getElementById(''movie_player''),b=d.querySelector(''.ytp-large-play-button,.player-controls-play-pause-icon,.icon-button.player-control-play-pause-icon''),v=d.querySelector(''video'');try{if(p&&p.playVideo)p.playVideo();}catch(e){}try{if(b)b.click();}catch(e){}if(v){v.muted=true;v.playsInline=true;try{v.play();}catch(e){}}})();'
         }
