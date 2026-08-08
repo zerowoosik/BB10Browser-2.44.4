@@ -302,7 +302,9 @@ if ($RequireE3PgoUse -and $ExpectedBuildId -lt 143) {
 $expectedAppVersion = if ($RequireE2PgoGenerate) {
     "b$ExpectedBuildId-e2-pgo-generate-r4"
 } elseif ($RequireE3PgoUse) {
-    if ($ExpectedBuildId -ge 225) {
+    if ($ExpectedBuildId -ge 226) {
+        "b$ExpectedBuildId-e3-pgo-use-openmax-ready-r3"
+    } elseif ($ExpectedBuildId -ge 225) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-routing-r2"
     } elseif ($ExpectedBuildId -ge 224) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-r1"
