@@ -84,7 +84,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 213) {
+$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 217) {
+    'b3bb08b8f83a3a00227d4ccd4ebf9387f4dc2886434da9f1da8e35241bd6a78e'
+} elseif ($BuildId -ge 213) {
     '81cee01f71263ea4d639913a87b6ae465964ea5255f07533686386855e8e395c'
 } elseif ($BuildId -ge 211) {
     '57307cfe947cb02806d4d51efd9e2e3e1d95f89adddd52869175e147012f3b6f'
@@ -119,7 +121,9 @@ $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 213) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($BuildId -ge 213) {
+$expectedHotBaselineSettingsBytes = if ($BuildId -ge 217) {
+    [long]4543
+} elseif ($BuildId -ge 213) {
     [long]4508
 } elseif ($BuildId -ge 211) {
     [long]4490
@@ -5245,6 +5249,9 @@ Assert-AppSourcePinned
     "media_video_frame_ms_default=25"
     "media_video_frame_coalescing_default=off"
     "media_video_max_lateness_ms_default=50"
+    $(if ($BuildId -ge 217) {
+        "media_video_codec_policy_default=h264-only"
+    })
     "youtube_mobile_mode_default=on"
     "webapp_overlay_chrome_default=on"
     "internal_webapp_scrollbar=hidden"
@@ -5860,6 +5867,8 @@ $provenance = [pscustomobject]@{
     media_video_frame_ms_default = 25
     media_video_frame_coalescing_default = 'off'
     media_video_max_lateness_ms_default = 50
+    media_video_codec_policy_default = $(
+        if ($BuildId -ge 217) { 'h264-only' } else { 'auto' })
     youtube_mobile_mode_default = 'on'
     webapp_overlay_chrome_default = 'on'
     internal_webapp_scrollbar = 'hidden'

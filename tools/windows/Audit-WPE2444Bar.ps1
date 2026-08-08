@@ -94,7 +94,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 213) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 217) {
+    'b3bb08b8f83a3a00227d4ccd4ebf9387f4dc2886434da9f1da8e35241bd6a78e'
+} elseif ($ExpectedBuildId -ge 213) {
     '81cee01f71263ea4d639913a87b6ae465964ea5255f07533686386855e8e395c'
 } elseif ($ExpectedBuildId -ge 211) {
     '57307cfe947cb02806d4d51efd9e2e3e1d95f89adddd52869175e147012f3b6f'
@@ -129,7 +131,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 213) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 213) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 217) {
+    [long]4543
+} elseif ($ExpectedBuildId -ge 213) {
     [long]4508
 } elseif ($ExpectedBuildId -ge 211) {
     [long]4490
@@ -940,6 +944,17 @@ if ($ExpectedBuildId -ge 203) {
             'GATE10_GSTREAMER_DOM_INTEGRATION legacy_media_removed=%u remaining_bytes=%u page_media=unchanged',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-gstreamer-dom geometry=webkitvideosink-texturemapper javascript_playback_bridge=off formats=h264-aac-mp4-webm-mse',
             'GATE6_FAST_PAGE_POLICY applied reason=%s font=MalgunGothic motion=site-default webfont_preload=remove media=gstreamer-dom-site-owned ads=network-filter single_tab=1'
+        )
+}
+if ($ExpectedBuildId -ge 217) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_GSTREAMER_CODEC_POLICY_APP_V1|default=h264-only|disabled=avdec-vp8,avdec-vp9,avdec-av1|fallback=auto-configurable|playback=html-media-element',
+            'GATE10_MEDIA_CODEC_POLICY policy=%s source=%s contract=%s',
+            'GATE10_GSTREAMER_DOM enabled=1 plugins=%s scanner=%s registry=%s registry_fork=0 codec_policy=%s feature_rank=%s contract=%s',
+            'avdec_vp8:NONE,avdec_vp9:NONE,avdec_av1:NONE',
+            'data/media-video-codec-policy.txt'
         )
 }
 if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
@@ -5864,6 +5879,12 @@ if ($ExpectedBuildId -ge 207) {
             'media-active'
         )
 }
+if ($ExpectedBuildId -ge 217) {
+    if (-not (Select-String -Path $packageInputs -SimpleMatch `
+            'media_video_codec_policy_default=h264-only' -Quiet)) {
+        throw 'Packaged B217 PACKAGE_INPUTS lacks the native H.264 codec policy default'
+    }
+}
 $activeEnginePatterns = @(
     'BB10_WPE_SCROLL_RASTER_FAST_THRESHOLD',
     'BB10_WPE_IDLE_UPLOAD_TILES',
@@ -6409,6 +6430,10 @@ if ($ExpectedBuildId -ge 207) {
 } elseif ($ExpectedBuildId -ge 206 -and
         $settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$') {
     throw 'Packaged B206 settings must keep visible HTML video on 16ms pacing while playing'
+}
+if ($ExpectedBuildId -ge 217 -and
+        $settingsText -notmatch '(?m)^media-video-codec-policy=h264-only\s*$') {
+    throw 'Packaged B217 settings must prefer the native H.264 media path'
 }
 if ($settingsText -notmatch '(?m)^youtube-mobile-mode=on\s*$') {
     throw 'Packaged settings must keep YouTube on the reduced mobile shell'
