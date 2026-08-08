@@ -1,0 +1,1130 @@
+/*
+ * Copyright (C) 2019 Igalia S.L
+ * Copyright (C) 2019 Metrological Group B.V.
+ * Copyright (C) 2026 BB10Browser44 contributors
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Library General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "config.h"
+#include "MediaPlayerPrivateHolePunch.h"
+
+#if USE(EXTERNAL_HOLEPUNCH)
+
+#include "MediaPlayer.h"
+#include "TextureMapperPlatformLayerBuffer.h"
+#include "TextureMapperPlatformLayerProxyGL.h"
+#include <wtf/NeverDestroyed.h>
+
+#if USE(QNX_OPENMAX_VIDEO)
+#define GL_GLEXT_PROTOTYPES 1
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <OMXAL/OpenMAXAL.h>
+#include <OMXAL/OpenMAXAL_Android.h>
+#include <OMXAL/OpenMAXAL_QNX.h>
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <screen/screen.h>
+#include <unistd.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#endif
+
+namespace WebCore {
+
+static const FloatSize defaultVideoSize(720, 720);
+
+#if USE(QNX_OPENMAX_VIDEO)
+
+static const char qnxOpenMAXVideoContract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23|contract=v1|"
+    "html-media-element=webcore|decoder=openmaxal-h264|audio=openmaxal-aac|"
+    "render=screen-nv12-eglimage-external-oes-texturemapper|"
+    "clock=openmax-position|pts=microseconds|target-max=720x720|"
+    "target-fps=60|javascript-playback-bridge=off|screen-overlay=off";
+
+using CreateImageProc = EGLImageKHR(EGLAPIENTRYP)(
+    EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
+using DestroyImageProc = EGLBoolean(EGLAPIENTRYP)(EGLDisplay, EGLImageKHR);
+using ImageTargetTextureProc = void(GL_APIENTRYP)(GLenum, GLeglImageOES);
+
+static bool xaSucceeded(XAresult result, const char* operation)
+{
+    if (result == XA_RESULT_SUCCESS)
+        return true;
+    std::fprintf(stderr,
+        "BB10_QNX_OPENMAX_E23 stage=%s status=fail result=0x%08x\n",
+        operation, static_cast<unsigned>(result));
+    std::fflush(stderr);
+    return false;
+}
+
+class QNXOpenMAXSession final
+    : public ThreadSafeRefCounted<QNXOpenMAXSession> {
+public:
+    static RefPtr<QNXOpenMAXSession> create(const CString& inputURI)
+    {
+        auto session = adoptRef(*new QNXOpenMAXSession);
+        if (!session->initialize(inputURI))
+            return nullptr;
+        return session;
+    }
+
+    ~QNXOpenMAXSession()
+    {
+        m_acceptCallbacks.store(false, std::memory_order_release);
+        if (m_play) {
+            (void)(*m_play)->SetCallbackEventsMask(m_play, 0);
+            (void)(*m_play)->RegisterCallback(m_play, nullptr, nullptr);
+            (void)(*m_play)->SetPlayState(m_play, XA_PLAYSTATE_STOPPED);
+        }
+        if (m_playerObject)
+            (*m_playerObject)->Destroy(m_playerObject);
+        if (m_outputMixObject)
+            (*m_outputMixObject)->Destroy(m_outputMixObject);
+        if (m_engineObject)
+            (*m_engineObject)->Destroy(m_engineObject);
+        if (m_decoderWindow)
+            (void)screen_destroy_window(m_decoderWindow);
+        if (m_screenContext)
+            (void)screen_destroy_context(m_screenContext);
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=session-destroy status=pass returned=%llu\n",
+            static_cast<unsigned long long>(m_returnedFrames.load(
+                std::memory_order_relaxed)));
+        std::fflush(stderr);
+    }
+
+    screen_context_t screenContext() const { return m_screenContext; }
+
+    XAQNXBufferItem* takeFrame()
+    {
+        Locker locker { m_interfaceLock };
+        if (!m_videoQueue)
+            return nullptr;
+        return (*m_videoQueue)->Get(m_videoQueue);
+    }
+
+    void returnFrame(XAQNXBufferItem* item)
+    {
+        if (!item)
+            return;
+        Locker locker { m_interfaceLock };
+        if (m_videoQueue
+            && (*m_videoQueue)->Done(m_videoQueue, item) == XA_RESULT_SUCCESS)
+            m_returnedFrames.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    bool play()
+    {
+        Locker locker { m_interfaceLock };
+        if (!m_play)
+            return false;
+        m_ended.store(false, std::memory_order_release);
+        return xaSucceeded((*m_play)->SetPlayState(m_play,
+            XA_PLAYSTATE_PLAYING), "set-playing");
+    }
+
+    bool pause()
+    {
+        Locker locker { m_interfaceLock };
+        return m_play && xaSucceeded((*m_play)->SetPlayState(m_play,
+            XA_PLAYSTATE_PAUSED), "set-paused");
+    }
+
+    bool seek(double seconds)
+    {
+        Locker locker { m_interfaceLock };
+        if (!m_seek)
+            return false;
+        auto milliseconds = static_cast<XAmillisecond>(
+            std::max(0.0, seconds) * 1000.0);
+        m_ended.store(false, std::memory_order_release);
+        return xaSucceeded((*m_seek)->SetPosition(m_seek, milliseconds,
+            XA_SEEKMODE_ACCURATE), "seek");
+    }
+
+    double positionSeconds()
+    {
+        Locker locker { m_interfaceLock };
+        XAmillisecond value = XA_TIME_UNKNOWN;
+        if (!m_play || (*m_play)->GetPosition(m_play, &value)
+                != XA_RESULT_SUCCESS || value == XA_TIME_UNKNOWN)
+            return -1;
+        return static_cast<double>(value) / 1000.0;
+    }
+
+    double durationSeconds()
+    {
+        Locker locker { m_interfaceLock };
+        XAmillisecond value = XA_TIME_UNKNOWN;
+        if (!m_play || (*m_play)->GetDuration(m_play, &value)
+                != XA_RESULT_SUCCESS || value == XA_TIME_UNKNOWN)
+            return 0;
+        return static_cast<double>(value) / 1000.0;
+    }
+
+    bool setVolume(float volume, bool muted)
+    {
+        Locker locker { m_interfaceLock };
+        if (!m_volume)
+            return false;
+        float clamped = std::clamp(volume, 0.0f, 1.0f);
+        XAmillibel level = clamped <= 0.00001f ? -9600
+            : static_cast<XAmillibel>(std::max(-9600.0,
+                2000.0 * std::log10(static_cast<double>(clamped))));
+        bool volumeSet = (*m_volume)->SetVolumeLevel(m_volume, level)
+            == XA_RESULT_SUCCESS;
+        bool muteSet = (*m_volume)->SetMute(m_volume,
+            muted ? XA_BOOLEAN_TRUE : XA_BOOLEAN_FALSE) == XA_RESULT_SUCCESS;
+        return volumeSet && muteSet;
+    }
+
+    bool ended() const { return m_ended.load(std::memory_order_acquire); }
+    bool takeStalled()
+    {
+        return m_stalled.exchange(false, std::memory_order_acq_rel);
+    }
+
+    void detachCallback()
+    {
+        m_acceptCallbacks.store(false, std::memory_order_release);
+        Locker locker { m_interfaceLock };
+        if (m_play) {
+            (void)(*m_play)->SetCallbackEventsMask(m_play, 0);
+            (void)(*m_play)->RegisterCallback(m_play, nullptr, nullptr);
+        }
+    }
+
+private:
+    QNXOpenMAXSession() = default;
+
+    static void XAAPIENTRY playCallback(XAPlayItf, void* context,
+        XAuint32 event)
+    {
+        auto* session = static_cast<QNXOpenMAXSession*>(context);
+        if (!session || !session->m_acceptCallbacks.load(
+                std::memory_order_acquire))
+            return;
+        if (event & XA_PLAYEVENT_HEADATEND)
+            session->m_ended.store(true, std::memory_order_release);
+        if (event & XA_PLAYEVENT_HEADSTALLED)
+            session->m_stalled.store(true, std::memory_order_release);
+    }
+
+    bool initialize(const CString& inputURI)
+    {
+        const char* windowGroup = std::getenv("BB10_WPE_WINDOW_GROUP");
+        int usage = SCREEN_USAGE_VIDEO | SCREEN_USAGE_NATIVE
+            | SCREEN_USAGE_OPENGL_ES2;
+        int format = SCREEN_FORMAT_NV12;
+        int bufferSize[2] = { 720, 720 };
+        int visible = 0;
+        int zOrder = -10;
+        XADataLocator_URI uriLocator { };
+        XADataFormat_MIME mimeFormat { };
+        XADataSource dataSource { };
+        XADataLocator_OutputMix audioLocator { };
+        XADataSink audioSink { };
+        XADataLocator_QNXScreenBufferQueue videoLocator { };
+        XADataSink videoSink { };
+        XAInterfaceID interfaces[4] = {
+            XA_IID_PLAY, XA_IID_QNXVIDEOBUFFERQUEUESINK,
+            XA_IID_SEEK, XA_IID_VOLUME
+        };
+        XAboolean required[4] = {
+            XA_BOOLEAN_TRUE, XA_BOOLEAN_TRUE,
+            XA_BOOLEAN_FALSE, XA_BOOLEAN_FALSE
+        };
+        XAEngineItf engine = nullptr;
+
+        if (inputURI.isNull() || !inputURI.length() || !windowGroup
+            || !windowGroup[0])
+            return false;
+        m_inputURI = inputURI;
+        if (screen_create_context(&m_screenContext,
+                SCREEN_APPLICATION_CONTEXT)
+            || screen_create_window_type(&m_decoderWindow, m_screenContext,
+                SCREEN_CHILD_WINDOW)
+            || screen_join_window_group(m_decoderWindow, windowGroup)
+            || screen_set_window_property_iv(m_decoderWindow,
+                SCREEN_PROPERTY_USAGE, &usage)
+            || screen_set_window_property_iv(m_decoderWindow,
+                SCREEN_PROPERTY_FORMAT, &format)
+            || screen_set_window_property_iv(m_decoderWindow,
+                SCREEN_PROPERTY_BUFFER_SIZE, bufferSize)
+            || screen_set_window_property_iv(m_decoderWindow,
+                SCREEN_PROPERTY_VISIBLE, &visible)
+            || screen_set_window_property_iv(m_decoderWindow,
+                SCREEN_PROPERTY_ZORDER, &zOrder)) {
+            std::fprintf(stderr,
+                "BB10_QNX_OPENMAX_E23 stage=screen-setup status=fail errno=%d\n",
+                errno);
+            return false;
+        }
+
+        if (!xaSucceeded(xaCreateEngine(&m_engineObject, 0, nullptr, 0,
+                nullptr, nullptr), "create-engine")
+            || !xaSucceeded((*m_engineObject)->Realize(m_engineObject,
+                XA_BOOLEAN_FALSE), "realize-engine")
+            || !xaSucceeded((*m_engineObject)->GetInterface(m_engineObject,
+                XA_IID_ENGINE, &engine), "get-engine")
+            || !xaSucceeded((*engine)->CreateOutputMix(engine,
+                &m_outputMixObject, 0, nullptr, nullptr),
+                "create-output-mix")
+            || !xaSucceeded((*m_outputMixObject)->Realize(m_outputMixObject,
+                XA_BOOLEAN_FALSE), "realize-output-mix"))
+            return false;
+
+        uriLocator.locatorType = XA_DATALOCATOR_URI;
+        uriLocator.pURI = reinterpret_cast<const XAchar*>(m_inputURI.data());
+        mimeFormat.formatType = XA_DATAFORMAT_MIME;
+        mimeFormat.pMimeType = reinterpret_cast<const XAchar*>("video/mp4");
+        mimeFormat.containerType = XA_CONTAINERTYPE_MP4;
+        dataSource.pLocator = &uriLocator;
+        dataSource.pFormat = &mimeFormat;
+
+        audioLocator.locatorType = XA_DATALOCATOR_OUTPUTMIX;
+        audioLocator.outputMix = m_outputMixObject;
+        audioSink.pLocator = &audioLocator;
+        videoLocator.locatorType = XAQ_DATALOCATOR_SCREENBUFFERQUEUE;
+        videoLocator.hWindowContext =
+            reinterpret_cast<XANativeHandle>(m_screenContext);
+        videoLocator.hWindow = reinterpret_cast<XANativeHandle>(
+            m_decoderWindow);
+        videoSink.pLocator = &videoLocator;
+
+        if (!xaSucceeded((*engine)->CreateMediaPlayer(engine,
+                &m_playerObject, &dataSource, nullptr, &audioSink, &videoSink,
+                nullptr, nullptr, 4, interfaces, required),
+                "create-media-player")
+            || !xaSucceeded((*m_playerObject)->Realize(m_playerObject,
+                XA_BOOLEAN_FALSE), "realize-media-player")
+            || !xaSucceeded((*m_playerObject)->GetInterface(m_playerObject,
+                XA_IID_PLAY, &m_play), "get-play")
+            || !xaSucceeded((*m_playerObject)->GetInterface(m_playerObject,
+                XA_IID_QNXVIDEOBUFFERQUEUESINK, &m_videoQueue),
+                "get-video-queue"))
+            return false;
+
+        (void)(*m_playerObject)->GetInterface(m_playerObject, XA_IID_SEEK,
+            &m_seek);
+        (void)(*m_playerObject)->GetInterface(m_playerObject, XA_IID_VOLUME,
+            &m_volume);
+        m_acceptCallbacks.store(true, std::memory_order_release);
+        if (!xaSucceeded((*m_play)->RegisterCallback(m_play, playCallback,
+                this), "register-play-callback")
+            || !xaSucceeded((*m_play)->SetCallbackEventsMask(m_play,
+                XA_PLAYEVENT_HEADATEND | XA_PLAYEVENT_HEADSTALLED
+                    | XA_PLAYEVENT_DURATIONUPDATED),
+                "set-play-callback-mask"))
+            return false;
+        (void)(*m_play)->SetPositionUpdatePeriod(m_play, 100);
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=session-create status=pass seek=%d volume=%d uri=%s\n",
+            m_seek ? 1 : 0, m_volume ? 1 : 0, m_inputURI.data());
+        std::fflush(stderr);
+        return true;
+    }
+
+    CString m_inputURI;
+    screen_context_t m_screenContext { nullptr };
+    screen_window_t m_decoderWindow { nullptr };
+    XAObjectItf m_engineObject { nullptr };
+    XAObjectItf m_outputMixObject { nullptr };
+    XAObjectItf m_playerObject { nullptr };
+    XAPlayItf m_play { nullptr };
+    XASeekItf m_seek { nullptr };
+    XAVolumeItf m_volume { nullptr };
+    XAQNXBufferQueueSinkItf m_videoQueue { nullptr };
+    Lock m_interfaceLock;
+    std::atomic<bool> m_acceptCallbacks { false };
+    std::atomic<bool> m_ended { false };
+    std::atomic<bool> m_stalled { false };
+    std::atomic<uint64_t> m_returnedFrames { 0 };
+};
+
+class QNXOpenMAXFrame final
+    : public ThreadSafeRefCounted<QNXOpenMAXFrame> {
+public:
+    static RefPtr<QNXOpenMAXFrame> create(Ref<QNXOpenMAXSession>&& session,
+        XAQNXBufferItem* item)
+    {
+        if (!item || !item->pBufferData)
+            return nullptr;
+        auto frame = adoptRef(*new QNXOpenMAXFrame(WTFMove(session), item));
+        if (frame->m_size.isEmpty())
+            return nullptr;
+        return frame;
+    }
+
+    ~QNXOpenMAXFrame()
+    {
+        if (m_item)
+            m_session->returnFrame(m_item);
+    }
+
+    screen_buffer_t buffer() const
+    {
+        return reinterpret_cast<screen_buffer_t>(m_item->pBufferData);
+    }
+    screen_context_t screenContext() const { return m_session->screenContext(); }
+    const IntSize& size() const { return m_size; }
+    int64_t presentationTimeUS() const { return m_presentationTimeUS; }
+
+private:
+    QNXOpenMAXFrame(Ref<QNXOpenMAXSession>&& session,
+        XAQNXBufferItem* item)
+        : m_session(WTFMove(session))
+        , m_item(item)
+    {
+        int bufferSize[2] = { 0, 0 };
+        auto* cursor = reinterpret_cast<const unsigned char*>(item->pItems);
+        if (screen_get_buffer_property_iv(buffer(), SCREEN_PROPERTY_BUFFER_SIZE,
+                bufferSize) == 0)
+            m_size = IntSize(bufferSize[0], bufferSize[1]);
+        for (XAuint32 index = 0; cursor && index < item->itemsLength
+                && index < 32; ++index) {
+            auto* metadata = reinterpret_cast<const XAAndroidBufferItem*>(
+                cursor);
+            if (metadata->itemSize > 1024)
+                break;
+            if (metadata->itemKey == XAQ_ITEMKEY_TIMESTAMP
+                && metadata->itemSize >= sizeof(int64_t))
+                std::memcpy(&m_presentationTimeUS, metadata->itemData,
+                    sizeof(m_presentationTimeUS));
+            if (metadata->itemKey == XAQ_ITEMKEY_DIRTY_RECTS
+                && metadata->itemSize >= sizeof(int) * 4) {
+                int dirtyRect[4] = { 0, 0, 0, 0 };
+                std::memcpy(dirtyRect, metadata->itemData,
+                    sizeof(dirtyRect));
+                if (dirtyRect[2] > 0 && dirtyRect[3] > 0)
+                    m_size = IntSize(dirtyRect[2], dirtyRect[3]);
+            }
+            size_t itemBytes = sizeof(XAAndroidBufferItem)
+                + metadata->itemSize;
+            cursor += (itemBytes + 3U) & ~3U;
+        }
+    }
+
+    Ref<QNXOpenMAXSession> m_session;
+    XAQNXBufferItem* m_item { nullptr };
+    IntSize m_size;
+    int64_t m_presentationTimeUS { -1 };
+};
+
+class QNXOpenMAXFrameHolder final
+    : public TextureMapperPlatformLayerBuffer::UnmanagedBufferDataHolder {
+public:
+    QNXOpenMAXFrameHolder(Ref<QNXOpenMAXFrame>&& frame,
+        screen_pixmap_t pixmap, EGLDisplay display, EGLImageKHR image,
+        GLuint texture, DestroyImageProc destroyImage)
+        : m_frame(WTFMove(frame))
+        , m_pixmap(pixmap)
+        , m_display(display)
+        , m_image(image)
+        , m_texture(texture)
+        , m_destroyImage(destroyImage)
+    {
+    }
+
+    ~QNXOpenMAXFrameHolder() final
+    {
+        glFinish();
+        if (m_texture)
+            glDeleteTextures(1, &m_texture);
+        if (m_image != EGL_NO_IMAGE_KHR && m_destroyImage)
+            (void)m_destroyImage(m_display, m_image);
+        if (m_pixmap)
+            (void)screen_destroy_pixmap(m_pixmap);
+    }
+
+#if USE(GSTREAMER_GL)
+    void waitForCPUSync() final { }
+#endif
+
+private:
+    Ref<QNXOpenMAXFrame> m_frame;
+    screen_pixmap_t m_pixmap { nullptr };
+    EGLDisplay m_display { EGL_NO_DISPLAY };
+    EGLImageKHR m_image { EGL_NO_IMAGE_KHR };
+    GLuint m_texture { 0 };
+    DestroyImageProc m_destroyImage { nullptr };
+};
+
+#endif // USE(QNX_OPENMAX_VIDEO)
+
+MediaPlayerPrivateHolePunch::MediaPlayerPrivateHolePunch(MediaPlayer* player)
+    : m_player(player)
+    , m_naturalSize(defaultVideoSize)
+    , m_readyTimer(RunLoop::main(), this,
+        &MediaPlayerPrivateHolePunch::notifyReadyState)
+#if USE(QNX_OPENMAX_VIDEO)
+    , m_pollTimer(RunLoop::main(), this,
+        &MediaPlayerPrivateHolePunch::pollPlayer)
+#endif
+#if USE(NICOSIA)
+    , m_nicosiaLayer(Nicosia::ContentLayer::create(*this,
+        adoptRef(*new WebCore::TextureMapperPlatformLayerProxyGL(false))))
+#else
+    , m_platformLayerProxy(adoptRef(new TextureMapperPlatformLayerProxyGL))
+#endif
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    m_download = bb10QNXMediaDownloadCreate();
+    (void)qnxOpenMAXVideoContract[0];
+#endif
+    pushBlankBuffer();
+    m_readyTimer.startOneShot(0_s);
+}
+
+MediaPlayerPrivateHolePunch::~MediaPlayerPrivateHolePunch()
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    destroyPlayback();
+    bb10QNXMediaDownloadDestroy(m_download);
+    m_download = nullptr;
+#endif
+#if USE(NICOSIA)
+    m_nicosiaLayer->invalidateClient();
+#endif
+}
+
+PlatformLayer* MediaPlayerPrivateHolePunch::platformLayer() const
+{
+#if USE(NICOSIA)
+    return m_nicosiaLayer.ptr();
+#else
+    return const_cast<MediaPlayerPrivateHolePunch*>(this);
+#endif
+}
+
+void MediaPlayerPrivateHolePunch::setPresentationSize(const IntSize& size)
+{
+    m_presentationSize = size;
+}
+
+void MediaPlayerPrivateHolePunch::pushBlankBuffer()
+{
+    IntSize size = m_presentationSize;
+    if (size.isEmpty())
+        size = IntSize(static_cast<int>(m_naturalSize.width()),
+            static_cast<int>(m_naturalSize.height()));
+    auto operation = [size](TextureMapperPlatformLayerProxyGL& proxy) {
+        Locker locker { proxy.lock() };
+        proxy.pushNextBuffer(makeUnique<TextureMapperPlatformLayerBuffer>(0,
+            size, TextureMapperFlags::ShouldNotBlend, GL_DONT_CARE));
+    };
+#if USE(NICOSIA)
+    auto& proxy = m_nicosiaLayer->proxy();
+    ASSERT(is<TextureMapperPlatformLayerProxyGL>(proxy));
+    operation(downcast<TextureMapperPlatformLayerProxyGL>(proxy));
+#else
+    operation(*m_platformLayerProxy);
+#endif
+}
+
+void MediaPlayerPrivateHolePunch::swapBuffersIfNeeded()
+{
+#if !USE(NICOSIA)
+    if (!m_seenFirstFrame)
+        pushBlankBuffer();
+#endif
+}
+
+#if !USE(NICOSIA)
+RefPtr<TextureMapperPlatformLayerProxy>
+MediaPlayerPrivateHolePunch::proxy() const
+{
+    return m_platformLayerProxy.copyRef();
+}
+#endif
+
+static HashSet<String>& mimeTypeCache()
+{
+    static NeverDestroyed<HashSet<String>> cache;
+    static bool initialized = false;
+    if (!initialized) {
+        cache.get().add("video/mp4"_s);
+        initialized = true;
+    }
+    return cache;
+}
+
+void MediaPlayerPrivateHolePunch::getSupportedTypes(HashSet<String>& types)
+{
+    types = mimeTypeCache();
+}
+
+MediaPlayer::SupportsType MediaPlayerPrivateHolePunch::supportsType(
+    const MediaEngineSupportParameters& parameters)
+{
+#if ENABLE(MEDIA_SOURCE)
+    if (parameters.isMediaSource)
+        return MediaPlayer::SupportsType::IsNotSupported;
+#endif
+#if ENABLE(MEDIA_STREAM)
+    if (parameters.isMediaStream)
+        return MediaPlayer::SupportsType::IsNotSupported;
+#endif
+    if (!parameters.url.isEmpty() && !parameters.url.protocolIsFile()
+        && !parameters.url.protocolIsInHTTPFamily())
+        return MediaPlayer::SupportsType::IsNotSupported;
+    auto container = parameters.type.containerType();
+    if (container != "video/mp4"_s)
+        return MediaPlayer::SupportsType::IsNotSupported;
+    const auto& codecs = parameters.type.codecs();
+    if (codecs.isEmpty())
+        return MediaPlayer::SupportsType::MayBeSupported;
+    for (const auto& codec : codecs) {
+        auto normalized = codec.convertToASCIILowercase();
+        if (!normalized.startsWith("avc1"_s)
+            && !normalized.startsWith("avc3"_s)
+            && !normalized.startsWith("mp4a"_s))
+            return MediaPlayer::SupportsType::IsNotSupported;
+    }
+    return MediaPlayer::SupportsType::IsSupported;
+}
+
+class MediaPlayerFactoryHolePunch final : public MediaPlayerFactory {
+private:
+    MediaPlayerEnums::MediaEngineIdentifier identifier() const final
+    {
+        return MediaPlayerEnums::MediaEngineIdentifier::HolePunch;
+    }
+    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(
+        MediaPlayer* player) const final
+    {
+        return adoptRef(*new MediaPlayerPrivateHolePunch(player));
+    }
+    void getSupportedTypes(HashSet<String>& types) const final
+    {
+        MediaPlayerPrivateHolePunch::getSupportedTypes(types);
+    }
+    MediaPlayer::SupportsType supportsTypeAndCodecs(
+        const MediaEngineSupportParameters& parameters) const final
+    {
+        return MediaPlayerPrivateHolePunch::supportsType(parameters);
+    }
+};
+
+void MediaPlayerPrivateHolePunch::registerMediaEngine(
+    MediaEngineRegistrar registrar)
+{
+    registrar(makeUnique<MediaPlayerFactoryHolePunch>());
+}
+
+void MediaPlayerPrivateHolePunch::notifyReadyState()
+{
+    if (auto player = m_player.get())
+        player->readyStateChanged();
+}
+
+void MediaPlayerPrivateHolePunch::setNetworkState(
+    MediaPlayer::NetworkState state)
+{
+    if (m_networkState == state)
+        return;
+    m_networkState = state;
+    if (auto player = m_player.get())
+        player->networkStateChanged();
+}
+
+void MediaPlayerPrivateHolePunch::setReadyState(MediaPlayer::ReadyState state)
+{
+    if (m_readyState == state)
+        return;
+    m_readyState = state;
+    if (auto player = m_player.get())
+        player->readyStateChanged();
+}
+
+void MediaPlayerPrivateHolePunch::load(const String& url)
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    destroyPlayback();
+    m_url = url;
+#else
+    UNUSED_PARAM(url);
+#endif
+    auto player = m_player.get();
+    if (!player)
+        return;
+    auto mimeType = player->contentMIMEType();
+    if (!mimeType.isEmpty() && mimeType != "video/mp4"_s) {
+        setNetworkState(MediaPlayer::NetworkState::FormatError);
+        return;
+    }
+    m_hasVideo = true;
+    m_hasAudio = true;
+    m_currentTime = 0;
+    m_duration = 0;
+    m_paused = true;
+    m_seeking = false;
+    setReadyState(MediaPlayer::ReadyState::HaveNothing);
+    setNetworkState(MediaPlayer::NetworkState::Loading);
+}
+
+void MediaPlayerPrivateHolePunch::cancelLoad()
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    destroyPlayback();
+    m_url = { };
+#endif
+    setReadyState(MediaPlayer::ReadyState::HaveNothing);
+    setNetworkState(MediaPlayer::NetworkState::Empty);
+}
+
+#if USE(QNX_OPENMAX_VIDEO)
+
+bool MediaPlayerPrivateHolePunch::startDownload()
+{
+    auto url = m_url.utf8();
+    char error[192] = { };
+    if (!m_download || (!m_url.startsWith("http://"_s)
+            && !m_url.startsWith("https://"_s))
+        || !bb10QNXMediaDownloadStart(m_download, url.data(), error,
+            sizeof(error))) {
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=download-start status=fail detail=%s\n",
+            error[0] ? error : "unsupported-url");
+        std::fflush(stderr);
+        return false;
+    }
+    m_downloadPending = true;
+    m_pollTimer.startRepeating(50_ms);
+    std::fprintf(stderr,
+        "BB10_QNX_OPENMAX_E23 stage=download-start status=pending uri=%s\n",
+        url.data());
+    std::fflush(stderr);
+    return true;
+}
+
+bool MediaPlayerPrivateHolePunch::finishDownloadIfNeeded()
+{
+    if (!m_downloadPending || !m_download)
+        return true;
+    auto state = bb10QNXMediaDownloadState(m_download);
+    if (state == BB10_QNX_MEDIA_DOWNLOAD_ACTIVE)
+        return true;
+    char path[sizeof(m_localMediaPath)] = { };
+    char error[192] = { };
+    uint64_t bytes = 0;
+    m_downloadPending = false;
+    if (!bb10QNXMediaDownloadTake(m_download, path, sizeof(path), &bytes,
+            error, sizeof(error))) {
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=download status=fail detail=%s\n",
+            error[0] ? error : "unknown");
+        std::fflush(stderr);
+        return false;
+    }
+    std::snprintf(m_localMediaPath, sizeof(m_localMediaPath), "%s", path);
+    char inputURI[sizeof(m_localMediaPath) + 16];
+    if (std::snprintf(inputURI, sizeof(inputURI), "file://%s", path)
+            >= static_cast<int>(sizeof(inputURI))
+        || !createSession(CString(inputURI)))
+        return false;
+    std::fprintf(stderr,
+        "BB10_QNX_OPENMAX_E23 stage=download status=pass bytes=%llu\n",
+        static_cast<unsigned long long>(bytes));
+    std::fflush(stderr);
+    return true;
+}
+
+bool MediaPlayerPrivateHolePunch::createSession(const CString& inputURI)
+{
+    auto session = QNXOpenMAXSession::create(inputURI);
+    if (!session)
+        return false;
+    m_session = WTFMove(session);
+    m_session->setVolume(m_volume, m_muted);
+    m_duration = m_session->durationSeconds();
+    setReadyState(MediaPlayer::ReadyState::HaveMetadata);
+    setNetworkState(MediaPlayer::NetworkState::Loaded);
+    if (m_playWhenReady) {
+        if (!m_session->play()) {
+            m_session = nullptr;
+            return false;
+        }
+        m_pollTimer.startRepeating(8_ms);
+    } else
+        m_pollTimer.stop();
+    return true;
+}
+
+void MediaPlayerPrivateHolePunch::destroyPlayback()
+{
+    m_pollTimer.stop();
+    m_downloadPending = false;
+    m_playWhenReady = false;
+    if (m_download)
+        bb10QNXMediaDownloadCancel(m_download);
+    m_pendingFrame = nullptr;
+    {
+        Locker locker { m_frameLock };
+        m_frameForUpload = nullptr;
+    }
+    if (m_session)
+        m_session->detachCallback();
+    m_session = nullptr;
+    pushBlankBuffer();
+    if (m_localMediaPath[0]) {
+        (void)unlink(m_localMediaPath);
+        m_localMediaPath[0] = '\0';
+    }
+    if (m_presentedFrames || m_lateDroppedFrames || m_coalescedFrames) {
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=playback-summary presented=%llu late_dropped=%llu coalesced=%llu\n",
+            static_cast<unsigned long long>(m_presentedFrames),
+            static_cast<unsigned long long>(m_lateDroppedFrames),
+            static_cast<unsigned long long>(m_coalescedFrames));
+        std::fflush(stderr);
+    }
+    m_seenFirstFrame = false;
+    m_presentedFrames = 0;
+    m_lateDroppedFrames = 0;
+    m_coalescedFrames = 0;
+    m_lastNotifiedTime = -1;
+}
+
+void MediaPlayerPrivateHolePunch::updateClock()
+{
+    if (!m_session)
+        return;
+    double duration = m_session->durationSeconds();
+    if (duration > 0 && std::fabs(duration - m_duration) > 0.001) {
+        m_duration = duration;
+        if (auto player = m_player.get())
+            player->durationChanged();
+    }
+    double position = m_session->positionSeconds();
+    if (position >= 0)
+        m_currentTime = position;
+    if (m_lastNotifiedTime < 0
+        || std::fabs(m_currentTime - m_lastNotifiedTime) >= 0.05) {
+        m_lastNotifiedTime = m_currentTime;
+        if (auto player = m_player.get())
+            player->timeChanged();
+    }
+}
+
+bool MediaPlayerPrivateHolePunch::scheduleFrameForCompositor(
+    Ref<QNXOpenMAXFrame>&& frame)
+{
+    {
+        Locker locker { m_frameLock };
+        if (m_frameForUpload)
+            ++m_coalescedFrames;
+        m_frameForUpload = WTFMove(frame);
+    }
+    auto operation = [this](TextureMapperPlatformLayerProxyGL& proxy) {
+        return proxy.scheduleUpdateOnCompositorThread(
+            [weakThis = WeakPtr { *this }] {
+                RefPtr player = weakThis.get();
+                if (player)
+                    player->pushTextureToCompositor();
+            });
+    };
+    bool scheduled = false;
+#if USE(NICOSIA)
+    auto& proxy = m_nicosiaLayer->proxy();
+    ASSERT(is<TextureMapperPlatformLayerProxyGL>(proxy));
+    scheduled = operation(downcast<TextureMapperPlatformLayerProxyGL>(proxy));
+#else
+    scheduled = operation(*m_platformLayerProxy);
+#endif
+    if (!scheduled) {
+        Locker locker { m_frameLock };
+        m_frameForUpload = nullptr;
+    }
+    return scheduled;
+}
+
+void MediaPlayerPrivateHolePunch::pushTextureToCompositor()
+{
+    RefPtr<QNXOpenMAXFrame> frame;
+    {
+        Locker locker { m_frameLock };
+        frame = WTFMove(m_frameForUpload);
+    }
+    if (!frame || !m_pageVisible)
+        return;
+
+    EGLDisplay display = eglGetCurrentDisplay();
+    auto createImage = reinterpret_cast<CreateImageProc>(
+        eglGetProcAddress("eglCreateImageKHR"));
+    auto destroyImage = reinterpret_cast<DestroyImageProc>(
+        eglGetProcAddress("eglDestroyImageKHR"));
+    auto imageTargetTexture = reinterpret_cast<ImageTargetTextureProc>(
+        eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    EGLint attributes[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
+    screen_pixmap_t pixmap = nullptr;
+    EGLImageKHR image = EGL_NO_IMAGE_KHR;
+    GLuint texture = 0;
+    int usage = SCREEN_USAGE_OPENGL_ES2 | SCREEN_USAGE_NATIVE;
+    bool imported = false;
+
+    if (display == EGL_NO_DISPLAY || !createImage || !destroyImage
+        || !imageTargetTexture)
+        goto failed;
+    if (screen_create_pixmap(&pixmap, frame->screenContext())
+        || screen_set_pixmap_property_iv(pixmap, SCREEN_PROPERTY_USAGE,
+            &usage)
+        || screen_attach_pixmap_buffer(pixmap, frame->buffer()))
+        goto failed;
+    image = createImage(display, EGL_NO_CONTEXT, EGL_NATIVE_PIXMAP_KHR,
+        reinterpret_cast<EGLClientBuffer>(pixmap), attributes);
+    if (image == EGL_NO_IMAGE_KHR)
+        goto failed;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S,
+        GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T,
+        GL_CLAMP_TO_EDGE);
+    imageTargetTexture(GL_TEXTURE_EXTERNAL_OES,
+        reinterpret_cast<GLeglImageOES>(image));
+    if (glGetError() != GL_NO_ERROR)
+        goto failed;
+    {
+        using Buffer = TextureMapperPlatformLayerBuffer;
+        auto layerBuffer = makeUnique<Buffer>(Buffer::TextureVariant {
+            Buffer::ExternalOESTexture { texture } }, frame->size(),
+            TextureMapperFlags::ShouldFlipTexture, GL_RGBA);
+        layerBuffer->setUnmanagedBufferDataHolder(
+            makeUnique<QNXOpenMAXFrameHolder>(frame.releaseNonNull(), pixmap,
+                display, image, texture, destroyImage));
+        auto operation = [&layerBuffer](TextureMapperPlatformLayerProxyGL& proxy) {
+            Locker locker { proxy.lock() };
+            proxy.pushNextBuffer(WTFMove(layerBuffer));
+        };
+#if USE(NICOSIA)
+        auto& proxy = m_nicosiaLayer->proxy();
+        ASSERT(is<TextureMapperPlatformLayerProxyGL>(proxy));
+        operation(downcast<TextureMapperPlatformLayerProxyGL>(proxy));
+#else
+        operation(*m_platformLayerProxy);
+#endif
+        pixmap = nullptr;
+        image = EGL_NO_IMAGE_KHR;
+        texture = 0;
+        imported = true;
+    }
+
+failed:
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    if (!imported) {
+        if (texture)
+            glDeleteTextures(1, &texture);
+        if (image != EGL_NO_IMAGE_KHR && destroyImage)
+            (void)destroyImage(display, image);
+        if (pixmap)
+            (void)screen_destroy_pixmap(pixmap);
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=egl-import status=fail egl=0x%04x gl=0x%04x\n",
+            static_cast<unsigned>(eglGetError()),
+            static_cast<unsigned>(glGetError()));
+        std::fflush(stderr);
+    }
+}
+
+void MediaPlayerPrivateHolePunch::pollPlayer()
+{
+    if (m_downloadPending) {
+        if (!finishDownloadIfNeeded()) {
+            m_paused = true;
+            setNetworkState(MediaPlayer::NetworkState::DecodeError);
+            m_pollTimer.stop();
+            if (auto player = m_player.get())
+                player->playbackStateChanged();
+            return;
+        }
+        if (m_downloadPending)
+            return;
+    }
+    if (!m_session)
+        return;
+
+    updateClock();
+    int64_t clockUS = static_cast<int64_t>(m_currentTime * 1000000.0);
+    constexpr int64_t earlyAllowanceUS = 8000;
+    constexpr int64_t lateDropUS = 50000;
+
+    for (unsigned pass = 0; pass < 6; ++pass) {
+        RefPtr<QNXOpenMAXFrame> frame = WTFMove(m_pendingFrame);
+        if (!frame) {
+            XAQNXBufferItem* item = m_session->takeFrame();
+            if (!item)
+                break;
+            if (!item->pBufferData) {
+                m_session->returnFrame(item);
+                continue;
+            }
+            frame = QNXOpenMAXFrame::create(Ref { *m_session }, item);
+            if (!frame)
+                continue;
+        }
+
+        if (frame->size().width() > 720 || frame->size().height() > 720) {
+            std::fprintf(stderr,
+                "BB10_QNX_OPENMAX_E23 stage=dimension-guard status=reject size=%dx%d\n",
+                frame->size().width(), frame->size().height());
+            std::fflush(stderr);
+            setNetworkState(MediaPlayer::NetworkState::DecodeError);
+            m_pollTimer.stop();
+            return;
+        }
+        if (!m_seenFirstFrame) {
+            m_seenFirstFrame = true;
+            m_naturalSize = FloatSize(frame->size());
+            setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
+            if (auto player = m_player.get())
+                player->sizeChanged();
+        }
+
+        int64_t ptsUS = frame->presentationTimeUS();
+        if (ptsUS >= 0 && ptsUS > clockUS + earlyAllowanceUS) {
+            m_pendingFrame = WTFMove(frame);
+            break;
+        }
+        if (ptsUS >= 0 && ptsUS + lateDropUS < clockUS) {
+            ++m_lateDroppedFrames;
+            continue;
+        }
+        if (m_pageVisible
+            && scheduleFrameForCompositor(frame.releaseNonNull()))
+            ++m_presentedFrames;
+        break;
+    }
+
+    if (m_session->ended()) {
+        if (m_duration > 0)
+            m_currentTime = m_duration;
+        m_paused = true;
+        m_playWhenReady = false;
+        updateClock();
+        if (auto player = m_player.get()) {
+            player->playbackStateChanged();
+            player->timeChanged();
+        }
+        m_pollTimer.stop();
+    } else if (m_session->takeStalled()) {
+        std::fprintf(stderr,
+            "BB10_QNX_OPENMAX_E23 stage=playback status=stalled time=%.3f\n",
+            m_currentTime);
+        std::fflush(stderr);
+    }
+}
+
+#endif // USE(QNX_OPENMAX_VIDEO)
+
+void MediaPlayerPrivateHolePunch::play()
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    m_playWhenReady = true;
+    bool started = false;
+    if (m_session) {
+        started = m_session->play();
+        if (started)
+            m_pollTimer.startRepeating(8_ms);
+    } else if (m_downloadPending)
+        started = true;
+    else if (m_url.startsWith("file://"_s))
+        started = createSession(m_url.utf8());
+    else
+        started = startDownload();
+    if (!started) {
+        m_paused = true;
+        setNetworkState(MediaPlayer::NetworkState::DecodeError);
+        return;
+    }
+#endif
+    m_paused = false;
+    if (auto player = m_player.get())
+        player->playbackStateChanged();
+}
+
+void MediaPlayerPrivateHolePunch::pause()
+{
+    if (m_paused)
+        return;
+#if USE(QNX_OPENMAX_VIDEO)
+    m_playWhenReady = false;
+    if (m_session) {
+        (void)m_session->pause();
+        m_pollTimer.stop();
+    }
+#endif
+    m_paused = true;
+    if (auto player = m_player.get())
+        player->playbackStateChanged();
+}
+
+void MediaPlayerPrivateHolePunch::seekToTarget(const SeekTarget& target)
+{
+#if USE(QNX_OPENMAX_VIDEO)
+    if (!m_session)
+        return;
+    double seconds = std::max(0.0, target.time.toDouble());
+    m_pendingFrame = nullptr;
+    {
+        Locker locker { m_frameLock };
+        m_frameForUpload = nullptr;
+    }
+    m_seeking = true;
+    if (!m_session->seek(seconds)) {
+        m_seeking = false;
+        return;
+    }
+    m_currentTime = seconds;
+    m_lastNotifiedTime = -1;
+    m_seeking = false;
+    if (auto player = m_player.get())
+        player->seeked(MediaTime::createWithDouble(seconds));
+#else
+    UNUSED_PARAM(target);
+#endif
+}
+
+void MediaPlayerPrivateHolePunch::setVolume(float volume)
+{
+    m_volume = std::clamp(volume, 0.0f, 1.0f);
+#if USE(QNX_OPENMAX_VIDEO)
+    if (m_session)
+        (void)m_session->setVolume(m_volume, m_muted);
+#endif
+}
+
+void MediaPlayerPrivateHolePunch::setMuted(bool muted)
+{
+    m_muted = muted;
+#if USE(QNX_OPENMAX_VIDEO)
+    if (m_session)
+        (void)m_session->setVolume(m_volume, m_muted);
+#endif
+}
+
+void MediaPlayerPrivateHolePunch::setPageIsVisible(bool visible, String&&)
+{
+    m_pageVisible = visible;
+    if (!visible)
+        pushBlankBuffer();
+}
+
+} // namespace WebCore
+
+#endif // USE(EXTERNAL_HOLEPUNCH)
