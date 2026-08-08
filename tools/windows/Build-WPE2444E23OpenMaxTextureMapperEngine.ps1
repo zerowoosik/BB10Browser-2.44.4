@@ -19,7 +19,7 @@ $patchSha256 =
 $cppTemplateSha256 =
     '34c136ed55fd0d60e77b34af82216ca8cfc6ae6cd79aed59bb95af71b2a5e81f'
 $headerTemplateSha256 =
-    'f00ed0f04fa87153a246b24d6b7d7efb9bbcd6c9ce1328e7c56845cbe8dd6cd7'
+    'f3b3a85d665b95829cbe616cbb85b9958e12050d17ce73aa8d2efd4b6500f70f'
 $parentEngineSha256 =
     '6b0e907465e5838e521ccd51a97e2640c6a5bcfd987b0c1c0b97567c026e5ccc'
 $marker = 'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23'

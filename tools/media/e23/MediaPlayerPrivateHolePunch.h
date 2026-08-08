@@ -97,6 +97,7 @@ public:
     void setPresentationSize(const IntSize&) final;
     void paint(GraphicsContext&, const FloatRect&) final { }
     DestinationColorSpace colorSpace() final { return DestinationColorSpace::SRGB(); }
+    bool supportsFullscreen() const final { return true; }
     bool supportsAcceleratedRendering() const final { return true; }
     bool shouldIgnoreIntrinsicSize() final { return false; }
 
