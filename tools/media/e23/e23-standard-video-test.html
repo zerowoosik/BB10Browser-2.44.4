@@ -74,7 +74,17 @@ video {
         video.addEventListener(name, function () { emit(name); });
     });
 
-    video.src = source;
+    // Default to the ordinary site-facing video.src path. typed=1 runs the
+    // explicit <source type> control without maintaining a second fixture.
+    if (params.get('typed') === '1') {
+        var sourceElement = document.createElement('source');
+        sourceElement.src = source;
+        sourceElement.type = 'video/mp4; codecs="avc1.42E01E"';
+        video.appendChild(sourceElement);
+        video.load();
+    } else {
+        video.src = source;
+    }
     video.play().then(function () {
         emit('play-promise-resolved');
     }, function (error) {

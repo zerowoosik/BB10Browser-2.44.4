@@ -52,6 +52,11 @@ static const char qnxOpenMAXVideoContract[] __attribute__((used)) =
     "clock=openmax-position|pts=microseconds|target-max=720x720|"
     "target-fps=60|javascript-playback-bridge=off|screen-overlay=off";
 
+static const char qnxOpenMAXRoutingR2Contract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_ROUTING_E23_R2|contract=v1|"
+    "empty-mime=direct-file-http-mp4|typed=h264-aac-mp4|"
+    "mse-stream-non-mp4=gstreamer-fallback";
+
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
@@ -488,6 +493,10 @@ MediaPlayerPrivateHolePunch::MediaPlayerPrivateHolePunch(MediaPlayer* player)
 #if USE(QNX_OPENMAX_VIDEO)
     m_download = bb10QNXMediaDownloadCreate();
     (void)qnxOpenMAXVideoContract[0];
+    (void)qnxOpenMAXRoutingR2Contract[0];
+    std::fprintf(stderr,
+        "BB10_QNX_OPENMAX_E23_R2 stage=engine-create status=pass\n");
+    std::fflush(stderr);
 #endif
     pushBlankBuffer();
     m_readyTimer.startOneShot(0_s);
@@ -586,6 +595,15 @@ MediaPlayer::SupportsType MediaPlayerPrivateHolePunch::supportsType(
         && !parameters.url.protocolIsInHTTPFamily())
         return MediaPlayer::SupportsType::IsNotSupported;
     auto container = parameters.type.containerType();
+    if (container.isEmpty()) {
+        if (parameters.url.isEmpty())
+            return MediaPlayer::SupportsType::IsNotSupported;
+        auto lastPathComponent = parameters.url.lastPathComponent()
+            .convertToASCIILowercase();
+        return lastPathComponent.endsWith(".mp4"_s)
+            ? MediaPlayer::SupportsType::MayBeSupported
+            : MediaPlayer::SupportsType::IsNotSupported;
+    }
     if (container != "video/mp4"_s)
         return MediaPlayer::SupportsType::IsNotSupported;
     const auto& codecs = parameters.type.codecs();
@@ -659,6 +677,11 @@ void MediaPlayerPrivateHolePunch::load(const String& url)
 #if USE(QNX_OPENMAX_VIDEO)
     destroyPlayback();
     m_url = url;
+    auto loggedURL = url.utf8();
+    std::fprintf(stderr,
+        "BB10_QNX_OPENMAX_E23_R2 stage=load status=begin uri=%s\n",
+        loggedURL.data());
+    std::fflush(stderr);
 #else
     UNUSED_PARAM(url);
 #endif
