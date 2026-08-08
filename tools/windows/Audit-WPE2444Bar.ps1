@@ -1,6 +1,7 @@
 param(
     [string]$BarRel = 'BB10Browser44-WPE2444-Rooted.bar',
     [string]$StagingDir = '',
+    [string]$AppRoot = '',
     [ValidateRange(-1, 65535)]
     [int]$ExpectedBuildId = -1,
     [ValidateSet('', 'Debug', 'Release')]
@@ -462,7 +463,11 @@ function Assert-FileContainsAsciiPatternsLowMemory {
     }
 }
 
-$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$root = if ([string]::IsNullOrWhiteSpace($AppRoot)) {
+    Resolve-Path (Join-Path $PSScriptRoot '..\..')
+} else {
+    Resolve-Path -LiteralPath $AppRoot
+}
 $staging = if ([string]::IsNullOrWhiteSpace($StagingDir)) {
     Join-Path $root 'staging'
 } elseif ([IO.Path]::IsPathRooted($StagingDir)) {
