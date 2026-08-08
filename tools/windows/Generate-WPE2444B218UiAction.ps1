@@ -80,6 +80,19 @@ $newContract = $newContract.Replace("`r`n", "`n")
 $text = Replace-Exact $text $oldContract $newContract `
     'E21 media lifetime contract'
 
+$oldJsSizeAnchor =
+    '        $jsPlayBytes = [Text.Encoding]::UTF8.GetByteCount($jsPlayScript) + 1'
+$newJsSizeAnchor = @'
+        if ($Action -ceq 'js-play') {
+            # Keep the QNX GDB memory write below the remote packet limit.
+            $jsPlayScript = '(function(){var v=document.querySelector(''video'');if(v){v.muted=true;v.playsInline=true;try{v.play();}catch(e){}}})();'
+        }
+        $jsPlayBytes = [Text.Encoding]::UTF8.GetByteCount($jsPlayScript) + 1
+'@
+$newJsSizeAnchor = $newJsSizeAnchor.Replace("`r`n", "`n")
+$text = Replace-Exact $text $oldJsSizeAnchor $newJsSizeAnchor `
+    'minimal QNX js-play payload'
+
 foreach ($forbidden in @('B214', 'b214', 'E17', 'e17')) {
     if ($text.Contains($forbidden)) {
         throw "Stale B214 UI action marker remains: $forbidden"
@@ -92,6 +105,7 @@ foreach ($required in @(
     '.device\e21-b218-ui-$Action-',
     'weak-compositor-callbacks-plus-shutdown-guards-v1',
     'e21_weak_compositor_callbacks',
+    'Keep the QNX GDB memory write below the remote packet limit.',
     "[ValidateSet('now-smoke', 'tap', 'raw-tap', 'js-play', 'js-probe')]"
 )) {
     if (-not $text.Contains($required)) {
