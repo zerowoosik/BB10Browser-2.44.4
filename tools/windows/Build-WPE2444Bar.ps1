@@ -43,7 +43,8 @@ param(
     [string]$PgoSession = '',
     [ValidateSet('shared', 'shmem')]
     [string]$PgoOutputStorage = 'shared',
-    [string]$PinnedAppCommit = ''
+    [string]$PinnedAppCommit = '',
+    [switch]$IntermediateE3AppBase
 )
 
 $ErrorActionPreference = 'Stop'
@@ -339,6 +340,23 @@ if ($RequireE2PgoGenerate -and $BuildId -ne 142) {
 if ($RequireE3PgoUse -and $BuildId -lt 143) {
     throw 'The E3 base package starts at BuildId 143; app-only revisions must use BuildId 143 or newer while retaining the pinned E3 engine.'
 }
+if ($IntermediateE3AppBase -and
+        (-not $RequireE3PgoUse -or $BuildId -lt 228 -or
+        [string]::IsNullOrWhiteSpace($PinnedAppCommit))) {
+    throw 'IntermediateE3AppBase requires E3, build 228 or newer, and a pinned app commit.'
+}
+$internalAuditSettingsSha256Override =
+    if ($IntermediateE3AppBase) {
+        $expectedHotBaselineSettingsSha256
+    } else {
+        ''
+    }
+$internalAuditSettingsBytesOverride =
+    if ($IntermediateE3AppBase) {
+        $expectedHotBaselineSettingsBytes
+    } else {
+        [long]0
+    }
 $packageAppVersion = if ($RequireE2PgoGenerate) {
     "b$BuildId-e2-pgo-generate-r4"
 } elseif ($RequireE3PgoUse) {
@@ -5397,7 +5415,12 @@ try {
         -RequireE2PgoGenerate:$RequireE2PgoGenerate `
         -RequireE3PgoUse:$RequireE3PgoUse `
         -PgoSession $PgoSession `
-        -PgoOutputStorage $PgoOutputStorage
+        -PgoOutputStorage $PgoOutputStorage `
+        -ExpectedHotBaselineSettingsSha256Override `
+            $internalAuditSettingsSha256Override `
+        -ExpectedHotBaselineSettingsBytesOverride `
+            $internalAuditSettingsBytesOverride `
+        -IntermediateE3AppBase:$IntermediateE3AppBase
 }
 finally {
     Pop-Location

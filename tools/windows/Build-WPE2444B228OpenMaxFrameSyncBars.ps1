@@ -518,7 +518,7 @@ foreach ($flavor in $flavors) {
             -DepsVolume $appBaseDepsVolume `
             -RuntimeVolume $runtimeVolume `
             -BuildId 228 -BuildFlavor $flavor -RequireE3PgoUse `
-            -PinnedAppCommit $expectedAppCommit
+            -PinnedAppCommit $expectedAppCommit -IntermediateE3AppBase
         if (-not $?) { throw "B228 $flavor current-app base build failed" }
     }
     $appBaseAuditArgs = @{
