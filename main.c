@@ -1142,10 +1142,12 @@ static int g_media_video_max_lateness_ms = 50;
 static const char *g_media_video_max_lateness_source = "default-50";
 static bool g_media_video_h264_only_enabled = true;
 static const char *g_media_video_codec_policy_source = "default-h264-only";
-static char g_media_openmax_frame_sync[8] = "finish";
-static const char *g_media_openmax_frame_sync_source = "default-finish";
+static char g_media_openmax_frame_sync[8] = "flush";
+static const char *g_media_openmax_frame_sync_source = "default-flush";
 static bool g_media_openmax_player_repaint_enabled = true;
 static const char *g_media_openmax_player_repaint_source = "default-on";
+static char g_media_openmax_compositor_pump[8] = "guarded";
+static const char *g_media_openmax_compositor_pump_source = "default-guarded";
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
@@ -4241,6 +4243,7 @@ static void configure_wpe_child_environment(void)
         char codec_policy_buf[32];
         char openmax_frame_sync_buf[16];
         char openmax_repaint_buf[16];
+        char openmax_pump_buf[16];
         char lateness_env[16];
         const char *pacing_source = NULL;
         const char *frame_ms_source = NULL;
@@ -4249,6 +4252,7 @@ static void configure_wpe_child_environment(void)
         const char *codec_policy_source = NULL;
         const char *openmax_frame_sync_source = NULL;
         const char *openmax_repaint_source = NULL;
+        const char *openmax_pump_source = NULL;
 
         if (read_config_text(LOG_DIR "/media-video-frame-pacing.txt",
                     "data/media-video-frame-pacing.txt", pacing_buf,
@@ -4319,7 +4323,7 @@ static void configure_wpe_child_environment(void)
                 g_media_openmax_frame_sync_source =
                     openmax_frame_sync_source;
             } else {
-                app_log("GATE10_OPENMAX_FRAME_SYNC_INVALID raw=%s fallback=finish",
+                app_log("GATE10_OPENMAX_FRAME_SYNC_INVALID raw=%s fallback=flush",
                         openmax_frame_sync_buf);
             }
         }
@@ -4331,6 +4335,25 @@ static void configure_wpe_child_environment(void)
                 browser_text_is_true(openmax_repaint_buf);
             g_media_openmax_player_repaint_source = openmax_repaint_source;
         }
+        if (read_config_text(LOG_DIR "/media-openmax-compositor-pump.txt",
+                    "data/media-openmax-compositor-pump.txt",
+                    openmax_pump_buf, sizeof(openmax_pump_buf),
+                    &openmax_pump_source)) {
+            bool valid_pump = true;
+            if (strcasecmp(openmax_pump_buf, "guarded") == 0)
+                memcpy(g_media_openmax_compositor_pump, "guarded",
+                        sizeof("guarded"));
+            else if (strcasecmp(openmax_pump_buf, "legacy") == 0)
+                memcpy(g_media_openmax_compositor_pump, "legacy",
+                        sizeof("legacy"));
+            else
+                valid_pump = false;
+            if (valid_pump)
+                g_media_openmax_compositor_pump_source = openmax_pump_source;
+            else
+                app_log("GATE10_OPENMAX_COMPOSITOR_PUMP_INVALID raw=%s fallback=guarded",
+                        openmax_pump_buf);
+        }
         snprintf(lateness_env, sizeof(lateness_env), "%d",
                 g_media_video_max_lateness_ms);
         setenv("BB10_WPE_GSTREAMER_FALLBACK_FRAME_COALESCE",
@@ -4340,6 +4363,8 @@ static void configure_wpe_child_environment(void)
                 g_media_openmax_frame_sync, 1);
         setenv("BB10_WPE_E23_PLAYER_REPAINT",
                 g_media_openmax_player_repaint_enabled ? "1" : "0", 1);
+        setenv("BB10_WPE_E23_COMPOSITOR_PUMP",
+                g_media_openmax_compositor_pump, 1);
         app_log("GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=%d active_source=%s coalescing=%d coalescing_source=%s max_lateness_ms=%d lateness_source=%s heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle",
                 g_media_video_frame_pacing_enabled ? 1 : 0,
                 g_media_video_frame_pacing_source,
@@ -4355,11 +4380,13 @@ static void configure_wpe_child_environment(void)
                 g_media_video_h264_only_enabled ? "h264-only" : "auto",
                 g_media_video_codec_policy_source,
                 g_bb10_gstreamer_codec_policy_contract);
-        app_log("GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s contract=runtime-ab-v1",
+        app_log("GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s pump=%s pump_source=%s contract=runtime-ab-v2",
                 g_media_openmax_frame_sync,
                 g_media_openmax_frame_sync_source,
                 g_media_openmax_player_repaint_enabled ? 1 : 0,
-                g_media_openmax_player_repaint_source);
+                g_media_openmax_player_repaint_source,
+                g_media_openmax_compositor_pump,
+                g_media_openmax_compositor_pump_source);
     }
 
     /* b95: QNX exposes no usable locale catalogue on these devices, so
@@ -8696,8 +8723,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "media-video-frame-coalescing", "off" },
         { "media-video-max-lateness-ms", "50" },
         { "media-video-codec-policy", "h264-only" },
-        { "media-openmax-frame-sync", "finish" },
+        { "media-openmax-frame-sync", "flush" },
         { "media-openmax-player-repaint", "on" },
+        { "media-openmax-compositor-pump", "guarded" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },

@@ -128,6 +128,8 @@ private:
     void pollPlayer();
     void updateClock();
     bool scheduleFrameForCompositor(Ref<QNXOpenMAXFrame>&&);
+    bool scheduleCompositorUpload();
+    void completeCompositorUpload();
     void pushTextureToCompositor();
 #endif
 
@@ -157,6 +159,7 @@ private:
     RefPtr<QNXOpenMAXFrame> m_pendingFrame;
     Lock m_frameLock;
     RefPtr<QNXOpenMAXFrame> m_frameForUpload WTF_GUARDED_BY_LOCK(m_frameLock);
+    bool m_compositorUploadPending WTF_GUARDED_BY_LOCK(m_frameLock) { false };
     BB10QNXMediaDownload* m_download { nullptr };
     bool m_downloadPending { false };
     bool m_playWhenReady { false };
@@ -164,6 +167,9 @@ private:
     uint64_t m_decodedFrames { 0 };
     uint64_t m_presentedFrames { 0 };
     std::atomic<uint64_t> m_uploadedFrames { 0 };
+    std::atomic<uint64_t> m_compositorPosts { 0 };
+    std::atomic<uint64_t> m_compositorCallbacks { 0 };
+    std::atomic<uint64_t> m_compositorCallbackUS { 0 };
     uint64_t m_lateDroppedFrames { 0 };
     uint64_t m_coalescedFrames { 0 };
     double m_lastNotifiedTime { -1 };

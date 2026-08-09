@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +69,12 @@ static const char qnxOpenMAXFrameSyncR5Contract[] __attribute__((used)) =
     "frame-sync=finish-flush-none-runtime|default=finish|"
     "player-repaint=on-off-runtime|default-repaint=on|"
     "metrics=decoded-scheduled-uploaded-late-coalesced";
+
+static const char qnxOpenMAXCompositorPumpR6Contract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PUMP_E23_R6|contract=v1|"
+    "pending=single-post|again=latest-frame|timer=no-restart|"
+    "runtime=guarded-legacy|default=guarded|"
+    "metrics=posts-callbacks-callback-us";
 
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
@@ -113,6 +120,29 @@ static bool qnxOpenMAXPlayerRepaintEnabled()
         return !value || std::strcmp(value, "0");
     }();
     return enabled;
+}
+
+static bool qnxOpenMAXCompositorPumpEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("BB10_WPE_E23_COMPOSITOR_PUMP");
+        return !value || (std::strcmp(value, "legacy")
+            && std::strcmp(value, "0"));
+    }();
+    return enabled;
+}
+
+static const char* qnxOpenMAXCompositorPumpName()
+{
+    return qnxOpenMAXCompositorPumpEnabled() ? "guarded" : "legacy";
+}
+
+static uint64_t qnxOpenMAXElapsedUS(
+    std::chrono::steady_clock::time_point started)
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<
+        std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - started).count());
 }
 
 static bool xaSucceeded(XAresult result, const char* operation)
@@ -892,6 +922,7 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
     {
         Locker locker { m_frameLock };
         m_frameForUpload = nullptr;
+        m_compositorUploadPending = false;
     }
     if (m_session)
         m_session->detachCallback();
@@ -905,7 +936,7 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
         || m_uploadedFrames.load(std::memory_order_relaxed)
         || m_lateDroppedFrames || m_coalescedFrames) {
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d\n",
+            "BB10_QNX_OPENMAX_E23 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu\n",
             static_cast<unsigned long long>(m_decodedFrames),
             static_cast<unsigned long long>(m_presentedFrames),
             static_cast<unsigned long long>(m_uploadedFrames.load(
@@ -913,7 +944,14 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
             static_cast<unsigned long long>(m_lateDroppedFrames),
             static_cast<unsigned long long>(m_coalescedFrames),
             qnxOpenMAXFrameSyncName(),
-            qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0);
+            qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0,
+            qnxOpenMAXCompositorPumpName(),
+            static_cast<unsigned long long>(m_compositorPosts.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_compositorCallbacks.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_compositorCallbackUS.load(
+                std::memory_order_relaxed)));
         std::fflush(stderr);
     }
     m_seenFirstFrame = false;
@@ -922,6 +960,9 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
     m_uploadedFrames.store(0, std::memory_order_relaxed);
     m_lateDroppedFrames = 0;
     m_coalescedFrames = 0;
+    m_compositorPosts.store(0, std::memory_order_relaxed);
+    m_compositorCallbacks.store(0, std::memory_order_relaxed);
+    m_compositorCallbackUS.store(0, std::memory_order_relaxed);
     m_lastNotifiedTime = -1;
 }
 
@@ -946,15 +987,8 @@ void MediaPlayerPrivateHolePunch::updateClock()
     }
 }
 
-bool MediaPlayerPrivateHolePunch::scheduleFrameForCompositor(
-    Ref<QNXOpenMAXFrame>&& frame)
+bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload()
 {
-    {
-        Locker locker { m_frameLock };
-        if (m_frameForUpload)
-            ++m_coalescedFrames;
-        m_frameForUpload = WTFMove(frame);
-    }
     auto operation = [this](TextureMapperPlatformLayerProxyGL& proxy) {
         return proxy.scheduleUpdateOnCompositorThread(
             [weakThis = WeakPtr { *this }] {
@@ -971,22 +1005,69 @@ bool MediaPlayerPrivateHolePunch::scheduleFrameForCompositor(
 #else
     scheduled = operation(*m_platformLayerProxy);
 #endif
-    if (!scheduled) {
+    if (scheduled)
+        m_compositorPosts.fetch_add(1, std::memory_order_relaxed);
+    return scheduled;
+}
+
+bool MediaPlayerPrivateHolePunch::scheduleFrameForCompositor(
+    Ref<QNXOpenMAXFrame>&& frame)
+{
+    {
         Locker locker { m_frameLock };
+        if (m_frameForUpload)
+            ++m_coalescedFrames;
+        m_frameForUpload = WTFMove(frame);
+        if (qnxOpenMAXCompositorPumpEnabled()) {
+            if (m_compositorUploadPending)
+                return true;
+            m_compositorUploadPending = true;
+        }
+    }
+    if (scheduleCompositorUpload())
+        return true;
+    {
+        Locker locker { m_frameLock };
+        m_compositorUploadPending = false;
         m_frameForUpload = nullptr;
     }
-    return scheduled;
+    return false;
+}
+
+void MediaPlayerPrivateHolePunch::completeCompositorUpload()
+{
+    if (!qnxOpenMAXCompositorPumpEnabled())
+        return;
+    {
+        Locker locker { m_frameLock };
+        if (!m_frameForUpload
+            || !m_pageVisible.load(std::memory_order_acquire)) {
+            m_compositorUploadPending = false;
+            return;
+        }
+    }
+    if (scheduleCompositorUpload())
+        return;
+    Locker locker { m_frameLock };
+    m_compositorUploadPending = false;
+    m_frameForUpload = nullptr;
 }
 
 void MediaPlayerPrivateHolePunch::pushTextureToCompositor()
 {
+    auto callbackStarted = std::chrono::steady_clock::now();
+    m_compositorCallbacks.fetch_add(1, std::memory_order_relaxed);
     RefPtr<QNXOpenMAXFrame> frame;
     {
         Locker locker { m_frameLock };
         frame = WTFMove(m_frameForUpload);
     }
-    if (!frame || !m_pageVisible.load(std::memory_order_acquire))
+    if (!frame || !m_pageVisible.load(std::memory_order_acquire)) {
+        m_compositorCallbackUS.fetch_add(
+            qnxOpenMAXElapsedUS(callbackStarted), std::memory_order_relaxed);
+        completeCompositorUpload();
         return;
+    }
 
     EGLDisplay display = eglGetCurrentDisplay();
     auto createImage = reinterpret_cast<CreateImageProc>(
@@ -1067,6 +1148,9 @@ failed:
             static_cast<unsigned>(glGetError()));
         std::fflush(stderr);
     }
+    m_compositorCallbackUS.fetch_add(
+        qnxOpenMAXElapsedUS(callbackStarted), std::memory_order_relaxed);
+    completeCompositorUpload();
 }
 
 void MediaPlayerPrivateHolePunch::pollPlayer()
@@ -1203,10 +1287,11 @@ void MediaPlayerPrivateHolePunch::play()
 {
 #if USE(QNX_OPENMAX_VIDEO)
     std::fprintf(stderr,
-        "BB10_QNX_OPENMAX_E23_R3 stage=play status=begin session=%d download=%d frame_sync=%s repaint=%d\n",
+        "BB10_QNX_OPENMAX_E23_R6 stage=play status=begin session=%d download=%d frame_sync=%s repaint=%d pump=%s\n",
         m_session ? 1 : 0, m_downloadPending ? 1 : 0,
         qnxOpenMAXFrameSyncName(),
-        qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0);
+        qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0,
+        qnxOpenMAXCompositorPumpName());
     std::fflush(stderr);
     m_playWhenReady = true;
     bool started = false;
