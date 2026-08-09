@@ -4,13 +4,13 @@ param(
         'http://127.0.0.1:18223/e23-standard-video-test.html?src=webkit-test-av-320x240-30.mp4&typed=1&teardown=1',
     [ValidateRange(20, 120)]
     [int]$WaitSeconds = 20,
-    [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E10'
+    [string]$HarnessRoot = 'C:\bb10dev\BB10Browser44-E23'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$siteTest = Join-Path $AppRoot 'tools\windows\Run-WPE2444SiteTest.ps1'
+$siteTest = Join-Path $HarnessRoot 'tools\windows\Run-WPE2444SiteTest.ps1'
 if (-not (Test-Path -LiteralPath $siteTest -PathType Leaf)) {
     throw "Missing site-test harness: $siteTest"
 }
