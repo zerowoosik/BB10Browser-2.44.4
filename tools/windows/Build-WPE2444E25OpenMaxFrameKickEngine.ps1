@@ -115,13 +115,23 @@ Replace-Required `
 
 # The input template remains the immutable R9 source. The patch result is a
 # separate digest so rebuilding E24 remains reproducible.
-Replace-Required `
-    'test "`$(sha256sum "`$cpp" | awk ''{print `$1}'')" = ''$parentCppSha256''' `
-    'test "`$(sha256sum "`$cpp" | awk ''{print `$1}'')" = ''$cppResultSha256''' `
+$cppResultCheckAnchor = @'
+test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256'
+'@
+$cppResultCheckReplacement = @'
+test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppResultSha256'
+'@
+Replace-Required $cppResultCheckAnchor.TrimEnd() `
+    $cppResultCheckReplacement.TrimEnd() `
     'patched and compile C++ result checks' 2
-Replace-Required `
-    "  'cpp_sha256=`$cppTemplateSha256' \" `
-    "  'cpp_sha256=`$cppResultSha256' \" 'source result C++ hash'
+$sourceCppHashAnchor = @'
+  'cpp_sha256=$cppTemplateSha256' \
+'@
+$sourceCppHashReplacement = @'
+  'cpp_sha256=$cppResultSha256' \
+'@
+Replace-Required $sourceCppHashAnchor.TrimEnd() `
+    $sourceCppHashReplacement.TrimEnd() 'source result C++ hash'
 Replace-Required `
     'echo E24_R9_SOURCE_PATCH_OK=1 cpp_sha256=$cppTemplateSha256' `
     'echo E25_R10_SOURCE_PATCH_OK=1 cpp_sha256=$cppResultSha256' `
