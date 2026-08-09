@@ -1,7 +1,7 @@
 param(
     [string]$Name = 'b231-r8-openmax-320x240-30',
-    [string]$StartUrl =
-        'http://127.0.0.1:18223/e23-standard-video-test.html?src=webkit-test-av-320x240-30.mp4&typed=1&teardown=1',
+    [ValidatePattern('^[A-Za-z0-9_.-]+[.]mp4$')]
+    [string]$FixtureName = 'webkit-test-av-320x240-30.mp4',
     [ValidateRange(20, 120)]
     [int]$WaitSeconds = 20,
     [string]$HarnessRoot = 'C:\bb10dev\BB10Browser44-E23'
@@ -10,6 +10,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+$StartUrl =
+    'http://127.0.0.1:18223/e23-standard-video-test.html?src=' +
+    $FixtureName + '&typed=1&teardown=1'
 $siteTest = Join-Path $HarnessRoot 'tools\windows\Run-WPE2444SiteTest.ps1'
 if (-not (Test-Path -LiteralPath $siteTest -PathType Leaf)) {
     throw "Missing site-test harness: $siteTest"
