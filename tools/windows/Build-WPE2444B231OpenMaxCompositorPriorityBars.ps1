@@ -158,12 +158,13 @@ Replace-Exact 'stage=e23-openmax-pts-clock-r7' `
 Replace-Exact 'parent=e23-openmax-compositor-pump-r6' `
     'parent=e23-openmax-pts-clock-r7' 'engine parent'
 
-$engineHeaderAnchor =
-    "grep -Fxq header_sha256=$headerSha256 \"`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt\""
+$engineHeaderAnchor = @"
+grep -Fxq header_sha256=$headerSha256 "`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt"
+"@
 $engineHeaderReplacement = @"
-grep -Fxq header_sha256=$headerSha256 \"`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt\"
-grep -Fxq parent_proxy_sha256=$parentProxySha256 \"`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt\"
-grep -Fxq proxy_sha256=$proxySha256 \"`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt\"
+grep -Fxq header_sha256=$headerSha256 "`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt"
+grep -Fxq parent_proxy_sha256=$parentProxySha256 "`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt"
+grep -Fxq proxy_sha256=$proxySha256 "`$root/E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt"
 "@
 Replace-Exact $engineHeaderAnchor $engineHeaderReplacement.TrimEnd() `
     'engine proxy contract'
@@ -191,9 +192,14 @@ grep -aFq 'BB10_QNX_OPENMAX_E23_R7 stage=play status=begin' "$out/binaries/libWP
 '@
 Replace-Exact $binaryMarkerAnchor $binaryMarkerReplacement `
     'R8 binary marker'
-Replace-Exact `
-    "grep -aFq 'pump=%s posts=%llu callbacks=%llu callback_us=%llu' \"`$out/binaries/libWPEWebKit-2.0.so.1\"" `
-    "grep -aFq 'pump=%s posts=%llu callbacks=%llu callback_us=%llu' \"`$out/binaries/libWPEWebKit-2.0.so.1\"`ngrep -aFq 'queue_wait_us=%llu queue_wait_max_us=%llu queue_wait_samples=%llu' \"`$out/binaries/libWPEWebKit-2.0.so.1\"" `
+$binaryMetricsAnchor = @'
+grep -aFq 'pump=%s posts=%llu callbacks=%llu callback_us=%llu' "$out/binaries/libWPEWebKit-2.0.so.1"
+'@
+$binaryMetricsReplacement = @'
+grep -aFq 'pump=%s posts=%llu callbacks=%llu callback_us=%llu' "$out/binaries/libWPEWebKit-2.0.so.1"
+grep -aFq 'queue_wait_us=%llu queue_wait_max_us=%llu queue_wait_samples=%llu' "$out/binaries/libWPEWebKit-2.0.so.1"
+'@
+Replace-Exact $binaryMetricsAnchor $binaryMetricsReplacement `
     'R8 binary queue metrics'
 
 $settingsPromotionAnchor = @'
