@@ -98,7 +98,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 228) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 229) {
+    'faf77475f72ff9cc8ffe7974adda4725c03fceccbce8118afaaed2c1c5340ae1'
+} elseif ($ExpectedBuildId -ge 228) {
     'f031fc6a5590ad98fa619152b6e91123c9d60cf0de100f6dd5f11efeadf66ea5'
 } elseif ($ExpectedBuildId -ge 224) {
     '6b20928fb52c81002273b27a1c4af2aa08d84c53f18d897075c40a833d84c515'
@@ -139,7 +141,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 228) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 228) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 229) {
+    [long]4644
+} elseif ($ExpectedBuildId -ge 228) {
     [long]4607
 } elseif ($ExpectedBuildId -ge 224) {
     [long]4543
@@ -333,6 +337,8 @@ $expectedAppVersion = if ($RequireE2PgoGenerate) {
 } elseif ($RequireE3PgoUse) {
     if ($IntermediateE3AppBase) {
         "b$ExpectedBuildId-e3-pgo-use-r4"
+    } elseif ($ExpectedBuildId -ge 229) {
+        "b$ExpectedBuildId-e3-pgo-use-openmax-compositor-pump-r6"
     } elseif ($ExpectedBuildId -ge 228) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-frame-sync-r5"
     } elseif ($ExpectedBuildId -ge 227) {
@@ -6190,7 +6196,17 @@ if ($ExpectedBuildId -ge 213) {
             'data/jsc-llint-ics.txt'
         )
 }
-if ($ExpectedBuildId -ge 228 -and -not $IntermediateE3AppBase) {
+if ($ExpectedBuildId -ge 229 -and -not $IntermediateE3AppBase) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
+        'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
+        'BB10_WPE2444_QNX_OPENMAX_FRAME_SYNC_E23_R5',
+        'BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PUMP_E23_R6',
+        'stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu',
+        'pump=%s posts=%llu callbacks=%llu callback_us=%llu'
+    )
+}
+elseif ($ExpectedBuildId -ge 228 -and -not $IntermediateE3AppBase) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
         'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
@@ -6204,6 +6220,26 @@ elseif ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
         'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
         'stage=playback-summary decoded=%llu presented=%llu'
     )
+}
+if ($ExpectedBuildId -ge 229 -and -not $IntermediateE3AppBase) {
+    foreach ($openMaxSetting in @(
+        'media-openmax-frame-sync=flush',
+        'media-openmax-player-repaint=on',
+        'media-openmax-compositor-pump=guarded'
+    )) {
+        if ([Regex]::Matches(
+                $settingsText,
+                '(?m)^' + [Regex]::Escape($openMaxSetting) + '\r?$'
+            ).Count -ne 1) {
+            throw "Packaged B229 OpenMAX setting is missing or duplicated: $openMaxSetting"
+        }
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_WPE_E23_COMPOSITOR_PUMP',
+            'GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s pump=%s pump_source=%s contract=runtime-ab-v2'
+        )
 }
 if ($ExpectedBuildId -ge 227 -and -not $IntermediateE3AppBase) {
     $activeEnginePatterns += @(
