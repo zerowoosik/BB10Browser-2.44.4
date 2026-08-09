@@ -16,7 +16,7 @@ $generatedPath = Join-Path $AppRoot `
 $expectedParentGeneratedSha256 =
     'e6ad94c00ad97e1311df11a737c1d1a40771cde8bfb7f35d7513799aeb70dbf5'
 $patchSha256 =
-    'cb56061d59462c1c9de64c99b8333154a87d6c0a8175baaf6873ff6adfef31a1'
+    '103166d3800ed5949990913ddd17bae21a35e4f1be9210f64828f694108389e9'
 $cppSha256 =
     '0894ea7dd26ffd08b17cc1f72bf3b880184c9aa753553c98dc0572f6d29455de'
 $headerSha256 =
@@ -163,27 +163,23 @@ Replace-Required `
     "proxy=/source/Source/WebCore/platform/graphics/texmap/TextureMapperPlatformLayerProxyGL.cpp`nproxy_header=/source/Source/WebCore/platform/graphics/texmap/TextureMapperPlatformLayerProxyGL.h" `
     'proxy header path' 2
 
-$idempotentAnchor = @'
+$idempotentBlockAnchor = @'
+if test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256' \
+    && test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$headerTemplateSha256' \
     && test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$proxySha256'; then
-'@
-$idempotentReplacement = @'
-    && test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$proxySha256' \
-    && test "`$(sha256sum "`$proxy_header" | awk '{print `$1}')" = '$proxyHeaderSha256'; then
-'@
-Replace-Required $idempotentAnchor.TrimEnd() `
-    $idempotentReplacement.TrimEnd() 'idempotent proxy header hash'
-
-$parentProxyAnchor = @'
+  echo E24_R9_SOURCE_PATCH_ALREADY_APPLIED=1
+else
+  test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$parentCppSha256'
+  test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$parentHeaderSha256'
   test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$parentProxySha256'
   bash "`$patch" /source "`$cpp_template" "`$header_template"
+fi
 '@
-$parentProxyReplacement = @'
-  test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$parentProxySha256'
-  test "`$(sha256sum "`$proxy_header" | awk '{print `$1}')" = '$parentProxyHeaderSha256'
-  bash "`$patch" /source "`$cpp_template" "`$header_template"
+$idempotentBlockReplacement = @'
+bash "`$patch" /source "`$cpp_template" "`$header_template"
 '@
-Replace-Required $parentProxyAnchor.TrimEnd() `
-    $parentProxyReplacement.TrimEnd() 'parent proxy header hash'
+Replace-Required $idempotentBlockAnchor.TrimEnd() `
+    $idempotentBlockReplacement.TrimEnd() 'patch-owned idempotence'
 
 $proxyResultAnchor = @'
 proxy_sha=`$(sha256sum "`$proxy" | awk '{print `$1}')

@@ -33,6 +33,10 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def normalized_bytes(path):
+    return path.read_text().replace("\r\n", "\n").replace("\r", "\n").encode()
+
+
 def atomic_write(path, data):
     temporary = path.with_name(path.name + f".e24-r9-{os.getpid()}.tmp")
     try:
@@ -50,23 +54,12 @@ for path in (cpp, header, media_player, proxy_cpp, proxy_header,
 
 if media_player.read_text().count(r4_marker) != 1:
     raise SystemExit("E24 R9 requires the complete E23 R4 MediaPlayer source")
-if cpp.read_text().count(r8_marker) != 1:
-    raise SystemExit("E24 R9 requires the complete E23 R8 hole-punch source")
-if proxy_cpp.read_text().count(r8_marker) != 1:
-    raise SystemExit("E24 R9 requires the complete E23 R8 proxy source")
-expected = (
-    (cpp, parent_cpp_sha256, "C++"),
-    (header, parent_header_sha256, "header"),
-    (proxy_cpp, parent_proxy_cpp_sha256, "proxy C++"),
-    (proxy_header, parent_proxy_header_sha256, "proxy header"),
-)
-for path, digest, label in expected:
-    if sha256(path) != digest:
-        raise SystemExit(
-            f"unexpected E24 R9 parent {label} hash: {sha256(path)}")
-
-cpp_text = template_cpp.read_text()
-header_text = template_header.read_text()
+cpp_bytes = normalized_bytes(template_cpp)
+header_bytes = normalized_bytes(template_header)
+cpp_text = cpp_bytes.decode()
+header_text = header_bytes.decode()
+cpp_sha256 = hashlib.sha256(cpp_bytes).hexdigest()
+header_sha256 = hashlib.sha256(header_bytes).hexdigest()
 checks = {
     "R8 parent contract retained": cpp_text.count(r8_marker) == 1,
     "R9 contract": cpp_text.count(r9_marker) == 1,
@@ -84,6 +77,58 @@ failed = [name for name, passed in checks.items() if not passed]
 if failed:
     raise SystemExit(
         "E24 R9 template postcondition failed: " + ", ".join(failed))
+
+current = {
+    "cpp": sha256(cpp),
+    "header": sha256(header),
+    "proxy_cpp": sha256(proxy_cpp),
+    "proxy_header": sha256(proxy_header),
+}
+parent_state = (
+    current["cpp"] == parent_cpp_sha256
+    and current["header"] == parent_header_sha256
+    and current["proxy_cpp"] == parent_proxy_cpp_sha256
+    and current["proxy_header"] == parent_proxy_header_sha256
+)
+final_state = (
+    current["cpp"] == cpp_sha256
+    and current["header"] == header_sha256
+    and current["proxy_cpp"]
+        == "a4fbd495d3919df72f6d3a40e7432fcb02219612fbf595771c616239a4aa383b"
+    and current["proxy_header"]
+        == "50f0b7a0871ecd8884067f5bae732ad4f17ffb25bfc99884bf84965620e45ecb"
+)
+partial_crlf_state = (
+    current["cpp"] == "005aa095e58c922815f06454e5d15e5f0017f9b98ebd70583b3c6bfb7fbd826f"
+    and current["header"] == "856f88960dfaef7f00df870463021606e2fb86010893f1839f98c025b19aec67"
+    and current["proxy_cpp"]
+        == "a4fbd495d3919df72f6d3a40e7432fcb02219612fbf595771c616239a4aa383b"
+    and current["proxy_header"]
+        == "50f0b7a0871ecd8884067f5bae732ad4f17ffb25bfc99884bf84965620e45ecb"
+)
+if final_state:
+    print("E24_QNX_OPENMAX_HEARTBEAT_R9_PATCH_ALREADY_APPLIED=1")
+    raise SystemExit(0)
+if not parent_state and not partial_crlf_state:
+    raise SystemExit(
+        "unexpected E24 R9 source state: "
+        + " ".join(f"{name}={digest}" for name, digest in current.items()))
+
+if cpp.read_text().count(r8_marker) != 1:
+    raise SystemExit("E24 R9 requires the complete E23 R8 hole-punch source")
+if proxy_cpp.read_text().count(r8_marker) != 1:
+    raise SystemExit("E24 R9 requires the complete E23 R8 proxy source")
+
+if partial_crlf_state:
+    atomic_write(cpp, cpp_bytes)
+    atomic_write(header, header_bytes)
+    print("E24_QNX_OPENMAX_HEARTBEAT_R9_CRLF_RECOVERY_OK=1")
+    print("E24_QNX_OPENMAX_HEARTBEAT_R9_PATCH_OK "
+          f"cpp_sha256={sha256(cpp)} header_sha256={sha256(header)} "
+          f"proxy_cpp_sha256={sha256(proxy_cpp)} "
+          f"proxy_header_sha256={sha256(proxy_header)} "
+          "priority=-10 heartbeat=poll-ms")
+    raise SystemExit(0)
 
 proxy_header_text = proxy_header.read_text()
 header_anchor = (
@@ -150,12 +195,12 @@ if (proxy_cpp_text.count(r8_marker) != 1
             != 1):
     raise SystemExit("E24 R9 proxy delayed scheduling postcondition failed")
 
-atomic_write(cpp, template_cpp.read_bytes())
-atomic_write(header, template_header.read_bytes())
+atomic_write(cpp, cpp_bytes)
+atomic_write(header, header_bytes)
 atomic_write(proxy_cpp, proxy_cpp_text.encode())
 atomic_write(proxy_header, proxy_header_text.encode())
 
-if sha256(cpp) != sha256(template_cpp) or sha256(header) != sha256(template_header):
+if sha256(cpp) != cpp_sha256 or sha256(header) != header_sha256:
     raise SystemExit("E24 R9 template copy verification failed")
 
 print("E24_QNX_OPENMAX_HEARTBEAT_R9_PATCH_OK "
