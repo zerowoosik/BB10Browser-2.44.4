@@ -31,7 +31,8 @@ param(
     [ValidateSet('shared', 'shmem')]
     [string]$PgoOutputStorage = 'shared',
     [string]$ExpectedHotBaselineSettingsSha256Override = '',
-    [long]$ExpectedHotBaselineSettingsBytesOverride = 0
+    [long]$ExpectedHotBaselineSettingsBytesOverride = 0,
+    [switch]$IntermediateE3AppBase
 )
 
 $ErrorActionPreference = 'Stop'
@@ -320,10 +321,19 @@ if ($RequireE2PgoGenerate -and $ExpectedBuildId -ne 142) {
 if ($RequireE3PgoUse -and $ExpectedBuildId -lt 143) {
     throw 'The E3 base BAR starts at ExpectedBuildId=143; app-only revisions must use 143 or newer with the pinned E3 engine.'
 }
+if ($IntermediateE3AppBase -and
+        (-not $RequireE3PgoUse -or $ExpectedBuildId -lt 228 -or
+        [string]::IsNullOrWhiteSpace(
+            $ExpectedHotBaselineSettingsSha256Override) -or
+        $ExpectedHotBaselineSettingsBytesOverride -le 0)) {
+    throw 'IntermediateE3AppBase requires E3, build 228 or newer, and an exact settings override.'
+}
 $expectedAppVersion = if ($RequireE2PgoGenerate) {
     "b$ExpectedBuildId-e2-pgo-generate-r4"
 } elseif ($RequireE3PgoUse) {
-    if ($ExpectedBuildId -ge 227) {
+    if ($IntermediateE3AppBase) {
+        "b$ExpectedBuildId-e3-pgo-use-r4"
+    } elseif ($ExpectedBuildId -ge 227) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-untyped-r4"
     } elseif ($ExpectedBuildId -ge 226) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-ready-r3"
@@ -1164,7 +1174,7 @@ if ($integrationBytes.Length -ge $integrationMaxBytes) {
     throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
 }
 $integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
-if ($ExpectedBuildId -ge 224) {
+if ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
     foreach ($expectedE23YouTubePolicyToken in @(
         '__bb10E23YouTubeMediaPolicy',
         "mode: bypass ? 'mse-control' : 'progressive-h264-aac'",
@@ -5904,7 +5914,13 @@ if ($ExpectedBuildId -ge 205) {
 }
 $mediaFrameCoalescingDefault =
     if ($ExpectedBuildId -ge 211) { 'off' } else { 'on' }
-$mediaFrameMsDefault = if ($ExpectedBuildId -ge 224) { '16' } else { '25' }
+$mediaFrameMsDefault = if ($IntermediateE3AppBase) {
+    '25'
+} elseif ($ExpectedBuildId -ge 224) {
+    '16'
+} else {
+    '25'
+}
 if ($ExpectedBuildId -ge 207) {
     foreach ($mediaPackageSetting in @(
         'media_video_frame_pacing_default=on',
@@ -6172,14 +6188,14 @@ if ($ExpectedBuildId -ge 213) {
             'data/jsc-llint-ics.txt'
         )
 }
-if ($ExpectedBuildId -ge 224) {
+if ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
         'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
         'stage=playback-summary decoded=%llu presented=%llu'
     )
 }
-if ($ExpectedBuildId -ge 227) {
+if ($ExpectedBuildId -ge 227 -and -not $IntermediateE3AppBase) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_OPENMAX_UNTYPED_E23_R4'
     )

@@ -545,6 +545,7 @@ foreach ($flavor in $flavors) {
         RequireE3PgoUse = $true
         ExpectedHotBaselineSettingsSha256Override = $appBaseSettingsSha256
         ExpectedHotBaselineSettingsBytesOverride = 4607
+        IntermediateE3AppBase = $true
     }
     & (Join-Path $E23Root 'tools\windows\Audit-WPE2444Bar.ps1') `
         @appBaseAuditArgs
