@@ -200,6 +200,15 @@ Replace-Required '__E25_PARENT_PROXY_MARKER__' `
     'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' `
     'restore parent proxy marker' 2
 
+$proxyPlanAnchor = @'
+grep -Fq 'TextureMapperPlatformLayerProxyGL.cpp' "`$artifact_root/e25-r10-build-plan.txt"
+'@
+$proxyPlanReplacement = @'
+echo E25_R10_PROXY_UNCHANGED=1
+'@
+Replace-Required $proxyPlanAnchor.TrimEnd() `
+    $proxyPlanReplacement.TrimEnd() 'unchanged proxy build plan'
+
 Replace-Required `
     'scheduler_contract=pending-single-post-latest-frame-delayed-heartbeat' `
     'scheduler_contract=single-timer-frame-arrival-zero-restart-idle-heartbeat' `
