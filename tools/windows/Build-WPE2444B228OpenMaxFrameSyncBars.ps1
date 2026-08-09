@@ -17,7 +17,7 @@ $generatedPath = Join-Path $AppRoot `
     'e23-package-b228-openmax-frame-sync-r5.generated.ps1'
 $expectedParentGeneratedSha256 =
     '4b7c7424a53ea43614969946b243ee4c47be04b56e9ed80b2f806d77784da7c5'
-$expectedAppCommit = '588de6d8d431e5f2de160a086b36a890ce46a571'
+$expectedAppCommit = 'bb31f975f52c3371c476abe8301c65e4595a603e'
 $expectedBaseAppCommit = 'aedf19307b6c59d73f942c62c7845d3dd751cd65'
 $appBaseSettingsSha256 =
     'fc680c9c676fbccc9ccea70d11493f635d17e441a13f44594e0aa0db525b2cab'
