@@ -26,6 +26,19 @@ function Get-LowerSha256 {
         Hash.ToLowerInvariant()
 }
 
+function Get-NormalizedSha256 {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $textValue = [IO.File]::ReadAllText($Path).
+        Replace("`r`n", "`n").Replace("`r", "`n")
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($textValue)
+        return ([BitConverter]::ToString(
+            $hasher.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+    }
+    finally { $hasher.Dispose() }
+}
+
 function Replace-Exact {
     param(
         [Parameter(Mandatory = $true)][string]$Old,
@@ -44,7 +57,8 @@ function Replace-Exact {
 if (-not (Test-Path -LiteralPath $parentBuilder -PathType Leaf)) {
     throw "Missing E23 R6 parent builder: $parentBuilder"
 }
-if ((Get-LowerSha256 $parentBuilder) -cne $expectedParentBuilderSha256) {
+if ((Get-NormalizedSha256 $parentBuilder) -cne
+        $expectedParentBuilderSha256) {
     throw 'Unexpected E23 R6 parent builder hash'
 }
 
