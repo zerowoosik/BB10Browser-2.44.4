@@ -230,10 +230,14 @@ grep -Fq '$r6Marker' "`$proxy"
 Replace-Exact $compileHashAnchor $compileHashReplacement `
     'compile proxy preflight'
 
-Replace-Exact `
-    "grep -Fq 'MediaPlayerPrivateHolePunch.cpp' \"`$artifact_root/e23-r8-build-plan.txt\"" `
-    "grep -Fq 'MediaPlayerPrivateHolePunch.cpp' \"`$artifact_root/e23-r8-build-plan.txt\"`ngrep -Fq 'TextureMapperPlatformLayerProxyGL.cpp' \"`$artifact_root/e23-r8-build-plan.txt\"" `
-    'proxy build plan'
+$planAnchor = @'
+grep -Fq 'MediaPlayerPrivateHolePunch.cpp' "`$artifact_root/e23-r8-build-plan.txt"
+'@
+$planReplacement = @'
+grep -Fq 'MediaPlayerPrivateHolePunch.cpp' "`$artifact_root/e23-r8-build-plan.txt"
+grep -Fq 'TextureMapperPlatformLayerProxyGL.cpp' "`$artifact_root/e23-r8-build-plan.txt"
+'@
+Replace-Exact $planAnchor $planReplacement 'proxy build plan'
 
 $identityAnchor = @'
 grep -aFq 'stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu' "`$engine"
