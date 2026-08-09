@@ -46,6 +46,8 @@ function Replace-Exact {
         [Parameter(Mandatory = $true)][string]$Label,
         [int]$ExpectedCount = 1
     )
+    $Old = $Old.Replace("`r`n", "`n").Replace("`r", "`n")
+    $New = $New.Replace("`r`n", "`n").Replace("`r", "`n")
     $count = [Regex]::Matches($script:text,
         [Regex]::Escape($Old)).Count
     if ($count -ne $ExpectedCount) {
