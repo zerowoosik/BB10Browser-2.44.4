@@ -109,34 +109,57 @@ Replace-Exact `
 # Convert current-stage identifiers before promoting R5 identifiers to the
 # R6 parent. This keeps both immutable parent and new output names distinct.
 Replace-Exact 'openmax-compositor-pump-r6' 'openmax-pts-clock-r7' `
-    'current lowercase stage' 15
+    'current lowercase stage' 10
 Replace-Exact 'OPENMAX_COMPOSITOR_PUMP_R6' 'OPENMAX_PTS_CLOCK_R7' `
-    'current uppercase stage' 7
+    'current uppercase stage' 3
 Replace-Exact 'openmax-frame-sync-r5' 'openmax-compositor-pump-r6' `
-    'parent lowercase stage' 10
+    'parent lowercase stage' 6
 Replace-Exact 'OPENMAX_FRAME_SYNC_R5' 'OPENMAX_COMPOSITOR_PUMP_R6' `
-    'parent uppercase stage' 4
-Replace-Exact 'e23-r6' 'e23-r7' 'short lowercase stage' 25
-Replace-Exact 'E23_R6' 'E23_R7' 'short uppercase stage' 6
-Replace-Exact 'E23 R6' 'E23 R7' 'human stage' 8
-Replace-Exact 'R6 engine' 'R7 engine' 'human engine stage' 1
-Replace-Exact 'R6 parent' 'R7 parent' 'human parent stage' 1
+    'parent uppercase stage' 2
+Replace-Exact 'e23-r6' 'e23-r7' 'short lowercase stage' 29
+Replace-Exact 'E23_R6' 'E23_R7' 'short uppercase stage' 5
+Replace-Exact 'E23 R6' 'E23 R7' 'human stage' 5
+Replace-Exact `
+    "`$r5Marker = 'BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PUMP_E23_R7'" `
+    "`$r5Marker = 'BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PUMP_E23_R6'" `
+    'restore parent marker after current-stage promotion' 1
+Replace-Exact 'create-r6-' 'create-r7-' 'create operation label' 1
+Replace-Exact 'clone-r6-' 'clone-r7-' 'clone operation label' 1
 
 Replace-Exact `
-    'schema=wpe2444-e23-openmax-pts-clock-r7-engine-v6' `
+    'schema=wpe2444-e23-openmax-compositor-pump-engine-v6' `
     'schema=wpe2444-e23-openmax-pts-clock-engine-v7' `
     'engine schema' 1
 Replace-Exact `
-    'schema=wpe2444-e23-openmax-pts-clock-r7-source-v6' `
+    'schema=wpe2444-e23-openmax-compositor-pump-source-v6' `
     'schema=wpe2444-e23-openmax-pts-clock-source-v7' `
     'source schema' 1
+$sourceContractAnchor = @'
+  'scheduler_contract=pending-single-post-latest-frame-again-no-timer-restart' \
+  'status=pass'
+'@
+$sourceContractReplacement = @'
+  'scheduler_contract=pending-single-post-latest-frame-again-no-timer-restart' \
+  'clock_modes=pts,openmax,queue' \
+  'default_clock_mode=pts' \
+  'poll_intervals_ms=1,2,4,8,16' \
+  'default_poll_ms=4' \
+  'position_period_ms=0..250' \
+  'default_position_period_ms=0' \
+  'window_modes=grouped,standalone' \
+  'default_window_mode=grouped' \
+  'eos_contract=null-buffer-item' \
+  'status=pass'
+'@
+Replace-Exact $sourceContractAnchor $sourceContractReplacement `
+    'R7 source contract' 1
 Replace-Exact `
-    'scheduler_contract=pending-single-post-latest-frame-again-no-timer-restart' `
-    "scheduler_contract=pending-single-post-latest-frame-again-no-timer-restart`n  echo clock_modes=pts,openmax,queue`n  echo app_default_clock_mode=pts`n  echo poll_intervals_ms=1,2,4,8,16`n  echo app_default_poll_ms=4`n  echo position_period_ms=0..250`n  echo app_default_position_period_ms=0`n  echo window_modes=grouped,standalone`n  echo app_default_window_mode=grouped`n  echo eos_contract=null-buffer-item" `
+    '  echo scheduler_contract=pending-single-post-latest-frame-again-no-timer-restart' `
+    "  echo scheduler_contract=pending-single-post-latest-frame-again-no-timer-restart`n  echo clock_modes=pts,openmax,queue`n  echo app_default_clock_mode=pts`n  echo poll_intervals_ms=1,2,4,8,16`n  echo app_default_poll_ms=4`n  echo position_period_ms=0..250`n  echo app_default_position_period_ms=0`n  echo window_modes=grouped,standalone`n  echo app_default_window_mode=grouped`n  echo eos_contract=null-buffer-item" `
     'R7 manifest contract' 1
 Replace-Exact `
-    'metrics=decoded,scheduled,uploaded,late_dropped,coalesced,posts,callbacks,callback_us' `
-    'metrics=decoded,scheduled,uploaded,late_dropped,coalesced,posts,callbacks,callback_us,queue_gets,queue_null,queue_us,position_calls,position_us,duration_calls,duration_us,first_frame_us,polls,no_frame_reports,eos' `
+    '  echo metrics=decoded,scheduled,uploaded,late_dropped,coalesced,posts,callbacks,callback_us' `
+    '  echo metrics=decoded,scheduled,uploaded,late_dropped,coalesced,posts,callbacks,callback_us,queue_gets,queue_null,queue_us,position_calls,position_us,duration_calls,duration_us,first_frame_us,polls,no_frame_reports,eos' `
     'R7 metrics' 1
 
 $identityAnchor = @'
