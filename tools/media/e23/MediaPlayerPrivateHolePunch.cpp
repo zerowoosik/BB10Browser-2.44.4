@@ -76,6 +76,14 @@ static const char qnxOpenMAXCompositorPumpR6Contract[] __attribute__((used)) =
     "runtime=guarded-legacy|default=guarded|"
     "metrics=posts-callbacks-callback-us";
 
+static const char qnxOpenMAXPTSClockR7Contract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_PTS_CLOCK_E23_R7|contract=v1|"
+    "clock=pts-openmax-queue-runtime|default=pts|"
+    "position-period=0-250-runtime|default=0|"
+    "poll-ms=1-2-4-8-16-runtime|default=4|"
+    "window=grouped-standalone-runtime|default=grouped|"
+    "eos=null-buffer-item|metrics=queue-position-first-frame-poll";
+
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
@@ -137,6 +145,98 @@ static const char* qnxOpenMAXCompositorPumpName()
     return qnxOpenMAXCompositorPumpEnabled() ? "guarded" : "legacy";
 }
 
+enum class QNXOpenMAXClockMode : uint8_t {
+    PTS,
+    OpenMAX,
+    Queue,
+};
+
+static QNXOpenMAXClockMode qnxOpenMAXClockMode()
+{
+    static QNXOpenMAXClockMode mode = [] {
+        const char* value = std::getenv("BB10_WPE_E23_CLOCK_MODE");
+        if (value && !std::strcmp(value, "openmax"))
+            return QNXOpenMAXClockMode::OpenMAX;
+        if (value && !std::strcmp(value, "queue"))
+            return QNXOpenMAXClockMode::Queue;
+        return QNXOpenMAXClockMode::PTS;
+    }();
+    return mode;
+}
+
+static const char* qnxOpenMAXClockModeName()
+{
+    switch (qnxOpenMAXClockMode()) {
+    case QNXOpenMAXClockMode::PTS:
+        return "pts";
+    case QNXOpenMAXClockMode::OpenMAX:
+        return "openmax";
+    case QNXOpenMAXClockMode::Queue:
+        return "queue";
+    }
+    return "pts";
+}
+
+static unsigned qnxOpenMAXUnsignedEnvironment(const char* name,
+    unsigned fallback, unsigned minimum, unsigned maximum)
+{
+    const char* value = std::getenv(name);
+    if (!value || !value[0])
+        return fallback;
+    char* end = nullptr;
+    unsigned long parsed = std::strtoul(value, &end, 10);
+    if (end == value || *end || parsed < minimum || parsed > maximum)
+        return fallback;
+    return static_cast<unsigned>(parsed);
+}
+
+static unsigned qnxOpenMAXPositionPeriodMS()
+{
+    static unsigned value = qnxOpenMAXUnsignedEnvironment(
+        "BB10_WPE_E23_POSITION_PERIOD_MS", 0, 0, 250);
+    return value;
+}
+
+static unsigned qnxOpenMAXPollIntervalMS()
+{
+    static unsigned value = [] {
+        unsigned parsed = qnxOpenMAXUnsignedEnvironment(
+            "BB10_WPE_E23_POLL_MS", 4, 1, 16);
+        switch (parsed) {
+        case 1:
+        case 2:
+        case 4:
+        case 8:
+        case 16:
+            return parsed;
+        default:
+            return 4U;
+        }
+    }();
+    return value;
+}
+
+static unsigned qnxOpenMAXMaximumLatenessMS()
+{
+    static unsigned value = qnxOpenMAXUnsignedEnvironment(
+        "BB10_WPE_E23_MAX_LATENESS_MS", 50, 16, 250);
+    return value;
+}
+
+static bool qnxOpenMAXStandaloneWindowEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("BB10_WPE_E23_WINDOW_MODE");
+        return value && !std::strcmp(value, "standalone");
+    }();
+    return enabled;
+}
+
+static const char* qnxOpenMAXWindowModeName()
+{
+    return qnxOpenMAXStandaloneWindowEnabled() ? "standalone" : "grouped";
+}
+
 static uint64_t qnxOpenMAXElapsedUS(
     std::chrono::steady_clock::time_point started)
 {
@@ -183,8 +283,22 @@ public:
         if (m_screenContext)
             (void)screen_destroy_context(m_screenContext);
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23 stage=session-destroy status=pass returned=%llu\n",
+            "BB10_QNX_OPENMAX_E23_R7 stage=session-destroy status=pass returned=%llu queue_gets=%llu queue_null=%llu queue_us=%llu position_calls=%llu position_us=%llu duration_calls=%llu duration_us=%llu\n",
             static_cast<unsigned long long>(m_returnedFrames.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_queueGetCalls.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_queueNullGets.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_queueGetUS.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_positionCalls.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_positionUS.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_durationCalls.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_durationUS.load(
                 std::memory_order_relaxed)));
         std::fflush(stderr);
     }
@@ -193,10 +307,17 @@ public:
 
     XAQNXBufferItem* takeFrame()
     {
+        auto started = std::chrono::steady_clock::now();
         Locker locker { m_interfaceLock };
         if (!m_videoQueue)
             return nullptr;
-        return (*m_videoQueue)->Get(m_videoQueue);
+        auto* item = (*m_videoQueue)->Get(m_videoQueue);
+        m_queueGetCalls.fetch_add(1, std::memory_order_relaxed);
+        m_queueGetUS.fetch_add(qnxOpenMAXElapsedUS(started),
+            std::memory_order_relaxed);
+        if (!item)
+            m_queueNullGets.fetch_add(1, std::memory_order_relaxed);
+        return item;
     }
 
     void returnFrame(XAQNXBufferItem* item)
@@ -240,20 +361,32 @@ public:
 
     double positionSeconds()
     {
+        auto started = std::chrono::steady_clock::now();
         Locker locker { m_interfaceLock };
         XAmillisecond value = XA_TIME_UNKNOWN;
-        if (!m_play || (*m_play)->GetPosition(m_play, &value)
-                != XA_RESULT_SUCCESS || value == XA_TIME_UNKNOWN)
+        XAresult result = m_play
+            ? (*m_play)->GetPosition(m_play, &value)
+            : XA_RESULT_PRECONDITIONS_VIOLATED;
+        m_positionCalls.fetch_add(1, std::memory_order_relaxed);
+        m_positionUS.fetch_add(qnxOpenMAXElapsedUS(started),
+            std::memory_order_relaxed);
+        if (result != XA_RESULT_SUCCESS || value == XA_TIME_UNKNOWN)
             return -1;
         return static_cast<double>(value) / 1000.0;
     }
 
     double durationSeconds()
     {
+        auto started = std::chrono::steady_clock::now();
         Locker locker { m_interfaceLock };
         XAmillisecond value = XA_TIME_UNKNOWN;
-        if (!m_play || (*m_play)->GetDuration(m_play, &value)
-                != XA_RESULT_SUCCESS || value == XA_TIME_UNKNOWN)
+        XAresult result = m_play
+            ? (*m_play)->GetDuration(m_play, &value)
+            : XA_RESULT_PRECONDITIONS_VIOLATED;
+        m_durationCalls.fetch_add(1, std::memory_order_relaxed);
+        m_durationUS.fetch_add(qnxOpenMAXElapsedUS(started),
+            std::memory_order_relaxed);
+        if (result != XA_RESULT_SUCCESS || value == XA_TIME_UNKNOWN)
             return 0;
         return static_cast<double>(value) / 1000.0;
     }
@@ -317,6 +450,7 @@ private:
     bool initialize(const CString& inputURI)
     {
         const char* windowGroup = std::getenv("BB10_WPE_WINDOW_GROUP");
+        bool standaloneWindow = qnxOpenMAXStandaloneWindowEnabled();
         int usage = SCREEN_USAGE_VIDEO | SCREEN_USAGE_NATIVE
             | SCREEN_USAGE_OPENGL_ES2;
         int format = SCREEN_FORMAT_NV12;
@@ -340,15 +474,21 @@ private:
         };
         XAEngineItf engine = nullptr;
 
-        if (inputURI.isNull() || !inputURI.length() || !windowGroup
-            || !windowGroup[0])
+        if (inputURI.isNull() || !inputURI.length()
+            || (!standaloneWindow && (!windowGroup || !windowGroup[0])))
             return false;
         m_inputURI = inputURI;
-        if (screen_create_context(&m_screenContext,
-                SCREEN_APPLICATION_CONTEXT)
-            || screen_create_window_type(&m_decoderWindow, m_screenContext,
-                SCREEN_CHILD_WINDOW)
-            || screen_join_window_group(m_decoderWindow, windowGroup)
+        int windowResult = screen_create_context(&m_screenContext,
+            SCREEN_APPLICATION_CONTEXT);
+        if (!windowResult) {
+            windowResult = standaloneWindow
+                ? screen_create_window(&m_decoderWindow, m_screenContext)
+                : screen_create_window_type(&m_decoderWindow,
+                    m_screenContext, SCREEN_CHILD_WINDOW);
+        }
+        if (windowResult
+            || (!standaloneWindow
+                && screen_join_window_group(m_decoderWindow, windowGroup))
             || screen_set_window_property_iv(m_decoderWindow,
                 SCREEN_PROPERTY_USAGE, &usage)
             || screen_set_window_property_iv(m_decoderWindow,
@@ -421,10 +561,19 @@ private:
                     | XA_PLAYEVENT_DURATIONUPDATED),
                 "set-play-callback-mask"))
             return false;
-        (void)(*m_play)->SetPositionUpdatePeriod(m_play, 100);
+        unsigned positionPeriodMS = qnxOpenMAXPositionPeriodMS();
+        XAresult positionPeriodResult = XA_RESULT_SUCCESS;
+        if (positionPeriodMS) {
+            positionPeriodResult = (*m_play)->SetPositionUpdatePeriod(m_play,
+                positionPeriodMS);
+        }
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23 stage=session-create status=pass seek=%d volume=%d uri=%s\n",
-            m_seek ? 1 : 0, m_volume ? 1 : 0, m_inputURI.data());
+            "BB10_QNX_OPENMAX_E23_R7 stage=session-create status=pass seek=%d volume=%d clock=%s poll_ms=%u position_period_ms=%u position_period_result=0x%08x max_lateness_ms=%u window=%s uri=%s\n",
+            m_seek ? 1 : 0, m_volume ? 1 : 0,
+            qnxOpenMAXClockModeName(), qnxOpenMAXPollIntervalMS(),
+            positionPeriodMS, static_cast<unsigned>(positionPeriodResult),
+            qnxOpenMAXMaximumLatenessMS(), qnxOpenMAXWindowModeName(),
+            m_inputURI.data());
         std::fflush(stderr);
         return true;
     }
@@ -445,6 +594,13 @@ private:
     std::atomic<bool> m_ended { false };
     std::atomic<bool> m_stalled { false };
     std::atomic<uint64_t> m_returnedFrames { 0 };
+    std::atomic<uint64_t> m_queueGetCalls { 0 };
+    std::atomic<uint64_t> m_queueNullGets { 0 };
+    std::atomic<uint64_t> m_queueGetUS { 0 };
+    std::atomic<uint64_t> m_positionCalls { 0 };
+    std::atomic<uint64_t> m_positionUS { 0 };
+    std::atomic<uint64_t> m_durationCalls { 0 };
+    std::atomic<uint64_t> m_durationUS { 0 };
 };
 
 class QNXOpenMAXFrame final
@@ -889,7 +1045,10 @@ bool MediaPlayerPrivateHolePunch::createSession(const CString& inputURI)
         return false;
     m_session = WTFMove(session);
     m_session->setVolume(m_volume, m_muted);
-    m_duration = m_session->durationSeconds();
+    if (qnxOpenMAXClockMode() == QNXOpenMAXClockMode::OpenMAX)
+        m_duration = m_session->durationSeconds();
+    else
+        m_duration = 0;
     setNetworkState(MediaPlayer::NetworkState::Loaded);
     setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
     if (auto player = m_player.get()) {
@@ -903,12 +1062,36 @@ bool MediaPlayerPrivateHolePunch::createSession(const CString& inputURI)
             return false;
         }
         m_paused = false;
-        m_pollTimer.startRepeating(8_ms);
+        m_playStarted = true;
+        m_playStartedAt = std::chrono::steady_clock::now();
+        startOpenMAXPollTimer();
         if (auto player = m_player.get())
             player->playbackStateChanged();
     } else
         m_pollTimer.stop();
     return true;
+}
+
+void MediaPlayerPrivateHolePunch::startOpenMAXPollTimer()
+{
+    switch (qnxOpenMAXPollIntervalMS()) {
+    case 1:
+        m_pollTimer.startRepeating(1_ms);
+        break;
+    case 2:
+        m_pollTimer.startRepeating(2_ms);
+        break;
+    case 8:
+        m_pollTimer.startRepeating(8_ms);
+        break;
+    case 16:
+        m_pollTimer.startRepeating(16_ms);
+        break;
+    case 4:
+    default:
+        m_pollTimer.startRepeating(4_ms);
+        break;
+    }
 }
 
 void MediaPlayerPrivateHolePunch::destroyPlayback()
@@ -932,11 +1115,11 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
         (void)unlink(m_localMediaPath);
         m_localMediaPath[0] = '\0';
     }
-    if (m_decodedFrames || m_presentedFrames
+    if (m_pollCalls || m_decodedFrames || m_presentedFrames
         || m_uploadedFrames.load(std::memory_order_relaxed)
         || m_lateDroppedFrames || m_coalescedFrames) {
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu\n",
+            "BB10_QNX_OPENMAX_E23_R7 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu clock=%s poll_ms=%u position_period_ms=%u max_lateness_ms=%u window=%s polls=%llu no_frame_reports=%llu eos=%d\n",
             static_cast<unsigned long long>(m_decodedFrames),
             static_cast<unsigned long long>(m_presentedFrames),
             static_cast<unsigned long long>(m_uploadedFrames.load(
@@ -951,7 +1134,12 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
             static_cast<unsigned long long>(m_compositorCallbacks.load(
                 std::memory_order_relaxed)),
             static_cast<unsigned long long>(m_compositorCallbackUS.load(
-                std::memory_order_relaxed)));
+                std::memory_order_relaxed)), qnxOpenMAXClockModeName(),
+            qnxOpenMAXPollIntervalMS(), qnxOpenMAXPositionPeriodMS(),
+            qnxOpenMAXMaximumLatenessMS(), qnxOpenMAXWindowModeName(),
+            static_cast<unsigned long long>(m_pollCalls),
+            static_cast<unsigned long long>(m_noFrameReports),
+            m_sawEndOfStream ? 1 : 0);
         std::fflush(stderr);
     }
     m_seenFirstFrame = false;
@@ -963,6 +1151,16 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
     m_compositorPosts.store(0, std::memory_order_relaxed);
     m_compositorCallbacks.store(0, std::memory_order_relaxed);
     m_compositorCallbackUS.store(0, std::memory_order_relaxed);
+    m_pollCalls = 0;
+    m_noFrameReports = 0;
+    m_playStarted = false;
+    m_ptsClockStarted = false;
+    m_sawEndOfStream = false;
+    m_durationProbeAttempted = false;
+    m_ptsClockAnchorUS = 0;
+    m_playStartedAt = { };
+    m_ptsClockStartedAt = { };
+    m_lastClockUpdatedAt = { };
     m_lastNotifiedTime = -1;
 }
 
@@ -985,6 +1183,16 @@ void MediaPlayerPrivateHolePunch::updateClock()
         if (auto player = m_player.get())
             player->timeChanged();
     }
+}
+
+void MediaPlayerPrivateHolePunch::updateClockIfDue(bool force)
+{
+    auto now = std::chrono::steady_clock::now();
+    if (!force && m_lastClockUpdatedAt.time_since_epoch().count()
+        && now - m_lastClockUpdatedAt < std::chrono::milliseconds(50))
+        return;
+    m_lastClockUpdatedAt = now;
+    updateClock();
 }
 
 bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload()
@@ -1170,10 +1378,14 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
     if (!m_session)
         return;
 
-    updateClock();
+    ++m_pollCalls;
+    auto clockMode = qnxOpenMAXClockMode();
+    if (clockMode == QNXOpenMAXClockMode::OpenMAX)
+        updateClock();
     int64_t clockUS = static_cast<int64_t>(m_currentTime * 1000000.0);
     constexpr int64_t earlyAllowanceUS = 8000;
-    constexpr int64_t lateDropUS = 50000;
+    int64_t lateDropUS = static_cast<int64_t>(
+        qnxOpenMAXMaximumLatenessMS()) * 1000;
 
     for (unsigned pass = 0; pass < 6; ++pass) {
         RefPtr<QNXOpenMAXFrame> frame = WTFMove(m_pendingFrame);
@@ -1183,7 +1395,13 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
                 break;
             if (!item->pBufferData) {
                 m_session->returnFrame(item);
-                continue;
+                m_sawEndOfStream = true;
+                std::fprintf(stderr,
+                    "BB10_QNX_OPENMAX_E23_R7 stage=queue-eos status=pass decoded=%llu polls=%llu\n",
+                    static_cast<unsigned long long>(m_decodedFrames),
+                    static_cast<unsigned long long>(m_pollCalls));
+                std::fflush(stderr);
+                break;
             }
             frame = QNXOpenMAXFrame::create(Ref { *m_session }, item);
             if (!frame)
@@ -1201,21 +1419,50 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
             return;
         }
         if (!m_seenFirstFrame) {
+            auto firstFrameAt = std::chrono::steady_clock::now();
             m_seenFirstFrame = true;
             m_naturalSize = FloatSize(frame->size());
+            int64_t firstPTSUS = frame->presentationTimeUS();
+            if (clockMode == QNXOpenMAXClockMode::PTS) {
+                m_ptsClockAnchorUS = firstPTSUS >= 0 ? firstPTSUS
+                    : static_cast<int64_t>(m_currentTime * 1000000.0);
+                m_ptsClockStartedAt = firstFrameAt;
+                m_ptsClockStarted = true;
+                clockUS = m_ptsClockAnchorUS;
+            }
             if (auto player = m_player.get())
                 player->sizeChanged();
             setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
+            uint64_t firstFrameUS = m_playStarted
+                ? static_cast<uint64_t>(std::chrono::duration_cast<
+                    std::chrono::microseconds>(firstFrameAt
+                        - m_playStartedAt).count())
+                : 0;
+            std::fprintf(stderr,
+                "BB10_QNX_OPENMAX_E23_R7 stage=first-frame status=pass elapsed_us=%llu pts_us=%lld size=%dx%d clock=%s poll_ms=%u window=%s\n",
+                static_cast<unsigned long long>(firstFrameUS),
+                static_cast<long long>(firstPTSUS), frame->size().width(),
+                frame->size().height(), qnxOpenMAXClockModeName(),
+                qnxOpenMAXPollIntervalMS(), qnxOpenMAXWindowModeName());
+            std::fflush(stderr);
         }
 
         int64_t ptsUS = frame->presentationTimeUS();
-        if (ptsUS >= 0 && ptsUS > clockUS + earlyAllowanceUS) {
-            m_pendingFrame = WTFMove(frame);
-            break;
+        if (clockMode == QNXOpenMAXClockMode::PTS && m_ptsClockStarted) {
+            clockUS = m_ptsClockAnchorUS + static_cast<int64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now()
+                        - m_ptsClockStartedAt).count());
         }
-        if (ptsUS >= 0 && ptsUS + lateDropUS < clockUS) {
-            ++m_lateDroppedFrames;
-            continue;
+        if (clockMode != QNXOpenMAXClockMode::Queue) {
+            if (ptsUS >= 0 && ptsUS > clockUS + earlyAllowanceUS) {
+                m_pendingFrame = WTFMove(frame);
+                break;
+            }
+            if (ptsUS >= 0 && ptsUS + lateDropUS < clockUS) {
+                ++m_lateDroppedFrames;
+                continue;
+            }
         }
         if (m_pageVisible.load(std::memory_order_acquire)
             && scheduleFrameForCompositor(frame.releaseNonNull())) {
@@ -1228,12 +1475,60 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
         break;
     }
 
-    if (m_session->ended()) {
+    if (clockMode == QNXOpenMAXClockMode::PTS && m_seenFirstFrame
+        && !m_durationProbeAttempted) {
+        m_durationProbeAttempted = true;
+        double duration = m_session->durationSeconds();
+        if (duration > 0) {
+            m_duration = duration;
+            if (auto player = m_player.get())
+                player->durationChanged();
+        }
+    }
+
+    if (clockMode == QNXOpenMAXClockMode::PTS && m_ptsClockStarted) {
+        int64_t ptsClockUS = m_ptsClockAnchorUS + static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()
+                    - m_ptsClockStartedAt).count());
+        m_currentTime = std::max(0.0,
+            static_cast<double>(ptsClockUS) / 1000000.0);
+        if (m_duration > 0)
+            m_currentTime = std::min(m_currentTime, m_duration);
+        if (m_lastNotifiedTime < 0
+            || std::fabs(m_currentTime - m_lastNotifiedTime) >= 0.05) {
+            m_lastNotifiedTime = m_currentTime;
+            if (auto player = m_player.get())
+                player->timeChanged();
+        }
+    } else if (clockMode == QNXOpenMAXClockMode::Queue && m_seenFirstFrame)
+        updateClockIfDue();
+
+    if (!m_seenFirstFrame && m_playStarted) {
+        uint64_t elapsedUS = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()
+                    - m_playStartedAt).count());
+        uint64_t report = elapsedUS / 2000000ULL;
+        if (report > m_noFrameReports) {
+            m_noFrameReports = report;
+            std::fprintf(stderr,
+                "BB10_QNX_OPENMAX_E23_R7 stage=no-frame status=pending elapsed_us=%llu polls=%llu clock=%s poll_ms=%u position_period_ms=%u window=%s\n",
+                static_cast<unsigned long long>(elapsedUS),
+                static_cast<unsigned long long>(m_pollCalls),
+                qnxOpenMAXClockModeName(), qnxOpenMAXPollIntervalMS(),
+                qnxOpenMAXPositionPeriodMS(), qnxOpenMAXWindowModeName());
+            std::fflush(stderr);
+        }
+    }
+
+    if (m_sawEndOfStream || m_session->ended()) {
+        if (clockMode != QNXOpenMAXClockMode::PTS)
+            updateClockIfDue(true);
         if (m_duration > 0)
             m_currentTime = m_duration;
         m_paused = true;
         m_playWhenReady = false;
-        updateClock();
         if (auto player = m_player.get()) {
             player->playbackStateChanged();
             player->timeChanged();
@@ -1287,18 +1582,25 @@ void MediaPlayerPrivateHolePunch::play()
 {
 #if USE(QNX_OPENMAX_VIDEO)
     std::fprintf(stderr,
-        "BB10_QNX_OPENMAX_E23_R6 stage=play status=begin session=%d download=%d frame_sync=%s repaint=%d pump=%s\n",
+        "BB10_QNX_OPENMAX_E23_R7 stage=play status=begin session=%d download=%d frame_sync=%s repaint=%d pump=%s clock=%s poll_ms=%u position_period_ms=%u max_lateness_ms=%u window=%s\n",
         m_session ? 1 : 0, m_downloadPending ? 1 : 0,
         qnxOpenMAXFrameSyncName(),
         qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0,
-        qnxOpenMAXCompositorPumpName());
+        qnxOpenMAXCompositorPumpName(), qnxOpenMAXClockModeName(),
+        qnxOpenMAXPollIntervalMS(), qnxOpenMAXPositionPeriodMS(),
+        qnxOpenMAXMaximumLatenessMS(), qnxOpenMAXWindowModeName());
     std::fflush(stderr);
     m_playWhenReady = true;
+    m_sawEndOfStream = false;
+    m_ptsClockStarted = false;
+    m_playStarted = true;
+    m_playStartedAt = std::chrono::steady_clock::now();
+    m_lastClockUpdatedAt = { };
     bool started = false;
     if (m_session) {
         started = m_session->play();
         if (started)
-            m_pollTimer.startRepeating(8_ms);
+            startOpenMAXPollTimer();
     } else if (m_downloadPending) {
         m_pollTimer.startRepeating(50_ms);
         started = true;
@@ -1324,6 +1626,7 @@ void MediaPlayerPrivateHolePunch::pause()
     if (m_session) {
         (void)m_session->pause();
         m_pollTimer.stop();
+        m_ptsClockStarted = false;
     }
 #endif
     m_paused = true;
@@ -1349,6 +1652,9 @@ void MediaPlayerPrivateHolePunch::seekToTarget(const SeekTarget& target)
     }
     m_currentTime = seconds;
     m_lastNotifiedTime = -1;
+    m_ptsClockStarted = false;
+    m_sawEndOfStream = false;
+    m_lastClockUpdatedAt = { };
     m_seeking = false;
     if (auto player = m_player.get())
         player->seeked(MediaTime::createWithDouble(seconds));

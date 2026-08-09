@@ -1146,8 +1146,16 @@ static char g_media_openmax_frame_sync[8] = "flush";
 static const char *g_media_openmax_frame_sync_source = "default-flush";
 static bool g_media_openmax_player_repaint_enabled = true;
 static const char *g_media_openmax_player_repaint_source = "default-on";
-static char g_media_openmax_compositor_pump[8] = "guarded";
-static const char *g_media_openmax_compositor_pump_source = "default-guarded";
+static char g_media_openmax_compositor_pump[8] = "legacy";
+static const char *g_media_openmax_compositor_pump_source = "default-legacy";
+static char g_media_openmax_clock_mode[8] = "pts";
+static const char *g_media_openmax_clock_mode_source = "default-pts";
+static int g_media_openmax_poll_ms = 4;
+static const char *g_media_openmax_poll_ms_source = "default-4";
+static int g_media_openmax_position_period_ms;
+static const char *g_media_openmax_position_period_source = "default-0";
+static char g_media_openmax_window_mode[12] = "grouped";
+static const char *g_media_openmax_window_mode_source = "default-grouped";
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
@@ -4244,7 +4252,13 @@ static void configure_wpe_child_environment(void)
         char openmax_frame_sync_buf[16];
         char openmax_repaint_buf[16];
         char openmax_pump_buf[16];
+        char openmax_clock_buf[16];
+        char openmax_poll_buf[16];
+        char openmax_position_period_buf[16];
+        char openmax_window_buf[16];
         char lateness_env[16];
+        char openmax_poll_env[16];
+        char openmax_position_period_env[16];
         const char *pacing_source = NULL;
         const char *frame_ms_source = NULL;
         const char *coalescing_source = NULL;
@@ -4253,6 +4267,10 @@ static void configure_wpe_child_environment(void)
         const char *openmax_frame_sync_source = NULL;
         const char *openmax_repaint_source = NULL;
         const char *openmax_pump_source = NULL;
+        const char *openmax_clock_source = NULL;
+        const char *openmax_poll_source = NULL;
+        const char *openmax_position_period_source = NULL;
+        const char *openmax_window_source = NULL;
 
         if (read_config_text(LOG_DIR "/media-video-frame-pacing.txt",
                     "data/media-video-frame-pacing.txt", pacing_buf,
@@ -4351,11 +4369,89 @@ static void configure_wpe_child_environment(void)
             if (valid_pump)
                 g_media_openmax_compositor_pump_source = openmax_pump_source;
             else
-                app_log("GATE10_OPENMAX_COMPOSITOR_PUMP_INVALID raw=%s fallback=guarded",
+                app_log("GATE10_OPENMAX_COMPOSITOR_PUMP_INVALID raw=%s fallback=legacy",
                         openmax_pump_buf);
+        }
+        if (read_config_text(LOG_DIR "/media-openmax-clock-mode.txt",
+                    "data/media-openmax-clock-mode.txt",
+                    openmax_clock_buf, sizeof(openmax_clock_buf),
+                    &openmax_clock_source)) {
+            bool valid_clock = true;
+            if (strcasecmp(openmax_clock_buf, "pts") == 0)
+                memcpy(g_media_openmax_clock_mode, "pts", sizeof("pts"));
+            else if (strcasecmp(openmax_clock_buf, "openmax") == 0)
+                memcpy(g_media_openmax_clock_mode, "openmax",
+                        sizeof("openmax"));
+            else if (strcasecmp(openmax_clock_buf, "queue") == 0)
+                memcpy(g_media_openmax_clock_mode, "queue",
+                        sizeof("queue"));
+            else
+                valid_clock = false;
+            if (valid_clock)
+                g_media_openmax_clock_mode_source = openmax_clock_source;
+            else
+                app_log("GATE10_OPENMAX_CLOCK_INVALID raw=%s fallback=pts",
+                        openmax_clock_buf);
+        }
+        if (read_config_text(LOG_DIR "/media-openmax-poll-ms.txt",
+                    "data/media-openmax-poll-ms.txt", openmax_poll_buf,
+                    sizeof(openmax_poll_buf), &openmax_poll_source)) {
+            char *end = NULL;
+            long parsed = strtol(openmax_poll_buf, &end, 10);
+            if (end != openmax_poll_buf && *end == '\0' &&
+                    (parsed == 1 || parsed == 2 || parsed == 4 ||
+                     parsed == 8 || parsed == 16)) {
+                g_media_openmax_poll_ms = (int)parsed;
+                g_media_openmax_poll_ms_source = openmax_poll_source;
+            } else {
+                app_log("GATE10_OPENMAX_POLL_INVALID raw=%s fallback=4",
+                        openmax_poll_buf);
+            }
+        }
+        if (read_config_text(
+                    LOG_DIR "/media-openmax-position-period-ms.txt",
+                    "data/media-openmax-position-period-ms.txt",
+                    openmax_position_period_buf,
+                    sizeof(openmax_position_period_buf),
+                    &openmax_position_period_source)) {
+            char *end = NULL;
+            long parsed = strtol(openmax_position_period_buf, &end, 10);
+            if (end != openmax_position_period_buf && *end == '\0' &&
+                    parsed >= 0 && parsed <= 250) {
+                g_media_openmax_position_period_ms = (int)parsed;
+                g_media_openmax_position_period_source =
+                    openmax_position_period_source;
+            } else {
+                app_log("GATE10_OPENMAX_POSITION_PERIOD_INVALID raw=%s fallback=0",
+                        openmax_position_period_buf);
+            }
+        }
+        if (read_config_text(LOG_DIR "/media-openmax-window-mode.txt",
+                    "data/media-openmax-window-mode.txt",
+                    openmax_window_buf, sizeof(openmax_window_buf),
+                    &openmax_window_source)) {
+            bool valid_window = true;
+            if (strcasecmp(openmax_window_buf, "grouped") == 0)
+                memcpy(g_media_openmax_window_mode, "grouped",
+                        sizeof("grouped"));
+            else if (strcasecmp(openmax_window_buf, "standalone") == 0)
+                memcpy(g_media_openmax_window_mode, "standalone",
+                        sizeof("standalone"));
+            else
+                valid_window = false;
+            if (valid_window)
+                g_media_openmax_window_mode_source = openmax_window_source;
+            else
+                app_log("GATE10_OPENMAX_WINDOW_INVALID raw=%s fallback=grouped",
+                        openmax_window_buf);
         }
         snprintf(lateness_env, sizeof(lateness_env), "%d",
                 g_media_video_max_lateness_ms);
+        snprintf(openmax_poll_env, sizeof(openmax_poll_env), "%d",
+                g_media_openmax_poll_ms);
+        snprintf(openmax_position_period_env,
+                sizeof(openmax_position_period_env), "%d",
+                g_media_openmax_position_period_ms);
         setenv("BB10_WPE_GSTREAMER_FALLBACK_FRAME_COALESCE",
                 g_media_video_frame_coalescing_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_GSTREAMER_MAX_LATENESS_MS", lateness_env, 1);
@@ -4365,6 +4461,12 @@ static void configure_wpe_child_environment(void)
                 g_media_openmax_player_repaint_enabled ? "1" : "0", 1);
         setenv("BB10_WPE_E23_COMPOSITOR_PUMP",
                 g_media_openmax_compositor_pump, 1);
+        setenv("BB10_WPE_E23_CLOCK_MODE", g_media_openmax_clock_mode, 1);
+        setenv("BB10_WPE_E23_POLL_MS", openmax_poll_env, 1);
+        setenv("BB10_WPE_E23_POSITION_PERIOD_MS",
+                openmax_position_period_env, 1);
+        setenv("BB10_WPE_E23_MAX_LATENESS_MS", lateness_env, 1);
+        setenv("BB10_WPE_E23_WINDOW_MODE", g_media_openmax_window_mode, 1);
         app_log("GATE10_MEDIA_FRAME_PACING enabled=%d source=%s active_ms=%d active_source=%s coalescing=%d coalescing_source=%s max_lateness_ms=%d lateness_source=%s heartbeat_ms=%d lease_ms=%d inactive_policy=existing-idle",
                 g_media_video_frame_pacing_enabled ? 1 : 0,
                 g_media_video_frame_pacing_source,
@@ -4380,13 +4482,22 @@ static void configure_wpe_child_environment(void)
                 g_media_video_h264_only_enabled ? "h264-only" : "auto",
                 g_media_video_codec_policy_source,
                 g_bb10_gstreamer_codec_policy_contract);
-        app_log("GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s pump=%s pump_source=%s contract=runtime-ab-v2",
+        app_log("GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s pump=%s pump_source=%s clock=%s clock_source=%s poll_ms=%d poll_source=%s position_period_ms=%d position_period_source=%s max_lateness_ms=%d window=%s window_source=%s contract=runtime-ab-v3",
                 g_media_openmax_frame_sync,
                 g_media_openmax_frame_sync_source,
                 g_media_openmax_player_repaint_enabled ? 1 : 0,
                 g_media_openmax_player_repaint_source,
                 g_media_openmax_compositor_pump,
-                g_media_openmax_compositor_pump_source);
+                g_media_openmax_compositor_pump_source,
+                g_media_openmax_clock_mode,
+                g_media_openmax_clock_mode_source,
+                g_media_openmax_poll_ms,
+                g_media_openmax_poll_ms_source,
+                g_media_openmax_position_period_ms,
+                g_media_openmax_position_period_source,
+                g_media_video_max_lateness_ms,
+                g_media_openmax_window_mode,
+                g_media_openmax_window_mode_source);
     }
 
     /* b95: QNX exposes no usable locale catalogue on these devices, so
@@ -8725,7 +8836,11 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "media-video-codec-policy", "h264-only" },
         { "media-openmax-frame-sync", "flush" },
         { "media-openmax-player-repaint", "on" },
-        { "media-openmax-compositor-pump", "guarded" },
+        { "media-openmax-compositor-pump", "legacy" },
+        { "media-openmax-clock-mode", "pts" },
+        { "media-openmax-poll-ms", "4" },
+        { "media-openmax-position-period-ms", "0" },
+        { "media-openmax-window-mode", "grouped" },
         { "memory-resource-cache-mb", "128" },
         { "memory-pressure-monitor", "off" },
         { "memory-pressure-trace", "off" },

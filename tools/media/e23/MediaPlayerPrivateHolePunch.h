@@ -23,6 +23,7 @@
 
 #if USE(QNX_OPENMAX_VIDEO)
 #include "MediaDownloadQNX.h"
+#include <chrono>
 #include <wtf/text/CString.h>
 #endif
 
@@ -125,8 +126,10 @@ private:
     bool finishDownloadIfNeeded();
     bool createSession(const CString&);
     void destroyPlayback();
+    void startOpenMAXPollTimer();
     void pollPlayer();
     void updateClock();
+    void updateClockIfDue(bool force = false);
     bool scheduleFrameForCompositor(Ref<QNXOpenMAXFrame>&&);
     bool scheduleCompositorUpload();
     void completeCompositorUpload();
@@ -172,6 +175,16 @@ private:
     std::atomic<uint64_t> m_compositorCallbackUS { 0 };
     uint64_t m_lateDroppedFrames { 0 };
     uint64_t m_coalescedFrames { 0 };
+    uint64_t m_pollCalls { 0 };
+    uint64_t m_noFrameReports { 0 };
+    bool m_playStarted { false };
+    bool m_ptsClockStarted { false };
+    bool m_sawEndOfStream { false };
+    bool m_durationProbeAttempted { false };
+    int64_t m_ptsClockAnchorUS { 0 };
+    std::chrono::steady_clock::time_point m_playStartedAt;
+    std::chrono::steady_clock::time_point m_ptsClockStartedAt;
+    std::chrono::steady_clock::time_point m_lastClockUpdatedAt;
     double m_lastNotifiedTime { -1 };
     char m_localMediaPath[256] { };
 #endif
