@@ -97,7 +97,7 @@ Replace-Exact `
 # Promote the current stage first so its names cannot be mistaken for the
 # immutable R7 parent during the second set of replacements.
 Replace-Exact 'openmax-pts-clock-r7' 'openmax-compositor-priority-r8' `
-    'current lowercase stage' 8
+    'current lowercase stage' 10
 Replace-Exact 'OPENMAX_PTS_CLOCK_R7' 'OPENMAX_COMPOSITOR_PRIORITY_R8' `
     'current uppercase stage' 3
 Replace-Exact 'openmax-compositor-pump-r6' 'openmax-pts-clock-r7' `
