@@ -100,6 +100,8 @@ Replace-Exact '-DName $debugDName -WaitSeconds 15' `
     '-DName $selectedDName -WaitSeconds 15' 'launch DName'
 Replace-Exact '$processes = @(Get-DNameProcesses $debugDName)' `
     '$processes = @(Get-DNameProcesses $selectedDName)' 'liveness DName'
+Replace-Exact '$_.Image -eq $debugDName' `
+    '$_.Image -eq $selectedDName' 'entry liveness DName'
 
 $winnerAnchor =
     '        "$($provenance.e23_app_default_player_repaint)" -cne ''off'' -or'
