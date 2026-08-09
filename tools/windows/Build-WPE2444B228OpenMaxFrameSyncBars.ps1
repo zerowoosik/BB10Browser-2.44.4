@@ -521,9 +521,17 @@ foreach ($flavor in $flavors) {
             -PinnedAppCommit $expectedAppCommit -IntermediateE3AppBase
         if (-not $?) { throw "B228 $flavor current-app base build failed" }
     }
+    $appBaseBuildProvenance =
+        Get-Content -Raw -LiteralPath $appBaseProvenance | ConvertFrom-Json
+    $appBaseStaging = "$($appBaseBuildProvenance.staging_dir)"
+    if ([string]::IsNullOrWhiteSpace($appBaseStaging) -or
+            -not (Test-Path -LiteralPath $appBaseStaging -PathType Container)) {
+        throw "B228 $flavor current-app base staging is unavailable"
+    }
     $appBaseAuditArgs = @{
         BarRel = $appBaseBarRel
         AppRoot = $E23Root
+        StagingDir = $appBaseStaging
         ExpectedBuildId = 228
         ExpectedFlavor = $flavor
         RequireScrollPriorityV12 = $true
