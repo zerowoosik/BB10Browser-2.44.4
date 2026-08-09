@@ -6188,7 +6188,15 @@ if ($ExpectedBuildId -ge 213) {
             'data/jsc-llint-ics.txt'
         )
 }
-if ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
+if ($ExpectedBuildId -ge 228 -and -not $IntermediateE3AppBase) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
+        'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
+        'BB10_WPE2444_QNX_OPENMAX_FRAME_SYNC_E23_R5',
+        'stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu'
+    )
+}
+elseif ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
         'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',

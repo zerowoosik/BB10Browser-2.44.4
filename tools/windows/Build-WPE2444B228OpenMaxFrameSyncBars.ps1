@@ -322,9 +322,16 @@ $markerContract = @'
 grep -aFq 'BB10_WPE2444_QNX_OPENMAX_READY_E23_R3' "$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq 'BB10_WPE2444_QNX_OPENMAX_UNTYPED_E23_R4' "$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq 'BB10_WPE2444_QNX_OPENMAX_FRAME_SYNC_E23_R5' "$out/binaries/libWPEWebKit-2.0.so.1"
-grep -aFq 'stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu' "$out/binaries/libWPEWebKit-2.0.so.1"
 '@
 Replace-Exact $markerAnchor $markerContract 'R5 binary markers'
+$playbackSummaryAnchor = @'
+grep -aFq 'stage=playback-summary decoded=%llu presented=%llu' "$out/binaries/libWPEWebKit-2.0.so.1"
+'@
+$playbackSummaryContract = @'
+grep -aFq 'stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu' "$out/binaries/libWPEWebKit-2.0.so.1"
+'@
+Replace-Exact $playbackSummaryAnchor $playbackSummaryContract `
+    'R5 playback summary marker'
 
 $allowedChangedAnchor = @'
     'lib/libWPEWebKit-2.0.so.1',
