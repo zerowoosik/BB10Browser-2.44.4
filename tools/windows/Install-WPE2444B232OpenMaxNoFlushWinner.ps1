@@ -56,7 +56,7 @@ if (-not (Test-Path -LiteralPath $parentPath -PathType Leaf) -or
 $script:text = [IO.File]::ReadAllText($parentPath).
     Replace("`r`n", "`n").Replace("`r", "`n")
 
-Replace-Exact 'B231' 'B232' 'B232 labels' 12
+Replace-Exact 'B231' 'B232' 'B232 labels' 13
 Replace-Exact `
     'BB10Browser44-WPE2444-B232-E23OpenMaxCompositorPriorityR8-Debug-Rooted.bar' `
     $barRel 'BAR name'
