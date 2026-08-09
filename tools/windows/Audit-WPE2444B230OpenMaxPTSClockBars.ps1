@@ -30,7 +30,7 @@ $expectedEngineSha256 =
 $expectedWebProcessSha256 =
     '67448f76a532f266edae3005e63fadac317a955725b00de380133751efc1a7e1'
 $expectedNetworkProcessSha256 =
-    'faa8284cf194d7906e5aeb5d9136b3be0f125d7901cf08ba63bc015e82001db3'
+    'faa8284cf194d7906e5eab5d9136b3be0f125d7901cf08ba63bc015e82001db3'
 $expectedParentEngineSha256 =
     'ce5be1f64142fa8ea1b267597a9a29f3f9e0c087bb0a7293be062aa4b18cce04'
 $expectedUnstrippedInstallEngineSha256 =
