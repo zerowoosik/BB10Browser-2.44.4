@@ -4304,15 +4304,18 @@ static void configure_wpe_child_environment(void)
                     "data/media-openmax-frame-sync.txt",
                     openmax_frame_sync_buf, sizeof(openmax_frame_sync_buf),
                     &openmax_frame_sync_source)) {
-            if (strcasecmp(openmax_frame_sync_buf, "finish") == 0 ||
-                    strcasecmp(openmax_frame_sync_buf, "flush") == 0 ||
-                    strcasecmp(openmax_frame_sync_buf, "none") == 0) {
-                snprintf(g_media_openmax_frame_sync,
-                        sizeof(g_media_openmax_frame_sync), "%s",
-                        openmax_frame_sync_buf);
-                for (char *cursor = g_media_openmax_frame_sync; *cursor;
-                        ++cursor)
-                    *cursor = (char)tolower((unsigned char)*cursor);
+            bool valid_frame_sync = true;
+            if (strcasecmp(openmax_frame_sync_buf, "finish") == 0)
+                memcpy(g_media_openmax_frame_sync, "finish",
+                        sizeof("finish"));
+            else if (strcasecmp(openmax_frame_sync_buf, "flush") == 0)
+                memcpy(g_media_openmax_frame_sync, "flush",
+                        sizeof("flush"));
+            else if (strcasecmp(openmax_frame_sync_buf, "none") == 0)
+                memcpy(g_media_openmax_frame_sync, "none", sizeof("none"));
+            else
+                valid_frame_sync = false;
+            if (valid_frame_sync) {
                 g_media_openmax_frame_sync_source =
                     openmax_frame_sync_source;
             } else {
