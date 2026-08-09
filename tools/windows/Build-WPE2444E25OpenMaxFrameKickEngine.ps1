@@ -163,6 +163,22 @@ Replace-Required `
     'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' `
     'BB10_WPE2444_QNX_OPENMAX_FRAME_KICK_E25_R10' `
     'candidate marker'
+$proxyMarkerCountAnchor = @'
+test "`$(grep -Fc '$r6Marker' "`$proxy")" = 1
+'@
+$proxyMarkerCountReplacement = @'
+test "`$(grep -Fc 'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' "`$proxy")" = 1
+'@
+Replace-Required $proxyMarkerCountAnchor.TrimEnd() `
+    $proxyMarkerCountReplacement.TrimEnd() 'unchanged proxy marker count'
+$proxyMarkerAnchor = @'
+grep -Fq '$r6Marker' "`$proxy"
+'@
+$proxyMarkerReplacement = @'
+grep -Fq 'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' "`$proxy"
+'@
+Replace-Required $proxyMarkerAnchor.TrimEnd() `
+    $proxyMarkerReplacement.TrimEnd() 'unchanged proxy marker'
 Replace-Required 'E24_OPENMAX_HEARTBEAT_R9' `
     'E25_OPENMAX_FRAME_KICK_R10' 'candidate evidence filenames'
 Replace-Required 'E23_OPENMAX_COMPOSITOR_PRIORITY_R8' `
