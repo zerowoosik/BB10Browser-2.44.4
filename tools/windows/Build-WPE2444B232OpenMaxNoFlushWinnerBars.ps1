@@ -19,6 +19,11 @@ $expectedParentGeneratedSha256 =
     'c75a93433e480fcc6c8fc07752a30fe993afa07cff759aa9163d28ca4100cbcb'
 $settingsSha256 =
     'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
+$appBaseArtifactVolume = 'bb10browser-2444-artifacts-e3-pgo-use-r4'
+$appBaseDepsVolume = 'bb10browser-2444-deps-e1-integrated-r3'
+$expectedAppCommit = '1f6259deb85e39143d75af56dca2f94ccfad5e46'
+$appBaseSettingsSha256 =
+    'ab47b422281806f662e434c7685f3bb98cd0f6eaabc10f8e374f72da311917ff'
 
 function Get-LowerSha256 {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -178,7 +183,22 @@ foreach ($flavor in $flavors) {
         throw "Partial B230 app-base output exists: $flavor"
     }
     if (-not (Test-Path -LiteralPath $appBaseBar -PathType Leaf)) {
-        throw "Missing pinned B230 app-base output: $flavor"
+        $runtimeVolume =
+            "bb10browser-2444-runtime-b230-e23-r7-app-base-$($flavor.ToLowerInvariant())"
+        & (Join-Path $E23Root 'tools\windows\Build-WPE2444Bar.ps1') `
+            -OutputBar $appBaseBarRel `
+            -ArtifactVolume $appBaseArtifactVolume `
+            -DepsVolume $appBaseDepsVolume `
+            -RuntimeVolume $runtimeVolume `
+            -BuildId 230 -BuildFlavor $flavor -RequireE3PgoUse `
+            -PinnedAppCommit $expectedAppCommit -IntermediateE3AppBase
+        if (-not $?) { throw "B230 $flavor app-base build failed" }
+    }
+    $appBaseBuildProvenance =
+        Get-Content -Raw -LiteralPath $appBaseProvenance | ConvertFrom-Json
+    if ("$($appBaseBuildProvenance.settings_sha256)" -cne
+            $appBaseSettingsSha256) {
+        throw "B230 $flavor app-base settings hash mismatch"
     }
     & $generatedPath -BuildFlavor $flavor -AppRoot $AppRoot `
         -E23Root $E23Root -AppBaseRoot $E23Root `
