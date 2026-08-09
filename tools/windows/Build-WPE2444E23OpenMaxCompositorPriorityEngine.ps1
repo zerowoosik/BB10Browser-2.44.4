@@ -111,11 +111,11 @@ Replace-Exact 'E23_R6' 'E23_R7' 'parent marker suffix'
 Replace-Exact 'create-r7-' 'create-r8-' 'create operation label'
 Replace-Exact 'clone-r7-' 'clone-r8-' 'clone operation label'
 Replace-Exact `
-    'schema=wpe2444-e23-openmax-compositor-priority-engine-v7' `
+    'schema=wpe2444-e23-openmax-pts-clock-engine-v7' `
     'schema=wpe2444-e23-openmax-compositor-priority-engine-v8' `
     'engine schema version'
 Replace-Exact `
-    'schema=wpe2444-e23-openmax-compositor-priority-source-v7' `
+    'schema=wpe2444-e23-openmax-pts-clock-source-v7' `
     'schema=wpe2444-e23-openmax-compositor-priority-source-v8' `
     'source schema version'
 
