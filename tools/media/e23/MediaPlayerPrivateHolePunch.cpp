@@ -90,6 +90,12 @@ static const char qnxOpenMAXCompositorPriorityR8Contract[]
     "timer-priority=-10|scope=platform-layer-update|pump=guarded|"
     "metrics=compositor-queue-wait-total-max-samples";
 
+static const char qnxOpenMAXHeartbeatR9Contract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9|contract=v1|"
+    "compositor-heartbeat=poll-ms|empty-callback=delayed-rearm|"
+    "main-poll-priority=-10|stop=pause-hidden-eos-teardown|"
+    "metrics=heartbeat-posts-empty-callbacks";
+
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
@@ -756,6 +762,12 @@ MediaPlayerPrivateHolePunch::MediaPlayerPrivateHolePunch(MediaPlayer* player)
     (void)qnxOpenMAXVideoContract[0];
     (void)qnxOpenMAXRoutingR2Contract[0];
     (void)qnxOpenMAXReadyR3Contract[0];
+#if USE(GLIB_EVENT_LOOP) && OS(QNX)
+    // Keep frame admission ahead of ordinary page timers while media is
+    // playing. The timer is stopped outside active playback, so this does not
+    // raise background-page CPU use.
+    m_pollTimer.setPriority(-10);
+#endif
     std::fprintf(stderr,
         "BB10_QNX_OPENMAX_E23_R2 stage=engine-create status=pass\n");
     std::fflush(stderr);
@@ -1077,6 +1089,7 @@ bool MediaPlayerPrivateHolePunch::createSession(const CString& inputURI)
         m_paused = false;
         m_playStarted = true;
         m_playStartedAt = std::chrono::steady_clock::now();
+        m_compositorHeartbeatActive.store(true, std::memory_order_release);
         startOpenMAXPollTimer();
         if (auto player = m_player.get())
             player->playbackStateChanged();
@@ -1109,6 +1122,7 @@ void MediaPlayerPrivateHolePunch::startOpenMAXPollTimer()
 
 void MediaPlayerPrivateHolePunch::destroyPlayback()
 {
+    m_compositorHeartbeatActive.store(false, std::memory_order_release);
     m_pollTimer.stop();
     m_downloadPending = false;
     m_playWhenReady = false;
@@ -1132,7 +1146,7 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
         || m_uploadedFrames.load(std::memory_order_relaxed)
         || m_lateDroppedFrames || m_coalescedFrames) {
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23_R8 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu queue_wait_us=%llu queue_wait_max_us=%llu queue_wait_samples=%llu clock=%s poll_ms=%u position_period_ms=%u max_lateness_ms=%u window=%s polls=%llu no_frame_reports=%llu eos=%d\n",
+            "BB10_QNX_OPENMAX_E24_R9 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu queue_wait_us=%llu queue_wait_max_us=%llu queue_wait_samples=%llu heartbeat_ms=%u heartbeat_posts=%llu empty_callbacks=%llu clock=%s poll_ms=%u position_period_ms=%u max_lateness_ms=%u window=%s polls=%llu no_frame_reports=%llu eos=%d\n",
             static_cast<unsigned long long>(m_decodedFrames),
             static_cast<unsigned long long>(m_presentedFrames),
             static_cast<unsigned long long>(m_uploadedFrames.load(
@@ -1153,6 +1167,10 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
             static_cast<unsigned long long>(m_compositorQueueWaitMaxUS.load(
                 std::memory_order_relaxed)),
             static_cast<unsigned long long>(m_compositorQueueWaitSamples.load(
+                std::memory_order_relaxed)), qnxOpenMAXPollIntervalMS(),
+            static_cast<unsigned long long>(m_compositorHeartbeatPosts.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_compositorEmptyCallbacks.load(
                 std::memory_order_relaxed)), qnxOpenMAXClockModeName(),
             qnxOpenMAXPollIntervalMS(), qnxOpenMAXPositionPeriodMS(),
             qnxOpenMAXMaximumLatenessMS(), qnxOpenMAXWindowModeName(),
@@ -1174,6 +1192,8 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
     m_compositorQueueWaitUS.store(0, std::memory_order_relaxed);
     m_compositorQueueWaitMaxUS.store(0, std::memory_order_relaxed);
     m_compositorQueueWaitSamples.store(0, std::memory_order_relaxed);
+    m_compositorHeartbeatPosts.store(0, std::memory_order_relaxed);
+    m_compositorEmptyCallbacks.store(0, std::memory_order_relaxed);
     m_pollCalls = 0;
     m_noFrameReports = 0;
     m_playStarted = false;
@@ -1218,17 +1238,19 @@ void MediaPlayerPrivateHolePunch::updateClockIfDue(bool force)
     updateClock();
 }
 
-bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload()
+bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload(
+    unsigned delayMilliseconds)
 {
     m_compositorPostedAtUS.store(qnxOpenMAXSteadyUS(),
         std::memory_order_release);
-    auto operation = [this](TextureMapperPlatformLayerProxyGL& proxy) {
+    auto operation = [this, delayMilliseconds](
+                         TextureMapperPlatformLayerProxyGL& proxy) {
         return proxy.scheduleUpdateOnCompositorThread(
             [weakThis = WeakPtr { *this }] {
                 RefPtr player = weakThis.get();
                 if (player)
                     player->pushTextureToCompositor();
-            });
+            }, Seconds { static_cast<double>(delayMilliseconds) / 1000.0 });
     };
     bool scheduled = false;
 #if USE(NICOSIA)
@@ -1238,9 +1260,12 @@ bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload()
 #else
     scheduled = operation(*m_platformLayerProxy);
 #endif
-    if (scheduled)
+    if (scheduled) {
         m_compositorPosts.fetch_add(1, std::memory_order_relaxed);
-    else
+        if (delayMilliseconds)
+            m_compositorHeartbeatPosts.fetch_add(1,
+                std::memory_order_relaxed);
+    } else
         m_compositorPostedAtUS.store(0, std::memory_order_release);
     return scheduled;
 }
@@ -1273,15 +1298,19 @@ void MediaPlayerPrivateHolePunch::completeCompositorUpload()
 {
     if (!qnxOpenMAXCompositorPumpEnabled())
         return;
+    unsigned delayMilliseconds = 0;
     {
         Locker locker { m_frameLock };
-        if (!m_frameForUpload
+        if (!m_compositorHeartbeatActive.load(std::memory_order_acquire)
             || !m_pageVisible.load(std::memory_order_acquire)) {
+            m_frameForUpload = nullptr;
             m_compositorUploadPending = false;
             return;
         }
+        if (!m_frameForUpload)
+            delayMilliseconds = qnxOpenMAXPollIntervalMS();
     }
-    if (scheduleCompositorUpload())
+    if (scheduleCompositorUpload(delayMilliseconds))
         return;
     Locker locker { m_frameLock };
     m_compositorUploadPending = false;
@@ -1316,7 +1345,11 @@ void MediaPlayerPrivateHolePunch::pushTextureToCompositor()
         Locker locker { m_frameLock };
         frame = WTFMove(m_frameForUpload);
     }
-    if (!frame || !m_pageVisible.load(std::memory_order_acquire)) {
+    if (!frame)
+        m_compositorEmptyCallbacks.fetch_add(1, std::memory_order_relaxed);
+    if (!frame
+        || !m_compositorHeartbeatActive.load(std::memory_order_acquire)
+        || !m_pageVisible.load(std::memory_order_acquire)) {
         m_compositorCallbackUS.fetch_add(
             qnxOpenMAXElapsedUS(callbackStarted), std::memory_order_relaxed);
         completeCompositorUpload();
@@ -1569,6 +1602,7 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
     }
 
     if (m_sawEndOfStream || m_session->ended()) {
+        m_compositorHeartbeatActive.store(false, std::memory_order_release);
         if (clockMode != QNXOpenMAXClockMode::PTS)
             updateClockIfDue(true);
         if (m_duration > 0)
@@ -1645,14 +1679,18 @@ void MediaPlayerPrivateHolePunch::play()
     bool started = false;
     if (m_session) {
         started = m_session->play();
-        if (started)
+        if (started) {
+            m_compositorHeartbeatActive.store(true,
+                std::memory_order_release);
             startOpenMAXPollTimer();
+        }
     } else if (m_downloadPending) {
         m_pollTimer.startRepeating(50_ms);
         started = true;
     } else
         started = ensureMediaReady();
     if (!started) {
+        m_compositorHeartbeatActive.store(false, std::memory_order_release);
         m_paused = true;
         setNetworkState(MediaPlayer::NetworkState::DecodeError);
         return;
@@ -1668,6 +1706,7 @@ void MediaPlayerPrivateHolePunch::pause()
     if (m_paused)
         return;
 #if USE(QNX_OPENMAX_VIDEO)
+    m_compositorHeartbeatActive.store(false, std::memory_order_release);
     m_playWhenReady = false;
     if (m_session) {
         (void)m_session->pause();

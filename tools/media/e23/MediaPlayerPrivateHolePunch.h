@@ -131,7 +131,7 @@ private:
     void updateClock();
     void updateClockIfDue(bool force = false);
     bool scheduleFrameForCompositor(Ref<QNXOpenMAXFrame>&&);
-    bool scheduleCompositorUpload();
+    bool scheduleCompositorUpload(unsigned delayMilliseconds = 0);
     void completeCompositorUpload();
     void pushTextureToCompositor();
 #endif
@@ -177,6 +177,9 @@ private:
     std::atomic<uint64_t> m_compositorQueueWaitUS { 0 };
     std::atomic<uint64_t> m_compositorQueueWaitMaxUS { 0 };
     std::atomic<uint64_t> m_compositorQueueWaitSamples { 0 };
+    std::atomic<uint64_t> m_compositorHeartbeatPosts { 0 };
+    std::atomic<uint64_t> m_compositorEmptyCallbacks { 0 };
+    std::atomic<bool> m_compositorHeartbeatActive { false };
     uint64_t m_lateDroppedFrames { 0 };
     uint64_t m_coalescedFrames { 0 };
     uint64_t m_pollCalls { 0 };
