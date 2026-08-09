@@ -84,6 +84,12 @@ static const char qnxOpenMAXPTSClockR7Contract[] __attribute__((used)) =
     "window=grouped-standalone-runtime|default=grouped|"
     "eos=null-buffer-item|metrics=queue-position-first-frame-poll";
 
+static const char qnxOpenMAXCompositorPriorityR8Contract[]
+    __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PRIORITY_E23_R8|contract=v1|"
+    "timer-priority=-10|scope=platform-layer-update|pump=guarded|"
+    "metrics=compositor-queue-wait-total-max-samples";
+
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
@@ -243,6 +249,13 @@ static uint64_t qnxOpenMAXElapsedUS(
     return static_cast<uint64_t>(std::chrono::duration_cast<
         std::chrono::microseconds>(
         std::chrono::steady_clock::now() - started).count());
+}
+
+static uint64_t qnxOpenMAXSteadyUS()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<
+        std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
 static bool xaSucceeded(XAresult result, const char* operation)
@@ -1119,7 +1132,7 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
         || m_uploadedFrames.load(std::memory_order_relaxed)
         || m_lateDroppedFrames || m_coalescedFrames) {
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23_R7 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu clock=%s poll_ms=%u position_period_ms=%u max_lateness_ms=%u window=%s polls=%llu no_frame_reports=%llu eos=%d\n",
+            "BB10_QNX_OPENMAX_E23_R8 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d pump=%s posts=%llu callbacks=%llu callback_us=%llu queue_wait_us=%llu queue_wait_max_us=%llu queue_wait_samples=%llu clock=%s poll_ms=%u position_period_ms=%u max_lateness_ms=%u window=%s polls=%llu no_frame_reports=%llu eos=%d\n",
             static_cast<unsigned long long>(m_decodedFrames),
             static_cast<unsigned long long>(m_presentedFrames),
             static_cast<unsigned long long>(m_uploadedFrames.load(
@@ -1134,6 +1147,12 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
             static_cast<unsigned long long>(m_compositorCallbacks.load(
                 std::memory_order_relaxed)),
             static_cast<unsigned long long>(m_compositorCallbackUS.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_compositorQueueWaitUS.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_compositorQueueWaitMaxUS.load(
+                std::memory_order_relaxed)),
+            static_cast<unsigned long long>(m_compositorQueueWaitSamples.load(
                 std::memory_order_relaxed)), qnxOpenMAXClockModeName(),
             qnxOpenMAXPollIntervalMS(), qnxOpenMAXPositionPeriodMS(),
             qnxOpenMAXMaximumLatenessMS(), qnxOpenMAXWindowModeName(),
@@ -1151,6 +1170,10 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
     m_compositorPosts.store(0, std::memory_order_relaxed);
     m_compositorCallbacks.store(0, std::memory_order_relaxed);
     m_compositorCallbackUS.store(0, std::memory_order_relaxed);
+    m_compositorPostedAtUS.store(0, std::memory_order_relaxed);
+    m_compositorQueueWaitUS.store(0, std::memory_order_relaxed);
+    m_compositorQueueWaitMaxUS.store(0, std::memory_order_relaxed);
+    m_compositorQueueWaitSamples.store(0, std::memory_order_relaxed);
     m_pollCalls = 0;
     m_noFrameReports = 0;
     m_playStarted = false;
@@ -1197,6 +1220,8 @@ void MediaPlayerPrivateHolePunch::updateClockIfDue(bool force)
 
 bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload()
 {
+    m_compositorPostedAtUS.store(qnxOpenMAXSteadyUS(),
+        std::memory_order_release);
     auto operation = [this](TextureMapperPlatformLayerProxyGL& proxy) {
         return proxy.scheduleUpdateOnCompositorThread(
             [weakThis = WeakPtr { *this }] {
@@ -1215,6 +1240,8 @@ bool MediaPlayerPrivateHolePunch::scheduleCompositorUpload()
 #endif
     if (scheduled)
         m_compositorPosts.fetch_add(1, std::memory_order_relaxed);
+    else
+        m_compositorPostedAtUS.store(0, std::memory_order_release);
     return scheduled;
 }
 
@@ -1264,6 +1291,25 @@ void MediaPlayerPrivateHolePunch::completeCompositorUpload()
 void MediaPlayerPrivateHolePunch::pushTextureToCompositor()
 {
     auto callbackStarted = std::chrono::steady_clock::now();
+    uint64_t postedAtUS = m_compositorPostedAtUS.exchange(0,
+        std::memory_order_acq_rel);
+    if (postedAtUS) {
+        uint64_t callbackStartedUS = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                callbackStarted.time_since_epoch()).count());
+        uint64_t queueWaitUS = callbackStartedUS >= postedAtUS
+            ? callbackStartedUS - postedAtUS : 0;
+        m_compositorQueueWaitUS.fetch_add(queueWaitUS,
+            std::memory_order_relaxed);
+        m_compositorQueueWaitSamples.fetch_add(1,
+            std::memory_order_relaxed);
+        uint64_t previousMax = m_compositorQueueWaitMaxUS.load(
+            std::memory_order_relaxed);
+        while (queueWaitUS > previousMax
+            && !m_compositorQueueWaitMaxUS.compare_exchange_weak(previousMax,
+                queueWaitUS, std::memory_order_relaxed,
+                std::memory_order_relaxed)) { }
+    }
     m_compositorCallbacks.fetch_add(1, std::memory_order_relaxed);
     RefPtr<QNXOpenMAXFrame> frame;
     {

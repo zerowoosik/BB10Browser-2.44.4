@@ -173,6 +173,10 @@ private:
     std::atomic<uint64_t> m_compositorPosts { 0 };
     std::atomic<uint64_t> m_compositorCallbacks { 0 };
     std::atomic<uint64_t> m_compositorCallbackUS { 0 };
+    std::atomic<uint64_t> m_compositorPostedAtUS { 0 };
+    std::atomic<uint64_t> m_compositorQueueWaitUS { 0 };
+    std::atomic<uint64_t> m_compositorQueueWaitMaxUS { 0 };
+    std::atomic<uint64_t> m_compositorQueueWaitSamples { 0 };
     uint64_t m_lateDroppedFrames { 0 };
     uint64_t m_coalescedFrames { 0 };
     uint64_t m_pollCalls { 0 };
