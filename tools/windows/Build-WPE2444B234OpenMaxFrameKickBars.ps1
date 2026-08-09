@@ -135,8 +135,6 @@ Replace-Required `
 
 Replace-Required 'E24_OPENMAX_HEARTBEAT_R9' `
     'E25_OPENMAX_FRAME_KICK_R10' 'artifact evidence filenames'
-Replace-Required 'E23_OPENMAX_COMPOSITOR_PRIORITY_R8' `
-    'E24_OPENMAX_HEARTBEAT_R9' 'parent evidence filenames'
 Replace-Required `
     'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' `
     'BB10_WPE2444_QNX_OPENMAX_FRAME_KICK_E25_R10' `
