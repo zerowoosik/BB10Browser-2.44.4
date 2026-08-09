@@ -230,14 +230,14 @@ grep -Fxq proxy_header_sha256=$proxyHeaderSha256 "`$root/E24_OPENMAX_HEARTBEAT_R
 Replace-Required $manifestProxyAnchor.TrimEnd() `
     $manifestProxyReplacement.TrimEnd() 'manifest proxy header contract'
 
-$manifestPriorityAnchor = @'
-        'priority_scope=platform-layer-update',
-'@
-$manifestPriorityReplacement = @'
-        'priority_scope=platform-layer-update',
-        'main_poll_timer_priority=-10',
-        'heartbeat_interval=poll-ms',
-'@
+$manifestPriorityAnchor = @"
+grep -Fxq priority_scope=platform-layer-update "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
+"@
+$manifestPriorityReplacement = @"
+grep -Fxq priority_scope=platform-layer-update "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
+grep -Fxq main_poll_timer_priority=-10 "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
+grep -Fxq heartbeat_interval=poll-ms "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
+"@
 Replace-Required $manifestPriorityAnchor.TrimEnd() `
     $manifestPriorityReplacement.TrimEnd() 'manifest heartbeat rows'
 
