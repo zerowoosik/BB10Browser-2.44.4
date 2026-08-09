@@ -162,6 +162,10 @@ Replace-Required 'openmax-heartbeat-r9' `
     'openmax-frame-kick-r10' 'current lowercase stage'
 Replace-Required 'openmax-compositor-priority-r8' `
     'openmax-heartbeat-r9' 'parent lowercase stage'
+Replace-Required 'e24-openmax-frame-kick-r10' `
+    'e25-openmax-frame-kick-r10' 'current E25 artifact stage'
+Replace-Required 'e23-openmax-heartbeat-r9' `
+    'e24-openmax-heartbeat-r9' 'parent E24 artifact stage'
 Replace-Required 'e24-r9' 'e25-r10' 'current short stage'
 Replace-Required 'E24_R9' 'E25_R10' 'current uppercase stage'
 Replace-Required 'E24 R9' 'E25 R10' 'current human stage'
