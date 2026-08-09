@@ -333,6 +333,8 @@ $expectedAppVersion = if ($RequireE2PgoGenerate) {
 } elseif ($RequireE3PgoUse) {
     if ($IntermediateE3AppBase) {
         "b$ExpectedBuildId-e3-pgo-use-r4"
+    } elseif ($ExpectedBuildId -ge 228) {
+        "b$ExpectedBuildId-e3-pgo-use-openmax-frame-sync-r5"
     } elseif ($ExpectedBuildId -ge 227) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-untyped-r4"
     } elseif ($ExpectedBuildId -ge 226) {
