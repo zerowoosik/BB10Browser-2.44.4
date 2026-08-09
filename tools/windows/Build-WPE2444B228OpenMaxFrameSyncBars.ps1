@@ -140,6 +140,27 @@ Replace-Exact `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '227'" `
     "Set-ExactPackageRow `$packageLines 'build_id_override' '228'" `
     'PACKAGE_INPUTS build ID'
+$packageBuildIdAnchor = @'
+Set-ExactPackageRow $packageLines 'build_id_override' '228'
+'@
+$packageBuildIdContract = @'
+Set-ExactPackageRow $packageLines 'build_id_override' '228'
+Set-ExactPackageRow $packageLines 'app_commit' $expectedAppCommit
+'@
+Replace-Exact $packageBuildIdAnchor $packageBuildIdContract `
+    'PACKAGE_INPUTS current app commit'
+
+$settingsEvidenceAnchor = @'
+Set-ExactPackageRow $packageLines 'hot_baseline_settings_sha256' `
+    $e23SettingsSha256
+'@
+$settingsEvidenceContract = @'
+Set-ExactPackageRow $packageLines 'hot_baseline_settings_sha256' `
+    $e23SettingsSha256
+Set-ExactPackageRow $packageLines 'hot_baseline_settings_bytes' '4607'
+'@
+Replace-Exact $settingsEvidenceAnchor $settingsEvidenceContract `
+    'PACKAGE_INPUTS B228 settings evidence'
 
 $outputDefaultAnchor = @'
 if ([string]::IsNullOrWhiteSpace($OutputBar)) {
@@ -470,6 +491,8 @@ foreach ($required in @(
     'media-openmax-frame-sync=finish',
     'media-openmax-player-repaint=on',
     'media-video-frame-ms=16',
+    "Set-ExactPackageRow `$packageLines 'app_commit' `$expectedAppCommit",
+    "Set-ExactPackageRow `$packageLines 'hot_baseline_settings_bytes' '4607'",
     $artifactVolume,
     $engineSha256,
     $patchSha256,
