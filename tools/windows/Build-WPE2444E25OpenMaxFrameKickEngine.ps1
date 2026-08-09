@@ -70,6 +70,17 @@ if ((Get-LowerSha256 $parentGeneratedPath) -cne
 $script:text = [IO.File]::ReadAllText($parentGeneratedPath).
     Replace("`r`n", "`n").Replace("`r", "`n")
 
+$applyTraceAnchor = @'
+$applyPatch = @"
+set -euo pipefail
+'@
+$applyTraceReplacement = @'
+$applyPatch = @"
+set -euxo pipefail
+'@
+Replace-Required $applyTraceAnchor.TrimEnd() `
+    $applyTraceReplacement.TrimEnd() 'apply patch trace'
+
 Replace-Required `
     'patch-wpe2444-qnx-openmax-heartbeat-e24-r9.sh' `
     'patch-wpe2444-qnx-openmax-frame-kick-e25-r10.sh' `
