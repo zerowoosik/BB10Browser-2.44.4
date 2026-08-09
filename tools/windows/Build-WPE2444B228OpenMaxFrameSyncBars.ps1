@@ -200,6 +200,32 @@ Replace-Exact `
 Replace-Exact '$baseAppCommit -cne $expectedAppCommit' `
     '$baseAppCommit -cne $expectedBaseAppCommit' 'base app commit check'
 
+$toolIdentityAnchor = @'
+$toolCommit = (git -C $root rev-parse HEAD).Trim()
+if ($toolCommit -cne $expectedToolCommit) {
+    throw "Unexpected E10 app commit: $toolCommit"
+}
+'@
+$toolIdentityContract = @'
+$toolCommit = (git -C $root rev-parse HEAD).Trim()
+if ($toolCommit -cne $expectedToolCommit) {
+    throw "Unexpected E10 app commit: $toolCommit"
+}
+$e23GeneratorCommit = (git -C $E23Root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or
+        $e23GeneratorCommit -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'Could not resolve the B228 E23 generator commit'
+}
+$e23TrackedChanges = @(
+    git -C $E23Root status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0 -or $e23TrackedChanges.Count -ne 0) {
+    throw 'B228 E23 generator worktree is not clean'
+}
+$e23GeneratedScriptSha256 = Get-LowerSha256 $PSCommandPath
+'@
+Replace-Exact $toolIdentityAnchor $toolIdentityContract `
+    'B228 E23 generator identity'
+
 $baseProvenanceAnchor = @'
 if ((Get-LowerSha256 $baseBar) -cne
         "$(Get-RequiredProperty $baseProvenance 'bar_sha256')".ToLowerInvariant()) {
@@ -408,7 +434,9 @@ $newPackageRows = @"
     [pscustomobject]@{ key = 'b228_youtube_policy'; value = 'progressive-h264-aac-with-mse-query-control' },
     [pscustomobject]@{ key = 'b228_youtube_policy_sha256'; value = '$policySha256' },
     [pscustomobject]@{ key = 'b228_browser_integration_sha256'; value = '$integrationSha256' },
-    [pscustomobject]@{ key = 'b228_packaging_tool_commit'; value = `$expectedToolCommit },
+    [pscustomobject]@{ key = 'b228_parent_packaging_tool_commit'; value = `$expectedToolCommit },
+    [pscustomobject]@{ key = 'b228_e23_generator_commit'; value = `$e23GeneratorCommit },
+    [pscustomobject]@{ key = 'b228_generated_script_sha256'; value = `$e23GeneratedScriptSha256 },
 "@
 $script:text = $packageRowsRegex.Replace(
     $script:text, [Text.RegularExpressions.MatchEvaluator]{
@@ -458,6 +486,8 @@ $newProvenance = @"
     app_base_bar_sha256 = Get-LowerSha256 `$appBaseBar
     app_base_entry_sha256 = `$appBaseEntrySha256
     app_base_settings_sha256 = `$appBaseSettingsSha256
+    e23_generator_commit = `$e23GeneratorCommit
+    generated_script_sha256 = `$e23GeneratedScriptSha256
     packaging_tool_commit = `$expectedToolCommit
 "@
 $script:text = $provenanceRegex.Replace(
@@ -493,6 +523,10 @@ foreach ($required in @(
     'media-video-frame-ms=16',
     "Set-ExactPackageRow `$packageLines 'app_commit' `$expectedAppCommit",
     "Set-ExactPackageRow `$packageLines 'hot_baseline_settings_bytes' '4607'",
+    'b228_e23_generator_commit',
+    'b228_generated_script_sha256',
+    'e23_generator_commit = $e23GeneratorCommit',
+    'generated_script_sha256 = $e23GeneratedScriptSha256',
     $artifactVolume,
     $engineSha256,
     $patchSha256,
