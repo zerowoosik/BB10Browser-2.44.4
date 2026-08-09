@@ -125,6 +125,12 @@ Replace-Required `
     'candidate marker'
 Replace-Required 'E23_OPENMAX_COMPOSITOR_PRIORITY_R8' `
     'E24_OPENMAX_HEARTBEAT_R9' 'manifest and completion filenames'
+Replace-Required 'E23_OPENMAX_PTS_CLOCK_R7_ENGINE_MANIFEST.txt' `
+    'E23_OPENMAX_COMPOSITOR_PRIORITY_R8_ENGINE_MANIFEST.txt' `
+    'parent engine manifest filename'
+Replace-Required 'E23_OPENMAX_PTS_CLOCK_R7_COMPLETE.sha256' `
+    'E23_OPENMAX_COMPOSITOR_PRIORITY_R8_COMPLETE.sha256' `
+    'parent completion filename'
 
 # Promote the current R8 stage before promoting the old R7 parent to R8.
 Replace-Required 'openmax-compositor-priority-r8' `
