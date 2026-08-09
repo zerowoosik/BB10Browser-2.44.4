@@ -198,9 +198,20 @@ Replace-Exact `
     'echo E23_R8_SOURCE_PATCH_OK=1 cpp_sha256=$cppTemplateSha256 header_sha256=$headerTemplateSha256 proxy_sha256=`$proxy_sha' `
     'source result proxy hash'
 
-Replace-Exact `
-    'header=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h' `
-    "header=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h`nproxy=/source/Source/WebCore/platform/graphics/texmap/TextureMapperPlatformLayerProxyGL.cpp" `
+$compileProxyPathAnchor = @'
+checks=/source/Source/cmake/GStreamerChecks.cmake
+cpp=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp
+header=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h
+engine=`$artifact_root/install/lib/libWPEWebKit-2.0.so.1.3.5
+'@
+$compileProxyPathReplacement = @'
+checks=/source/Source/cmake/GStreamerChecks.cmake
+cpp=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp
+header=/source/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h
+proxy=/source/Source/WebCore/platform/graphics/texmap/TextureMapperPlatformLayerProxyGL.cpp
+engine=`$artifact_root/install/lib/libWPEWebKit-2.0.so.1.3.5
+'@
+Replace-Exact $compileProxyPathAnchor $compileProxyPathReplacement `
     'compile proxy path'
 
 $compileHashAnchor = @'
