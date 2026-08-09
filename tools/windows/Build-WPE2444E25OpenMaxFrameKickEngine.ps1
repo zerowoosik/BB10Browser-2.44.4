@@ -167,7 +167,7 @@ $proxyMarkerCountAnchor = @'
 test "`$(grep -Fc '$r6Marker' "`$proxy")" = 1
 '@
 $proxyMarkerCountReplacement = @'
-test "`$(grep -Fc 'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' "`$proxy")" = 1
+test "`$(grep -Fc '__E25_PARENT_PROXY_MARKER__' "`$proxy")" = 1
 '@
 Replace-Required $proxyMarkerCountAnchor.TrimEnd() `
     $proxyMarkerCountReplacement.TrimEnd() 'unchanged proxy marker count'
@@ -175,7 +175,7 @@ $proxyMarkerAnchor = @'
 grep -Fq '$r6Marker' "`$proxy"
 '@
 $proxyMarkerReplacement = @'
-grep -Fq 'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' "`$proxy"
+grep -Fq '__E25_PARENT_PROXY_MARKER__' "`$proxy"
 '@
 Replace-Required $proxyMarkerAnchor.TrimEnd() `
     $proxyMarkerReplacement.TrimEnd() 'unchanged proxy marker'
@@ -196,6 +196,9 @@ Replace-Required 'e23-openmax-heartbeat-r9' `
 Replace-Required 'e24-r9' 'e25-r10' 'current short stage'
 Replace-Required 'E24_R9' 'E25_R10' 'current uppercase stage'
 Replace-Required 'E24 R9' 'E25 R10' 'current human stage'
+Replace-Required '__E25_PARENT_PROXY_MARKER__' `
+    'BB10_WPE2444_QNX_OPENMAX_HEARTBEAT_E24_R9' `
+    'restore parent proxy marker' 2
 
 Replace-Required `
     'scheduler_contract=pending-single-post-latest-frame-delayed-heartbeat' `
