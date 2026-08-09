@@ -220,12 +220,12 @@ Replace-Required $provenancePriorityAnchor `
     $provenancePriorityReplacement.TrimEnd() 'provenance heartbeat contract'
 
 $manifestProxyAnchor = @"
-        "proxy_sha256=$proxySha256",
+grep -Fxq proxy_sha256=$proxySha256 "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
 "@
 $manifestProxyReplacement = @"
-        "proxy_sha256=$proxySha256",
-        "parent_proxy_header_sha256=$parentProxyHeaderSha256",
-        "proxy_header_sha256=$proxyHeaderSha256",
+grep -Fxq proxy_sha256=$proxySha256 "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
+grep -Fxq parent_proxy_header_sha256=$parentProxyHeaderSha256 "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
+grep -Fxq proxy_header_sha256=$proxyHeaderSha256 "`$root/E24_OPENMAX_HEARTBEAT_R9_ENGINE_MANIFEST.txt"
 "@
 Replace-Required $manifestProxyAnchor.TrimEnd() `
     $manifestProxyReplacement.TrimEnd() 'manifest proxy header contract'
