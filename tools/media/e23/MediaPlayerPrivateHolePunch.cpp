@@ -63,10 +63,57 @@ static const char qnxOpenMAXReadyR3Contract[] __attribute__((used)) =
     "preload=auto-start|prepare-to-play=download-start|"
     "ready=session-created|play=html-media-element-owned";
 
+static const char qnxOpenMAXFrameSyncR5Contract[] __attribute__((used)) =
+    "BB10_WPE2444_QNX_OPENMAX_FRAME_SYNC_E23_R5|contract=v1|"
+    "frame-sync=finish-flush-none-runtime|default=finish|"
+    "player-repaint=on-off-runtime|default-repaint=on|"
+    "metrics=decoded-scheduled-uploaded-late-coalesced";
+
 using CreateImageProc = EGLImageKHR (*)(
     EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint*);
 using DestroyImageProc = EGLBoolean (*)(EGLDisplay, EGLImageKHR);
 using ImageTargetTextureProc = void (*)(GLenum, GLeglImageOES);
+
+enum class QNXOpenMAXFrameSyncMode : uint8_t {
+    Finish,
+    Flush,
+    None,
+};
+
+static QNXOpenMAXFrameSyncMode qnxOpenMAXFrameSyncMode()
+{
+    static QNXOpenMAXFrameSyncMode mode = [] {
+        const char* value = std::getenv("BB10_WPE_E23_FRAME_SYNC");
+        if (value && !std::strcmp(value, "flush"))
+            return QNXOpenMAXFrameSyncMode::Flush;
+        if (value && !std::strcmp(value, "none"))
+            return QNXOpenMAXFrameSyncMode::None;
+        return QNXOpenMAXFrameSyncMode::Finish;
+    }();
+    return mode;
+}
+
+static const char* qnxOpenMAXFrameSyncName()
+{
+    switch (qnxOpenMAXFrameSyncMode()) {
+    case QNXOpenMAXFrameSyncMode::Finish:
+        return "finish";
+    case QNXOpenMAXFrameSyncMode::Flush:
+        return "flush";
+    case QNXOpenMAXFrameSyncMode::None:
+        return "none";
+    }
+    return "finish";
+}
+
+static bool qnxOpenMAXPlayerRepaintEnabled()
+{
+    static bool enabled = [] {
+        const char* value = std::getenv("BB10_WPE_E23_PLAYER_REPAINT");
+        return !value || std::strcmp(value, "0");
+    }();
+    return enabled;
+}
 
 static bool xaSucceeded(XAresult result, const char* operation)
 {
@@ -456,7 +503,16 @@ public:
 
     ~QNXOpenMAXFrameHolder() final
     {
-        glFinish();
+        switch (qnxOpenMAXFrameSyncMode()) {
+        case QNXOpenMAXFrameSyncMode::Finish:
+            glFinish();
+            break;
+        case QNXOpenMAXFrameSyncMode::Flush:
+            glFlush();
+            break;
+        case QNXOpenMAXFrameSyncMode::None:
+            break;
+        }
         if (m_texture)
             glDeleteTextures(1, &m_texture);
         if (m_image != EGL_NO_IMAGE_KHR && m_destroyImage)
@@ -845,19 +901,25 @@ void MediaPlayerPrivateHolePunch::destroyPlayback()
         (void)unlink(m_localMediaPath);
         m_localMediaPath[0] = '\0';
     }
-    if (m_decodedFrames || m_presentedFrames || m_lateDroppedFrames
-        || m_coalescedFrames) {
+    if (m_decodedFrames || m_presentedFrames
+        || m_uploadedFrames.load(std::memory_order_relaxed)
+        || m_lateDroppedFrames || m_coalescedFrames) {
         std::fprintf(stderr,
-            "BB10_QNX_OPENMAX_E23 stage=playback-summary decoded=%llu presented=%llu late_dropped=%llu coalesced=%llu\n",
+            "BB10_QNX_OPENMAX_E23 stage=playback-summary decoded=%llu scheduled=%llu uploaded=%llu late_dropped=%llu coalesced=%llu frame_sync=%s repaint=%d\n",
             static_cast<unsigned long long>(m_decodedFrames),
             static_cast<unsigned long long>(m_presentedFrames),
+            static_cast<unsigned long long>(m_uploadedFrames.load(
+                std::memory_order_relaxed)),
             static_cast<unsigned long long>(m_lateDroppedFrames),
-            static_cast<unsigned long long>(m_coalescedFrames));
+            static_cast<unsigned long long>(m_coalescedFrames),
+            qnxOpenMAXFrameSyncName(),
+            qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0);
         std::fflush(stderr);
     }
     m_seenFirstFrame = false;
     m_decodedFrames = 0;
     m_presentedFrames = 0;
+    m_uploadedFrames.store(0, std::memory_order_relaxed);
     m_lateDroppedFrames = 0;
     m_coalescedFrames = 0;
     m_lastNotifiedTime = -1;
@@ -987,6 +1049,7 @@ void MediaPlayerPrivateHolePunch::pushTextureToCompositor()
         image = EGL_NO_IMAGE_KHR;
         texture = 0;
         imported = true;
+        m_uploadedFrames.fetch_add(1, std::memory_order_relaxed);
     }
 
 failed:
@@ -1073,8 +1136,10 @@ void MediaPlayerPrivateHolePunch::pollPlayer()
         if (m_pageVisible.load(std::memory_order_acquire)
             && scheduleFrameForCompositor(frame.releaseNonNull())) {
             ++m_presentedFrames;
-            if (auto player = m_player.get())
-                player->repaint();
+            if (qnxOpenMAXPlayerRepaintEnabled()) {
+                if (auto player = m_player.get())
+                    player->repaint();
+            }
         }
         break;
     }
@@ -1138,8 +1203,10 @@ void MediaPlayerPrivateHolePunch::play()
 {
 #if USE(QNX_OPENMAX_VIDEO)
     std::fprintf(stderr,
-        "BB10_QNX_OPENMAX_E23_R3 stage=play status=begin session=%d download=%d\n",
-        m_session ? 1 : 0, m_downloadPending ? 1 : 0);
+        "BB10_QNX_OPENMAX_E23_R3 stage=play status=begin session=%d download=%d frame_sync=%s repaint=%d\n",
+        m_session ? 1 : 0, m_downloadPending ? 1 : 0,
+        qnxOpenMAXFrameSyncName(),
+        qnxOpenMAXPlayerRepaintEnabled() ? 1 : 0);
     std::fflush(stderr);
     m_playWhenReady = true;
     bool started = false;

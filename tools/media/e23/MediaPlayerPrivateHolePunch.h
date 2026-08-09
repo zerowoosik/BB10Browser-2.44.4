@@ -163,6 +163,7 @@ private:
     bool m_seenFirstFrame { false };
     uint64_t m_decodedFrames { 0 };
     uint64_t m_presentedFrames { 0 };
+    std::atomic<uint64_t> m_uploadedFrames { 0 };
     uint64_t m_lateDroppedFrames { 0 };
     uint64_t m_coalescedFrames { 0 };
     double m_lastNotifiedTime { -1 };
