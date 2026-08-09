@@ -1,0 +1,36 @@
+param(
+    [string]$Name = 'b231-r8-openmax-320x240-30',
+    [string]$StartUrl =
+        'http://127.0.0.1:18223/e23-standard-video-test.html?src=webkit-test-av-320x240-30.mp4&typed=1&teardown=1',
+    [ValidateRange(20, 120)]
+    [int]$WaitSeconds = 20,
+    [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E10'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$siteTest = Join-Path $AppRoot 'tools\windows\Run-WPE2444SiteTest.ps1'
+if (-not (Test-Path -LiteralPath $siteTest -PathType Leaf)) {
+    throw "Missing site-test harness: $siteTest"
+}
+$overrides = @{
+    'gpu-fence' = '2'
+    'gpu-direct-scroll-fence' = '8'
+    'media-video-frame-ms' = '16'
+    'media-video-max-lateness-ms' = '250'
+    'media-openmax-frame-sync' = 'flush'
+    'media-openmax-player-repaint' = 'off'
+    'media-openmax-compositor-pump' = 'guarded'
+    'media-openmax-clock-mode' = 'pts'
+    'media-openmax-poll-ms' = '4'
+    'media-openmax-position-period-ms' = '0'
+    'media-openmax-window-mode' = 'grouped'
+}
+
+& $siteTest -Name $Name -StartUrl $StartUrl -ExpectedHost '127.0.0.1' `
+    -Mode compat-js -Ua safari -DomProbe off -CapabilityProbe off `
+    -TelegramWorkerStorageProbe off -WaitSeconds $WaitSeconds `
+    -SettingOverrides $overrides -NoDeviceDeletion `
+    -PreserveDeviceArtifacts -LeaveAppRunning
+if (-not $?) { throw 'B231 R8 fixture run failed' }
