@@ -201,8 +201,8 @@ $packagePriorityReplacement = @'
     [pscustomobject]@{ key = 'e23_priority_scope'; value = 'platform-layer-update' },
     [pscustomobject]@{ key = 'e24_main_poll_timer_priority'; value = '-10' },
     [pscustomobject]@{ key = 'e24_heartbeat_interval'; value = 'poll-ms' },
-    [pscustomobject]@{ key = 'b233_720x720_30_uploaded_baseline'; value = '92' },
-    [pscustomobject]@{ key = 'b233_720x720_60_uploaded_baseline'; value = '85' },
+    [pscustomobject]@{ key = 'b233_preheartbeat_720x720_30_uploaded_baseline'; value = '92' },
+    [pscustomobject]@{ key = 'b233_preheartbeat_720x720_60_uploaded_baseline'; value = '85' },
 '@
 Replace-Required $packagePriorityAnchor `
     $packagePriorityReplacement.TrimEnd() 'PACKAGE_INPUTS heartbeat contract'
@@ -213,8 +213,8 @@ $provenancePriorityReplacement = @'
     e23_priority_scope = 'platform-layer-update'
     e24_main_poll_timer_priority = -10
     e24_heartbeat_interval = 'poll-ms'
-    b233_720x720_30_uploaded_baseline = 92
-    b233_720x720_60_uploaded_baseline = 85
+    b233_preheartbeat_720x720_30_uploaded_baseline = 92
+    b233_preheartbeat_720x720_60_uploaded_baseline = 85
 '@
 Replace-Required $provenancePriorityAnchor `
     $provenancePriorityReplacement.TrimEnd() 'provenance heartbeat contract'
@@ -281,7 +281,7 @@ foreach ($required in @(
     'heartbeat_ms,heartbeat_posts,empty_callbacks',
     'e24_main_poll_timer_priority',
     'e24_heartbeat_interval',
-    'b233_720x720_30_uploaded_baseline',
+    'b233_preheartbeat_720x720_30_uploaded_baseline',
     'media-openmax-frame-sync=none',
     $artifactVolume,
     $engineSha256,
