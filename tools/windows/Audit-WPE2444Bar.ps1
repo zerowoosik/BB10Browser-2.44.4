@@ -341,6 +341,8 @@ $expectedAppVersion = if ($RequireE2PgoGenerate) {
 } elseif ($RequireE3PgoUse) {
     if ($IntermediateE3AppBase) {
         "b$ExpectedBuildId-e3-pgo-use-r4"
+    } elseif ($ExpectedBuildId -ge 230) {
+        "b$ExpectedBuildId-e3-pgo-use-openmax-pts-clock-r7"
     } elseif ($ExpectedBuildId -ge 229) {
         "b$ExpectedBuildId-e3-pgo-use-openmax-compositor-pump-r6"
     } elseif ($ExpectedBuildId -ge 228) {
@@ -6200,7 +6202,20 @@ if ($ExpectedBuildId -ge 213) {
             'data/jsc-llint-ics.txt'
         )
 }
-if ($ExpectedBuildId -ge 229 -and -not $IntermediateE3AppBase) {
+if ($ExpectedBuildId -ge 230 -and -not $IntermediateE3AppBase) {
+    $activeEnginePatterns += @(
+        'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
+        'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
+        'BB10_WPE2444_QNX_OPENMAX_FRAME_SYNC_E23_R5',
+        'BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PUMP_E23_R6',
+        'BB10_WPE2444_QNX_OPENMAX_PTS_CLOCK_E23_R7',
+        'BB10_QNX_OPENMAX_E23_R7 stage=play status=begin',
+        'stage=first-frame status=pass elapsed_us=%llu pts_us=%lld size=%dx%d',
+        'stage=queue-eos status=pass decoded=%llu polls=%llu',
+        'queue_gets=%llu queue_null=%llu queue_us=%llu'
+    )
+}
+elseif ($ExpectedBuildId -ge 229 -and -not $IntermediateE3AppBase) {
     $activeEnginePatterns += @(
         'BB10_WPE2444_QNX_OPENMAX_TEXTUREMAPPER_E23',
         'BB10_WPE2444_QNX_OPENMAX_DOWNLOAD_E23',
@@ -6225,7 +6240,35 @@ elseif ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
         'stage=playback-summary decoded=%llu presented=%llu'
     )
 }
-if ($ExpectedBuildId -ge 229 -and -not $IntermediateE3AppBase) {
+if ($ExpectedBuildId -ge 230 -and -not $IntermediateE3AppBase) {
+    foreach ($openMaxSetting in @(
+        'media-openmax-frame-sync=flush',
+        'media-openmax-player-repaint=on',
+        'media-openmax-compositor-pump=legacy',
+        'media-openmax-clock-mode=pts',
+        'media-openmax-poll-ms=4',
+        'media-openmax-position-period-ms=0',
+        'media-openmax-window-mode=grouped'
+    )) {
+        if ([Regex]::Matches(
+                $settingsText,
+                '(?m)^' + [Regex]::Escape($openMaxSetting) + '\r?$'
+            ).Count -ne 1) {
+            throw "Packaged B230 OpenMAX setting is missing or duplicated: $openMaxSetting"
+        }
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_WPE_E23_COMPOSITOR_PUMP',
+            'BB10_WPE_E23_CLOCK_MODE',
+            'BB10_WPE_E23_POLL_MS',
+            'BB10_WPE_E23_POSITION_PERIOD_MS',
+            'BB10_WPE_E23_WINDOW_MODE',
+            'GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s pump=%s pump_source=%s clock=%s clock_source=%s poll_ms=%d poll_source=%s position_period_ms=%d position_period_source=%s max_lateness_ms=%d window=%s window_source=%s contract=runtime-ab-v3'
+        )
+}
+elseif ($ExpectedBuildId -ge 229 -and -not $IntermediateE3AppBase) {
     foreach ($openMaxSetting in @(
         'media-openmax-frame-sync=flush',
         'media-openmax-player-repaint=on',
