@@ -42,7 +42,8 @@ param(
     [switch]$RequireE3PgoUse,
     [string]$PgoSession = '',
     [ValidateSet('shared', 'shmem')]
-    [string]$PgoOutputStorage = 'shared'
+    [string]$PgoOutputStorage = 'shared',
+    [string]$PinnedAppCommit = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,7 +85,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 217) {
+$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 228) {
+    'fc680c9c676fbccc9ccea70d11493f635d17e441a13f44594e0aa0db525b2cab'
+} elseif ($BuildId -ge 217) {
     'b3bb08b8f83a3a00227d4ccd4ebf9387f4dc2886434da9f1da8e35241bd6a78e'
 } elseif ($BuildId -ge 213) {
     '81cee01f71263ea4d639913a87b6ae465964ea5255f07533686386855e8e395c'
@@ -121,7 +124,9 @@ $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 217) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($BuildId -ge 217) {
+$expectedHotBaselineSettingsBytes = if ($BuildId -ge 228) {
+    [long]4607
+} elseif ($BuildId -ge 217) {
     [long]4543
 } elseif ($BuildId -ge 213) {
     [long]4508
@@ -479,10 +484,23 @@ $copyArchive = "$copyStage.tar"
 $sourceDescriptorText = $null
 
 # Freeze one committed app snapshot for the executable, settings, descriptor,
-# and package provenance. A later clean/HEAD check rejects concurrent commits.
-$appCommit = (git -C $root rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or
-        $appCommit -notmatch '^[0-9a-f]{40}$') {
+# and package provenance. PinnedAppCommit permits a reviewed app snapshot to be
+# packaged by a newer clean tool HEAD without making the build self-referential.
+# A later clean/HEAD check still rejects concurrent packaging-tool changes.
+$toolHead = (git -C $root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $toolHead -notmatch '^[0-9a-f]{40}$') {
+    throw 'Could not resolve the packaging tool HEAD'
+}
+$appCommitSpec = if ([string]::IsNullOrWhiteSpace($PinnedAppCommit)) {
+    'HEAD^{commit}'
+} else {
+    if ($PinnedAppCommit -cnotmatch '^[0-9a-f]{40}$') {
+        throw 'PinnedAppCommit must be an exact lowercase 40-character commit'
+    }
+    "$PinnedAppCommit^{commit}"
+}
+$appCommit = (git -C $root rev-parse $appCommitSpec).Trim()
+if ($LASTEXITCODE -ne 0 -or $appCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'Could not resolve a canonical app source commit'
 }
 $trackedChanges = @(& git -C $root status --porcelain --untracked-files=no)
@@ -491,14 +509,14 @@ if ($trackedChanges.Count -gt 0) {
     throw "Tracked app worktree is dirty; commit all inputs before packaging: $($trackedChanges -join '; ')"
 }
 $initialPinnedHead = (git -C $root rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $initialPinnedHead -cne $appCommit) {
-    throw "App HEAD changed during initial provenance pin expected=$appCommit actual=$initialPinnedHead"
+if ($LASTEXITCODE -ne 0 -or $initialPinnedHead -cne $toolHead) {
+    throw "App HEAD changed during initial provenance pin expected=$toolHead actual=$initialPinnedHead"
 }
 
 function Assert-AppSourcePinned {
     $currentHead = (git -C $root rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0 -or $currentHead -cne $appCommit) {
-        throw "App HEAD changed after source archive pin expected=$appCommit actual=$currentHead"
+    if ($LASTEXITCODE -ne 0 -or $currentHead -cne $toolHead) {
+        throw "App HEAD changed after source archive pin expected=$toolHead actual=$currentHead"
     }
     $currentTrackedChanges =
         @(& git -C $root status --porcelain --untracked-files=no)

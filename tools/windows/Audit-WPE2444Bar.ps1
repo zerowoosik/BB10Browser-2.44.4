@@ -29,7 +29,9 @@ param(
     [switch]$RequireE3PgoUse,
     [string]$PgoSession = '',
     [ValidateSet('shared', 'shmem')]
-    [string]$PgoOutputStorage = 'shared'
+    [string]$PgoOutputStorage = 'shared',
+    [string]$ExpectedHotBaselineSettingsSha256Override = '',
+    [long]$ExpectedHotBaselineSettingsBytesOverride = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,7 +97,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 224) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 228) {
+    'f031fc6a5590ad98fa619152b6e91123c9d60cf0de100f6dd5f11efeadf66ea5'
+} elseif ($ExpectedBuildId -ge 224) {
     '6b20928fb52c81002273b27a1c4af2aa08d84c53f18d897075c40a833d84c515'
 } elseif ($ExpectedBuildId -ge 217) {
     'b3bb08b8f83a3a00227d4ccd4ebf9387f4dc2886434da9f1da8e35241bd6a78e'
@@ -134,7 +138,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 224) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 224) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 228) {
+    [long]4607
+} elseif ($ExpectedBuildId -ge 224) {
     [long]4543
 } elseif ($ExpectedBuildId -ge 217) {
     [long]4543
@@ -168,6 +174,21 @@ $expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 224) {
     [long]4215
 } else {
     [long]4214
+}
+if (-not [string]::IsNullOrWhiteSpace(
+        $ExpectedHotBaselineSettingsSha256Override)) {
+    if ($ExpectedHotBaselineSettingsSha256Override -cnotmatch
+            '^[0-9a-f]{64}$' -or
+            $ExpectedHotBaselineSettingsBytesOverride -le 0) {
+        throw 'Hot-baseline settings override requires a lowercase SHA256 and positive byte count'
+    }
+    $expectedHotBaselineSettingsSha256 =
+        $ExpectedHotBaselineSettingsSha256Override
+    $expectedHotBaselineSettingsBytes =
+        $ExpectedHotBaselineSettingsBytesOverride
+}
+elseif ($ExpectedHotBaselineSettingsBytesOverride -ne 0) {
+    throw 'Hot-baseline settings byte override requires its SHA256 override'
 }
 $expectedE3UnattendedContracts = [ordered]@{
     'collection_mode' = 'unattended-load-only'
