@@ -29,6 +29,7 @@ $overrides = @{
 }
 
 & $siteTest -Name $Name -StartUrl $StartUrl -ExpectedHost '127.0.0.1' `
+    -AllowLoopbackHttp `
     -Mode compat-js -Ua safari -DomProbe off -CapabilityProbe off `
     -TelegramWorkerStorageProbe off -WaitSeconds $WaitSeconds `
     -SettingOverrides $overrides -NoDeviceDeletion `

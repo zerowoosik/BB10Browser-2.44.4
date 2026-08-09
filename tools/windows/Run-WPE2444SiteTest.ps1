@@ -3,6 +3,7 @@ param(
     [string]$StartUrl = 'https://web.telegram.org/k/',
     [string]$ExpectedHost = 'web.telegram.org',
     [string[]]$AllowedHttpsRedirectHosts = @(),
+    [switch]$AllowLoopbackHttp,
     [string]$RequiredDomText = '',
     [switch]$RequireWebAssembly,
     [ValidateSet('compat-js', 'full-js')]
@@ -342,6 +343,18 @@ function Get-TimingNavigationEvents {
 }
 
 $ExpectedHost = $ExpectedHost.Trim().ToLowerInvariant()
+$startUri = $null
+if (-not [Uri]::TryCreate($StartUrl, [UriKind]::Absolute, [ref]$startUri)) {
+    throw 'StartUrl must be an absolute URI'
+}
+if ($AllowLoopbackHttp -and
+        ($startUri.Scheme -cne 'http' -or
+        $startUri.Host -cne '127.0.0.1' -or
+        $ExpectedHost -cne '127.0.0.1' -or
+        $AllowedHttpsRedirectHosts.Count -ne 0)) {
+    throw 'AllowLoopbackHttp is restricted to an exact http://127.0.0.1 fixture without redirects'
+}
+$acceptedNavigationScheme = if ($AllowLoopbackHttp) { 'http' } else { 'https' }
 $requestedHttpsHosts = @($ExpectedHost) +
     @($AllowedHttpsRedirectHosts | ForEach-Object {
             if ($null -eq $_) { '' } else { "$_".Trim().ToLowerInvariant() }
@@ -357,7 +370,7 @@ foreach ($hostName in $requestedHttpsHosts) {
             $hostName -notmatch '^[a-z0-9.-]+$' -or
             $hostName.StartsWith('.') -or $hostName.EndsWith('.') -or
             $hostName.Contains('..')) {
-        throw "Invalid exact HTTPS host: $hostName"
+        throw "Invalid exact navigation host: $hostName"
     }
 }
 $acceptedHttpsHosts = @($requestedHttpsHosts | Sort-Object -Unique)
@@ -368,7 +381,7 @@ $acceptedHostPattern = '(?:' +
 # DOM diagnostics embed a host-only URL inside JSON, so a closing quote is a
 # valid exact-host boundary alongside path, port, query and whitespace.
 $acceptedHttpsUriPattern =
-    "https://$acceptedHostPattern(?=[:/?#\s`"]|$)"
+    "${acceptedNavigationScheme}://$acceptedHostPattern(?=[:/?#\s`"]|$)"
 $safeStartUrl = Protect-SensitiveText -Text $StartUrl
 $safeOutputName = $safeName
 
@@ -1246,7 +1259,8 @@ if ($slackPublicRedirectMode) {
     $committed = $finalHttpsNavigationReady
     $loadFinished = $finalHttpsNavigationReady
 } else {
-    $committed = $genericCommitted
+    $committed = $genericCommitted -or
+        ($AllowLoopbackHttp -and $genericLoadFinished)
     $loadFinished = $genericLoadFinished
 }
 $domLines = @($debug | Where-Object {
@@ -1402,6 +1416,7 @@ $result = [ordered]@{
     url = $safeStartUrl
     expected_host = $ExpectedHost
     accepted_https_hosts = @($acceptedHttpsHosts)
+    allow_loopback_http = [bool]$AllowLoopbackHttp
     slack_public_redirect_mode = [bool]$slackPublicRedirectMode
     https_redirect_observed = [bool]$httpsRedirectObserved
     final_https_host = $finalHttpsHost
