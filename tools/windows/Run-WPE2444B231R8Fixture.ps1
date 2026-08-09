@@ -10,6 +10,12 @@ param(
     [int]$GpuFence = 2,
     [ValidateRange(0, 30)]
     [int]$GpuDirectScrollFence = 8,
+    [ValidateSet('on', 'off')]
+    [string]$PlayerRepaint = 'off',
+    [ValidateSet('guarded', 'legacy')]
+    [string]$CompositorPump = 'guarded',
+    [ValidateSet(1, 2, 4, 8, 16)]
+    [int]$PollMilliseconds = 4,
     [string]$HarnessRoot = 'C:\bb10dev\BB10Browser44-E23'
 )
 
@@ -29,10 +35,10 @@ $overrides = @{
     'media-video-frame-ms' = '16'
     'media-video-max-lateness-ms' = '250'
     'media-openmax-frame-sync' = $FrameSync
-    'media-openmax-player-repaint' = 'off'
-    'media-openmax-compositor-pump' = 'guarded'
+    'media-openmax-player-repaint' = $PlayerRepaint
+    'media-openmax-compositor-pump' = $CompositorPump
     'media-openmax-clock-mode' = 'pts'
-    'media-openmax-poll-ms' = '4'
+    'media-openmax-poll-ms' = [string]$PollMilliseconds
     'media-openmax-position-period-ms' = '0'
     'media-openmax-window-mode' = 'grouped'
 }
