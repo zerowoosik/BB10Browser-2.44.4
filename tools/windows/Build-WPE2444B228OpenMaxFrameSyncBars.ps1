@@ -25,7 +25,7 @@ $settingsSha256 =
     'f031fc6a5590ad98fa619152b6e91123c9d60cf0de100f6dd5f11efeadf66ea5'
 $artifactVolume = 'bb10browser-2444-artifacts-e23-openmax-frame-sync-r5'
 $parentEngineSha256 =
-    'c6f5e1365a319778a6967a5bc5e3d7b2a74573a4fd57be5c775a8c399e5db'
+    'c6f5e1365a319778a6967a5bc5e3d7b2a74573a4fd57be5c775b3c43946987fb'
 $engineSha256 =
     'fa9888a6fad8da9c0dc06afd2e5a194e2fbef6ca0e03a44d86a0e1d8cbd50a13'
 $buildEngineSha256 =
@@ -439,7 +439,7 @@ $script:text = $provenanceRegex.Replace(
     }, 1)
 
 Replace-Exact `
-    "    unstripped_install_engine_sha256 = 'c6f5e1365a319778a6967a5bc5e3d7b2a74573a4fd57be5c775a8c399e5db'" `
+    "    unstripped_install_engine_sha256 = 'c6f5e1365a319778a6967a5bc5e3d7b2a74573a4fd57be5c775b3c43946987fb'" `
     "    unstripped_install_engine_sha256 = '$engineSha256'" `
     'unstripped install engine hash'
 Replace-Exact `
