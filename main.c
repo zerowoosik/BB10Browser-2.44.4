@@ -1134,20 +1134,20 @@ static bool g_media_stopped_for_background;
 static bool g_gstreamer_dom_media_enabled;
 static bool g_media_video_frame_pacing_enabled = true;
 static const char *g_media_video_frame_pacing_source = "default-on";
-static int g_media_video_frame_ms = 25;
-static const char *g_media_video_frame_ms_source = "default-25";
+static int g_media_video_frame_ms = 16;
+static const char *g_media_video_frame_ms_source = "default-16";
 static bool g_media_video_frame_coalescing_enabled = false;
 static const char *g_media_video_frame_coalescing_source = "default-off";
-static int g_media_video_max_lateness_ms = 50;
-static const char *g_media_video_max_lateness_source = "default-50";
+static int g_media_video_max_lateness_ms = 250;
+static const char *g_media_video_max_lateness_source = "default-250";
 static bool g_media_video_h264_only_enabled = true;
 static const char *g_media_video_codec_policy_source = "default-h264-only";
-static char g_media_openmax_frame_sync[8] = "flush";
-static const char *g_media_openmax_frame_sync_source = "default-flush";
-static bool g_media_openmax_player_repaint_enabled = true;
-static const char *g_media_openmax_player_repaint_source = "default-on";
-static char g_media_openmax_compositor_pump[8] = "legacy";
-static const char *g_media_openmax_compositor_pump_source = "default-legacy";
+static char g_media_openmax_frame_sync[8] = "none";
+static const char *g_media_openmax_frame_sync_source = "default-none";
+static bool g_media_openmax_player_repaint_enabled = false;
+static const char *g_media_openmax_player_repaint_source = "default-off";
+static char g_media_openmax_compositor_pump[8] = "guarded";
+static const char *g_media_openmax_compositor_pump_source = "default-guarded";
 static char g_media_openmax_clock_mode[8] = "pts";
 static const char *g_media_openmax_clock_mode_source = "default-pts";
 static int g_media_openmax_poll_ms = 4;
@@ -4341,7 +4341,7 @@ static void configure_wpe_child_environment(void)
                 g_media_openmax_frame_sync_source =
                     openmax_frame_sync_source;
             } else {
-                app_log("GATE10_OPENMAX_FRAME_SYNC_INVALID raw=%s fallback=flush",
+                app_log("GATE10_OPENMAX_FRAME_SYNC_INVALID raw=%s fallback=none",
                         openmax_frame_sync_buf);
             }
         }
@@ -8830,13 +8830,13 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "loading-frame-ms", "16" },
         { "media-playback", "on" },
         { "media-video-frame-pacing", "on" },
-        { "media-video-frame-ms", "25" },
+        { "media-video-frame-ms", "16" },
         { "media-video-frame-coalescing", "off" },
-        { "media-video-max-lateness-ms", "50" },
+        { "media-video-max-lateness-ms", "250" },
         { "media-video-codec-policy", "h264-only" },
-        { "media-openmax-frame-sync", "flush" },
-        { "media-openmax-player-repaint", "on" },
-        { "media-openmax-compositor-pump", "legacy" },
+        { "media-openmax-frame-sync", "none" },
+        { "media-openmax-player-repaint", "off" },
+        { "media-openmax-compositor-pump", "guarded" },
         { "media-openmax-clock-mode", "pts" },
         { "media-openmax-poll-ms", "4" },
         { "media-openmax-position-period-ms", "0" },
