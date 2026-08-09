@@ -12,7 +12,7 @@ Set-StrictMode -Version Latest
 $parentPath = Join-Path $E23Root `
     'tools\windows\Install-WPE2444B231OpenMaxCompositorPriorityDebug.ps1'
 $expectedParentSha256 =
-    'e0ff1633e49dd7a6efdcbb48f2ee1cb3c0d848354befc2e99820ab24948c33a6'
+    'd81f79208cf6a082dc9eb72cd2a61bd4b7be66a3a84bdef223200b0914136144'
 $expectedSettingsSha256 =
     'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
 $expectedEngineSha256 =
