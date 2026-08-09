@@ -23,6 +23,8 @@ $headerSha256 =
     'b3701cfe2eed6cd2f050dbf3bc02499eb6275fe10021732242504920213afe31'
 $parentProxySha256 =
     'a372062e0530c27616cb646bf0d6d325a388c9dd822f562a654e788f4c858b10'
+$proxySha256 =
+    'f464ad35d7f7f72992217fcb2b429f3b702722f55637bcd560cf9afef9c75578'
 
 function Get-LowerSha256 {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -108,6 +110,14 @@ Replace-Exact 'e23-r7' 'e23-r8' 'short lowercase stage' 29
 Replace-Exact 'E23_R7' 'E23_R8' 'short uppercase stage' 5
 Replace-Exact 'E23 R7' 'E23 R8' 'human stage' 5
 Replace-Exact 'E23_R6' 'E23_R7' 'parent marker suffix'
+Replace-Exact `
+    "`$r5Marker = 'BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PUMP_E23_R7'" `
+    "`$r5Marker = 'BB10_WPE2444_QNX_OPENMAX_PTS_CLOCK_E23_R7'" `
+    'restore R7 parent marker'
+Replace-Exact `
+    "`$r6Marker = 'BB10_WPE2444_QNX_OPENMAX_PTS_CLOCK_E23_R8'" `
+    "`$r6Marker = 'BB10_WPE2444_QNX_OPENMAX_COMPOSITOR_PRIORITY_E23_R8'" `
+    'promote R8 candidate marker'
 Replace-Exact 'create-r7-' 'create-r8-' 'create operation label'
 Replace-Exact 'clone-r7-' 'clone-r8-' 'clone operation label'
 Replace-Exact `
@@ -128,6 +138,8 @@ $proxyVariableReplacement = @"
     'e3eb1b619f1cbe39644f4e721eae87ac313a0c94973dff383a1b158f9206c462'
 `$parentProxySha256 =
     '$parentProxySha256'
+`$proxySha256 =
+    '$proxySha256'
 "@
 Replace-Exact $proxyVariableAnchor $proxyVariableReplacement `
     'parent proxy hash variable'
@@ -138,16 +150,33 @@ Replace-Exact `
     'apply proxy path'
 
 $applyParentHashAnchor = @'
+test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$parentCppSha256'
 test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$parentHeaderSha256'
 test "`$(sha256sum "`$media_player" | awk '{print `$1}')" = '$parentMediaPlayerSha256'
 '@
 $applyParentHashReplacement = @'
-test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$parentHeaderSha256'
-test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$parentProxySha256'
 test "`$(sha256sum "`$media_player" | awk '{print `$1}')" = '$parentMediaPlayerSha256'
 '@
 Replace-Exact $applyParentHashAnchor $applyParentHashReplacement `
     'apply parent proxy hash'
+
+$applyPatchAnchor = @'
+bash "`$patch" /source "`$cpp_template" "`$header_template"
+'@
+$applyPatchReplacement = @'
+if test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256' \
+    && test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$headerTemplateSha256' \
+    && test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$proxySha256'; then
+  echo E23_R8_SOURCE_PATCH_ALREADY_APPLIED=1
+else
+  test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$parentCppSha256'
+  test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$parentHeaderSha256'
+  test "`$(sha256sum "`$proxy" | awk '{print `$1}')" = '$parentProxySha256'
+  bash "`$patch" /source "`$cpp_template" "`$header_template"
+fi
+'@
+Replace-Exact $applyPatchAnchor $applyPatchReplacement `
+    'idempotent R8 source patch'
 
 $applyResultAnchor = @'
 test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256'
@@ -158,7 +187,7 @@ $applyResultReplacement = @'
 test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256'
 test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$headerTemplateSha256'
 proxy_sha=`$(sha256sum "`$proxy" | awk '{print `$1}')
-test "`$proxy_sha" != '$parentProxySha256'
+test "`$proxy_sha" = '$proxySha256'
 test "`$(grep -Fc '$r6Marker' "`$cpp")" = 1
 test "`$(grep -Fc '$r6Marker' "`$proxy")" = 1
 '@
@@ -223,7 +252,7 @@ $compileHashReplacement = @'
 test "`$(sha256sum "`$cpp" | awk '{print `$1}')" = '$cppTemplateSha256'
 test "`$(sha256sum "`$header" | awk '{print `$1}')" = '$headerTemplateSha256'
 proxy_sha=`$(sha256sum "`$proxy" | awk '{print `$1}')
-test "`$proxy_sha" != '$parentProxySha256'
+test "`$proxy_sha" = '$proxySha256'
 grep -Fq '$r6Marker' "`$cpp"
 grep -Fq '$r6Marker' "`$proxy"
 '@
