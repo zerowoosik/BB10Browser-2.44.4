@@ -98,7 +98,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 231) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 232) {
+    'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
+} elseif ($ExpectedBuildId -ge 231) {
     '4a1f8d8b85ea52a0e247debcb295c29b428da23e59bb2a18323a39f47b4a6304'
 } elseif ($ExpectedBuildId -ge 230) {
     '1afdf98849bfddf954571d1cca5275ba183476f2571e19f44f2e874455f87827'
@@ -145,7 +147,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 231) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 231) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 232) {
+    [long]4767
+} elseif ($ExpectedBuildId -ge 231) {
     [long]4768
 } elseif ($ExpectedBuildId -ge 230) {
     [long]4765
@@ -6261,7 +6265,35 @@ elseif ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
         'stage=playback-summary decoded=%llu presented=%llu'
     )
 }
-if ($ExpectedBuildId -ge 231 -and -not $IntermediateE3AppBase) {
+if ($ExpectedBuildId -ge 232 -and -not $IntermediateE3AppBase) {
+    foreach ($openMaxSetting in @(
+        'media-openmax-frame-sync=none',
+        'media-openmax-player-repaint=off',
+        'media-openmax-compositor-pump=guarded',
+        'media-openmax-clock-mode=pts',
+        'media-openmax-poll-ms=4',
+        'media-openmax-position-period-ms=0',
+        'media-openmax-window-mode=grouped'
+    )) {
+        if ([Regex]::Matches(
+                $settingsText,
+                '(?m)^' + [Regex]::Escape($openMaxSetting) + '\r?$'
+            ).Count -ne 1) {
+            throw "Packaged B232 OpenMAX setting is missing or duplicated: $openMaxSetting"
+        }
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_WPE_E23_COMPOSITOR_PUMP',
+            'BB10_WPE_E23_CLOCK_MODE',
+            'BB10_WPE_E23_POLL_MS',
+            'BB10_WPE_E23_POSITION_PERIOD_MS',
+            'BB10_WPE_E23_WINDOW_MODE',
+            'GATE10_OPENMAX_COMPOSITOR frame_sync=%s source=%s player_repaint=%d repaint_source=%s pump=%s pump_source=%s clock=%s clock_source=%s poll_ms=%d poll_source=%s position_period_ms=%d position_period_source=%s max_lateness_ms=%d window=%s window_source=%s contract=runtime-ab-v3'
+        )
+}
+elseif ($ExpectedBuildId -ge 231 -and -not $IntermediateE3AppBase) {
     foreach ($openMaxSetting in @(
         'media-openmax-frame-sync=flush',
         'media-openmax-player-repaint=off',
