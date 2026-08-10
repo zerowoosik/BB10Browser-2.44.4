@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,8 @@
 #define SAMPLE_DELAY_US 250000
 #define GRID_COLUMNS 6
 #define GRID_ROWS 6
+#define RESULT_PATH \
+    "/accounts/1000/shared/misc/bb10browser44-visual-sampler.log"
 
 typedef struct {
     screen_context_t context;
@@ -41,10 +44,36 @@ typedef struct {
     uint64_t hash;
 } Statistics;
 
+static FILE *g_result;
+
+static void result_line(const char *format, ...)
+{
+    va_list arguments;
+
+    va_start(arguments, format);
+    vprintf(format, arguments);
+    va_end(arguments);
+    putchar('\n');
+    fflush(stdout);
+    if (g_result) {
+        va_start(arguments, format);
+        vfprintf(g_result, format, arguments);
+        va_end(arguments);
+        fputc('\n', g_result);
+        fflush(g_result);
+    }
+}
+
 static int fail(const char *operation)
 {
     fprintf(stderr, "VISUAL_SAMPLE_ERROR operation=%s errno=%d message=%s\n",
         operation, errno, strerror(errno));
+    if (g_result) {
+        fprintf(g_result,
+            "VISUAL_SAMPLE_ERROR operation=%s errno=%d message=%s\n",
+            operation, errno, strerror(errno));
+        fflush(g_result);
+    }
     return 1;
 }
 
@@ -174,7 +203,7 @@ static void print_statistics(const char *kind, int frame, int row, int column,
     uint64_t changed_permille = statistics->pixels ?
         statistics->changed_pixels * 1000U / statistics->pixels : 0;
 
-    printf("VISUAL_SAMPLE_%s frame=%d row=%d column=%d mean=%llu variance=%llu white_permille=%llu changed_permille=%llu hash=%016llx\n",
+    result_line("VISUAL_SAMPLE_%s frame=%d row=%d column=%d mean=%llu variance=%llu white_permille=%llu changed_permille=%llu hash=%016llx",
         kind, frame, row, column,
         (unsigned long long)mean, (unsigned long long)variance,
         (unsigned long long)white_permille,
@@ -190,6 +219,7 @@ int main(void)
     int frame;
     int result = 1;
 
+    g_result = fopen(RESULT_PATH, "w");
     if (create_capture(&capture) != 0)
         goto done;
     capture_bytes = (size_t)capture.stride * capture.height;
@@ -199,7 +229,7 @@ int main(void)
         goto done;
     }
     memset(previous, 0, capture_bytes);
-    printf("VISUAL_SAMPLE_START width=%d height=%d stride=%d frames=%d delay_us=%d grid=%dx%d pixels_persisted=0\n",
+    result_line("VISUAL_SAMPLE_START width=%d height=%d stride=%d frames=%d delay_us=%d grid=%dx%d pixels_persisted=0",
         capture.width, capture.height, capture.stride, SAMPLE_FRAMES,
         SAMPLE_DELAY_US, GRID_COLUMNS, GRID_ROWS);
     for (frame = 0; frame < SAMPLE_FRAMES; ++frame) {
@@ -233,11 +263,15 @@ int main(void)
         if (frame + 1 < SAMPLE_FRAMES)
             usleep(SAMPLE_DELAY_US);
     }
-    printf("VISUAL_SAMPLE_RESULT status=pass pixels_persisted=0\n");
+    result_line("VISUAL_SAMPLE_RESULT status=pass pixels_persisted=0");
     result = 0;
 
 done:
     free(previous);
     destroy_capture(&capture);
+    if (g_result) {
+        (void)fclose(g_result);
+        g_result = NULL;
+    }
     return result;
 }
