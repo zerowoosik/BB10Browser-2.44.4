@@ -1287,7 +1287,13 @@ if ($ExpectedBuildId -ge 202) {
         'video.html5-main-video{',
         'left:0!important;top:0!important;'
     )
-    if ($ExpectedBuildId -ge 235) {
+    if ($ExpectedBuildId -ge 237) {
+        $expectedB202YouTubeGeometryTokens += @(
+            "'visible-player-slot-native-underlay-e26-r2-flatten';",
+            '#movie_player.playing-mode .ytp-cued-thumbnail-overlay',
+            'object-fit:contain!important;'
+        )
+    } elseif ($ExpectedBuildId -ge 235) {
         $expectedB202YouTubeGeometryTokens += @(
             "'visible-player-slot-native-underlay-e26-r1';",
             'object-fit:contain!important;'
