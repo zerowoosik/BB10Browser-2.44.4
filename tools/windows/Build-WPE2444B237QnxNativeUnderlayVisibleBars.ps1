@@ -16,7 +16,7 @@ $arguments = @{
     AppRoot = $AppRoot
     B233Root = $B233Root
     PackageBuildId = 237
-    PinnedAppCommit = '655825e503dece275417167317cb29c4fb07bee6'
+    PinnedAppCommit = '457f94fcb6abce09e3713ba18c03a5771aaf834f'
 }
 if ($SkipAppBaseBuild) {
     $arguments['SkipAppBaseBuild'] = $true
