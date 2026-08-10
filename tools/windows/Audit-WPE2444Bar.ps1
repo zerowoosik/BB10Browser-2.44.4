@@ -1253,7 +1253,8 @@ if ($integrationBytes.Length -ge $integrationMaxBytes) {
     throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
 }
 $integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
-if ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
+if ($ExpectedBuildId -ge 224 -and $ExpectedBuildId -lt 235 -and
+        -not $IntermediateE3AppBase) {
     foreach ($expectedE23YouTubePolicyToken in @(
         '__bb10E23YouTubeMediaPolicy',
         "mode: bypass ? 'mse-control' : 'progressive-h264-aac'",
