@@ -398,6 +398,8 @@ function Build-QnxAudioPlugin {
 
         $program = @'
 set -Eeuo pipefail
+mkdir -p /project
+tar -xf /work/source.tar -C /project
 toolchain_root=/toolchain/qnx800
 abi=arm-blackberry-qnx8eabi
 export BB10_QNX_ROOT=$toolchain_root
@@ -411,8 +413,10 @@ export LD_LIBRARY_PATH=$QNX_PREBUILT/lib64
 export PKG_CONFIG_PATH=
 export PKG_CONFIG_SYSROOT_DIR=
 export PKG_CONFIG_LIBDIR=/deps/prefix/lib/pkgconfig:/deps/prefix/share/pkgconfig
-source=/work/gst-qnxaudiosink.c
+source=/project/tools/media/gst-qnxaudiosink.c
 output=/work/libgstqnxaudio.so
+test "$(sha256sum "$source" | awk '{print $1}')" = \
+  "$EXPECTED_QNX_AUDIO_SOURCE_SHA256"
 $abi-gcc -O2 -g0 -Wall -Wextra -Werror -fPIC -shared \
   -Wl,--as-needed -Wl,-soname,libgstqnxaudio.so \
   -o "$output" "$source" \
@@ -446,6 +450,8 @@ echo WPE2444_QNX_AUDIO_PLUGIN_R2_OK=1
                 "type=volume,src=$qnxAudioDepsVolume,dst=/deps,readonly",
             '--mount',
                 "type=volume,src=$toolchainVolume,dst=/toolchain,readonly",
+            '--env',
+                "EXPECTED_QNX_AUDIO_SOURCE_SHA256=$QnxAudioPluginSourceSha256",
             $image,
             'bash', '-lc',
             "printf %s $encoded|base64 -d|bash"
@@ -455,10 +461,9 @@ echo WPE2444_QNX_AUDIO_PLUGIN_R2_OK=1
                 $containerId -cnotmatch '^[0-9a-f]{64}$') {
             throw "$buildLabel could not create the QNX audio build container"
         }
-        & $docker cp $sourcePath (
-            $containerId + ':/work/gst-qnxaudiosink.c')
+        & $docker cp $archivePath ($containerId + ':/work/source.tar')
         if ($LASTEXITCODE -ne 0) {
-            throw "$buildLabel could not copy QNX audio source into Docker"
+            throw "$buildLabel could not copy QNX audio source archive into Docker"
         }
         & $docker start --attach $containerId
         if ($LASTEXITCODE -ne 0) {
