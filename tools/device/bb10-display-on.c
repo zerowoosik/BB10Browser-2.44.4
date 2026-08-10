@@ -28,10 +28,8 @@ int main(void)
         fail("screen_get_context_property_iv(DISPLAY_COUNT)");
         goto out;
     }
-    if (display_count != 1) {
-        fprintf(stderr,
-                "expected exactly one Screen display, found %d\n",
-                display_count);
+    if (display_count < 1) {
+        fprintf(stderr, "expected at least one Screen display\n");
         goto out;
     }
 
@@ -45,10 +43,12 @@ int main(void)
         fail("screen_get_context_property_pv(DISPLAYS)");
         goto out;
     }
-    if (screen_set_display_property_iv(displays[0],
-            SCREEN_PROPERTY_POWER_MODE, &mode) != 0) {
-        fail("screen_set_display_property_iv(POWER_MODE_ON)");
-        goto out;
+    for (int index = 0; index < display_count; index++) {
+        if (screen_set_display_property_iv(displays[index],
+                SCREEN_PROPERTY_POWER_MODE, &mode) != 0) {
+            fail("screen_set_display_property_iv(POWER_MODE_ON)");
+            goto out;
+        }
     }
     if (screen_flush_context(context, 0) != 0) {
         fail("screen_flush_context");
