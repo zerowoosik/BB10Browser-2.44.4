@@ -138,7 +138,7 @@ function Get-ZipEntryBytes {
     $memory = [IO.MemoryStream]::new()
     try {
         $stream.CopyTo($memory)
-        return $memory.ToArray()
+        return ,$memory.ToArray()
     }
     finally {
         $memory.Dispose()
@@ -431,7 +431,7 @@ function Build-FinalBar {
     $appSettingsSha = [string](Get-RequiredProperty $appProvenance (
         'settings_sha256'))
     $appSettingsBytes = [long](Get-RequiredProperty $appProvenance (
-        'settings_bytes'))
+        'hot_baseline_settings_bytes'))
     $appBarSha = [string](Get-RequiredProperty $appProvenance 'bar_sha256')
     if ($appCommit -cne $expectedAppCommit -or
             $appBuildId -ne $buildId -or
