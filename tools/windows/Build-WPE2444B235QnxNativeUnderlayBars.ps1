@@ -342,17 +342,17 @@ function Build-AppBase {
             "bb10browser-2444-runtime-b235-e26-app-base-$($Flavor.ToLowerInvariant())"
         $builder = Join-Path $AppRoot (
             'tools\windows\Build-WPE2444Bar.ps1')
-        $arguments = @(
-            '-OutputBar', $barRel,
-            '-ArtifactVolume', $appBaseArtifactVolume,
-            '-DepsVolume', $appBaseDepsVolume,
-            '-RuntimeVolume', $runtimeVolume,
-            '-BuildId', "$buildId",
-            '-BuildFlavor', $Flavor,
-            '-RequireE3PgoUse',
-            '-PinnedAppCommit', $expectedAppCommit,
-            '-IntermediateE3AppBase'
-        )
+        $arguments = @{
+            OutputBar = $barRel
+            ArtifactVolume = $appBaseArtifactVolume
+            DepsVolume = $appBaseDepsVolume
+            RuntimeVolume = $runtimeVolume
+            BuildId = $buildId
+            BuildFlavor = $Flavor
+            RequireE3PgoUse = $true
+            PinnedAppCommit = $expectedAppCommit
+            IntermediateE3AppBase = $true
+        }
         & $builder @arguments
         if (-not $?) {
             throw "B235 app-base build failed: $Flavor"
