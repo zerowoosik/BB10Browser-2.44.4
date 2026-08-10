@@ -1229,11 +1229,16 @@ if ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
     }
 }
 if ($ExpectedBuildId -ge 200) {
+    $expectedYouTubeMsePolicy = if ($ExpectedBuildId -ge 235) {
+        "nativeState.youtubeMsePolicy = 'webkit-setting-disabled';"
+    } else {
+        "nativeState.youtubeMsePolicy = 'progressive-native';"
+    }
     foreach ($expectedB200NativeMediaToken in @(
         "backend: 'webcore-qnx-mmrenderer'",
         'javascriptPlaybackBridge: false',
         "geometryOwner: 'texturemapper-holepunch'",
-        "nativeState.youtubeMsePolicy = 'progressive-native';",
+        $expectedYouTubeMsePolicy,
         'window.__bb10WebCoreNativeMedia = nativeState;'
     )) {
         if ($integrationText.IndexOf(
@@ -1258,7 +1263,12 @@ if ($ExpectedBuildId -ge 202) {
         'video.html5-main-video{',
         'left:0!important;top:0!important;'
     )
-    if ($ExpectedBuildId -ge 203 -or
+    if ($ExpectedBuildId -ge 235) {
+        $expectedB202YouTubeGeometryTokens += @(
+            "'visible-player-slot-native-underlay-e26-r1';",
+            'object-fit:contain!important;'
+        )
+    } elseif ($ExpectedBuildId -ge 203 -or
             $BarRel -match 'B202-.*R5-') {
         $expectedB202YouTubeGeometryTokens += @(
             "'visible-player-slot-native-plane-v3';",
