@@ -6702,8 +6702,16 @@ if ($ExpectedBuildId -ge 205 -and
         $settingsText -notmatch '(?m)^touch-tap-mode=wpe-touch\s*$') {
     throw 'Packaged B205 settings must deliver content taps as standard WPE TouchEvents'
 }
+$mediaSettingsFrameMs = if ($ExpectedBuildId -ge 235) {
+    # B235 compiles its app against the intermediate E3 engine but packages
+    # the promoted product settings before the E26 engine overlay.
+    '16'
+} else {
+    $mediaFrameMsDefault
+}
 $mediaSettingsMaxLatenessMs =
-    if ($ExpectedBuildId -ge 231 -and -not $IntermediateE3AppBase) {
+    if ($ExpectedBuildId -ge 235 -or
+            ($ExpectedBuildId -ge 231 -and -not $IntermediateE3AppBase)) {
         '250'
     } else {
         '50'
@@ -6711,12 +6719,12 @@ $mediaSettingsMaxLatenessMs =
 if ($ExpectedBuildId -ge 207) {
     if ($settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$' -or
             $settingsText -notmatch
-                "(?m)^media-video-frame-ms=$mediaFrameMsDefault\s*`$" -or
+                "(?m)^media-video-frame-ms=$mediaSettingsFrameMs\s*`$" -or
             $settingsText -notmatch
                 "(?m)^media-video-frame-coalescing=$mediaFrameCoalescingDefault\s*`$" -or
             $settingsText -notmatch
                 "(?m)^media-video-max-lateness-ms=$mediaSettingsMaxLatenessMs\s*`$") {
-        throw "Packaged media settings must use $($mediaFrameMsDefault)ms/$($mediaSettingsMaxLatenessMs)ms visible HTML video pacing with frame coalescing $mediaFrameCoalescingDefault"
+        throw "Packaged media settings must use $($mediaSettingsFrameMs)ms/$($mediaSettingsMaxLatenessMs)ms visible HTML video pacing with frame coalescing $mediaFrameCoalescingDefault"
     }
 } elseif ($ExpectedBuildId -ge 206 -and
         $settingsText -notmatch '(?m)^media-video-frame-pacing=on\s*$') {
