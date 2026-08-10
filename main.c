@@ -125,6 +125,8 @@
 #define MEDIA_WINDOW_ZORDER 40
 #define MEDIA_GEOMETRY_PATH_LEN 128
 #define MEDIA_WINDOW_SLOT_COUNT 8
+#define MEDIA_SCREEN_METRIC_SAMPLE_MS 1000
+#define MEDIA_SCREEN_METRIC_CAPACITY 64
 #define BROWSER_FOREGROUND_RESTORE_DELAY_MS 96
 #define BROWSER_FOREGROUND_INPUT_RESTORE_DELAY_MS 16
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
@@ -1131,11 +1133,15 @@ static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
 #if BB10_BUILD_DIAGNOSTICS
-static screen_window_t g_media_screen_post_window;
-static unsigned long long g_media_screen_post_count;
-static long long g_media_screen_post_first_ms;
-static long long g_media_screen_post_last_ms;
-static long long g_media_screen_post_report_ms;
+static screen_window_t g_media_screen_metrics_window;
+static unsigned long long g_media_screen_metrics_posts_total;
+static unsigned long long g_media_screen_metrics_updates_total;
+static unsigned long long g_media_screen_metrics_visible_ns_total;
+static unsigned long long g_media_screen_metrics_fully_visible_ns_total;
+static long long g_media_screen_metrics_started_ms;
+static long long g_media_screen_metrics_last_ms;
+static long long g_media_screen_metrics_due_ms;
+static bool g_media_screen_metrics_active;
 #endif
 static bool g_media_stopped_for_background;
 static bool g_gstreamer_dom_media_enabled;
@@ -15011,79 +15017,192 @@ static void browser_media_poll_webcore_aspect(void)
 }
 
 #if BB10_BUILD_DIAGNOSTICS
-static void browser_media_screen_post_report(const char *reason)
+static const char g_media_screen_metrics_contract[] =
+    "BB10_QNX_MEDIA_SCREEN_METRICS_R1|"
+    "source=SCREEN_PROPERTY_METRICS|"
+    "post=SCREEN_WINDOW_METRIC_POST_COUNT|"
+    "event-post=child-first-frame-only|reset=on-read|debug-only=1";
+
+static void browser_media_screen_metrics_reset(screen_window_t,
+        const char *);
+
+static void browser_media_screen_metrics_sample(const char *reason,
+        bool force)
 {
-    long long span_ms;
-    unsigned long long intervals;
+    long long metrics[MEDIA_SCREEN_METRIC_CAPACITY];
+    long long observed_ms;
+    long long interval_ms;
+    long long posts_delta;
+    long long updates_delta;
+    long long visible_ns_delta;
+    long long fully_visible_ns_delta;
+    int metric_count = 0;
+    int count_rc;
+    int metrics_rc;
     unsigned long long fps_milli;
 
-    if (!g_media_screen_post_window || !g_media_screen_post_count)
+    if (!g_media_screen_metrics_window)
         return;
-    span_ms = g_media_screen_post_last_ms - g_media_screen_post_first_ms;
-    intervals = g_media_screen_post_count > 1 ?
-        g_media_screen_post_count - 1 : 0;
-    fps_milli = span_ms > 0 ?
-        intervals * 1000000ULL / (unsigned long long)span_ms : 0;
-    app_log("GATE10_MEDIA_SCREEN_POST window=%p posts=%llu span_ms=%lld fps_milli=%llu reason=%s contract=actual-screen-post-e26-r1",
-            (void *)g_media_screen_post_window,
-            g_media_screen_post_count, span_ms, fps_milli,
-            reason ? reason : "unknown");
-}
-
-static void browser_media_screen_post_reset(screen_window_t window,
-        const char *reason)
-{
-    if (g_media_screen_post_window &&
-            g_media_screen_post_window != window)
-        browser_media_screen_post_report(reason);
-    g_media_screen_post_window = window;
-    g_media_screen_post_count = 0;
-    g_media_screen_post_first_ms = 0;
-    g_media_screen_post_last_ms = 0;
-    g_media_screen_post_report_ms = 0;
-}
-
-static void browser_media_screen_post_observe(screen_window_t window)
-{
-    long long observed_ms;
-
-    if (!window || !g_media_screen_is_webcore ||
-            window != g_media_screen_window)
-        return;
-    if (g_media_screen_post_window != window)
-        browser_media_screen_post_reset(window, "window-change");
+    if (!g_media_screen_metrics_active) {
+        if (!g_media_screen_visible)
+            return;
+        browser_media_screen_metrics_reset(g_media_screen_metrics_window,
+                "geometry-visible");
+    }
     observed_ms = now_ms();
-    if (!g_media_screen_post_count)
-        g_media_screen_post_first_ms = observed_ms;
-    g_media_screen_post_last_ms = observed_ms;
-    g_media_screen_post_count++;
-    if (!g_media_screen_post_report_ms ||
-            observed_ms - g_media_screen_post_report_ms >= 1000) {
-        g_media_screen_post_report_ms = observed_ms;
-        browser_media_screen_post_report("periodic");
+    if (!g_media_screen_visible) {
+        force = true;
+        reason = "geometry-hidden";
+    }
+    if (!force && g_media_screen_metrics_due_ms > 0 &&
+            observed_ms < g_media_screen_metrics_due_ms)
+        return;
+    if (g_media_screen_metrics_started_ms <= 0)
+        g_media_screen_metrics_started_ms = observed_ms;
+    interval_ms = observed_ms - (g_media_screen_metrics_last_ms > 0 ?
+            g_media_screen_metrics_last_ms :
+            g_media_screen_metrics_started_ms);
+    if (interval_ms <= 0)
+        interval_ms = 1;
+
+    count_rc = screen_get_window_property_iv(g_media_screen_metrics_window,
+            SCREEN_PROPERTY_METRIC_COUNT, &metric_count);
+    if (count_rc != 0 ||
+            metric_count <= SCREEN_WINDOW_METRIC_FULLY_VISIBLE_TIME ||
+            metric_count > MEDIA_SCREEN_METRIC_CAPACITY) {
+        app_log("GATE10_MEDIA_SCREEN_METRICS_ERROR window=%p count=%d rc=%d errno=%d reason=%s contract=%s",
+                (void *)g_media_screen_metrics_window, metric_count, count_rc,
+                count_rc != 0 ? errno : 0,
+                reason ? reason : "unknown",
+                g_media_screen_metrics_contract);
+        g_media_screen_metrics_due_ms =
+            observed_ms + MEDIA_SCREEN_METRIC_SAMPLE_MS;
+        if (!g_media_screen_visible) {
+            g_media_screen_metrics_active = false;
+            g_media_screen_metrics_due_ms = 0;
+        }
+        return;
+    }
+
+    memset(metrics, 0, sizeof(metrics));
+    metrics_rc = screen_get_window_property_llv(
+            g_media_screen_metrics_window, SCREEN_PROPERTY_METRICS, metrics);
+    if (metrics_rc != 0) {
+        app_log("GATE10_MEDIA_SCREEN_METRICS_ERROR window=%p count=%d rc=%d errno=%d reason=%s contract=%s",
+                (void *)g_media_screen_metrics_window, metric_count,
+                metrics_rc, errno, reason ? reason : "unknown",
+                g_media_screen_metrics_contract);
+        g_media_screen_metrics_due_ms =
+            observed_ms + MEDIA_SCREEN_METRIC_SAMPLE_MS;
+        if (!g_media_screen_visible) {
+            g_media_screen_metrics_active = false;
+            g_media_screen_metrics_due_ms = 0;
+        }
+        return;
+    }
+
+    posts_delta = metrics[SCREEN_WINDOW_METRIC_POST_COUNT];
+    updates_delta = metrics[SCREEN_WINDOW_METRIC_UPDATE_COUNT];
+    visible_ns_delta = metrics[SCREEN_WINDOW_METRIC_VISIBLE_TIME];
+    fully_visible_ns_delta =
+        metrics[SCREEN_WINDOW_METRIC_FULLY_VISIBLE_TIME];
+    if (posts_delta < 0)
+        posts_delta = 0;
+    if (updates_delta < 0)
+        updates_delta = 0;
+    if (visible_ns_delta < 0)
+        visible_ns_delta = 0;
+    if (fully_visible_ns_delta < 0)
+        fully_visible_ns_delta = 0;
+    g_media_screen_metrics_posts_total +=
+        (unsigned long long)posts_delta;
+    g_media_screen_metrics_updates_total +=
+        (unsigned long long)updates_delta;
+    g_media_screen_metrics_visible_ns_total +=
+        (unsigned long long)visible_ns_delta;
+    g_media_screen_metrics_fully_visible_ns_total +=
+        (unsigned long long)fully_visible_ns_delta;
+    fps_milli = (unsigned long long)posts_delta * 1000000ULL /
+        (unsigned long long)interval_ms;
+
+    app_log("GATE10_MEDIA_SCREEN_METRICS window=%p posts_delta=%lld posts_total=%llu interval_ms=%lld fps_milli=%llu updates_delta=%lld updates_total=%llu visible_ms=%lld visible_total_ms=%llu fully_visible_ms=%lld fully_visible_total_ms=%llu reason=%s contract=%s",
+            (void *)g_media_screen_metrics_window,
+            posts_delta, g_media_screen_metrics_posts_total,
+            interval_ms, fps_milli,
+            updates_delta, g_media_screen_metrics_updates_total,
+            visible_ns_delta / 1000000LL,
+            g_media_screen_metrics_visible_ns_total / 1000000ULL,
+            fully_visible_ns_delta / 1000000LL,
+            g_media_screen_metrics_fully_visible_ns_total / 1000000ULL,
+            reason ? reason : "unknown", g_media_screen_metrics_contract);
+    g_media_screen_metrics_last_ms = observed_ms;
+    g_media_screen_metrics_due_ms =
+        observed_ms + MEDIA_SCREEN_METRIC_SAMPLE_MS;
+    if (!g_media_screen_visible) {
+        g_media_screen_metrics_active = false;
+        g_media_screen_metrics_due_ms = 0;
     }
 }
 
-static void browser_media_screen_post_close(screen_window_t window)
+static void browser_media_screen_metrics_reset(screen_window_t window,
+        const char *reason)
 {
-    if (!window || window != g_media_screen_post_window)
+    long long observed_ms = now_ms();
+
+    if (g_media_screen_metrics_window &&
+            g_media_screen_metrics_window != window)
+        browser_media_screen_metrics_sample(reason, true);
+    g_media_screen_metrics_window = window;
+    g_media_screen_metrics_posts_total = 0;
+    g_media_screen_metrics_updates_total = 0;
+    g_media_screen_metrics_visible_ns_total = 0;
+    g_media_screen_metrics_fully_visible_ns_total = 0;
+    g_media_screen_metrics_started_ms = observed_ms;
+    g_media_screen_metrics_last_ms = 0;
+    g_media_screen_metrics_due_ms =
+        observed_ms + MEDIA_SCREEN_METRIC_SAMPLE_MS;
+    g_media_screen_metrics_active = true;
+}
+
+static void browser_media_screen_first_post_observe(screen_window_t window)
+{
+    if (!window || window != g_media_screen_metrics_window)
         return;
-    browser_media_screen_post_report("window-close");
-    g_media_screen_post_window = NULL;
-    g_media_screen_post_count = 0;
-    g_media_screen_post_first_ms = 0;
-    g_media_screen_post_last_ms = 0;
-    g_media_screen_post_report_ms = 0;
+    app_log("GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-first-frame-only fps_counter=0 contract=%s",
+            (void *)window, g_media_screen_metrics_contract);
+}
+
+static void browser_media_screen_metrics_close(screen_window_t window)
+{
+    if (!window || window != g_media_screen_metrics_window)
+        return;
+    browser_media_screen_metrics_sample("window-close", true);
+    g_media_screen_metrics_window = NULL;
+    g_media_screen_metrics_posts_total = 0;
+    g_media_screen_metrics_updates_total = 0;
+    g_media_screen_metrics_visible_ns_total = 0;
+    g_media_screen_metrics_fully_visible_ns_total = 0;
+    g_media_screen_metrics_started_ms = 0;
+    g_media_screen_metrics_last_ms = 0;
+    g_media_screen_metrics_due_ms = 0;
+    g_media_screen_metrics_active = false;
 }
 #else
-static void browser_media_screen_post_reset(screen_window_t window,
+static void browser_media_screen_metrics_sample(const char *reason,
+        bool force)
+{
+    (void)reason;
+    (void)force;
+}
+
+static void browser_media_screen_metrics_reset(screen_window_t window,
         const char *reason)
 {
     (void)window;
     (void)reason;
 }
 
-static void browser_media_screen_post_close(screen_window_t window)
+static void browser_media_screen_metrics_close(screen_window_t window)
 {
     (void)window;
 }
@@ -15132,7 +15251,7 @@ static bool browser_media_register_screen_window(screen_window_t window)
                 identifier);
         (void)screen_set_window_property_iv(window,
                 SCREEN_PROPERTY_VISIBLE, &hidden);
-        browser_media_screen_post_reset(window, "window-register");
+        browser_media_screen_metrics_reset(window, "window-register");
         g_media_screen_aspect_resolved = false;
         g_media_screen_aspect_probe_count = 0;
         g_media_screen_aspect_probe_due_ms = now_ms() + 100;
@@ -15181,7 +15300,7 @@ static bool browser_media_unregister_screen_window(screen_window_t window)
         found = true;
     }
     if (g_media_screen_window == window) {
-        browser_media_screen_post_close(window);
+        browser_media_screen_metrics_close(window);
         g_media_screen_window = NULL;
         g_media_screen_is_webcore = false;
         g_media_screen_visible = false;
@@ -24795,7 +24914,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         if (screen_get_event_property_pv(screen_event,
                     SCREEN_PROPERTY_WINDOW,
                     (void **)&event_window) == 0 && event_window)
-            browser_media_screen_post_observe(event_window);
+            browser_media_screen_first_post_observe(event_window);
 #endif
         break;
     }
@@ -26020,6 +26139,7 @@ int main(int argc, char *argv[])
             browser_media_poll();
             browser_media_poll_webcore_geometry();
             browser_media_poll_webcore_aspect();
+            browser_media_screen_metrics_sample("periodic", false);
         }
         interaction_priority = g_interaction_scheduling_enabled &&
             browser_interaction_priority_active(&g_state, now_ms());

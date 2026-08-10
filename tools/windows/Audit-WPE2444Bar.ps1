@@ -1011,6 +1011,30 @@ if ($ExpectedBuildId -ge 200) {
             ) -MustBeAbsent
     }
 }
+if ($ExpectedBuildId -ge 236) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'contract=actual-screen-post-e26-r1'
+        ) -MustBeAbsent
+    if ($ExpectedFlavor -ceq 'Debug') {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'BB10_QNX_MEDIA_SCREEN_METRICS_R1|source=SCREEN_PROPERTY_METRICS|post=SCREEN_WINDOW_METRIC_POST_COUNT|event-post=child-first-frame-only|reset=on-read|debug-only=1',
+                'GATE10_MEDIA_SCREEN_METRICS window=%p posts_delta=%lld posts_total=%llu interval_ms=%lld fps_milli=%llu updates_delta=%lld updates_total=%llu visible_ms=%lld visible_total_ms=%llu fully_visible_ms=%lld fully_visible_total_ms=%llu reason=%s contract=%s',
+                'GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-first-frame-only fps_counter=0 contract=%s'
+            )
+    } elseif ($ExpectedFlavor -ceq 'Release') {
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns @(
+                'BB10_QNX_MEDIA_SCREEN_METRICS_R1',
+                'GATE10_MEDIA_SCREEN_METRICS window=',
+                'GATE10_MEDIA_SCREEN_FIRST_POST window='
+            ) -MustBeAbsent
+    }
+}
 if ($ExpectedBuildId -ge 203) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
