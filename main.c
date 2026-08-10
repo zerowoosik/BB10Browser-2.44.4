@@ -1130,6 +1130,13 @@ static bool g_media_screen_is_webcore;
 static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
+#if BB10_BUILD_DIAGNOSTICS
+static screen_window_t g_media_screen_post_window;
+static unsigned long long g_media_screen_post_count;
+static long long g_media_screen_post_first_ms;
+static long long g_media_screen_post_last_ms;
+static long long g_media_screen_post_report_ms;
+#endif
 static bool g_media_stopped_for_background;
 static bool g_gstreamer_dom_media_enabled;
 static bool g_media_video_frame_pacing_enabled = true;
@@ -15003,6 +15010,85 @@ static void browser_media_poll_webcore_aspect(void)
     (void)browser_media_apply_screen_window("webcore-aspect-probe");
 }
 
+#if BB10_BUILD_DIAGNOSTICS
+static void browser_media_screen_post_report(const char *reason)
+{
+    long long span_ms;
+    unsigned long long intervals;
+    unsigned long long fps_milli;
+
+    if (!g_media_screen_post_window || !g_media_screen_post_count)
+        return;
+    span_ms = g_media_screen_post_last_ms - g_media_screen_post_first_ms;
+    intervals = g_media_screen_post_count > 1 ?
+        g_media_screen_post_count - 1 : 0;
+    fps_milli = span_ms > 0 ?
+        intervals * 1000000ULL / (unsigned long long)span_ms : 0;
+    app_log("GATE10_MEDIA_SCREEN_POST window=%p posts=%llu span_ms=%lld fps_milli=%llu reason=%s contract=actual-screen-post-e26-r1",
+            (void *)g_media_screen_post_window,
+            g_media_screen_post_count, span_ms, fps_milli,
+            reason ? reason : "unknown");
+}
+
+static void browser_media_screen_post_reset(screen_window_t window,
+        const char *reason)
+{
+    if (g_media_screen_post_window &&
+            g_media_screen_post_window != window)
+        browser_media_screen_post_report(reason);
+    g_media_screen_post_window = window;
+    g_media_screen_post_count = 0;
+    g_media_screen_post_first_ms = 0;
+    g_media_screen_post_last_ms = 0;
+    g_media_screen_post_report_ms = 0;
+}
+
+static void browser_media_screen_post_observe(screen_window_t window)
+{
+    long long observed_ms;
+
+    if (!window || !g_media_screen_is_webcore ||
+            window != g_media_screen_window)
+        return;
+    if (g_media_screen_post_window != window)
+        browser_media_screen_post_reset(window, "window-change");
+    observed_ms = now_ms();
+    if (!g_media_screen_post_count)
+        g_media_screen_post_first_ms = observed_ms;
+    g_media_screen_post_last_ms = observed_ms;
+    g_media_screen_post_count++;
+    if (!g_media_screen_post_report_ms ||
+            observed_ms - g_media_screen_post_report_ms >= 1000) {
+        g_media_screen_post_report_ms = observed_ms;
+        browser_media_screen_post_report("periodic");
+    }
+}
+
+static void browser_media_screen_post_close(screen_window_t window)
+{
+    if (!window || window != g_media_screen_post_window)
+        return;
+    browser_media_screen_post_report("window-close");
+    g_media_screen_post_window = NULL;
+    g_media_screen_post_count = 0;
+    g_media_screen_post_first_ms = 0;
+    g_media_screen_post_last_ms = 0;
+    g_media_screen_post_report_ms = 0;
+}
+#else
+static void browser_media_screen_post_reset(screen_window_t window,
+        const char *reason)
+{
+    (void)window;
+    (void)reason;
+}
+
+static void browser_media_screen_post_close(screen_window_t window)
+{
+    (void)window;
+}
+#endif
+
 static bool browser_media_register_screen_window(screen_window_t window)
 {
     char identifier[128];
@@ -15046,6 +15132,7 @@ static bool browser_media_register_screen_window(screen_window_t window)
                 identifier);
         (void)screen_set_window_property_iv(window,
                 SCREEN_PROPERTY_VISIBLE, &hidden);
+        browser_media_screen_post_reset(window, "window-register");
         g_media_screen_aspect_resolved = false;
         g_media_screen_aspect_probe_count = 0;
         g_media_screen_aspect_probe_due_ms = now_ms() + 100;
@@ -15077,6 +15164,37 @@ static bool browser_media_register_screen_window(screen_window_t window)
             (void *)window, identifier, MEDIA_WINDOW_ZORDER);
     (void)browser_media_apply_screen_window("window-create");
     return true;
+}
+
+static bool browser_media_unregister_screen_window(screen_window_t window)
+{
+    bool found = false;
+    int index;
+
+    if (!window)
+        return false;
+    for (index = 0; index < MEDIA_WINDOW_SLOT_COUNT; ++index) {
+        if (g_webcore_media_windows[index].window != window)
+            continue;
+        g_webcore_media_windows[index].window = NULL;
+        g_webcore_media_windows[index].identifier[0] = '\0';
+        found = true;
+    }
+    if (g_media_screen_window == window) {
+        browser_media_screen_post_close(window);
+        g_media_screen_window = NULL;
+        g_media_screen_is_webcore = false;
+        g_media_screen_visible = false;
+        g_media_screen_fullscreen = false;
+        g_media_screen_aspect_resolved = false;
+        g_media_screen_aspect_probe_count = 0;
+        g_media_screen_aspect_probe_due_ms = 0;
+        found = true;
+    }
+    if (found)
+        app_log("GATE10_WEBCORE_MEDIA_WINDOW_CLOSE window=%p action=clear-stale-handle",
+                (void *)window);
+    return found;
 }
 
 static bool browser_media_update_geometry(char **fields, int count,
@@ -24670,6 +24788,26 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
                 key_alternate_sym, key_modifiers, handler_entry_ms,
                 keyboard_arrival_sequence);
         break;
+    case SCREEN_EVENT_POST: {
+#if BB10_BUILD_DIAGNOSTICS
+        screen_window_t event_window = NULL;
+
+        if (screen_get_event_property_pv(screen_event,
+                    SCREEN_PROPERTY_WINDOW,
+                    (void **)&event_window) == 0 && event_window)
+            browser_media_screen_post_observe(event_window);
+#endif
+        break;
+    }
+    case SCREEN_EVENT_CLOSE: {
+        screen_window_t event_window = NULL;
+
+        if (screen_get_event_property_pv(screen_event,
+                    SCREEN_PROPERTY_WINDOW,
+                    (void **)&event_window) == 0 && event_window)
+            (void)browser_media_unregister_screen_window(event_window);
+        break;
+    }
     case SCREEN_EVENT_CREATE: {
         /* b40: a window joined our group (the WebProcess webview). Historic
          * logs show no touch has EVER reached the app while the webview is
