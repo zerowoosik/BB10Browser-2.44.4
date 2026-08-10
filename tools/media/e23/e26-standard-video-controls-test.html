@@ -55,6 +55,7 @@ video {
     var status = document.getElementById('status');
     var params = new URLSearchParams(location.search);
     var source = params.get('src') || 'square-720x720-30.mp4';
+    var mode = params.get('mode') || 'paused-seek';
     var steps = [];
     var finished = false;
 
@@ -119,11 +120,25 @@ video {
             throw new Error('pause-advanced');
         mark('pause');
 
-        video.currentTime = 2.0;
-        await waitFor(function () {
-            return !video.seeking && video.currentTime >= 1.75;
-        }, 5000);
-        mark('seek');
+        if (mode === 'playing-seek') {
+            await video.play();
+            video.currentTime = 2.0;
+            await waitFor(function () {
+                return !video.seeking && video.currentTime >= 1.75;
+            }, 5000);
+            mark('seek-playing');
+            video.pause();
+            await sleep(400);
+            mark('pause-after-seek');
+        } else if (mode === 'paused-seek') {
+            video.currentTime = 2.0;
+            await waitFor(function () {
+                return !video.seeking && video.currentTime >= 1.75;
+            }, 5000);
+            mark('seek-paused');
+        } else if (mode !== 'resume-only') {
+            throw new Error('unknown-mode');
+        }
 
         await video.play();
         var resumedAt = video.currentTime;
@@ -167,7 +182,14 @@ video {
         }
 
         finished = true;
-        document.title = 'E26_CONTROL_PASS_VERIFIED_0123456789';
+        if (mode === 'resume-only')
+            document.title = 'E26_RESUME_' + 'PASS_VERIFIED_0123456789';
+        else if (mode === 'playing-seek')
+            document.title = 'E26_PLAYING_SEEK_' +
+                'PASS_VERIFIED_0123456789';
+        else
+            document.title = 'E26_PAUSED_SEEK_' +
+                'PASS_VERIFIED_0123456789';
         status.textContent = ['E26 DOM', ' CONTROL', ' PASS '].join('') +
             steps.join(',');
     }
