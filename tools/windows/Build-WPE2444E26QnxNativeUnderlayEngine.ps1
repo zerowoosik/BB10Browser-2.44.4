@@ -348,7 +348,9 @@ test "$engine_sha" != '@@PARENT_ENGINE_SHA@@'
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1 "$engine"
 grep -aFq BB10_WPE2444_QNX_NATIVE_DOWNLOAD_E26_R1 "$engine"
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNTYPED_E26_R1 "$engine"
-grep -aFq BB10_WPE2444_QNX_NATIVE_ENGINE_SELECTION_E26_R1 "$engine"
+# The engine-selection contract is a source comment next to the actual routing
+# code, so optimization cannot preserve it as a binary string. Its exact source
+# hash and marker are already verified before compilation.
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_ALPHA_E26_R1 "$engine"
 grep -aFq 'BB10_WPE2444_QNX_IMAGE_SUBSAMPLING_E8_R3|contract=v3' "$engine"
 grep -aFq BB10_WPE_WEBP_SUBSAMPLING_MAX_LEVEL "$engine"
@@ -390,6 +392,7 @@ step=manifest
   echo decoder=mm-renderer-hardware
   echo audio=mm-renderer-aac-plus-qnx-webaudio
   echo composition=screen-native-underlay-rgba-site
+  echo engine_selection_contract=source-hash-and-marker-verified
   echo html_media_element=webcore-standard
   echo javascript_playback_bridge=off
   echo app_overlay=off
