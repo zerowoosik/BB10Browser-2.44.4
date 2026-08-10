@@ -13,8 +13,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CAPTURE_PATH \
-    "/accounts/1000/shared/misc/b237-engine-stopped.png"
 #define RESULT_PATH "/dev/shmem/b237-engine-stopped-capture.log"
 
 int main(void)
@@ -34,8 +32,9 @@ int main(void)
         fclose(result);
         return 11;
     }
-    rc = screencapture_grab(CAPTURE_PATH, SCREENCAPTURE_FORMAT_PNG,
-        &capture_result);
+    /* Let the BB10 service choose a valid camera-roll path. Passing a custom
+     * absolute shared path is rejected as CAMERA_EINVAL on 10.3.3. */
+    rc = screencapture_grab(NULL, SCREENCAPTURE_FORMAT_PNG, &capture_result);
     if (capture_result) {
         capture_error = screencapture_result_get_error_code(capture_result);
         error_message = screencapture_result_get_error_message(capture_result);
@@ -43,7 +42,7 @@ int main(void)
     }
     if (rc == BPS_SUCCESS) {
         fprintf(result, "SCREENSHOT_RESULT status=pass path=%s\n",
-            saved_path ? saved_path : CAPTURE_PATH);
+            saved_path ? saved_path : "camera-roll-path-unreported");
     } else {
         fprintf(result,
             "SCREENSHOT_RESULT status=error stage=grab rc=%d errno=%d "
