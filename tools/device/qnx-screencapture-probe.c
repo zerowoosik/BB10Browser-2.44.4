@@ -14,11 +14,8 @@
 #include <string.h>
 
 #define CAPTURE_PATH \
-    "/accounts/1000/shared/misc/BB10Browser44/screenshots/" \
-    "b237-engine-stopped.png"
-#define RESULT_PATH \
-    "/accounts/1000/shared/misc/BB10Browser44/screenshots/" \
-    "b237-engine-stopped-capture.log"
+    "/accounts/1000/shared/misc/b237-engine-stopped.png"
+#define RESULT_PATH "/dev/shmem/b237-engine-stopped-capture.log"
 
 int main(void)
 {
