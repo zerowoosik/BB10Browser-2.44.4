@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $buildId = 235
-$expectedAppCommit = 'e5324ce17e94bf1b34a05133d7e600785567a661'
+$expectedAppCommit = '897c2134caaf89bed136cb05de274fc065f452cb'
 $settingsSha256 =
     'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
 $settingsBytes = [long]4767
@@ -478,6 +478,15 @@ function Build-FinalBar {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_E26_R1',
         'GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1'
     )
+    $screenPostDiagnostics = if ($Flavor -ceq 'Debug') {
+        Assert-AsciiMarkers -Path (
+            Join-Path $staging 'BB10Browser44') -Patterns @(
+            'contract=actual-screen-post-e26-r1'
+        )
+        'actual-screen-post-e26-r1'
+    } else {
+        'release-off'
+    }
     Assert-AsciiMarkers -Path (
         Join-Path $staging 'lib\libWPEBackend-bb10.so') -Patterns @(
         'BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1'
@@ -645,6 +654,10 @@ function Build-FinalBar {
             Value = '30-60'
         },
         [pscustomobject]@{
+            Key = 'e26_screen_post_diagnostics'
+            Value = $screenPostDiagnostics
+        },
+        [pscustomobject]@{
             Key = 'e26_staged_engine_sha256'
             Value = $stagedEngineSha
         }
@@ -792,6 +805,7 @@ function Build-FinalBar {
         media_source_runtime = 'off'
         target_max_dimensions = '720x720'
         target_fps = '30-60'
+        screen_post_diagnostics = $screenPostDiagnostics
         pgo_stage = 'e3-use-retained'
         image_subsampling = 'e8-r3-retained'
         bar_sha256 = Get-LowerSha256 $outputPath
