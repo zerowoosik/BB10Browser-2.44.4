@@ -380,7 +380,8 @@ function Build-QnxAudioPlugin {
         New-Item -ItemType Directory -Path $workRoot | Out-Null
         New-Item -ItemType Directory -Path $sourceRoot | Out-Null
         New-Item -ItemType Directory -Path $outputRoot | Out-Null
-        & git -C $AppRoot archive --format=tar --output=$archivePath `
+        & git -c core.autocrlf=false -C $AppRoot archive `
+            --format=tar --output=$archivePath `
             $expectedAppCommit $sourceRelative
         if ($LASTEXITCODE -ne 0) {
             throw "$buildLabel could not archive the pinned QNX audio source"
