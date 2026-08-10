@@ -1230,7 +1230,7 @@ if ($ExpectedBuildId -ge 224 -and -not $IntermediateE3AppBase) {
 }
 if ($ExpectedBuildId -ge 200) {
     $expectedYouTubeMsePolicy = if ($ExpectedBuildId -ge 235) {
-        "nativeState.youtubeMsePolicy = 'webkit-setting-disabled';"
+        "youtubeMsePolicy: 'webkit-setting-disabled'"
     } else {
         "nativeState.youtubeMsePolicy = 'progressive-native';"
     }
