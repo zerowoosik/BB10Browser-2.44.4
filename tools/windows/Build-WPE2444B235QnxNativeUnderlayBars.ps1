@@ -839,7 +839,7 @@ function Build-FinalBar {
         container_image_id = $image
     }
     $provenance | ConvertTo-Json -Depth 5 |
-        Set-Content -Encoding UTF8 -LiteralPath
+        Set-Content -Encoding UTF8 -LiteralPath `
             "$outputPath.provenance.json"
 
     Write-Output (
