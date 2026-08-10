@@ -1675,6 +1675,18 @@
                 nativeGeometryStyle.id =
                     '__bb10_youtube_native_media_geometry';
                 nativeGeometryStyle.textContent =
+                    'ytm-player,#player-container,' +
+                    '#player-container-id,.player-container,.player-api,' +
+                    '#player-container-id #player,' +
+                    '#player-container-id #movie_player,' +
+                    '#player-container-id .html5-video-container{' +
+                    'background-color:transparent!important;' +
+                    'background-image:none!important;' +
+                    'isolation:auto!important;contain:none!important;' +
+                    'filter:none!important;perspective:none!important;' +
+                    'will-change:auto!important;mix-blend-mode:normal!important;' +
+                    'opacity:1!important;' +
+                    '}' +
                     '#player-container-id #player,' +
                     '#player-container-id #movie_player,' +
                     '#player-container-id .html5-video-container{' +
@@ -1688,14 +1700,19 @@
                     'opacity:1!important;position:absolute!important;' +
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
-                    'transform:none!important;object-fit:contain!important;}';
+                    'background:transparent!important;' +
+                    'transform:none!important;object-fit:contain!important;}' +
+                    '#movie_player.playing-mode .ytp-cued-thumbnail-overlay,' +
+                    '#movie_player.playing-mode .ytp-cued-thumbnail-overlay-image{' +
+                    'opacity:0!important;visibility:hidden!important;' +
+                    'pointer-events:none!important;}';
                 if (!appendEarly(nativeGeometryStyle)) {
                     setTimeout(function () {
                         appendEarly(nativeGeometryStyle);
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-underlay-e26-r1';
+                    'visible-player-slot-native-underlay-e26-r2-flatten';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;
