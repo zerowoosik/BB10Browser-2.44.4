@@ -394,8 +394,7 @@ function Build-FinalBar {
     $baseFlavor = [string](Get-RequiredProperty $baseProvenance 'build_flavor')
     if ($baseBuildId -ne 233 -or
             $baseFlavor -cne $Flavor -or
-            -not (Test-Path -LiteralPath $baseStaging
-                -PathType Container)) {
+            -not (Test-Path -LiteralPath $baseStaging -PathType Container)) {
         throw "B233 $Flavor provenance contract mismatch"
     }
     foreach ($check in @(
@@ -441,8 +440,7 @@ function Build-FinalBar {
             $appSettingsBytes -ne $settingsBytes -or
             (Get-LowerSha256 $AppBase.Bar) -cne
                 $appBarSha -or
-            -not (Test-Path -LiteralPath $appStaging
-                -PathType Container)) {
+            -not (Test-Path -LiteralPath $appStaging -PathType Container)) {
         throw "B235 $Flavor app-base provenance contract mismatch"
     }
 
@@ -511,10 +509,8 @@ function Build-FinalBar {
         }
     )
     foreach ($row in $binaryRows) {
-        if (-not (Test-Path -LiteralPath $row.Source
-                -PathType Leaf) -or
-                -not (Test-Path -LiteralPath $row.Destination
-                    -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $row.Source -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $row.Destination -PathType Leaf)) {
             throw "E26 binary overlay path is missing: $($row.Source)"
         }
         Copy-Item -Force -LiteralPath $row.Source -Destination (
@@ -550,8 +546,7 @@ function Build-FinalBar {
         'lib\build-provenance\e3-pgo-use-staged-sha256.txt'
     )) {
         $hashManifest = Join-Path $staging $hashManifestRelative
-        if (-not (Test-Path -LiteralPath $hashManifest
-                -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $hashManifest -PathType Leaf)) {
             throw "Inherited staged engine manifest is missing: $hashManifest"
         }
         [IO.File]::WriteAllLines(
