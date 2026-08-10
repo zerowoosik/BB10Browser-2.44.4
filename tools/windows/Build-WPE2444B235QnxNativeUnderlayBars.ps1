@@ -262,8 +262,11 @@ grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_ALPHA_E26_R1 \
   sort -z | xargs -0 sha256sum > E26_EXPORT_SHA256.txt)
 echo WPE2444_E26_EXPORT_OK=1
 '@
+    # Docker's Linux shell must not receive PowerShell's CRLF here-string
+    # endings; otherwise `set -euo pipefail` is parsed as `pipefail\r`.
+    $programLf = $program.Replace("`r`n", "`n")
     $encoded = [Convert]::ToBase64String(
-        [Text.Encoding]::UTF8.GetBytes($program))
+        [Text.Encoding]::UTF8.GetBytes($programLf))
     $containerId = ''
     try {
         $arguments = @(
