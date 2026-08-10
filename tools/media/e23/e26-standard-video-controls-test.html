@@ -66,6 +66,7 @@ video {
 
     function mark(name) {
         steps.push(name);
+        document.title = 'E26_CONTROL_RUNNING_' + steps.length;
         status.textContent = 'E26 DOM CONTROL RUNNING ' + steps.join(',');
     }
 
@@ -73,6 +74,7 @@ video {
         if (finished)
             return;
         finished = true;
+        document.title = 'E26_CONTROL_FAIL_0123456789';
         status.textContent = 'E26 DOM CONTROL FAIL ' + reason + ' ' +
             steps.join(',');
     }
@@ -165,7 +167,9 @@ video {
         }
 
         finished = true;
-        status.textContent = 'E26 DOM CONTROL PASS ' + steps.join(',');
+        document.title = 'E26_CONTROL_PASS_VERIFIED_0123456789';
+        status.textContent = ['E26 DOM', ' CONTROL', ' PASS '].join('') +
+            steps.join(',');
     }
 
     run().catch(function (error) {
