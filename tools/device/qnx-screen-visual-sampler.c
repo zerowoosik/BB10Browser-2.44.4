@@ -2,9 +2,9 @@
  * BB10 display-only visual sampler.
  *
  * Captures the final Screen composition in memory and prints aggregate
- * brightness/motion statistics. No screenshot pixels are written to disk or
- * copied off the device. This lets automated media tests distinguish a
- * moving visible picture from a static white video rectangle.
+ * brightness/motion statistics. Screenshot pixels are not written by
+ * default. An explicit --ppm PATH request writes the first captured frame so
+ * an authorized visual investigation can inspect the final composition.
  */
 
 #include <screen/screen.h>
@@ -23,6 +23,9 @@
 #define GRID_ROWS 6
 #define RESULT_PATH \
     "/accounts/1000/shared/misc/bb10browser44-visual-sampler.log"
+#define SCREENSHOT_DIRECTORY \
+    "/accounts/1000/shared/misc/BB10Browser44/screenshots/"
+#define SCREENSHOT_DIRECTORY_LENGTH (sizeof(SCREENSHOT_DIRECTORY) - 1U)
 
 typedef struct {
     screen_context_t context;
@@ -45,6 +48,44 @@ typedef struct {
 } Statistics;
 
 static FILE *g_result;
+static int fail(const char *operation);
+
+static int save_ppm(const Capture *capture, const char *path)
+{
+    FILE *output;
+    int y;
+
+    if (!path || strncmp(path, SCREENSHOT_DIRECTORY,
+            SCREENSHOT_DIRECTORY_LENGTH) != 0 ||
+            !path[SCREENSHOT_DIRECTORY_LENGTH] ||
+            strchr(path + SCREENSHOT_DIRECTORY_LENGTH, '/') ||
+            strstr(path + SCREENSHOT_DIRECTORY_LENGTH, "..")) {
+        errno = EINVAL;
+        return fail("validate-ppm-path");
+    }
+    output = fopen(path, "wb");
+    if (!output)
+        return fail("open-ppm");
+    if (fprintf(output, "P6\n%d %d\n255\n",
+            capture->width, capture->height) < 0) {
+        (void)fclose(output);
+        return fail("write-ppm-header");
+    }
+    for (y = 0; y < capture->height; ++y) {
+        const uint8_t *row = capture->pixels + (size_t)y * capture->stride;
+        int x;
+
+        for (x = 0; x < capture->width; ++x) {
+            if (fwrite(row + (size_t)x * 4U, 1, 3, output) != 3) {
+                (void)fclose(output);
+                return fail("write-ppm-pixels");
+            }
+        }
+    }
+    if (fclose(output) != 0)
+        return fail("close-ppm");
+    return 0;
+}
 
 static void result_line(const char *format, ...)
 {
@@ -211,14 +252,21 @@ static void print_statistics(const char *kind, int frame, int row, int column,
         (unsigned long long)statistics->hash);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     Capture capture;
     uint8_t *previous = NULL;
+    const char *ppm_path = NULL;
     size_t capture_bytes;
     int frame;
     int result = 1;
 
+    if (argc == 3 && strcmp(argv[1], "--ppm") == 0)
+        ppm_path = argv[2];
+    else if (argc != 1) {
+        fprintf(stderr, "usage: %s [--ppm PATH]\n", argv[0]);
+        return 2;
+    }
     g_result = fopen(RESULT_PATH, "w");
     if (create_capture(&capture) != 0)
         goto done;
@@ -229,9 +277,9 @@ int main(void)
         goto done;
     }
     memset(previous, 0, capture_bytes);
-    result_line("VISUAL_SAMPLE_START width=%d height=%d stride=%d frames=%d delay_us=%d grid=%dx%d pixels_persisted=0",
+    result_line("VISUAL_SAMPLE_START width=%d height=%d stride=%d frames=%d delay_us=%d grid=%dx%d pixels_persisted=%d",
         capture.width, capture.height, capture.stride, SAMPLE_FRAMES,
-        SAMPLE_DELAY_US, GRID_COLUMNS, GRID_ROWS);
+        SAMPLE_DELAY_US, GRID_COLUMNS, GRID_ROWS, ppm_path ? 1 : 0);
     for (frame = 0; frame < SAMPLE_FRAMES; ++frame) {
         Statistics overall;
         int row;
@@ -241,6 +289,8 @@ int main(void)
             (void)fail("read-display");
             goto done;
         }
+        if (frame == 0 && ppm_path && save_ppm(&capture, ppm_path) != 0)
+            goto done;
         collect_statistics(&capture, frame ? previous : NULL,
             0, 0, capture.width, capture.height, &overall);
         print_statistics("FRAME", frame, -1, -1, &overall);
@@ -263,7 +313,8 @@ int main(void)
         if (frame + 1 < SAMPLE_FRAMES)
             usleep(SAMPLE_DELAY_US);
     }
-    result_line("VISUAL_SAMPLE_RESULT status=pass pixels_persisted=0");
+    result_line("VISUAL_SAMPLE_RESULT status=pass pixels_persisted=%d",
+        ppm_path ? 1 : 0);
     result = 0;
 
 done:
