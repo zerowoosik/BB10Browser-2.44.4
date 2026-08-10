@@ -465,9 +465,14 @@ echo WPE2444_QNX_AUDIO_PLUGIN_R2_OK=1
         if ($LASTEXITCODE -ne 0) {
             throw "$buildLabel could not copy QNX audio source archive into Docker"
         }
-        & $docker start --attach $containerId
-        if ($LASTEXITCODE -ne 0) {
+        $pluginBuildOutput = @(& $docker start --attach $containerId)
+        $pluginBuildExitCode = $LASTEXITCODE
+        if ($pluginBuildExitCode -ne 0) {
             throw "$buildLabel QNX audio plugin compile failed"
+        }
+        if ($pluginBuildOutput -cnotcontains
+                'WPE2444_QNX_AUDIO_PLUGIN_R2_OK=1') {
+            throw "$buildLabel QNX audio plugin completion marker is missing"
         }
         & $docker cp ($containerId + ':/work/libgstqnxaudio.so') `
             $candidatePath
