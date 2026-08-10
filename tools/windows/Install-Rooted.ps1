@@ -52,8 +52,34 @@ finally {
 }
 $installLines = @($installOutput | ForEach-Object { "$_" })
 $installLines | Write-Output
+
+# The installer consumes a copied BAR but does not remove it. Keep handset
+# storage bounded by deleting only the exact, validated transfer path after
+# every attempt. Never use a wildcard or touch the installed application.
+$cleanup = "if [ -L $remoteBar ]; then " +
+    "echo REMOTE_BAR_CLEANUP_REFUSED:symlink:$remoteBar; exit 81; fi; " +
+    "if [ -f $remoteBar ]; then rm -f $remoteBar || exit 82; fi; " +
+    "if [ -e $remoteBar ]; then " +
+    "echo REMOTE_BAR_CLEANUP_FAILED:present:$remoteBar; exit 83; fi; " +
+    "echo REMOTE_BAR_REMOVED:$remoteBar"
+$oldPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $cleanupOutput = @(& $plink -batch -ssh $target -i $KeyPath `
+        $cleanup 2>&1)
+    $cleanupRc = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $oldPreference
+}
+$cleanupLines = @($cleanupOutput | ForEach-Object { "$_" })
+$cleanupLines | Write-Output
+$cleanupMarker = "REMOTE_BAR_REMOVED:$remoteBar"
 if ($installRc -ne 0) {
-    throw "Rooted BAR install failed rc=$installRc"
+    throw "Rooted BAR install failed rc=$installRc cleanup_rc=$cleanupRc"
+}
+if ($cleanupRc -ne 0 -or $cleanupLines -notcontains $cleanupMarker) {
+    throw "Transferred BAR cleanup failed rc=$cleanupRc path=$remoteBar"
 }
 if ($installLines -notcontains 'result::success' -or
         $installLines -notcontains 'progress::100') {
