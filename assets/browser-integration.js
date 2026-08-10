@@ -1631,11 +1631,9 @@
     installFrameInventory();
     installCaptchaFrameProbe();
 
-    /* Q20 hardware media bridge. WebKit owns DOM/layout and this script owns
-     * lightweight controls; QNX mm-renderer owns H.264/AAC decode, A/V sync,
-     * and a Screen child window. The native window deliberately leaves a
-     * bottom control strip uncovered, because the WPE surface is opaque and
-     * DOM controls cannot be composited above a separate video plane. */
+    /* Q20 media integration. WebCore owns the standard HTMLMediaElement,
+     * playback methods, DOM geometry and controls. QNX mm-renderer owns only
+     * H.264/AAC decoding and the Screen video surface below the RGBA page. */
     function installNativeMediaBridge() {
         /* E10 uses WebCore's ordinary GStreamer HTMLMediaElement backend.
          * Do not disable MSE, rewrite video geometry, replace media methods,
@@ -1660,42 +1658,9 @@
                 codecPolicy: 'h264-aac-mp4-hls',
                 javascriptPlaybackBridge: false,
                 geometryOwner: 'texturemapper-holepunch',
-                youtubeMsePolicy: 'unchanged'
+                youtubeMsePolicy: 'webkit-setting-disabled'
             };
             if (isYouTubeHost) {
-                var nativeMseNames = ['MediaSource', 'WebKitMediaSource',
-                    'ManagedMediaSource'];
-                var nativeMseDisabled = 0;
-                for (var nativeMseIndex = 0;
-                        nativeMseIndex < nativeMseNames.length;
-                        nativeMseIndex++) {
-                    try {
-                        if (typeof window[nativeMseNames[nativeMseIndex]] !==
-                                'undefined') {
-                            Object.defineProperty(window,
-                                nativeMseNames[nativeMseIndex], {
-                                    configurable: true,
-                                    writable: true,
-                                    value: undefined
-                                });
-                            if (typeof window[
-                                    nativeMseNames[nativeMseIndex]] ===
-                                    'undefined')
-                                nativeMseDisabled++;
-                        }
-                    } catch (ignoreNativeMse) {
-                        try {
-                            window[nativeMseNames[nativeMseIndex]] = undefined;
-                            if (typeof window[
-                                    nativeMseNames[nativeMseIndex]] ===
-                                    'undefined')
-                                nativeMseDisabled++;
-                        } catch (ignoreNativeMseAgain) {}
-                    }
-                }
-                nativeState.youtubeMsePolicy = 'progressive-native';
-                nativeState.youtubeMseDisabled = nativeMseDisabled;
-
                 /* YouTube's current mobile shell parks the real video one
                  * full frame above its visible player slot (for example
                  * top:-270px on a 480x270 player) while switching sources.
@@ -1730,7 +1695,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-plane-v3';
+                    'visible-player-slot-native-underlay-e26-r1';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;

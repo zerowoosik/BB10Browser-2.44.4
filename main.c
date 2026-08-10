@@ -122,7 +122,7 @@
 #define MEDIA_URL_MAX_BYTES 4096
 #define MEDIA_WINDOW_ID_PREFIX "BB10Browser44-Media-"
 #define WEBCORE_MEDIA_WINDOW_ID_PREFIX "BB10Browser44-WebCoreMedia-"
-#define MEDIA_WINDOW_ZORDER 100
+#define MEDIA_WINDOW_ZORDER 40
 #define MEDIA_GEOMETRY_PATH_LEN 128
 #define MEDIA_WINDOW_SLOT_COUNT 8
 #define BROWSER_FOREGROUND_RESTORE_DELAY_MS 96
@@ -1159,11 +1159,12 @@ static const char *g_media_openmax_window_mode_source = "default-grouped";
 static const char g_bb10_media_aspect_contract[] __attribute__((used)) =
     "BB10_QNX_MEDIA_ASPECT_CONTAIN_V1";
 static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
-    "BB10_WEBCORE_NATIVE_MEDIA_HOST_V3|"
+    "BB10_WEBCORE_NATIVE_MEDIA_HOST_E26_R1|"
     "playback=webcore-mmrenderer|"
     "geometry=texturemapper-shmem|"
     "geometry-record=140-v1|"
-    "composition=above-rgbx-native-plane|"
+    "composition=below-rgba-source-over|"
+    "mse=webkit-setting-disabled|"
     "youtube-hidden-geometry-fallback=off|"
     "initial-square=defer-1s|"
     "javascript-playback-bridge=off";
@@ -8186,6 +8187,7 @@ static void browser_apply_mobile_user_agent(void)
     int javascript_enabled;
     int trim_heavy_features;
     int media_playback_enabled = 1;
+    int media_source_enabled;
     const char *policy_url;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn) {
@@ -8245,15 +8247,29 @@ static void browser_apply_mobile_user_agent(void)
                 media_source ? media_source : "default-on");
     }
 
+    /* E26 exposes the platform's real capability instead of replacing
+     * MediaSource from injected JavaScript. QNX mm-renderer accepts one muxed
+     * H.264/AAC stream, not separate MSE/DASH tracks. The ordinary GStreamer
+     * backend can keep MSE when explicitly selected. */
+    media_source_enabled = g_gstreamer_dom_media_enabled ?
+        media_playback_enabled : 0;
+    browser_set_bool_setting(settings,
+            g_webkit_settings_set_enable_webaudio_fn,
+            "enable-webaudio", media_playback_enabled);
+    browser_set_bool_setting(settings,
+            g_webkit_settings_set_enable_media_stream_fn,
+            "enable-media-stream", 0);
+    browser_set_bool_setting(settings,
+            g_webkit_settings_set_enable_mediasource_fn,
+            "enable-mediasource", media_source_enabled);
+    app_log("GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1",
+            media_playback_enabled, media_playback_enabled,
+            media_source_enabled,
+            g_gstreamer_dom_media_enabled ? "gstreamer" : "qnx-mmrenderer");
+
     if (trim_heavy_features) {
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_webgl_fn,
                 "enable-webgl", 0);
-        browser_set_bool_setting(settings, g_webkit_settings_set_enable_webaudio_fn,
-                "enable-webaudio", media_playback_enabled);
-        browser_set_bool_setting(settings, g_webkit_settings_set_enable_media_stream_fn,
-                "enable-media-stream", 0);
-        browser_set_bool_setting(settings, g_webkit_settings_set_enable_mediasource_fn,
-                "enable-mediasource", media_playback_enabled);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_accelerated_2d_canvas_fn,
                 "enable-accelerated-2d-canvas", 0);
         browser_set_bool_setting(settings, g_webkit_settings_set_enable_offline_web_application_cache_fn,

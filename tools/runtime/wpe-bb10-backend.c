@@ -873,7 +873,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
 {
     BB10RendererTargetEGL* target = (BB10RendererTargetEGL*)data;
     BB10RendererBackendEGL* backend = (BB10RendererBackendEGL*)backend_data;
-    int format = SCREEN_FORMAT_RGBX8888;
+    int format = SCREEN_FORMAT_RGBA8888;
+    int transparency = SCREEN_TRANSPARENCY_SOURCE_OVER;
     int usage = SCREEN_USAGE_OPENGL_ES2 | SCREEN_USAGE_ROTATION;
     int sensitivity = SCREEN_SENSITIVITY_NEVER;
     int size[2];
@@ -893,6 +894,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     target->is_chrome = bb10_env_int("BB10_WPE_CHROME_SMOKE", 0) &&
         width == 720 && height == 50;
     if (target->is_chrome) {
+        format = SCREEN_FORMAT_RGBX8888;
         target->x = 0;
         target->y = 0;
         target->defer_visibility = 0;
@@ -971,6 +973,19 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     if (screen_set_window_property_iv(target->screen_window, SCREEN_PROPERTY_FORMAT, &format) != 0) {
         bb10_log("SCREEN_PROPERTY_FORMAT failed errno=%d %s", errno, strerror(errno));
         fail_step = "format";
+        goto fail;
+    }
+
+    /* WebCore's external-hole-punch layer replaces the video rectangle with
+     * transparent black. Preserve that alpha in the site surface so the QNX
+     * hardware video child below it is visible while ordinary DOM and native
+     * media controls remain above. The separate chrome surface stays RGBX. */
+    if (!target->is_chrome &&
+            screen_set_window_property_iv(target->screen_window,
+                SCREEN_PROPERTY_TRANSPARENCY, &transparency) != 0) {
+        bb10_log("SCREEN_PROPERTY_TRANSPARENCY failed errno=%d %s",
+                errno, strerror(errno));
+        fail_step = "transparency";
         goto fail;
     }
 
@@ -1073,7 +1088,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     bb10_trace("GATE6_WINDOW_VISIBLE visible=%d zorder=%d window=%p native_window=%p",
             visible, zorder, (void*)target->screen_window, (void*)target->native_window);
     if (!target->is_chrome)
-        bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgbx8888 media_zorder=100 contract=BB10_WPE_NATIVE_MEDIA_ABOVE_SITE_V1");
+        bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgba8888 transparency=source-over site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1");
     return;
 
 fail:
