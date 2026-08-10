@@ -10,6 +10,8 @@ $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $patchPath = Join-Path $AppRoot 'tools\media\patch-wpe2444-qnx-native-underlay-e26-r1.sh'
 $patchSha256 = '6cb4182e4e221a43d2a7a0b6be7178b90cc956a227a0cdbae9fb5720623761f5'
+$compatPatchPath = Join-Path $AppRoot 'tools\media\patch-wpe2444-qnx-native-underlay-e26-supports-type-r1.sh'
+$compatPatchSha256 = '331af78d6993adf864c06f5522f61ea050721e9a368c0ab187c5d30fc0d658f3'
 $parentEngineSha256 = '3fc1b2cfcbbdb410c3f68f8644ecf9b4b490e7791067bb7689460f0f095f1844'
 $scope = 'wpe2444-e26-qnx-native-underlay-r1'
 
@@ -18,7 +20,7 @@ $sourceHashes = [ordered]@{
     media_player = '4ff810ee0288afecf8301341781a052c330fc3b1879c3cb8d30c1e10e12e706c'
     download = '33885778ced3ea09a1f74f58b2a8fce21622ffc41fa875f4d1e2b1be00052cc8'
     cpp = 'cf7b864282aca5171eca1287a86c426250e83fc2398e08a7d5fef2849c4c562b'
-    header = 'bfb785d56ae1d48f2e23e000685d395a307c848854ab480e1925cdedb67a34c5'
+    header = 'b463650e6d79c91848d531514f1335465cec607e157abc6bc20c20d3efea1086'
     texture_mapper = 'c36bd08de5974f3b5c440f88dd328b0ad3a24190bfeff70c829399f8cc7015c6'
 }
 
@@ -85,13 +87,16 @@ function Invoke-Docker {
     }
 }
 
-foreach ($requiredFile in @($docker, $patchPath)) {
+foreach ($requiredFile in @($docker, $patchPath, $compatPatchPath)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Missing E26 engine input: $requiredFile"
     }
 }
 if ((Get-NormalizedSha256 $patchPath) -cne $patchSha256) {
     throw 'Unexpected normalized E26 patch hash'
+}
+if ((Get-NormalizedSha256 $compatPatchPath) -cne $compatPatchSha256) {
+    throw 'Unexpected normalized E26 supportsType compatibility patch hash'
 }
 
 $names = @(& $docker volume ls --format '{{.Name}}')
@@ -168,6 +173,7 @@ sync
 
 $commonTokens = @{
     PATCH_SHA = $patchSha256
+    COMPAT_PATCH_SHA = $compatPatchSha256
     PARENT_ENGINE_SHA = $parentEngineSha256
     PLATFORM_SHA = $sourceHashes.platform
     MEDIA_PLAYER_SHA = $sourceHashes.media_player
@@ -180,6 +186,7 @@ $commonTokens = @{
 $applyPatch = @'
 set -euo pipefail
 patch=/tmp/e26.patch.sh
+compat_patch=/tmp/e26.supports-type.patch.sh
 platform=/source/Source/WebCore/PlatformWPE.cmake
 media_player=/source/Source/WebCore/platform/graphics/MediaPlayer.cpp
 download=/source/Source/WebCore/platform/graphics/holepunch/MediaDownloadQNX.c
@@ -194,6 +201,9 @@ test "$(sha256sum "$patch" | awk '{print $1}')" = '@@PATCH_SHA@@'
 if ! test -s /source/.bb10-e26-native-underlay-r1-complete; then
   bash "$patch" /source /e9-source
 fi
+sed 's/\r$//' /inputs/tools/media/patch-wpe2444-qnx-native-underlay-e26-supports-type-r1.sh > "$compat_patch"
+test "$(sha256sum "$compat_patch" | awk '{print $1}')" = '@@COMPAT_PATCH_SHA@@'
+bash "$compat_patch" /source
 test "$(sha256sum "$platform" | awk '{print $1}')" = '@@PLATFORM_SHA@@'
 test "$(sha256sum "$media_player" | awk '{print $1}')" = '@@MEDIA_PLAYER_SHA@@'
 test "$(sha256sum "$download" | awk '{print $1}')" = '@@DOWNLOAD_SHA@@'
@@ -201,6 +211,8 @@ test "$(sha256sum "$cpp" | awk '{print $1}')" = '@@CPP_SHA@@'
 test "$(sha256sum "$header" | awk '{print $1}')" = '@@HEADER_SHA@@'
 test "$(sha256sum "$texture_mapper" | awk '{print $1}')" = '@@TEXTURE_MAPPER_SHA@@'
 grep -Fxq status=pass /source/.bb10-e26-native-underlay-r1-complete
+test -s /source/.bb10-e26-supports-type-compat-r1-complete
+grep -Fxq status=pass /source/.bb10-e26-supports-type-compat-r1-complete
 grep -Fq BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1 "$cpp"
 grep -Fq BB10_WPE2444_QNX_NATIVE_DOWNLOAD_E26_R1 "$download"
 grep -Fq BB10_WPE2444_QNX_NATIVE_ENGINE_SELECTION_E26_R1 "$media_player"
@@ -367,6 +379,7 @@ step=manifest
   echo parent_engine_sha256=@@PARENT_ENGINE_SHA@@
   echo engine_sha256=$engine_sha
   echo patch_sha256=@@PATCH_SHA@@
+  echo supports_type_compat_patch_sha256=@@COMPAT_PATCH_SHA@@
   echo platform_sha256=@@PLATFORM_SHA@@
   echo media_player_sha256=@@MEDIA_PLAYER_SHA@@
   echo download_sha256=@@DOWNLOAD_SHA@@
