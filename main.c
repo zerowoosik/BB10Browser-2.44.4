@@ -4246,6 +4246,8 @@ static void configure_wpe_child_environment(void)
     char wpe_display_width[16];
     char wpe_display_height[16];
     const char *active_locale;
+    bool media_runtime_plugins_enabled = true;
+    const char *media_runtime_source = "default-media-on";
     int tmp_mkdir_rc;
     int tmp_mkdir_errno;
 
@@ -4256,6 +4258,23 @@ static void configure_wpe_child_environment(void)
 
     g_gstreamer_dom_media_enabled =
         browser_text_is_true(getenv("BB10_WPE_GSTREAMER_DOM_MEDIA"));
+
+    {
+        char media_runtime_buf[16];
+        const char *media_source = NULL;
+
+        if (read_config_text(LOG_DIR "/media-playback.txt",
+                    "data/media-playback.txt", media_runtime_buf,
+                    sizeof(media_runtime_buf), &media_source)) {
+            media_runtime_plugins_enabled =
+                browser_text_is_true(media_runtime_buf);
+            media_runtime_source = media_source;
+        }
+        /* The full GStreamer DOM mode always needs its plugin runtime even
+         * when a stale media-playback override says otherwise. */
+        if (g_gstreamer_dom_media_enabled)
+            media_runtime_plugins_enabled = true;
+    }
 
     {
         char pacing_buf[16];
@@ -6562,7 +6581,7 @@ static void configure_wpe_child_environment(void)
             "%s/registry.arm.bin", gstreamer_registry_dir);
     mkdir_if_needed(xdg_cache_home);
     mkdir_if_needed(fontconfig_cache_dir);
-    if (g_gstreamer_dom_media_enabled)
+    if (media_runtime_plugins_enabled)
         mkdir_if_needed(gstreamer_registry_dir);
 
     setenv("GIO_USE_VFS", "local", 1);
@@ -6572,7 +6591,7 @@ static void configure_wpe_child_environment(void)
     setenv("XDG_CACHE_HOME", xdg_cache_home, 1);
     setenv("FONTCONFIG_CACHE_PATH", fontconfig_cache_dir, 1);
     setenv("FC_CACHEDIR", fontconfig_cache_dir, 1);
-    if (g_gstreamer_dom_media_enabled) {
+    if (media_runtime_plugins_enabled) {
         if (g_media_video_h264_only_enabled)
             setenv("GST_PLUGIN_FEATURE_RANK",
                     "avdec_vp8:NONE,avdec_vp9:NONE,avdec_av1:NONE", 1);
@@ -6583,14 +6602,26 @@ static void configure_wpe_child_environment(void)
         setenv("GST_PLUGIN_SCANNER_1_0", gstreamer_scanner, 1);
         setenv("GST_REGISTRY_1_0", gstreamer_registry, 1);
         setenv("GST_REGISTRY_FORK", "no", 1);
-        app_log("GATE10_GSTREAMER_DOM enabled=1 plugins=%s scanner=%s registry=%s registry_fork=0 codec_policy=%s feature_rank=%s contract=%s",
-                gstreamer_plugin_dir, gstreamer_scanner,
-                gstreamer_registry,
-                g_media_video_h264_only_enabled ? "h264-only" : "auto",
-                g_media_video_h264_only_enabled ?
-                    "avdec_vp8:NONE,avdec_vp9:NONE,avdec_av1:NONE" :
-                    "default",
-                g_bb10_gstreamer_dom_media_contract);
+        if (g_gstreamer_dom_media_enabled) {
+            app_log("GATE10_GSTREAMER_DOM enabled=1 plugins=%s scanner=%s registry=%s registry_fork=0 codec_policy=%s feature_rank=%s contract=%s",
+                    gstreamer_plugin_dir, gstreamer_scanner,
+                    gstreamer_registry,
+                    g_media_video_h264_only_enabled ? "h264-only" : "auto",
+                    g_media_video_h264_only_enabled ?
+                        "avdec_vp8:NONE,avdec_vp9:NONE,avdec_av1:NONE" :
+                        "default",
+                    g_bb10_gstreamer_dom_media_contract);
+        } else {
+            /* WebKit 2.44.4 may still create a GStreamer audio pipeline for
+             * a hidden page media element while QNX mm-renderer owns video.
+             * Keep the packaged autodetect and qnxaudiosink plugins visible
+             * so createAutoAudioSink() cannot receive a NULL element. */
+            app_log("GATE10_GSTREAMER_RUNTIME enabled=1 mode=qnx-native-fallback plugins=%s scanner=%s registry=%s source=%s contract=autoaudiosink-to-qnxaudiosink-r1",
+                    gstreamer_plugin_dir, gstreamer_scanner,
+                    gstreamer_registry,
+                    media_runtime_source ? media_runtime_source :
+                        "default-media-on");
+        }
     } else {
         unsetenv("GST_PLUGIN_FEATURE_RANK");
         unsetenv("GST_PLUGIN_SYSTEM_PATH_1_0");
@@ -8265,12 +8296,12 @@ static void browser_apply_mobile_user_agent(void)
         char web_audio_buf[16];
         const char *web_audio_source = NULL;
 
-        /* QNX has no autoaudiosink in this runtime. WebKit 2.44.4's
-         * createAutoAudioSink() connects a signal to the missing element
-         * without a NULL check, so an AudioContext can crash WebProcess even
-         * while ordinary H.264/AAC playback is correctly using mm-renderer.
-         * Keep the compiled Web Audio feature available for controlled
-         * experiments, but default only that unsafe runtime API to off. */
+        /* The QNX native-media profile now exposes the packaged
+         * autoaudiosink -> qnxaudiosink fallback, but WebKit 2.44.4's
+         * createAutoAudioSink() still lacks a NULL guard if plugin loading
+         * ever fails. Keep the compiled Web Audio feature available for
+         * controlled experiments while defaulting that optional API to off;
+         * ordinary H.264/AAC playback remains on through mm-renderer. */
         if (read_config_text(LOG_DIR "/web-audio.txt",
                     "data/web-audio.txt", web_audio_buf,
                     sizeof(web_audio_buf), &web_audio_source))

@@ -492,7 +492,8 @@ function Build-FinalBar {
     if ($buildId -ge 237) {
         Assert-AsciiMarkers -Path (
             Join-Path $staging 'BB10Browser44') -Patterns @(
-            'GATE10_WEB_AUDIO_SETTINGS enabled=%d source=%s contract=qnx-no-autoaudiosink-safe-default-r1'
+            'GATE10_WEB_AUDIO_SETTINGS enabled=%d source=%s contract=qnx-no-autoaudiosink-safe-default-r1',
+            'GATE10_GSTREAMER_RUNTIME enabled=1 mode=qnx-native-fallback plugins=%s scanner=%s registry=%s source=%s contract=autoaudiosink-to-qnxaudiosink-r1'
         )
         Assert-AsciiMarkers -Path (
             Join-Path $staging 'assets\browser-integration.js') -Patterns @(
