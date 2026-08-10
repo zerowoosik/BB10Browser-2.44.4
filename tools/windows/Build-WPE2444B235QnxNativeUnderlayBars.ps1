@@ -217,6 +217,7 @@ grep -Fxq stage=e26-qnx-native-underlay-r1 "$manifest"
 grep -Fxq parent=e24-openmax-heartbeat-r9 "$manifest"
 grep -Fxq decoder=mm-renderer-hardware "$manifest"
 grep -Fxq composition=screen-native-underlay-rgba-site "$manifest"
+grep -Fxq engine_selection_contract=source-hash-and-marker-verified "$manifest"
 grep -Fxq html_media_element=webcore-standard "$manifest"
 grep -Fxq javascript_playback_bridge=off "$manifest"
 grep -Fxq app_overlay=off "$manifest"
@@ -254,8 +255,6 @@ grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1 \
 grep -aFq BB10_WPE2444_QNX_NATIVE_DOWNLOAD_E26_R1 \
   "$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNTYPED_E26_R1 \
-  "$out/binaries/libWPEWebKit-2.0.so.1"
-grep -aFq BB10_WPE2444_QNX_NATIVE_ENGINE_SELECTION_E26_R1 \
   "$out/binaries/libWPEWebKit-2.0.so.1"
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_ALPHA_E26_R1 \
   "$out/binaries/libWPEWebKit-2.0.so.1"
@@ -533,7 +532,6 @@ function Build-FinalBar {
         'BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1',
         'BB10_WPE2444_QNX_NATIVE_DOWNLOAD_E26_R1',
         'BB10_WPE2444_QNX_NATIVE_UNTYPED_E26_R1',
-        'BB10_WPE2444_QNX_NATIVE_ENGINE_SELECTION_E26_R1',
         'BB10_WPE2444_QNX_NATIVE_UNDERLAY_ALPHA_E26_R1'
     )
 
