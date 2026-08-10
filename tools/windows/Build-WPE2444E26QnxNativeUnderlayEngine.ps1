@@ -329,7 +329,12 @@ grep -Eq '^USE_QNX_MEDIA:BOOL=OFF$' "$build_root/CMakeCache.txt"
 
 step=plan
 ninja -C "$build_root" -n 2>&1 | tee "$artifact_root/e26-build-plan.txt"
-grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e26-build-plan.txt"
+plan_no_work=0
+if grep -Fq 'ninja: no work to do.' "$artifact_root/e26-build-plan.txt"; then
+  plan_no_work=1
+else
+  grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e26-build-plan.txt"
+fi
 plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e26-build-plan.txt" || true)
 
 step=compile
@@ -403,6 +408,7 @@ step=manifest
   echo image_subsampling=e8-r3-retained
   echo pgo_stage=e3-use-retained
   echo build_parallelism=8
+  echo resumed_settled_plan=$plan_no_work
   echo build_plan_steps=$plan_steps
   echo post_build_plan_steps=$post_plan_steps
   echo build_elapsed_seconds=$build_elapsed
