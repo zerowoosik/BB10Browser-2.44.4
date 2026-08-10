@@ -182,8 +182,8 @@ function Copy-AppFiles {
     foreach ($directoryName in @('assets', 'licenses')) {
         $sourceDirectory = Join-Path $AppBaseStaging $directoryName
         $destinationDirectory = Join-Path $Staging $directoryName
-        foreach ($file in Get-ChildItem -LiteralPath $sourceDirectory
-                -File -Force) {
+        $appFiles = @(Get-ChildItem -LiteralPath $sourceDirectory -File -Force)
+        foreach ($file in $appFiles) {
             Copy-Item -Force -LiteralPath $file.FullName -Destination (
                 Join-Path $destinationDirectory $file.Name)
         }
@@ -298,8 +298,7 @@ echo WPE2444_E26_EXPORT_OK=1
     }
     finally {
         if ($containerId) {
-            $running = (& $docker inspect -f '{{.State.Running}}'
-                $containerId 2>$null)
+            $running = (& $docker inspect -f '{{.State.Running}}' $containerId 2>$null)
             if ($LASTEXITCODE -eq 0 -and "$running" -ceq 'false') {
                 & $docker rm $containerId | Out-Null
             }
