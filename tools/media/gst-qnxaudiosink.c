@@ -20,6 +20,7 @@
 
 typedef struct _GstQnxAudioSink {
     GstAudioSink parent;
+    GMutex pcm_lock;
     snd_pcm_t *pcm;
     guint bytes_per_frame;
     guint fragment_bytes;
@@ -34,6 +35,14 @@ G_DEFINE_TYPE(GstQnxAudioSink, gst_qnx_audio_sink, GST_TYPE_AUDIO_SINK)
 GST_DEBUG_CATEGORY_STATIC(gst_qnx_audio_sink_debug);
 #define GST_CAT_DEFAULT gst_qnx_audio_sink_debug
 
+/* QSA's plugin layer owns internal linked lists while a PCM handle is opened
+ * and closed.  YouTube can replace the advertisement pipeline with the main
+ * video pipeline on another GStreamer thread, so protect both a handle's I/O
+ * lifetime and process-wide open/close operations. */
+static GMutex qnx_audio_lifecycle_lock;
+static const char qnx_audio_lifecycle_contract[] G_GNUC_USED =
+    "BB10_QNX_AUDIO_PCM_SERIALIZATION_R2";
+
 static GstStaticPadTemplate qnx_audio_sink_template =
 GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
     GST_STATIC_CAPS("audio/x-raw, "
@@ -45,21 +54,35 @@ GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
 static gboolean gst_qnx_audio_sink_open(GstAudioSink *audio_sink)
 {
     GstQnxAudioSink *sink = GST_QNX_AUDIO_SINK(audio_sink);
+    snd_pcm_t *pcm = NULL;
     int card = 0;
     int device = 0;
+    int open_errno = 0;
+    gboolean already_open;
 
-    if (sink->pcm)
+    g_mutex_lock(&qnx_audio_lifecycle_lock);
+    g_mutex_lock(&sink->pcm_lock);
+    already_open = sink->pcm != NULL;
+    if (already_open) {
+        g_mutex_unlock(&sink->pcm_lock);
+        g_mutex_unlock(&qnx_audio_lifecycle_lock);
         return TRUE;
-    if (snd_pcm_open_preferred(&sink->pcm, &card, &device,
+    }
+    if (snd_pcm_open_preferred(&pcm, &card, &device,
             SND_PCM_OPEN_PLAYBACK) < 0) {
-        sink->pcm = NULL;
+        open_errno = errno;
+        g_mutex_unlock(&sink->pcm_lock);
+        g_mutex_unlock(&qnx_audio_lifecycle_lock);
         GST_ELEMENT_ERROR(sink, RESOURCE, OPEN_WRITE,
             ("Could not open the preferred QNX playback device"),
-            ("snd_pcm_open_preferred failed: errno=%d (%s)", errno,
-                strerror(errno)));
+            ("snd_pcm_open_preferred failed: errno=%d (%s)", open_errno,
+                strerror(open_errno)));
         return FALSE;
     }
-    snd_pcm_plugin_set_disable(sink->pcm, PLUGIN_DISABLE_MMAP);
+    snd_pcm_plugin_set_disable(pcm, PLUGIN_DISABLE_MMAP);
+    sink->pcm = pcm;
+    g_mutex_unlock(&sink->pcm_lock);
+    g_mutex_unlock(&qnx_audio_lifecycle_lock);
     GST_INFO_OBJECT(sink, "opened QNX playback card=%d device=%d",
         card, device);
     return TRUE;
@@ -72,17 +95,26 @@ static gboolean gst_qnx_audio_sink_prepare(GstAudioSink *audio_sink,
     snd_pcm_channel_params_t params;
     snd_pcm_channel_setup_t setup;
     guint fragment_bytes;
+    guint bytes_per_frame;
+    guint prepared_fragment_bytes = 0;
+    guint prepared_segment_total = 0;
+    int prepare_errno = 0;
+    const char *prepare_failure = NULL;
+    gboolean prepared = FALSE;
 
-    if (!sink->pcm ||
-            GST_AUDIO_INFO_FORMAT(&spec->info) != GST_AUDIO_FORMAT_S16LE)
+    if (GST_AUDIO_INFO_FORMAT(&spec->info) != GST_AUDIO_FORMAT_S16LE)
         return FALSE;
 
-    sink->bytes_per_frame = GST_AUDIO_INFO_BPF(&spec->info);
-    if (!sink->bytes_per_frame)
+    bytes_per_frame = GST_AUDIO_INFO_BPF(&spec->info);
+    if (!bytes_per_frame)
         return FALSE;
-    fragment_bytes = 4096 - (4096 % sink->bytes_per_frame);
+    fragment_bytes = 4096 - (4096 % bytes_per_frame);
     if (!fragment_bytes)
         return FALSE;
+
+    g_mutex_lock(&sink->pcm_lock);
+    if (!sink->pcm)
+        goto done;
 
     memset(&params, 0, sizeof(params));
     params.channel = SND_PCM_CHANNEL_PLAYBACK;
@@ -98,11 +130,9 @@ static gboolean gst_qnx_audio_sink_prepare(GstAudioSink *audio_sink,
     params.format.voices = (int32_t)GST_AUDIO_INFO_CHANNELS(&spec->info);
 
     if (snd_pcm_plugin_params(sink->pcm, &params) < 0) {
-        GST_ELEMENT_ERROR(sink, RESOURCE, SETTINGS,
-            ("Could not configure the QNX playback device"),
-            ("snd_pcm_plugin_params failed: errno=%d (%s)", errno,
-                strerror(errno)));
-        return FALSE;
+        prepare_errno = errno;
+        prepare_failure = "snd_pcm_plugin_params";
+        goto done;
     }
 
     memset(&setup, 0, sizeof(setup));
@@ -111,30 +141,50 @@ static gboolean gst_qnx_audio_sink_prepare(GstAudioSink *audio_sink,
     if (snd_pcm_plugin_setup(sink->pcm, &setup) < 0 ||
             snd_pcm_plugin_prepare(sink->pcm,
                 SND_PCM_CHANNEL_PLAYBACK) < 0) {
-        GST_ELEMENT_ERROR(sink, RESOURCE, SETTINGS,
-            ("Could not prepare the QNX playback device"),
-            ("QNX setup/prepare failed: errno=%d (%s)", errno,
-                strerror(errno)));
-        return FALSE;
+        prepare_errno = errno;
+        prepare_failure = "snd_pcm_plugin_setup/prepare";
+        goto done;
     }
 
-    sink->fragment_bytes = setup.buf.block.frag_size > 0 ?
+    prepared_fragment_bytes = setup.buf.block.frag_size > 0 ?
         (guint)setup.buf.block.frag_size : fragment_bytes;
-    sink->fragment_bytes -= sink->fragment_bytes % sink->bytes_per_frame;
-    if (!sink->fragment_bytes)
-        sink->fragment_bytes = fragment_bytes;
-    spec->segsize = sink->fragment_bytes;
-    spec->segtotal = setup.buf.block.frags > 1 ?
+    prepared_fragment_bytes -= prepared_fragment_bytes % bytes_per_frame;
+    if (!prepared_fragment_bytes)
+        prepared_fragment_bytes = fragment_bytes;
+    prepared_segment_total = setup.buf.block.frags > 1 ?
         (guint)setup.buf.block.frags : 8;
+    sink->bytes_per_frame = bytes_per_frame;
+    sink->fragment_bytes = prepared_fragment_bytes;
+    spec->segsize = prepared_fragment_bytes;
+    spec->segtotal = prepared_segment_total;
+    prepared = TRUE;
+
+done:
+    if (!prepared) {
+        sink->bytes_per_frame = 0;
+        sink->fragment_bytes = 0;
+    }
+    g_mutex_unlock(&sink->pcm_lock);
+
+    if (!prepared) {
+        if (prepare_failure) {
+            GST_ELEMENT_ERROR(sink, RESOURCE, SETTINGS,
+                ("Could not prepare the QNX playback device"),
+                ("%s failed: errno=%d (%s)", prepare_failure,
+                    prepare_errno, strerror(prepare_errno)));
+        }
+        return FALSE;
+    }
     GST_INFO_OBJECT(sink,
         "prepared QNX playback rate=%d channels=%d bpf=%u fragment=%u total=%u",
         GST_AUDIO_INFO_RATE(&spec->info),
-        GST_AUDIO_INFO_CHANNELS(&spec->info), sink->bytes_per_frame,
-        spec->segsize, spec->segtotal);
+        GST_AUDIO_INFO_CHANNELS(&spec->info), bytes_per_frame,
+        prepared_fragment_bytes, prepared_segment_total);
     return TRUE;
 }
 
-static gboolean gst_qnx_audio_sink_recover(GstQnxAudioSink *sink)
+/* The caller owns pcm_lock. */
+static gboolean gst_qnx_audio_sink_recover_locked(GstQnxAudioSink *sink)
 {
     snd_pcm_channel_status_t status;
 
@@ -158,7 +208,14 @@ static gint gst_qnx_audio_sink_write(GstAudioSink *audio_sink,
     const guint8 *bytes = (const guint8 *)data;
     guint remaining = length;
     guint retries = 0;
+    int write_errno = 0;
+    gboolean write_failed = FALSE;
 
+    g_mutex_lock(&sink->pcm_lock);
+    if (!sink->pcm) {
+        g_mutex_unlock(&sink->pcm_lock);
+        return -1;
+    }
     while (remaining) {
         ssize_t written = snd_pcm_plugin_write(sink->pcm, bytes, remaining);
         if (written > 0) {
@@ -169,13 +226,20 @@ static gint gst_qnx_audio_sink_write(GstAudioSink *audio_sink,
         }
         if (errno == EINTR)
             continue;
-        if (++retries > 4 || !gst_qnx_audio_sink_recover(sink)) {
-            GST_ELEMENT_ERROR(sink, RESOURCE, WRITE,
-                ("Could not write audio to the QNX playback device"),
-                ("snd_pcm_plugin_write failed: errno=%d (%s)", errno,
-                    strerror(errno)));
-            return -1;
+        write_errno = errno;
+        if (++retries > 4 ||
+                !gst_qnx_audio_sink_recover_locked(sink)) {
+            write_failed = TRUE;
+            break;
         }
+    }
+    g_mutex_unlock(&sink->pcm_lock);
+    if (write_failed) {
+        GST_ELEMENT_ERROR(sink, RESOURCE, WRITE,
+            ("Could not write audio to the QNX playback device"),
+            ("snd_pcm_plugin_write failed: errno=%d (%s)", write_errno,
+                strerror(write_errno)));
+        return -1;
     }
     return (gint)length;
 }
@@ -185,26 +249,34 @@ static guint gst_qnx_audio_sink_delay(GstAudioSink *audio_sink)
     GstQnxAudioSink *sink = GST_QNX_AUDIO_SINK(audio_sink);
     snd_pcm_channel_status_t status;
     uint64_t queued;
+    guint delay = 0;
 
+    g_mutex_lock(&sink->pcm_lock);
     if (!sink->pcm || !sink->bytes_per_frame)
-        return 0;
+        goto done;
     memset(&status, 0, sizeof(status));
     status.channel = SND_PCM_CHANNEL_PLAYBACK;
     if (snd_pcm_plugin_status(sink->pcm, &status) < 0)
-        return 0;
+        goto done;
     queued = status.count > 0 ? (uint32_t)status.count : 0;
     queued += status.subbuffered;
-    return (guint)(queued / sink->bytes_per_frame);
+    delay = (guint)(queued / sink->bytes_per_frame);
+
+done:
+    g_mutex_unlock(&sink->pcm_lock);
+    return delay;
 }
 
 static void gst_qnx_audio_sink_reset(GstAudioSink *audio_sink)
 {
     GstQnxAudioSink *sink = GST_QNX_AUDIO_SINK(audio_sink);
 
-    if (!sink->pcm)
-        return;
-    snd_pcm_plugin_flush(sink->pcm, SND_PCM_CHANNEL_PLAYBACK);
-    snd_pcm_plugin_prepare(sink->pcm, SND_PCM_CHANNEL_PLAYBACK);
+    g_mutex_lock(&sink->pcm_lock);
+    if (sink->pcm) {
+        snd_pcm_plugin_flush(sink->pcm, SND_PCM_CHANNEL_PLAYBACK);
+        snd_pcm_plugin_prepare(sink->pcm, SND_PCM_CHANNEL_PLAYBACK);
+    }
+    g_mutex_unlock(&sink->pcm_lock);
 }
 
 static gboolean gst_qnx_audio_sink_unprepare(GstAudioSink *audio_sink)
@@ -216,20 +288,41 @@ static gboolean gst_qnx_audio_sink_unprepare(GstAudioSink *audio_sink)
 static gboolean gst_qnx_audio_sink_close(GstAudioSink *audio_sink)
 {
     GstQnxAudioSink *sink = GST_QNX_AUDIO_SINK(audio_sink);
+    snd_pcm_t *pcm;
 
-    if (sink->pcm) {
-        snd_pcm_close(sink->pcm);
-        sink->pcm = NULL;
-    }
+    g_mutex_lock(&qnx_audio_lifecycle_lock);
+    g_mutex_lock(&sink->pcm_lock);
+    pcm = sink->pcm;
+    /* Detach first so a re-entrant or repeated close cannot observe the
+     * handle while QSA tears down its plugin list. */
+    sink->pcm = NULL;
     sink->bytes_per_frame = 0;
     sink->fragment_bytes = 0;
+    if (pcm)
+        snd_pcm_close(pcm);
+    g_mutex_unlock(&sink->pcm_lock);
+    g_mutex_unlock(&qnx_audio_lifecycle_lock);
     return TRUE;
+}
+
+static void gst_qnx_audio_sink_finalize(GObject *object)
+{
+    GstQnxAudioSink *sink = GST_QNX_AUDIO_SINK(object);
+
+    /* Normal state teardown closes the device first. Keep finalization
+     * idempotent for construction/state-change failure paths. */
+    gst_qnx_audio_sink_close(GST_AUDIO_SINK(sink));
+    g_mutex_clear(&sink->pcm_lock);
+    G_OBJECT_CLASS(gst_qnx_audio_sink_parent_class)->finalize(object);
 }
 
 static void gst_qnx_audio_sink_class_init(GstQnxAudioSinkClass *klass)
 {
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
     GstAudioSinkClass *audio_sink_class = GST_AUDIO_SINK_CLASS(klass);
+
+    object_class->finalize = gst_qnx_audio_sink_finalize;
 
     gst_element_class_set_static_metadata(element_class,
         "QNX QSA audio sink", "Sink/Audio",
@@ -252,6 +345,7 @@ static void gst_qnx_audio_sink_class_init(GstQnxAudioSinkClass *klass)
 
 static void gst_qnx_audio_sink_init(GstQnxAudioSink *sink)
 {
+    g_mutex_init(&sink->pcm_lock);
     sink->pcm = NULL;
     sink->bytes_per_frame = 0;
     sink->fragment_bytes = 0;
@@ -261,6 +355,8 @@ static gboolean plugin_init(GstPlugin *plugin)
 {
     GST_DEBUG_CATEGORY_INIT(gst_qnx_audio_sink_debug, "qnxaudiosink", 0,
         "QNX QSA audio sink");
+    GST_INFO("QNX audio lifecycle contract=%s",
+        qnx_audio_lifecycle_contract);
     return gst_element_register(plugin, "qnxaudiosink",
         GST_RANK_PRIMARY + 20, GST_TYPE_QNX_AUDIO_SINK);
 }

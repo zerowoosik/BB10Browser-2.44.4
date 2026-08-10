@@ -1314,6 +1314,8 @@ static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_webgl_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_webaudio_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_media_stream_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_mediasource_fn;
+static WebKitSettingsSetBoolFn
+    g_webkit_settings_set_media_playback_requires_user_gesture_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_accelerated_2d_canvas_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_html5_database_fn;
 static WebKitSettingsSetBoolFn g_webkit_settings_set_enable_html5_local_storage_fn;
@@ -8231,6 +8233,7 @@ static void browser_apply_mobile_user_agent(void)
     int javascript_enabled;
     int trim_heavy_features;
     int media_playback_enabled = 1;
+    int media_autoplay_enabled = 1;
     int web_audio_enabled = 0;
     int media_source_enabled;
     const char *policy_url;
@@ -8311,6 +8314,29 @@ static void browser_apply_mobile_user_agent(void)
         app_log("GATE10_WEB_AUDIO_SETTINGS enabled=%d source=%s contract=qnx-no-autoaudiosink-safe-default-r1",
                 web_audio_enabled,
                 web_audio_source ? web_audio_source : "default-off");
+    }
+
+    {
+        char autoplay_buf[16];
+        const char *autoplay_source = NULL;
+
+        if (read_config_text(LOG_DIR "/media-autoplay.txt",
+                    "data/media-autoplay.txt", autoplay_buf,
+                    sizeof(autoplay_buf), &autoplay_source)) {
+            media_autoplay_enabled = browser_text_is_true(autoplay_buf) ?
+                1 : 0;
+        }
+        if (!media_playback_enabled)
+            media_autoplay_enabled = 0;
+        browser_set_bool_setting(settings,
+                g_webkit_settings_set_media_playback_requires_user_gesture_fn,
+                "media-playback-requires-user-gesture",
+                media_autoplay_enabled ? 0 : 1);
+        app_log("GATE10_MEDIA_AUTOPLAY enabled=%d requires_user_gesture=%d available=%d source=%s contract=webkit-policy-no-js-bridge-r1",
+                media_autoplay_enabled, media_autoplay_enabled ? 0 : 1,
+                g_webkit_settings_set_media_playback_requires_user_gesture_fn ?
+                    1 : 0,
+                autoplay_source ? autoplay_source : "default-on");
     }
 
     /* E26 exposes the platform's real capability instead of replacing
@@ -18688,6 +18714,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_enable_mediasource_fn,
             WebKitSettingsSetBoolFn,
             "webkit_settings_set_enable_mediasource");
+    LOAD_OPTIONAL_WEBKIT_SYMBOL(
+            g_webkit_settings_set_media_playback_requires_user_gesture_fn,
+            WebKitSettingsSetBoolFn,
+            "webkit_settings_set_media_playback_requires_user_gesture");
     LOAD_OPTIONAL_WEBKIT_SYMBOL(g_webkit_settings_set_enable_accelerated_2d_canvas_fn,
             WebKitSettingsSetBoolFn,
             "webkit_settings_set_enable_accelerated_2d_canvas");
