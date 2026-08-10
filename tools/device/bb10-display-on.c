@@ -17,6 +17,7 @@ int main(void)
     screen_context_t context = NULL;
     screen_display_t *displays = NULL;
     int display_count = 0;
+    int index = 0;
     int mode = SCREEN_POWER_MODE_ON;
     int rc = 1;
 
@@ -43,7 +44,7 @@ int main(void)
         fail("screen_get_context_property_pv(DISPLAYS)");
         goto out;
     }
-    for (int index = 0; index < display_count; index++) {
+    for (index = 0; index < display_count; index++) {
         if (screen_set_display_property_iv(displays[index],
                 SCREEN_PROPERTY_POWER_MODE, &mode) != 0) {
             fail("screen_set_display_property_iv(POWER_MODE_ON)");
