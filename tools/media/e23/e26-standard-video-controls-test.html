@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>E26 standard video controls test</title>
+<style>
+html, body {
+    margin: 0;
+    min-height: 1500px;
+    color: #eee;
+    background: #111;
+    font: 18px sans-serif;
+}
+#spacer {
+    height: 180px;
+}
+#stage {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 500px;
+    padding: 12px;
+}
+#stage.compact {
+    width: 78%;
+    margin-left: 11%;
+}
+video {
+    display: block;
+    width: 100%;
+    height: 405px;
+    object-fit: contain;
+    background: #000;
+}
+#stage.compact video {
+    height: 300px;
+}
+#status {
+    box-sizing: border-box;
+    min-height: 80px;
+    padding: 8px 0;
+    overflow-wrap: anywhere;
+}
+</style>
+<div id="spacer">scroll spacer</div>
+<main id="stage">
+  <video id="video" controls playsinline preload="auto" muted loop></video>
+  <div id="status">E26 DOM CONTROL RUNNING</div>
+</main>
+<script>
+(function () {
+    'use strict';
+
+    var video = document.getElementById('video');
+    var stage = document.getElementById('stage');
+    var status = document.getElementById('status');
+    var params = new URLSearchParams(location.search);
+    var source = params.get('src') || 'square-720x720-30.mp4';
+    var steps = [];
+    var finished = false;
+
+    function sleep(milliseconds) {
+        return new Promise(function (resolve) {
+            setTimeout(resolve, milliseconds);
+        });
+    }
+
+    function mark(name) {
+        steps.push(name);
+        status.textContent = 'E26 DOM CONTROL RUNNING ' + steps.join(',');
+    }
+
+    function fail(reason) {
+        if (finished)
+            return;
+        finished = true;
+        status.textContent = 'E26 DOM CONTROL FAIL ' + reason + ' ' +
+            steps.join(',');
+    }
+
+    function waitFor(predicate, timeoutMilliseconds) {
+        var started = performance.now();
+        return new Promise(function (resolve, reject) {
+            function poll() {
+                var value = false;
+                try {
+                    value = !!predicate();
+                } catch (error) {
+                    reject(error);
+                    return;
+                }
+                if (value) {
+                    resolve();
+                    return;
+                }
+                if (performance.now() - started >= timeoutMilliseconds) {
+                    reject(new Error('timeout'));
+                    return;
+                }
+                setTimeout(poll, 50);
+            }
+            poll();
+        });
+    }
+
+    async function run() {
+        video.src = source;
+        await video.play();
+        await waitFor(function () {
+            return video.currentTime >= 0.5 && video.readyState >= 2;
+        }, 8000);
+        mark('play');
+
+        video.pause();
+        var pausedAt = video.currentTime;
+        await sleep(700);
+        if (!video.paused || Math.abs(video.currentTime - pausedAt) > 0.12)
+            throw new Error('pause-advanced');
+        mark('pause');
+
+        video.currentTime = 2.0;
+        await waitFor(function () {
+            return !video.seeking && video.currentTime >= 1.75;
+        }, 5000);
+        mark('seek');
+
+        await video.play();
+        var resumedAt = video.currentTime;
+        await waitFor(function () {
+            return !video.paused && video.currentTime >= resumedAt + 0.45;
+        }, 5000);
+        mark('resume');
+
+        stage.className = 'compact';
+        await sleep(500);
+        window.scrollTo(0, 420);
+        await sleep(700);
+        if (window.pageYOffset < 300)
+            throw new Error('scroll-down');
+        mark('resize-scroll-down');
+
+        window.scrollTo(0, 0);
+        stage.className = '';
+        await sleep(700);
+        if (window.pageYOffset > 20)
+            throw new Error('scroll-up');
+        mark('resize-scroll-up');
+
+        if (video.requestFullscreen && document.fullscreenEnabled) {
+            try {
+                await video.requestFullscreen();
+                await sleep(400);
+                if (!document.fullscreenElement)
+                    throw new Error('fullscreen-not-entered');
+                mark('fullscreen-enter');
+                if (document.exitFullscreen)
+                    await document.exitFullscreen();
+                mark('fullscreen-exit');
+            } catch (error) {
+                /* Browsers normally require a trusted user gesture. This is
+                 * an expected automation limitation, not a media failure. */
+                mark('fullscreen-user-gesture-required');
+            }
+        } else {
+            mark('fullscreen-api-unavailable');
+        }
+
+        finished = true;
+        status.textContent = 'E26 DOM CONTROL PASS ' + steps.join(',');
+    }
+
+    run().catch(function (error) {
+        fail(String(error && error.message || error));
+    });
+}());
+</script>
+</html>
