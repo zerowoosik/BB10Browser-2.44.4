@@ -495,11 +495,31 @@ function Build-FinalBar {
             'GATE10_WEB_AUDIO_SETTINGS enabled=%d source=%s contract=qnx-no-autoaudiosink-safe-default-r1',
             'GATE10_GSTREAMER_RUNTIME enabled=1 mode=qnx-native-fallback plugins=%s scanner=%s registry=%s source=%s contract=autoaudiosink-to-qnxaudiosink-r1'
         )
-        Assert-AsciiMarkers -Path (
-            Join-Path $staging 'assets\browser-integration.js') -Patterns @(
-            'visible-player-slot-native-underlay-e26-r2-flatten',
-            '#movie_player.playing-mode .ytp-cued-thumbnail-overlay'
-        )
+        $integrationPath = Join-Path $staging 'assets\browser-integration.js'
+        if ($buildId -ge 238) {
+            Assert-AsciiMarkers -Path $integrationPath -Patterns @(
+                'visible-player-slot-native-underlay-e26-r3-safe-paint',
+                '#movie_player.playing-mode .ytp-cued-thumbnail-overlay',
+                'background-image:none!important;'
+            )
+            $integrationText = [IO.File]::ReadAllText($integrationPath)
+            foreach ($forbiddenB237Style in @(
+                'visible-player-slot-native-underlay-e26-r2-flatten',
+                'isolation:auto!important;contain:none!important;',
+                'opacity:0!important;visibility:hidden!important;'
+            )) {
+                if ($integrationText.IndexOf(
+                        $forbiddenB237Style,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "$buildLabel retains unsafe B237 YouTube style: $forbiddenB237Style"
+                }
+            }
+        } else {
+            Assert-AsciiMarkers -Path $integrationPath -Patterns @(
+                'visible-player-slot-native-underlay-e26-r2-flatten',
+                '#movie_player.playing-mode .ytp-cued-thumbnail-overlay'
+            )
+        }
     }
     $screenPostDiagnostics = if ($Flavor -ceq 'Debug') {
         $diagnosticMarker = if ($buildId -ge 236) {

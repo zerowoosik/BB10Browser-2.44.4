@@ -1287,7 +1287,25 @@ if ($ExpectedBuildId -ge 202) {
         'video.html5-main-video{',
         'left:0!important;top:0!important;'
     )
-    if ($ExpectedBuildId -ge 237) {
+    if ($ExpectedBuildId -ge 238) {
+        $expectedB202YouTubeGeometryTokens += @(
+            "'visible-player-slot-native-underlay-e26-r3-safe-paint';",
+            '#movie_player.playing-mode .ytp-cued-thumbnail-overlay',
+            'background-image:none!important;',
+            'object-fit:contain!important;'
+        )
+        foreach ($forbiddenB237Style in @(
+            'visible-player-slot-native-underlay-e26-r2-flatten',
+            'isolation:auto!important;contain:none!important;',
+            'opacity:0!important;visibility:hidden!important;'
+        )) {
+            if ($integrationText.IndexOf(
+                    $forbiddenB237Style,
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw "Packaged B238 integration retains unsafe B237 YouTube style: $forbiddenB237Style"
+            }
+        }
+    } elseif ($ExpectedBuildId -ge 237) {
         $expectedB202YouTubeGeometryTokens += @(
             "'visible-player-slot-native-underlay-e26-r2-flatten';",
             '#movie_player.playing-mode .ytp-cued-thumbnail-overlay',

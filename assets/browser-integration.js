@@ -1675,6 +1675,13 @@
                 nativeGeometryStyle.id =
                     '__bb10_youtube_native_media_geometry';
                 nativeGeometryStyle.textContent =
+                    /* Keep the page paint transparent above the native video
+                     * plane, but do not rewrite containment, isolation,
+                     * filters, opacity or visibility on YouTube's custom
+                     * element tree. B237 did that broadly and an actual
+                     * playback transition crashed WPE 2.44.4 while following
+                     * a stale renderer style pointer. Paint-only overrides do
+                     * not create or tear down renderer/layer ownership. */
                     'ytm-player,#player-container,' +
                     '#player-container-id,.player-container,.player-api,' +
                     '#player-container-id #player,' +
@@ -1682,10 +1689,6 @@
                     '#player-container-id .html5-video-container{' +
                     'background-color:transparent!important;' +
                     'background-image:none!important;' +
-                    'isolation:auto!important;contain:none!important;' +
-                    'filter:none!important;perspective:none!important;' +
-                    'will-change:auto!important;mix-blend-mode:normal!important;' +
-                    'opacity:1!important;' +
                     '}' +
                     '#player-container-id #player,' +
                     '#player-container-id #movie_player,' +
@@ -1704,7 +1707,8 @@
                     'transform:none!important;object-fit:contain!important;}' +
                     '#movie_player.playing-mode .ytp-cued-thumbnail-overlay,' +
                     '#movie_player.playing-mode .ytp-cued-thumbnail-overlay-image{' +
-                    'opacity:0!important;visibility:hidden!important;' +
+                    'background-color:transparent!important;' +
+                    'background-image:none!important;' +
                     'pointer-events:none!important;}';
                 if (!appendEarly(nativeGeometryStyle)) {
                     setTimeout(function () {
@@ -1712,7 +1716,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-underlay-e26-r2-flatten';
+                    'visible-player-slot-native-underlay-e26-r3-safe-paint';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;
