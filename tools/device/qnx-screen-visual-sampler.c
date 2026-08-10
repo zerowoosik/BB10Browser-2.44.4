@@ -3,8 +3,9 @@
  *
  * Captures the final Screen composition in memory and prints aggregate
  * brightness/motion statistics. Screenshot pixels are not written by
- * default. An explicit --ppm PATH request writes the first captured frame so
- * an authorized visual investigation can inspect the final composition.
+ * default. An explicit --ppm PATH request or package-owned
+ * BB10_SCREENSHOT_PATH writes the first captured frame so an authorized
+ * visual investigation can inspect the final composition.
  */
 
 #include <screen/screen.h>
@@ -263,7 +264,11 @@ int main(int argc, char **argv)
 
     if (argc == 3 && strcmp(argv[1], "--ppm") == 0)
         ppm_path = argv[2];
-    else if (argc != 1) {
+    else if (argc == 1) {
+        ppm_path = getenv("BB10_SCREENSHOT_PATH");
+        if (ppm_path && !*ppm_path)
+            ppm_path = NULL;
+    } else {
         fprintf(stderr, "usage: %s [--ppm PATH]\n", argv[0]);
         return 2;
     }
