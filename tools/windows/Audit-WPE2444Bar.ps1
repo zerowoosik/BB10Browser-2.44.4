@@ -951,7 +951,9 @@ if ($ExpectedBuildId -ge 199) {
         )
 }
 if ($ExpectedBuildId -ge 200) {
-    $expectedNativeMediaHostContract = if (
+    $expectedNativeMediaHostContract = if ($ExpectedBuildId -ge 235) {
+        'BB10_WEBCORE_NATIVE_MEDIA_HOST_E26_R1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-source-over|mse=webkit-setting-disabled|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
+    } elseif (
             $ExpectedBuildId -ge 203 -or
             $BarRel -match 'B202-.*R5-') {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_V3|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=above-rgbx-native-plane|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
