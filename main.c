@@ -8200,6 +8200,7 @@ static void browser_apply_mobile_user_agent(void)
     int javascript_enabled;
     int trim_heavy_features;
     int media_playback_enabled = 1;
+    int web_audio_enabled = 0;
     int media_source_enabled;
     const char *policy_url;
 
@@ -8260,6 +8261,27 @@ static void browser_apply_mobile_user_agent(void)
                 media_source ? media_source : "default-on");
     }
 
+    {
+        char web_audio_buf[16];
+        const char *web_audio_source = NULL;
+
+        /* QNX has no autoaudiosink in this runtime. WebKit 2.44.4's
+         * createAutoAudioSink() connects a signal to the missing element
+         * without a NULL check, so an AudioContext can crash WebProcess even
+         * while ordinary H.264/AAC playback is correctly using mm-renderer.
+         * Keep the compiled Web Audio feature available for controlled
+         * experiments, but default only that unsafe runtime API to off. */
+        if (read_config_text(LOG_DIR "/web-audio.txt",
+                    "data/web-audio.txt", web_audio_buf,
+                    sizeof(web_audio_buf), &web_audio_source))
+            web_audio_enabled = browser_text_is_true(web_audio_buf) ? 1 : 0;
+        if (!media_playback_enabled)
+            web_audio_enabled = 0;
+        app_log("GATE10_WEB_AUDIO_SETTINGS enabled=%d source=%s contract=qnx-no-autoaudiosink-safe-default-r1",
+                web_audio_enabled,
+                web_audio_source ? web_audio_source : "default-off");
+    }
+
     /* E26 exposes the platform's real capability instead of replacing
      * MediaSource from injected JavaScript. QNX mm-renderer accepts one muxed
      * H.264/AAC stream, not separate MSE/DASH tracks. The ordinary GStreamer
@@ -8268,7 +8290,7 @@ static void browser_apply_mobile_user_agent(void)
         media_playback_enabled : 0;
     browser_set_bool_setting(settings,
             g_webkit_settings_set_enable_webaudio_fn,
-            "enable-webaudio", media_playback_enabled);
+            "enable-webaudio", web_audio_enabled);
     browser_set_bool_setting(settings,
             g_webkit_settings_set_enable_media_stream_fn,
             "enable-media-stream", 0);
@@ -8276,7 +8298,7 @@ static void browser_apply_mobile_user_agent(void)
             g_webkit_settings_set_enable_mediasource_fn,
             "enable-mediasource", media_source_enabled);
     app_log("GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1",
-            media_playback_enabled, media_playback_enabled,
+            media_playback_enabled, web_audio_enabled,
             media_source_enabled,
             g_gstreamer_dom_media_enabled ? "gstreamer" : "qnx-mmrenderer");
 
