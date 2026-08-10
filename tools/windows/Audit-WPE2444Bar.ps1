@@ -98,7 +98,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 232) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 239) {
+    '826d4dbc66797fc453c614e0b64605654d568c7bb3f911c5e2e2ead5e43c63b9'
+} elseif ($ExpectedBuildId -ge 232) {
     'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
 } elseif ($ExpectedBuildId -ge 231) {
     '4a1f8d8b85ea52a0e247debcb295c29b428da23e59bb2a18323a39f47b4a6304'
@@ -147,7 +149,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 232) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 232) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 239) {
+    [long]4785
+} elseif ($ExpectedBuildId -ge 232) {
     [long]4767
 } elseif ($ExpectedBuildId -ge 231) {
     [long]4768
@@ -1033,6 +1037,31 @@ if ($ExpectedBuildId -ge 236) {
                 'GATE10_MEDIA_SCREEN_METRICS window=',
                 'GATE10_MEDIA_SCREEN_FIRST_POST window='
             ) -MustBeAbsent
+    }
+}
+if ($ExpectedBuildId -ge 239) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'webkit_settings_set_media_playback_requires_user_gesture',
+            'GATE10_MEDIA_AUTOPLAY enabled=%d requires_user_gesture=%d available=%d source=%s contract=webkit-policy-no-js-bridge-r1'
+        )
+    if (-not $IntermediateE3AppBase) {
+        $qnxAudioPlugin = Join-Path $staging (
+            'lib\gstreamer-1.0\libgstqnxaudio.so')
+        if (-not (Test-Path -LiteralPath $qnxAudioPlugin -PathType Leaf)) {
+            throw 'Packaged B239 QNX audio plugin is missing'
+        }
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path $qnxAudioPlugin `
+            -Patterns @('BB10_QNX_AUDIO_PCM_SERIALIZATION_R2')
+        $qnxAudioPluginHash = (
+            Get-FileHash -Algorithm SHA256 -LiteralPath $qnxAudioPlugin
+        ).Hash.ToLowerInvariant()
+        if ($qnxAudioPluginHash -cne
+                'bad4c5871d10e879fb76a154f88776c6ef4e248a9e4c29aea37488f6d2ba1a97') {
+            throw 'Packaged B239 QNX audio plugin fingerprint mismatch'
+        }
     }
 }
 if ($ExpectedBuildId -ge 203) {
@@ -6814,6 +6843,11 @@ if ($settingsText -notmatch '(?m)^slack-captcha-probe=off\s*$') {
 if ($ExpectedBuildId -ge 200) {
     if ($settingsText -notmatch '(?m)^media-playback=on\s*$') {
         throw 'Packaged B200 settings must enable WebCore-owned QNX media playback'
+    }
+    if ($ExpectedBuildId -ge 239 -and
+            [regex]::Matches(
+                $settingsText, '(?m)^media-autoplay=on\r?$').Count -ne 1) {
+        throw 'Packaged B239 settings must enable WebKit autoplay exactly once'
     }
     foreach ($expectedB200ImageSetting in @(
         'fcp-image-admission=off',

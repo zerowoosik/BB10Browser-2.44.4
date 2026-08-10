@@ -8,7 +8,16 @@ param(
     [int]$PackageBuildId = 235,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$PinnedAppCommit =
-        '897c2134caaf89bed136cb05de274fc065f452cb'
+        '897c2134caaf89bed136cb05de274fc065f452cb',
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string]$ExpectedSettingsSha256 =
+        'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c',
+    [ValidateRange(1, 1048576)]
+    [long]$ExpectedSettingsBytes = 4767,
+    [ValidatePattern('^$|^[0-9a-f]{64}$')]
+    [string]$QnxAudioPluginSourceSha256 = '',
+    [ValidatePattern('^$|^[0-9a-f]{64}$')]
+    [string]$QnxAudioPluginSha256 = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,13 +27,13 @@ $buildId = $PackageBuildId
 $expectedAppCommit = $PinnedAppCommit
 $buildLabel = "B$buildId"
 $buildSlug = "b$buildId"
-$settingsSha256 =
-    'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
-$settingsBytes = [long]4767
+$settingsSha256 = $ExpectedSettingsSha256
+$settingsBytes = $ExpectedSettingsBytes
 $artifactVolume =
     'bb10browser-2444-artifacts-e26-qnx-native-underlay-r1'
 $appBaseArtifactVolume = 'bb10browser-2444-artifacts-e3-pgo-use-r4'
 $appBaseDepsVolume = 'bb10browser-2444-deps-e1-integrated-r3'
+$qnxAudioDepsVolume = 'bb10browser-2444-deps-e10-gstreamer-dom-r2'
 $toolchainVolume = 'bb10browser-2444-toolchain-r1'
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image =
@@ -33,6 +42,7 @@ $engineManifestName =
     'E26_QNX_NATIVE_UNDERLAY_R1_ENGINE_MANIFEST.txt'
 $engineCompleteName =
     'E26_QNX_NATIVE_UNDERLAY_R1_COMPLETE.sha256'
+$qnxAudioPluginPath = ''
 
 $b233Inputs = @{
     Debug = [pscustomobject]@{
@@ -334,6 +344,150 @@ function Write-RuntimeHashManifest {
         $manifestPath, $rows, [Text.Encoding]::ASCII)
 }
 
+function Build-QnxAudioPlugin {
+    if ([string]::IsNullOrWhiteSpace($QnxAudioPluginSourceSha256) -and
+            [string]::IsNullOrWhiteSpace($QnxAudioPluginSha256)) {
+        return ''
+    }
+    if ([string]::IsNullOrWhiteSpace($QnxAudioPluginSourceSha256) -or
+            [string]::IsNullOrWhiteSpace($QnxAudioPluginSha256)) {
+        throw 'QNX audio plugin source and binary SHA256 values must be supplied together'
+    }
+
+    $sourceRelative = 'tools/media/gst-qnxaudiosink.c'
+    $cacheRoot = Join-Path $AppRoot (
+        ".bb10-build\$buildLabel-qnxaudio-pcm-serialization-r2")
+    $cachePath = Join-Path $cacheRoot 'libgstqnxaudio.so'
+    if (Test-Path -LiteralPath $cachePath -PathType Leaf) {
+        if ((Get-LowerSha256 $cachePath) -cne $QnxAudioPluginSha256) {
+            throw "$buildLabel cached QNX audio plugin fingerprint mismatch"
+        }
+        Assert-AsciiMarkers -Path $cachePath -Patterns @(
+            'BB10_QNX_AUDIO_PCM_SERIALIZATION_R2')
+        return $cachePath
+    }
+
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fffffff'
+    $workRoot = Join-Path $AppRoot ".qnx-audio-build-$buildSlug-$stamp"
+    $archivePath = Join-Path $workRoot 'source.tar'
+    $sourceRoot = Join-Path $workRoot 'source'
+    $outputRoot = Join-Path $workRoot 'output'
+    $sourcePath = Join-Path $sourceRoot $sourceRelative
+    $candidatePath = Join-Path $outputRoot 'libgstqnxaudio.so'
+    $containerName = "bb10browser44-qnxaudio-$buildSlug-$stamp"
+    $containerId = ''
+    try {
+        New-Item -ItemType Directory -Path $workRoot | Out-Null
+        New-Item -ItemType Directory -Path $sourceRoot | Out-Null
+        New-Item -ItemType Directory -Path $outputRoot | Out-Null
+        & git -C $AppRoot archive --format=tar --output=$archivePath `
+            $expectedAppCommit $sourceRelative
+        if ($LASTEXITCODE -ne 0) {
+            throw "$buildLabel could not archive the pinned QNX audio source"
+        }
+        & tar -xf $archivePath -C $sourceRoot
+        if ($LASTEXITCODE -ne 0 -or
+                -not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            throw "$buildLabel could not extract the pinned QNX audio source"
+        }
+        if ((Get-LowerSha256 $sourcePath) -cne
+                $QnxAudioPluginSourceSha256) {
+            throw "$buildLabel QNX audio source fingerprint mismatch"
+        }
+
+        $program = @'
+set -Eeuo pipefail
+toolchain_root=/toolchain/qnx800
+abi=arm-blackberry-qnx8eabi
+export BB10_QNX_ROOT=$toolchain_root
+export QNX_HOST=$toolchain_root/x86_64-linux
+export QNX_TARGET=$toolchain_root/$abi
+export QNX_PREBUILT=$QNX_HOST/$abi
+export QNX_PREBUILT_GCCLIB=$QNX_PREBUILT/lib64/gcc/$abi/9.3.0
+export QNX_INC=$toolchain_root/include
+export PATH=$toolchain_root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LD_LIBRARY_PATH=$QNX_PREBUILT/lib64
+export PKG_CONFIG_PATH=
+export PKG_CONFIG_SYSROOT_DIR=
+export PKG_CONFIG_LIBDIR=/deps/prefix/lib/pkgconfig:/deps/prefix/share/pkgconfig
+source=/work/gst-qnxaudiosink.c
+output=/work/libgstqnxaudio.so
+$abi-gcc -O2 -g0 -Wall -Wextra -Werror -fPIC -shared \
+  -Wl,--as-needed -Wl,-soname,libgstqnxaudio.so \
+  -o "$output" "$source" \
+  $(pkg-config --cflags --libs gstreamer-audio-1.0) -lasound
+file "$output" | grep -Fq 'ELF 32-bit LSB shared object, ARM'
+$abi-readelf -d "$output" > /work/dynamic.txt
+sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' \
+  /work/dynamic.txt | sort -u > /work/needed.txt
+printf '%s\n' \
+  libasound.so.2 \
+  libc.so.3 \
+  libglib-2.0.so.0 \
+  libgobject-2.0.so.0 \
+  libgstaudio-1.0.so.0 \
+  libgstreamer-1.0.so.0 | sort -u > /work/expected-needed.txt
+diff -u /work/expected-needed.txt /work/needed.txt
+! grep -Fq '(TEXTREL)' /work/dynamic.txt
+grep -aFq BB10_QNX_AUDIO_PCM_SERIALIZATION_R2 "$output"
+$abi-strip --strip-unneeded "$output"
+grep -aFq BB10_QNX_AUDIO_PCM_SERIALIZATION_R2 "$output"
+echo WPE2444_QNX_AUDIO_PLUGIN_R2_OK=1
+'@
+        $programLf = $program.Replace("`r`n", "`n")
+        $encoded = [Convert]::ToBase64String(
+            [Text.Encoding]::UTF8.GetBytes($programLf))
+        $arguments = @(
+            'create',
+            '--name', $containerName,
+            '--network', 'none',
+            '--mount',
+                "type=volume,src=$qnxAudioDepsVolume,dst=/deps,readonly",
+            '--mount',
+                "type=volume,src=$toolchainVolume,dst=/toolchain,readonly",
+            $image,
+            'bash', '-lc',
+            "printf %s $encoded|base64 -d|bash"
+        )
+        $containerId = (& $docker @arguments).Trim()
+        if ($LASTEXITCODE -ne 0 -or
+                $containerId -cnotmatch '^[0-9a-f]{64}$') {
+            throw "$buildLabel could not create the QNX audio build container"
+        }
+        & $docker cp $sourcePath (
+            $containerId + ':/work/gst-qnxaudiosink.c')
+        if ($LASTEXITCODE -ne 0) {
+            throw "$buildLabel could not copy QNX audio source into Docker"
+        }
+        & $docker start --attach $containerId
+        if ($LASTEXITCODE -ne 0) {
+            throw "$buildLabel QNX audio plugin compile failed"
+        }
+        & $docker cp ($containerId + ':/work/libgstqnxaudio.so') `
+            $candidatePath
+        if ($LASTEXITCODE -ne 0 -or
+                -not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
+            throw "$buildLabel could not export the QNX audio plugin"
+        }
+        if ((Get-LowerSha256 $candidatePath) -cne $QnxAudioPluginSha256) {
+            throw "$buildLabel QNX audio plugin fingerprint mismatch"
+        }
+        Assert-AsciiMarkers -Path $candidatePath -Patterns @(
+            'BB10_QNX_AUDIO_PCM_SERIALIZATION_R2')
+        New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+        Move-Item -LiteralPath $candidatePath -Destination $cachePath
+        return $cachePath
+    }
+    finally {
+        if ($containerId) {
+            & $docker rm -f $containerId | Out-Null
+        }
+        if (Test-Path -LiteralPath $workRoot) {
+            Remove-Item -Recurse -Force -LiteralPath $workRoot
+        }
+    }
+}
+
 function Build-AppBase {
     param([Parameter(Mandatory = $true)][string]$Flavor)
     $barRel =
@@ -484,11 +638,39 @@ function Build-FinalBar {
             $settingsSha256) {
         throw "$buildLabel $Flavor settings overlay fingerprint mismatch"
     }
+    if ($qnxAudioPluginPath) {
+        $stagedQnxAudioPlugin = Join-Path $staging (
+            'lib\gstreamer-1.0\libgstqnxaudio.so')
+        if (-not (Test-Path -LiteralPath $stagedQnxAudioPlugin -PathType Leaf)) {
+            throw "$buildLabel inherited QNX audio plugin path is missing"
+        }
+        Copy-Item -Force -LiteralPath $qnxAudioPluginPath `
+            -Destination $stagedQnxAudioPlugin
+        if ((Get-LowerSha256 $stagedQnxAudioPlugin) -cne
+                $QnxAudioPluginSha256) {
+            throw "$buildLabel staged QNX audio plugin fingerprint mismatch"
+        }
+        Assert-AsciiMarkers -Path $stagedQnxAudioPlugin -Patterns @(
+            'BB10_QNX_AUDIO_PCM_SERIALIZATION_R2')
+    }
     Assert-AsciiMarkers -Path (
         Join-Path $staging 'BB10Browser44') -Patterns @(
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_E26_R1',
         'GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1'
     )
+    if ($buildId -ge 239) {
+        Assert-AsciiMarkers -Path (
+            Join-Path $staging 'BB10Browser44') -Patterns @(
+            'webkit_settings_set_media_playback_requires_user_gesture',
+            'GATE10_MEDIA_AUTOPLAY enabled=%d requires_user_gesture=%d available=%d source=%s contract=webkit-policy-no-js-bridge-r1'
+        )
+        $settingsText = [IO.File]::ReadAllText(
+            (Join-Path $staging 'data\settings.conf'))
+        if ([Regex]::Matches(
+                $settingsText, '(?m)^media-autoplay=on\r?$').Count -ne 1) {
+            throw "$buildLabel must enable WebKit media autoplay exactly once"
+        }
+    }
     if ($buildId -ge 237) {
         Assert-AsciiMarkers -Path (
             Join-Path $staging 'BB10Browser44') -Patterns @(
@@ -715,6 +897,24 @@ function Build-FinalBar {
     )) {
         Add-UniqueManifestRow $packageLines $row.Key $row.Value
     }
+    if ($qnxAudioPluginPath) {
+        foreach ($row in @(
+            [pscustomobject]@{
+                Key = 'qnx_audio_lifecycle'
+                Value = 'pcm-instance-and-process-open-close-serialized-r2'
+            },
+            [pscustomobject]@{
+                Key = 'qnx_audio_source_sha256'
+                Value = $QnxAudioPluginSourceSha256
+            },
+            [pscustomobject]@{
+                Key = 'qnx_audio_plugin_sha256'
+                Value = $QnxAudioPluginSha256
+            }
+        )) {
+            Add-UniqueManifestRow $packageLines $row.Key $row.Value
+        }
+    }
     [IO.File]::WriteAllLines(
         $packageInputs, $packageLines, [Text.Encoding]::ASCII)
 
@@ -825,6 +1025,13 @@ function Build-FinalBar {
                     'assets\browser-integration.js')
             }
         )
+        if ($qnxAudioPluginPath) {
+            $essentialEntries += [pscustomobject]@{
+                Name = 'native/lib/gstreamer-1.0/libgstqnxaudio.so'
+                Path = Join-Path $staging (
+                    'lib\gstreamer-1.0\libgstqnxaudio.so')
+            }
+        }
         foreach ($entry in $essentialEntries) {
             $archiveSha = Get-BytesSha256 (
                 Get-ZipEntryBytes -Archive $archive -Name $entry.Name)
@@ -859,6 +1066,18 @@ function Build-FinalBar {
         screen_post_diagnostics = $screenPostDiagnostics
         pgo_stage = 'e3-use-retained'
         image_subsampling = 'e8-r3-retained'
+        media_autoplay = $(if ($buildId -ge 239) {
+            'webkit-user-gesture-not-required'
+        } else {
+            'inherited'
+        })
+        qnx_audio_lifecycle = $(if ($qnxAudioPluginPath) {
+            'pcm-instance-and-process-open-close-serialized-r2'
+        } else {
+            'inherited'
+        })
+        qnx_audio_source_sha256 = $QnxAudioPluginSourceSha256
+        qnx_audio_plugin_sha256 = $QnxAudioPluginSha256
         bar_sha256 = Get-LowerSha256 $outputPath
         entry_sha256 = Get-LowerSha256 (
             Join-Path $staging 'BB10Browser44')
@@ -909,18 +1128,31 @@ $trackedChanges = @(
 if ($LASTEXITCODE -ne 0 -or $trackedChanges.Count -ne 0) {
     throw "$buildLabel packaging requires a clean tracked E23 worktree"
 }
+if ($buildId -ge 239 -and
+        ([string]::IsNullOrWhiteSpace($QnxAudioPluginSourceSha256) -or
+         [string]::IsNullOrWhiteSpace($QnxAudioPluginSha256))) {
+    throw "$buildLabel requires the serialized QNX audio plugin fingerprints"
+}
+$hasQnxAudioOverride =
+    -not [string]::IsNullOrWhiteSpace($QnxAudioPluginSourceSha256) -or
+    -not [string]::IsNullOrWhiteSpace($QnxAudioPluginSha256)
 $volumeNames = @(& $docker volume ls --format '{{.Name}}')
 if ($LASTEXITCODE -ne 0) {
     throw 'Could not list Docker volumes'
 }
-foreach ($requiredVolume in @(
+$requiredVolumes = @(
     $artifactVolume, $appBaseArtifactVolume, $appBaseDepsVolume,
     $toolchainVolume
-)) {
+)
+if ($hasQnxAudioOverride) {
+    $requiredVolumes += $qnxAudioDepsVolume
+}
+foreach ($requiredVolume in $requiredVolumes) {
     if ($requiredVolume -notin $volumeNames) {
         throw "Required $buildLabel Docker volume is missing: $requiredVolume"
     }
 }
+$qnxAudioPluginPath = Build-QnxAudioPlugin
 
 $flavors = if ($BuildFlavor -ceq 'Both') {
     @('Debug', 'Release')
