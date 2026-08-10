@@ -554,6 +554,10 @@ function Build-FinalBar {
             @("$stagedEngineSha  lib/libWPEWebKit-2.0.so.1"),
             [Text.Encoding]::ASCII)
     }
+    $activeScrollManifest = Join-Path $staging (
+        'lib\build-provenance\scroll-priority-v12-staged-sha256.txt')
+    $pgoStagedManifest = Join-Path $staging (
+        'lib\build-provenance\e3-pgo-use-staged-sha256.txt')
 
     $packageInputs = Join-Path $staging (
         'lib\build-provenance\PACKAGE_INPUTS.txt')
@@ -577,6 +581,12 @@ function Build-FinalBar {
         'scroll_priority_active_staged_engine_sha256') $stagedEngineSha
     Set-ExactManifestRow $packageLines (
         'pgo_stage_staged_engine_sha256') $stagedEngineSha
+    Set-ExactManifestRow $packageLines (
+        'scroll_priority_active_staged_hash_manifest_sha256') (
+            Get-LowerSha256 $activeScrollManifest)
+    Set-ExactManifestRow $packageLines (
+        'pgo_stage_staged_hash_manifest_sha256') (
+            Get-LowerSha256 $pgoStagedManifest)
     foreach ($row in @(
         [pscustomobject]@{
             Key = 'e26_engine_artifact_volume'
@@ -605,6 +615,22 @@ function Build-FinalBar {
         [pscustomobject]@{
             Key = 'e26_media_source_runtime'
             Value = 'off'
+        },
+        [pscustomobject]@{
+            Key = 'e26_gstreamer_dom_runtime'
+            Value = 'off'
+        },
+        [pscustomobject]@{
+            Key = 'e26_video'
+            Value = 'on'
+        },
+        [pscustomobject]@{
+            Key = 'e26_web_audio'
+            Value = 'on'
+        },
+        [pscustomobject]@{
+            Key = 'e26_external_holepunch'
+            Value = 'on-webcore-owned'
         },
         [pscustomobject]@{
             Key = 'e26_codecs'
