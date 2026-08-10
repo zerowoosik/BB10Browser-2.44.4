@@ -353,7 +353,9 @@ function Build-AppBase {
             PinnedAppCommit = $expectedAppCommit
             IntermediateE3AppBase = $true
         }
-        & $builder @arguments
+        # Keep the nested builder's diagnostics visible without allowing its
+        # success-stream records to become part of this function's return.
+        & $builder @arguments | Out-Host
         if (-not $?) {
             throw "B235 app-base build failed: $Flavor"
         }
