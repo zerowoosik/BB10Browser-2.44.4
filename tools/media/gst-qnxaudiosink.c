@@ -40,7 +40,7 @@ GST_DEBUG_CATEGORY_STATIC(gst_qnx_audio_sink_debug);
  * video pipeline on another GStreamer thread, so protect both a handle's I/O
  * lifetime and process-wide open/close operations. */
 static GMutex qnx_audio_lifecycle_lock;
-static const char qnx_audio_lifecycle_contract[] G_GNUC_USED =
+static const char qnx_audio_lifecycle_contract[] __attribute__((used)) =
     "BB10_QNX_AUDIO_PCM_SERIALIZATION_R2";
 
 static GstStaticPadTemplate qnx_audio_sink_template =
