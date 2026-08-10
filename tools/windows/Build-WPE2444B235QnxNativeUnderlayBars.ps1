@@ -308,12 +308,13 @@ echo WPE2444_E26_EXPORT_OK=1
 
 function Write-RuntimeHashManifest {
     param([Parameter(Mandatory = $true)][string]$Staging)
-    $manifestPath = Join-Path $Staging
-        'lib\build-provenance\runtime-windows-sha256.txt'
+    $manifestPath = Join-Path $Staging (
+        'lib\build-provenance\runtime-windows-sha256.txt')
     $prefix = $Staging.TrimEnd('\') + '\'
     $rows = [Collections.Generic.List[string]]::new()
-    foreach ($file in Get-ChildItem -LiteralPath $Staging -Recurse
-            -File -Force | Sort-Object FullName) {
+    $runtimeFiles = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force |
+        Sort-Object FullName)
+    foreach ($file in $runtimeFiles) {
         if ($file.FullName -ceq $manifestPath) {
             continue
         }
@@ -340,8 +341,8 @@ function Build-AppBase {
         }
         $runtimeVolume =
             "bb10browser-2444-runtime-b235-e26-app-base-$($Flavor.ToLowerInvariant())"
-        $builder = Join-Path $AppRoot
-            'tools\windows\Build-WPE2444Bar.ps1'
+        $builder = Join-Path $AppRoot (
+            'tools\windows\Build-WPE2444Bar.ps1')
         $arguments = @(
             '-OutputBar', $barRel,
             '-ArtifactVolume', $appBaseArtifactVolume,
@@ -389,9 +390,10 @@ function Build-FinalBar {
             ConvertFrom-Json
     $baseStaging = [IO.Path]::GetFullPath(
         [string](Get-RequiredProperty $baseProvenance 'staging_dir'))
-    if ([int](Get-RequiredProperty $baseProvenance 'build_id') -ne 233 -or
-            [string](Get-RequiredProperty
-                $baseProvenance 'build_flavor') -cne $Flavor -or
+    $baseBuildId = [int](Get-RequiredProperty $baseProvenance 'build_id')
+    $baseFlavor = [string](Get-RequiredProperty $baseProvenance 'build_flavor')
+    if ($baseBuildId -ne 233 -or
+            $baseFlavor -cne $Flavor -or
             -not (Test-Path -LiteralPath $baseStaging
                 -PathType Container)) {
         throw "B233 $Flavor provenance contract mismatch"
@@ -402,13 +404,13 @@ function Build-FinalBar {
             Sha = $base.EntrySha
         },
         [pscustomobject]@{
-            Path = Join-Path $baseStaging
-                'lib\libWPEWebKit-2.0.so.1'
+            Path = Join-Path $baseStaging (
+                'lib\libWPEWebKit-2.0.so.1')
             Sha = $base.StagedEngineSha
         },
         [pscustomobject]@{
-            Path = Join-Path $baseStaging
-                'lib\libWPEBackend-bb10.so'
+            Path = Join-Path $baseStaging (
+                'lib\libWPEBackend-bb10.so')
             Sha = $base.BackendSha
         }
     )) {
@@ -422,22 +424,23 @@ function Build-FinalBar {
             ConvertFrom-Json
     $appStaging = [IO.Path]::GetFullPath(
         [string](Get-RequiredProperty $appProvenance 'staging_dir'))
-    $appDescriptorEntry =
-        [string](Get-RequiredProperty
-            $appProvenance 'package_descriptor_entry')
-    if ([string](Get-RequiredProperty
-            $appProvenance 'app_commit') -cne $expectedAppCommit -or
-            [int](Get-RequiredProperty
-                $appProvenance 'build_id') -ne $buildId -or
-            [string](Get-RequiredProperty
-                $appProvenance 'build_flavor') -cne $Flavor -or
-            [string](Get-RequiredProperty
-                $appProvenance 'settings_sha256') -cne $settingsSha256 -or
-            [long](Get-RequiredProperty
-                $appProvenance 'settings_bytes') -ne $settingsBytes -or
+    $appDescriptorEntry = [string](Get-RequiredProperty $appProvenance (
+        'package_descriptor_entry'))
+    $appCommit = [string](Get-RequiredProperty $appProvenance 'app_commit')
+    $appBuildId = [int](Get-RequiredProperty $appProvenance 'build_id')
+    $appFlavor = [string](Get-RequiredProperty $appProvenance 'build_flavor')
+    $appSettingsSha = [string](Get-RequiredProperty $appProvenance (
+        'settings_sha256'))
+    $appSettingsBytes = [long](Get-RequiredProperty $appProvenance (
+        'settings_bytes'))
+    $appBarSha = [string](Get-RequiredProperty $appProvenance 'bar_sha256')
+    if ($appCommit -cne $expectedAppCommit -or
+            $appBuildId -ne $buildId -or
+            $appFlavor -cne $Flavor -or
+            $appSettingsSha -cne $settingsSha256 -or
+            $appSettingsBytes -ne $settingsBytes -or
             (Get-LowerSha256 $AppBase.Bar) -cne
-                [string](Get-RequiredProperty
-                    $appProvenance 'bar_sha256') -or
+                $appBarSha -or
             -not (Test-Path -LiteralPath $appStaging
                 -PathType Container)) {
         throw "B235 $Flavor app-base provenance contract mismatch"
@@ -489,22 +492,22 @@ function Build-FinalBar {
     Export-E26Artifacts @exportArguments
     $binaryRows = @(
         [pscustomobject]@{
-            Source = Join-Path $exportRoot
-                'binaries\libWPEWebKit-2.0.so.1'
-            Destination = Join-Path $staging
-                'lib\libWPEWebKit-2.0.so.1'
+            Source = Join-Path $exportRoot (
+                'binaries\libWPEWebKit-2.0.so.1')
+            Destination = Join-Path $staging (
+                'lib\libWPEWebKit-2.0.so.1')
         },
         [pscustomobject]@{
-            Source = Join-Path $exportRoot
-                'binaries\WPEWebProcess.bin'
-            Destination = Join-Path $staging
-                'libexec\wpe-webkit-2.0\WPEWebProcess.bin'
+            Source = Join-Path $exportRoot (
+                'binaries\WPEWebProcess.bin')
+            Destination = Join-Path $staging (
+                'libexec\wpe-webkit-2.0\WPEWebProcess.bin')
         },
         [pscustomobject]@{
-            Source = Join-Path $exportRoot
-                'binaries\WPENetworkProcess.bin'
-            Destination = Join-Path $staging
-                'libexec\wpe-webkit-2.0\WPENetworkProcess.bin'
+            Source = Join-Path $exportRoot (
+                'binaries\WPENetworkProcess.bin')
+            Destination = Join-Path $staging (
+                'libexec\wpe-webkit-2.0\WPENetworkProcess.bin')
         }
     )
     foreach ($row in $binaryRows) {
@@ -518,8 +521,8 @@ function Build-FinalBar {
             $row.Destination)
     }
 
-    $stagedEngine = Join-Path $staging
-        'lib\libWPEWebKit-2.0.so.1'
+    $stagedEngine = Join-Path $staging (
+        'lib\libWPEWebKit-2.0.so.1')
     $stagedEngineSha = Get-LowerSha256 $stagedEngine
     Assert-AsciiMarkers -Path $stagedEngine -Patterns @(
         'BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1',
@@ -529,11 +532,12 @@ function Build-FinalBar {
         'BB10_WPE2444_QNX_NATIVE_UNDERLAY_ALPHA_E26_R1'
     )
 
-    $evidenceDestination = Join-Path $staging
-        'lib\build-provenance\e26-native-underlay-r1'
+    $evidenceDestination = Join-Path $staging (
+        'lib\build-provenance\e26-native-underlay-r1')
     New-Item -ItemType Directory -Path $evidenceDestination | Out-Null
-    foreach ($file in Get-ChildItem -LiteralPath (
-            Join-Path $exportRoot 'evidence') -File -Force) {
+    $exportEvidence = Join-Path $exportRoot 'evidence'
+    $evidenceFiles = @(Get-ChildItem -LiteralPath $exportEvidence -File -Force)
+    foreach ($file in $evidenceFiles) {
         Copy-Item -LiteralPath $file.FullName -Destination (
             Join-Path $evidenceDestination $file.Name)
     }
@@ -556,8 +560,8 @@ function Build-FinalBar {
             [Text.Encoding]::ASCII)
     }
 
-    $packageInputs = Join-Path $staging
-        'lib\build-provenance\PACKAGE_INPUTS.txt'
+    $packageInputs = Join-Path $staging (
+        'lib\build-provenance\PACKAGE_INPUTS.txt')
     $packageLines = [Collections.Generic.List[string]]::new()
     foreach ($line in Get-Content -LiteralPath $packageInputs) {
         $packageLines.Add([string]$line)
@@ -717,14 +721,14 @@ function Build-FinalBar {
             [pscustomobject]@{
                 Name =
                     'native/libexec/wpe-webkit-2.0/WPEWebProcess.bin'
-                Path = Join-Path $staging
-                    'libexec\wpe-webkit-2.0\WPEWebProcess.bin'
+                Path = Join-Path $staging (
+                    'libexec\wpe-webkit-2.0\WPEWebProcess.bin')
             },
             [pscustomobject]@{
                 Name =
                     'native/libexec/wpe-webkit-2.0/WPENetworkProcess.bin'
-                Path = Join-Path $staging
-                    'libexec\wpe-webkit-2.0\WPENetworkProcess.bin'
+                Path = Join-Path $staging (
+                    'libexec\wpe-webkit-2.0\WPENetworkProcess.bin')
             },
             [pscustomobject]@{
                 Name = 'native/data/settings.conf'
@@ -732,8 +736,8 @@ function Build-FinalBar {
             },
             [pscustomobject]@{
                 Name = 'native/assets/browser-integration.js'
-                Path = Join-Path $staging
-                    'assets\browser-integration.js'
+                Path = Join-Path $staging (
+                    'assets\browser-integration.js')
             }
         )
         foreach ($entry in $essentialEntries) {
@@ -776,11 +780,11 @@ function Build-FinalBar {
             Join-Path $staging 'lib\libWPEBackend-bb10.so')
         engine_sha256 = $stagedEngineSha
         web_process_sha256 = Get-LowerSha256 (
-            Join-Path $staging
-                'libexec\wpe-webkit-2.0\WPEWebProcess.bin')
+            Join-Path $staging (
+                'libexec\wpe-webkit-2.0\WPEWebProcess.bin'))
         network_process_sha256 = Get-LowerSha256 (
-            Join-Path $staging
-                'libexec\wpe-webkit-2.0\WPENetworkProcess.bin')
+            Join-Path $staging (
+                'libexec\wpe-webkit-2.0\WPENetworkProcess.bin'))
         settings_sha256 = $settingsSha256
         settings_bytes = $settingsBytes
         browser_integration_sha256 = Get-LowerSha256 (
