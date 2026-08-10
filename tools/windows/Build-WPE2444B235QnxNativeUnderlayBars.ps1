@@ -3,14 +3,21 @@ param(
     [string]$BuildFlavor = 'Both',
     [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E23',
     [string]$B233Root = 'C:\bb10dev\BB10Browser44-E10',
-    [switch]$SkipAppBaseBuild
+    [switch]$SkipAppBaseBuild,
+    [ValidateRange(235, 65535)]
+    [int]$PackageBuildId = 235,
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string]$PinnedAppCommit =
+        '897c2134caaf89bed136cb05de274fc065f452cb'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$buildId = 235
-$expectedAppCommit = '897c2134caaf89bed136cb05de274fc065f452cb'
+$buildId = $PackageBuildId
+$expectedAppCommit = $PinnedAppCommit
+$buildLabel = "B$buildId"
+$buildSlug = "b$buildId"
 $settingsSha256 =
     'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
 $settingsBytes = [long]4767
@@ -330,19 +337,19 @@ function Write-RuntimeHashManifest {
 function Build-AppBase {
     param([Parameter(Mandatory = $true)][string]$Flavor)
     $barRel =
-        "BB10Browser44-WPE2444-B235-E26AppBase-$Flavor-Rooted.bar"
+        "BB10Browser44-WPE2444-$buildLabel-E26AppBase-$Flavor-Rooted.bar"
     $barPath = Join-Path $AppRoot $barRel
     $provenancePath = "$barPath.provenance.json"
     if ((Test-Path -LiteralPath $barPath) -xor
             (Test-Path -LiteralPath $provenancePath)) {
-        throw "Partial B235 app-base output exists: $Flavor"
+        throw "Partial $buildLabel app-base output exists: $Flavor"
     }
     if (-not (Test-Path -LiteralPath $barPath -PathType Leaf)) {
         if ($SkipAppBaseBuild) {
-            throw "B235 app-base is missing while SkipAppBaseBuild is set: $Flavor"
+            throw "$buildLabel app-base is missing while SkipAppBaseBuild is set: $Flavor"
         }
         $runtimeVolume =
-            "bb10browser-2444-runtime-b235-e26-app-base-$($Flavor.ToLowerInvariant())"
+            "bb10browser-2444-runtime-$buildSlug-e26-app-base-$($Flavor.ToLowerInvariant())"
         $builder = Join-Path $AppRoot (
             'tools\windows\Build-WPE2444Bar.ps1')
         $arguments = @{
@@ -360,7 +367,7 @@ function Build-AppBase {
         # success-stream records to become part of this function's return.
         & $builder @arguments | Out-Host
         if (-not $?) {
-            throw "B235 app-base build failed: $Flavor"
+            throw "$buildLabel app-base build failed: $Flavor"
         }
     }
     return [pscustomobject]@{
@@ -382,7 +389,7 @@ function Build-FinalBar {
         $AppBase.Provenance, $docker
     )) {
         if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-            throw "Required B235 package input is missing: $requiredPath"
+            throw "Required $buildLabel package input is missing: $requiredPath"
         }
     }
     if ((Get-LowerSha256 $baseBar) -cne $base.BarSha) {
@@ -445,11 +452,11 @@ function Build-FinalBar {
             (Get-LowerSha256 $AppBase.Bar) -cne
                 $appBarSha -or
             -not (Test-Path -LiteralPath $appStaging -PathType Container)) {
-        throw "B235 $Flavor app-base provenance contract mismatch"
+        throw "$buildLabel $Flavor app-base provenance contract mismatch"
     }
 
     $outputRel =
-        "BB10Browser44-WPE2444-B235-E26QnxNativeUnderlayR1-$Flavor-Rooted.bar"
+        "BB10Browser44-WPE2444-$buildLabel-E26QnxNativeUnderlayR1-$Flavor-Rooted.bar"
     $outputPath = Join-Path $AppRoot $outputRel
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $safeOutput = [IO.Path]::GetFileNameWithoutExtension($outputRel)
@@ -460,13 +467,13 @@ function Build-FinalBar {
     $descriptorPath = Join-Path $AppRoot $descriptorName
     $descriptorEntry = "native/$descriptorName"
     $containerName =
-        "bb10browser44-e26-b235-$($Flavor.ToLowerInvariant())-$stamp"
+        "bb10browser44-e26-$buildSlug-$($Flavor.ToLowerInvariant())-$stamp"
     foreach ($newPath in @(
         $outputPath, "$outputPath.provenance.json", $staging,
         $exportRoot, $descriptorPath
     )) {
         if (Test-Path -LiteralPath $newPath) {
-            throw "Refusing to overwrite B235 output: $newPath"
+            throw "Refusing to overwrite $buildLabel output: $newPath"
         }
     }
 
@@ -475,7 +482,7 @@ function Build-FinalBar {
     if ((Get-LowerSha256 (
             Join-Path $staging 'data\settings.conf')) -cne
             $settingsSha256) {
-        throw "B235 $Flavor settings overlay fingerprint mismatch"
+        throw "$buildLabel $Flavor settings overlay fingerprint mismatch"
     }
     Assert-AsciiMarkers -Path (
         Join-Path $staging 'BB10Browser44') -Patterns @(
@@ -483,11 +490,20 @@ function Build-FinalBar {
         'GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1'
     )
     $screenPostDiagnostics = if ($Flavor -ceq 'Debug') {
+        $diagnosticMarker = if ($buildId -ge 236) {
+            'BB10_QNX_MEDIA_SCREEN_METRICS_R1'
+        } else {
+            'contract=actual-screen-post-e26-r1'
+        }
         Assert-AsciiMarkers -Path (
             Join-Path $staging 'BB10Browser44') -Patterns @(
-            'contract=actual-screen-post-e26-r1'
+            $diagnosticMarker
         )
-        'actual-screen-post-e26-r1'
+        if ($buildId -ge 236) {
+            'qnx-screen-window-metrics-r1'
+        } else {
+            'actual-screen-post-e26-r1'
+        }
     } else {
         'release-off'
     }
@@ -578,7 +594,7 @@ function Build-FinalBar {
         $packageLines.Add([string]$line)
     }
     Set-ExactManifestRow $packageLines 'package_profile' (
-        'b235-e3-pgo-use-e26-qnx-native-underlay-r1')
+        "$buildSlug-e3-pgo-use-e26-qnx-native-underlay-r1")
     Set-ExactManifestRow $packageLines 'build_id_override' "$buildId"
     Set-ExactManifestRow $packageLines 'app_commit' $expectedAppCommit
     Set-ExactManifestRow $packageLines 'package_descriptor_name' (
@@ -688,7 +704,7 @@ function Build-FinalBar {
     if ([Regex]::Matches(
             $descriptorText,
             [Regex]::Escape($appStagingLeaf)).Count -lt 1) {
-        throw 'B235 app-base descriptor does not reference its staging tree'
+        throw "$buildLabel app-base descriptor does not reference its staging tree"
     }
     $descriptorText =
         $descriptorText.Replace($appStagingLeaf, $stagingLeaf)
@@ -705,14 +721,14 @@ function Build-FinalBar {
             $descriptorText.Contains('BB10_WPE_GSTREAMER_DOM_MEDIA') -or
             $descriptorText.Contains('BB10_WPE_E23_OPENMAX_TEXTUREMAPPER') -or
             $descriptorText.Contains('WEBKIT_GST_DISABLE_GL_SINK')) {
-        throw 'B235 app-base descriptor media environment anchor is invalid'
+        throw "$buildLabel app-base descriptor media environment anchor is invalid"
     }
     $descriptorText = $descriptorText.Replace(
         $libraryAnchor, $libraryAnchor + [Environment]::NewLine +
             $mediaEnvironment)
     if ([Regex]::Matches(
-            $descriptorText, '<buildId>235</buildId>').Count -ne 1) {
-        throw 'B235 descriptor build ID contract failed'
+            $descriptorText, "<buildId>$buildId</buildId>").Count -ne 1) {
+        throw "$buildLabel descriptor build ID contract failed"
     }
     [IO.File]::WriteAllText(
         $descriptorPath, $descriptorText,
@@ -725,14 +741,14 @@ function Build-FinalBar {
     try {
         & blackberry-nativepackager -package $outputPath $descriptorName
         if ($LASTEXITCODE -ne 0) {
-            throw "B235 $Flavor BAR packaging failed"
+            throw "$buildLabel $Flavor BAR packaging failed"
         }
     }
     finally {
         Pop-Location
     }
     if (-not (Test-Path -LiteralPath $outputPath -PathType Leaf)) {
-        throw "B235 $Flavor BAR was not created"
+        throw "$buildLabel $Flavor BAR was not created"
     }
 
     $archive = [IO.Compression.ZipFile]::OpenRead($outputPath)
@@ -791,13 +807,13 @@ function Build-FinalBar {
     }
 
     $provenance = [pscustomobject][ordered]@{
-        schema = 'wpe2444-b235-e26-qnx-native-underlay-bar-r1'
+        schema = "wpe2444-$buildSlug-e26-qnx-native-underlay-bar-r1"
         status = 'pass'
         app_commit = $expectedAppCommit
         build_id = $buildId
         build_flavor = $Flavor
         package_profile =
-            'b235-e3-pgo-use-e26-qnx-native-underlay-r1'
+            "$buildSlug-e3-pgo-use-e26-qnx-native-underlay-r1"
         media_backend = 'webcore-qnx-mmrenderer-native-underlay'
         html_media_element = 'webcore-standard'
         javascript_playback_bridge = 'off'
@@ -843,7 +859,7 @@ function Build-FinalBar {
             "$outputPath.provenance.json"
 
     Write-Output (
-        'B235_E26_QNX_NATIVE_UNDERLAY_BAR_OK=1 ' +
+        "$($buildLabel)_E26_QNX_NATIVE_UNDERLAY_BAR_OK=1 " +
         "flavor=$Flavor bar_sha256=$($provenance.bar_sha256) " +
         "engine_sha256=$stagedEngineSha")
     Write-Output "BAR=$outputPath"
@@ -853,13 +869,13 @@ function Build-FinalBar {
 
 foreach ($required in @($docker, $AppRoot, $B233Root)) {
     if (-not (Test-Path -LiteralPath $required)) {
-        throw "Required B235 input is missing: $required"
+        throw "Required $buildLabel input is missing: $required"
     }
 }
 $trackedChanges = @(
     git -C $AppRoot status --porcelain --untracked-files=no)
 if ($LASTEXITCODE -ne 0 -or $trackedChanges.Count -ne 0) {
-    throw 'B235 packaging requires a clean tracked E23 worktree'
+    throw "$buildLabel packaging requires a clean tracked E23 worktree"
 }
 $volumeNames = @(& $docker volume ls --format '{{.Name}}')
 if ($LASTEXITCODE -ne 0) {
@@ -870,7 +886,7 @@ foreach ($requiredVolume in @(
     $toolchainVolume
 )) {
     if ($requiredVolume -notin $volumeNames) {
-        throw "Required B235 Docker volume is missing: $requiredVolume"
+        throw "Required $buildLabel Docker volume is missing: $requiredVolume"
     }
 }
 
