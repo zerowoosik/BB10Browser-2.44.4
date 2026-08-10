@@ -489,6 +489,17 @@ function Build-FinalBar {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_E26_R1',
         'GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1'
     )
+    if ($buildId -ge 237) {
+        Assert-AsciiMarkers -Path (
+            Join-Path $staging 'BB10Browser44') -Patterns @(
+            'GATE10_WEB_AUDIO_SETTINGS enabled=%d source=%s contract=qnx-no-autoaudiosink-safe-default-r1'
+        )
+        Assert-AsciiMarkers -Path (
+            Join-Path $staging 'assets\browser-integration.js') -Patterns @(
+            'visible-player-slot-native-underlay-e26-r2-flatten',
+            '#movie_player.playing-mode .ytp-cued-thumbnail-overlay'
+        )
+    }
     $screenPostDiagnostics = if ($Flavor -ceq 'Debug') {
         $diagnosticMarker = if ($buildId -ge 236) {
             'BB10_QNX_MEDIA_SCREEN_METRICS_R1'
