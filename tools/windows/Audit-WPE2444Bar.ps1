@@ -361,6 +361,8 @@ $expectedAppVersion = if ($RequireE2PgoGenerate) {
 } elseif ($RequireE3PgoUse) {
     if ($IntermediateE3AppBase) {
         "b$ExpectedBuildId-e3-pgo-use-r4"
+    } elseif ($ExpectedBuildId -ge 244) {
+        "b$ExpectedBuildId-e3-pgo-use-e30-qnx-media-renderer-recreate-r1"
     } elseif ($ExpectedBuildId -ge 243) {
         "b$ExpectedBuildId-e3-pgo-use-e29-qnx-media-eos-lifecycle-r1"
     } elseif ($ExpectedBuildId -ge 231) {
