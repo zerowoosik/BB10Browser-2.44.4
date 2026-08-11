@@ -8,7 +8,7 @@ param(
     [int]$PackageBuildId = 242,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$PinnedAppCommit =
-        'd1e8b2bbc5d4203a4d3eb16fb2c249973efc0b32',
+        'd1e8b2bbc7a91f72ead558e4802bffa2e1ad606d',
     [ValidatePattern('^[0-9a-f]{64}$')]
     [string]$ExpectedSettingsSha256 =
         '5254c9d7cba2cae91344a7342c2de040315d0bab38740bdd7c9e7f60ac93f49c',
