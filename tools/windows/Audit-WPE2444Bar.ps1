@@ -1333,9 +1333,19 @@ if ($ExpectedBuildId -ge 200) {
     }
 }
 if ($ExpectedBuildId -ge 245) {
+    $expectedYouTubeGateMarker = if ($ExpectedBuildId -ge 246) {
+        'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R2'
+    } else {
+        'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1'
+    }
+    $expectedYouTubeGatePolicy = if ($ExpectedBuildId -ge 246) {
+        'youtube-progressive-document-start-before-gstreamer-gate-r2'
+    } else {
+        'youtube-progressive-document-start-capability-gate-r1'
+    }
     foreach ($expectedB245YouTubeGateToken in @(
-        'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
-        'youtube-progressive-document-start-capability-gate-r1',
+        $expectedYouTubeGateMarker,
+        $expectedYouTubeGatePolicy,
         'youtubeMseDisabled: youtubeMseDisabled'
     )) {
         if ($integrationText.IndexOf(
@@ -1353,7 +1363,7 @@ if ($ExpectedBuildId -ge 245) {
         throw 'Packaged B245 YouTube document-start gate is duplicated or retains the stale late gate'
     }
     $gateIndex = $integrationText.IndexOf(
-        'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
+        $expectedYouTubeGateMarker,
         [StringComparison]::Ordinal)
     $webCoreBranchIndex = $integrationText.IndexOf(
         'if (!messageHandler) {',
@@ -1361,6 +1371,20 @@ if ($ExpectedBuildId -ge 245) {
     if ($gateIndex -lt 0 -or $webCoreBranchIndex -lt 0 -or
             $gateIndex -ge $webCoreBranchIndex) {
         throw 'Packaged B245 must apply the YouTube capability gate before the WebCore branch'
+    }
+    if ($ExpectedBuildId -ge 246) {
+        $gstreamerReturnIndex = $integrationText.IndexOf(
+            'if (window.__bb10GStreamerDOMMedia === true)',
+            [StringComparison]::Ordinal)
+        if ($gstreamerReturnIndex -lt 0 -or
+                $gateIndex -ge $gstreamerReturnIndex) {
+            throw 'Packaged B246 must apply the YouTube capability gate before the GStreamer/WebCore fast return'
+        }
+        if ($integrationText.IndexOf(
+                'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
+                [StringComparison]::Ordinal) -ge 0) {
+            throw 'Packaged B246 retains the unreachable B245 YouTube gate marker'
+        }
     }
 }
 if ($ExpectedBuildId -ge 201) {

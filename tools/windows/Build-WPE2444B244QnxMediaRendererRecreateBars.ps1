@@ -4,7 +4,7 @@ param(
     [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E30',
     [string]$B233Root = 'C:\bb10dev\BB10Browser44-E10',
     [switch]$SkipAppBaseBuild,
-    [ValidateRange(244, 245)]
+    [ValidateRange(244, 246)]
     [int]$PackageBuildId = 244,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$PinnedAppCommit =
@@ -740,9 +740,19 @@ function Build-FinalBar {
                 }
             }
             if ($buildId -ge 245) {
+                $youtubeGateMarker = if ($buildId -ge 246) {
+                    'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R2'
+                } else {
+                    'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1'
+                }
+                $youtubeGatePolicy = if ($buildId -ge 246) {
+                    'youtube-progressive-document-start-before-gstreamer-gate-r2'
+                } else {
+                    'youtube-progressive-document-start-capability-gate-r1'
+                }
                 Assert-AsciiMarkers -Path $integrationPath -Patterns @(
-                    'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
-                    'youtube-progressive-document-start-capability-gate-r1',
+                    $youtubeGateMarker,
+                    $youtubeGatePolicy,
                     'youtubeMseDisabled: youtubeMseDisabled'
                 )
                 if ([Regex]::Matches(
@@ -754,7 +764,7 @@ function Build-FinalBar {
                     throw "$buildLabel YouTube document-start capability gate is duplicated or stale"
                 }
                 $gateIndex = $integrationText.IndexOf(
-                    'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
+                    $youtubeGateMarker,
                     [StringComparison]::Ordinal)
                 $webCoreBranchIndex = $integrationText.IndexOf(
                     'if (!messageHandler) {',
@@ -762,6 +772,20 @@ function Build-FinalBar {
                 if ($gateIndex -lt 0 -or $webCoreBranchIndex -lt 0 -or
                         $gateIndex -ge $webCoreBranchIndex) {
                     throw "$buildLabel must apply the YouTube capability gate before the WebCore branch"
+                }
+                if ($buildId -ge 246) {
+                    $gstreamerReturnIndex = $integrationText.IndexOf(
+                        'if (window.__bb10GStreamerDOMMedia === true)',
+                        [StringComparison]::Ordinal)
+                    if ($gstreamerReturnIndex -lt 0 -or
+                            $gateIndex -ge $gstreamerReturnIndex) {
+                        throw "$buildLabel must apply the YouTube capability gate before the GStreamer/WebCore fast return"
+                    }
+                    if ($integrationText.IndexOf(
+                            'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
+                            [StringComparison]::Ordinal) -ge 0) {
+                        throw "$buildLabel retains the unreachable B245 YouTube gate marker"
+                    }
                 }
             }
         } else {
@@ -1153,14 +1177,18 @@ function Build-FinalBar {
         decoder = 'qnx-mmrenderer-hardware'
         codecs = 'h264-aac-mp3'
         composition = 'screen-native-underlay-rgba-site'
-        media_source_runtime = $(if ($buildId -ge 245) {
+        media_source_runtime = $(if ($buildId -ge 246) {
+            'youtube-document-start-before-gstreamer-progressive-h264-other-sites-mse-on'
+        } elseif ($buildId -ge 245) {
             'youtube-document-start-progressive-h264-other-sites-mse-on'
         } elseif ($buildId -ge 240) {
             'youtube-progressive-h264-auto-other-sites-mse-on'
         } else {
             'off'
         })
-        youtube_mse_capability_gate = $(if ($buildId -ge 245) {
+        youtube_mse_capability_gate = $(if ($buildId -ge 246) {
+            'document-start-before-gstreamer-gate-r2'
+        } elseif ($buildId -ge 245) {
             'document-start-top-frame-r1'
         } else {
             'webkit-setting-only'
