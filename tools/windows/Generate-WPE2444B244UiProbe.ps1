@@ -85,6 +85,21 @@ $text = Replace-Exact $text `
     "[ValidateSet('now-smoke', 'tap', 'raw-tap', 'js-probe')]" `
     'read-only action set'
 
+$oldJsSizeAnchor =
+    '        $jsPlayBytes = [Text.Encoding]::UTF8.GetByteCount($jsPlayScript) + 1'
+$newJsSizeAnchor = @'
+        if ($Action -ceq 'js-probe') {
+            # Keep the payload below pdebug's remote packet limit. It only
+            # reads standard media state and writes one diagnostic DOM
+            # attribute; it never calls play(), click(), or player methods.
+            $jsPlayScript = '(function(){var d=document,v=d.querySelector(''video''),h=d.documentElement,e=v&&v.error,s=v&&v.currentSrc||'''',p=d.getElementById(''movie_player''),y=p&&p.getPlayerState?String(p.getPlayerState()):''na'';h.setAttribute(''data-e17-media'',[!!v,v?!!v.paused:''na'',v?v.readyState:''na'',v?v.networkState:''na'',e?e.code:0,v?Math.round(v.currentTime*1000):0,v&&isFinite(v.duration)?Math.round(v.duration*1000):-1,typeof MediaSource,y,s.slice(0,240)].join(''|''));})()'
+        }
+        $jsPlayBytes = [Text.Encoding]::UTF8.GetByteCount($jsPlayScript) + 1
+'@
+$newJsSizeAnchor = $newJsSizeAnchor.Replace("`r`n", "`n")
+$text = Replace-Exact $text $oldJsSizeAnchor $newJsSizeAnchor `
+    'bounded read-only media probe payload'
+
 $text = $text.Replace('B214', 'B244')
 $text = $text.Replace('b214', 'b244')
 $text = $text.Replace('E17', 'E30')
