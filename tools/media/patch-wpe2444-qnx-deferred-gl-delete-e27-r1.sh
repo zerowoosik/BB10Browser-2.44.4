@@ -10,11 +10,20 @@ source_root=$1
 file="$source_root/Source/WebCore/platform/graphics/texmap/BitmapTexture.cpp"
 expected_input_sha256=6aecedf3a2a7e15916b048b8c6897c97c46b395ebc6445024d0ebfd4d578ca5d
 failed_egl_input_sha256=443bfea85e865ff2d182c7e26fc3284b9bb5762ce30f171252852e992d674e61
+expected_output_sha256=d57350979cc9664291e791a079b37dafae7e25a2e31df74c9e67e04ee3dc057f
 marker=BB10_WPE2444_QNX_DEFERRED_GL_DELETE_E27_R1
 complete="$source_root/.bb10-e27-deferred-gl-delete-r1-complete"
 
 test -f "$file"
 actual_input_sha256=$(sha256sum "$file" | awk '{print $1}')
+if [[ "$actual_input_sha256" == "$expected_output_sha256" ]]; then
+    grep -Fq "$marker" "$file"
+    grep -Fq 'if (!GLContext::current())' "$file"
+    test -s "$complete"
+    grep -Fxq status=pass "$complete"
+    echo "WPE2444_E27_DEFERRED_GL_DELETE_PATCH_OK=1 output_sha256=$actual_input_sha256 already_applied=1"
+    exit 0
+fi
 case "$actual_input_sha256" in
     "$expected_input_sha256"|"$failed_egl_input_sha256") ;;
     *)

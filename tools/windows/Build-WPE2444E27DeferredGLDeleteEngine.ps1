@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $patchPath = Join-Path $AppRoot 'tools\media\patch-wpe2444-qnx-deferred-gl-delete-e27-r1.sh'
-$patchSha256 = 'f879d2621656782c0895ccca1fd29028ca25510fc6b7f024f1f5973518528482'
+$patchSha256 = '668f18e830f40983e3f85a5ec5213580a2d55c716a3575dbe179054baf70901f'
 $bitmapInputSha256 = '6aecedf3a2a7e15916b048b8c6897c97c46b395ebc6445024d0ebfd4d578ca5d'
 $bitmapFailedEglSha256 = '443bfea85e865ff2d182c7e26fc3284b9bb5762ce30f171252852e992d674e61'
 $bitmapOutputSha256 = 'd57350979cc9664291e791a079b37dafae7e25a2e31df74c9e67e04ee3dc057f'
@@ -153,12 +153,14 @@ sync
     }
 }
 
+$allowNoWork = if ($Resume) { '1' } else { '0' }
 $tokens = @{
     PATCH_SHA = $patchSha256
     BITMAP_INPUT_SHA = $bitmapInputSha256
     BITMAP_FAILED_EGL_SHA = $bitmapFailedEglSha256
     BITMAP_OUTPUT_SHA = $bitmapOutputSha256
     PARENT_ENGINE_SHA = $parentEngineSha256
+    ALLOW_NO_WORK = $allowNoWork
 }
 
 $applyPatch = @'
@@ -170,7 +172,7 @@ test -s /source/.bb10-e27-r1-clone-complete
 grep -Fxq role=source /source/.bb10-e27-r1-clone-complete
 bitmap_before=$(sha256sum "$bitmap" | awk '{print $1}')
 case "$bitmap_before" in
-  '@@BITMAP_INPUT_SHA@@'|'@@BITMAP_FAILED_EGL_SHA@@') ;;
+  '@@BITMAP_INPUT_SHA@@'|'@@BITMAP_FAILED_EGL_SHA@@'|'@@BITMAP_OUTPUT_SHA@@') ;;
   *) echo "unexpected E27 resume BitmapTexture hash: $bitmap_before" >&2; exit 65 ;;
 esac
 sed 's/\r$//' /inputs/tools/media/patch-wpe2444-qnx-deferred-gl-delete-e27-r1.sh > "$patch"
@@ -284,8 +286,13 @@ grep -Eq '^ENABLE_MEDIA_SOURCE:BOOL=ON$' "$build_root/CMakeCache.txt"
 
 step=plan
 ninja -C "$build_root" -n 2>&1 | tee "$artifact_root/e27-build-plan.txt"
-! grep -Fq 'ninja: no work to do.' "$artifact_root/e27-build-plan.txt"
-grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e27-build-plan.txt"
+plan_no_work=0
+if grep -Fq 'ninja: no work to do.' "$artifact_root/e27-build-plan.txt"; then
+  test '@@ALLOW_NO_WORK@@' = 1
+  plan_no_work=1
+else
+  grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e27-build-plan.txt"
+fi
 plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e27-build-plan.txt" || true)
 
 step=compile
@@ -344,6 +351,7 @@ step=manifest
   echo app_overlay=off
   echo pgo_stage=e3-use-retained
   echo build_parallelism=8
+  echo resumed_settled_plan=$plan_no_work
   echo build_plan_steps=$plan_steps
   echo post_build_plan_steps=$post_plan_steps
   echo build_elapsed_seconds=$build_elapsed
