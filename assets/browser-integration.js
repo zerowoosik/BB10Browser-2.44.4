@@ -1646,11 +1646,43 @@
             window.webkit.messageHandlers.bb10Media;
         var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
 
+        /* BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1: changing the WebKit
+         * setting while reusing an existing WebView does not remove the
+         * MediaSource constructor already installed on its DOMWindow. Do the
+         * same YouTube-only capability selection at document start, before
+         * the site chooses a blob/MSE source. This is not a playback bridge:
+         * HTMLMediaElement methods, source selection, controls and geometry
+         * remain page/WebCore owned. */
+        var youtubeMseDisabled = 0;
+        if (isYouTubeHost) {
+            var mseNames = ['MediaSource', 'WebKitMediaSource',
+                'ManagedMediaSource'];
+            for (var mseIndex = 0; mseIndex < mseNames.length; mseIndex++) {
+                try {
+                    if (typeof window[mseNames[mseIndex]] === 'undefined')
+                        continue;
+                    Object.defineProperty(window, mseNames[mseIndex], {
+                        configurable: true,
+                        writable: true,
+                        value: undefined
+                    });
+                    if (typeof window[mseNames[mseIndex]] === 'undefined')
+                        youtubeMseDisabled++;
+                } catch (ignore) {
+                    try {
+                        window[mseNames[mseIndex]] = undefined;
+                        if (typeof window[mseNames[mseIndex]] === 'undefined')
+                            youtubeMseDisabled++;
+                    } catch (ignoreAgain) {}
+                }
+            }
+        }
+
         /* E28 uses WebCore's Q20 codec policy. The page keeps its real
          * HTMLMediaElement methods and controls; JavaScript does not forward
-         * play/pause/geometry to the UI process. On YouTube, the app setting
-         * selects progressive H.264/AAC for QNX mm-renderer; other sites keep
-         * WebKit's compiled MediaSource backend. */
+         * play/pause/geometry to the UI process. On YouTube, the WebKit
+         * setting and the document-start capability gate select progressive
+         * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
         if (!messageHandler) {
             var nativeState = {
                 version: 2,
@@ -1658,7 +1690,10 @@
                 codecPolicy: 'h264-aac-mp4-hls',
                 javascriptPlaybackBridge: false,
                 geometryOwner: 'texturemapper-holepunch',
-                youtubeMsePolicy: 'webkit-setting-youtube-progressive-auto'
+                youtubeMsePolicy: 'webkit-setting-youtube-progressive-auto',
+                youtubeMseCapabilityGate:
+                    'youtube-progressive-document-start-capability-gate-r1',
+                youtubeMseDisabled: youtubeMseDisabled
             };
             if (isYouTubeHost) {
                 /* YouTube's current mobile shell parks the real video one
@@ -1761,35 +1796,12 @@
         bridge.youtubeRoute = youtubeRouteKey || 'none';
         bridge.youtubeRouteEligible = !!youtubeRouteKey;
 
-        /* The BB10 native bridge accepts one muxed H.264/AAC input. Keep the
-         * engine's MediaSource support enabled globally, but make YouTube use
-         * its progressive MP4 fallback instead of separate DASH video/audio
-         * tracks that this bridge cannot synchronise as two renderer inputs. */
+        /* The legacy message-handler path consumes the same document-start
+         * result. Keep this diagnostic state for old BAR comparisons without
+         * reapplying the capability mutation. */
         if (isYouTubeHost) {
-            var mseNames = ['MediaSource', 'WebKitMediaSource',
-                'ManagedMediaSource'];
-            var mseDisabled = 0;
-            for (var mseIndex = 0; mseIndex < mseNames.length; mseIndex++) {
-                try {
-                    if (typeof window[mseNames[mseIndex]] !== 'undefined') {
-                        Object.defineProperty(window, mseNames[mseIndex], {
-                            configurable: true,
-                            writable: true,
-                            value: undefined
-                        });
-                        if (typeof window[mseNames[mseIndex]] === 'undefined')
-                            mseDisabled++;
-                    }
-                } catch (ignore) {
-                    try {
-                        window[mseNames[mseIndex]] = undefined;
-                        if (typeof window[mseNames[mseIndex]] === 'undefined')
-                            mseDisabled++;
-                    } catch (ignoreAgain) {}
-                }
-            }
             bridge.youtubeMsePolicy = 'progressive-native';
-            bridge.youtubeMseDisabled = mseDisabled;
+            bridge.youtubeMseDisabled = youtubeMseDisabled;
         }
 
         function post(parts) {
