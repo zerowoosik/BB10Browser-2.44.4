@@ -875,6 +875,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     BB10RendererBackendEGL* backend = (BB10RendererBackendEGL*)backend_data;
     int format = SCREEN_FORMAT_RGBA8888;
     int transparency = SCREEN_TRANSPARENCY_SOURCE_OVER;
+    int reference_color = 0;
     int usage = SCREEN_USAGE_OPENGL_ES2 | SCREEN_USAGE_ROTATION;
     int sensitivity = SCREEN_SENSITIVITY_NEVER;
     int size[2];
@@ -886,6 +887,9 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     const char* requested_group = getenv("BB10_WPE_WINDOW_GROUP");
     const char* fallback_group = NULL;
     const char* window_id = "BB10Browser44-WPEView";
+    const char* requested_hole_composition =
+        getenv("BB10_WPE_QNX_HOLE_COMPOSITION");
+    const char* hole_composition = "source-over";
     const char* fail_step = NULL;
 
     if (!target || !backend || !backend->screen_context)
@@ -916,6 +920,11 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     target->width = width;
     target->height = height;
     target->screen_context = backend->screen_context;
+    if (!target->is_chrome && requested_hole_composition &&
+            !strcmp(requested_hole_composition, "source-color")) {
+        transparency = SCREEN_TRANSPARENCY_SOURCE_COLOR;
+        hole_composition = "source-color";
+    }
     visible = target->defer_visibility ? 0 : 1;
     target->window_visible = visible;
     {
@@ -980,6 +989,15 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
      * transparent black. Preserve that alpha in the site surface so the QNX
      * hardware video child below it is visible while ordinary DOM and native
      * media controls remain above. The separate chrome surface stays RGBX. */
+    if (!target->is_chrome &&
+            transparency == SCREEN_TRANSPARENCY_SOURCE_COLOR &&
+            screen_set_window_property_iv(target->screen_window,
+                SCREEN_PROPERTY_REFERENCE_COLOR, &reference_color) != 0) {
+        bb10_log("SCREEN_PROPERTY_REFERENCE_COLOR failed errno=%d %s",
+                errno, strerror(errno));
+        fail_step = "reference-color";
+        goto fail;
+    }
     if (!target->is_chrome &&
             screen_set_window_property_iv(target->screen_window,
                 SCREEN_PROPERTY_TRANSPARENCY, &transparency) != 0) {
@@ -1088,7 +1106,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     bb10_trace("GATE6_WINDOW_VISIBLE visible=%d zorder=%d window=%p native_window=%p",
             visible, zorder, (void*)target->screen_window, (void*)target->native_window);
     if (!target->is_chrome)
-        bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgba8888 transparency=source-over site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1");
+        bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgba8888 transparency=%s reference_color=%08x site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1",
+                hole_composition, reference_color);
     return;
 
 fail:

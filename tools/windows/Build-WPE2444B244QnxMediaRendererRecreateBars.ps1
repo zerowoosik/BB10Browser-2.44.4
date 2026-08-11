@@ -4,7 +4,7 @@ param(
     [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E30',
     [string]$B233Root = 'C:\bb10dev\BB10Browser44-E10',
     [switch]$SkipAppBaseBuild,
-    [ValidateRange(244, 246)]
+    [ValidateRange(244, 247)]
     [int]$PackageBuildId = 244,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$PinnedAppCommit =
@@ -14,6 +14,8 @@ param(
         '5254c9d7cba2cae91344a7342c2de040315d0bab38740bdd7c9e7f60ac93f49c',
     [ValidateRange(1, 1048576)]
     [long]$ExpectedSettingsBytes = 4803,
+    [ValidateSet('source-over', 'source-color')]
+    [string]$QnxHoleComposition = 'source-over',
     [ValidatePattern('^$|^[0-9a-f]{64}$')]
     [string]$QnxAudioPluginSourceSha256 =
         '12c76d93a4a4d4d74c7db46baf8556187abdc718e94e260e0412f48d6eb63e57',
@@ -940,6 +942,10 @@ function Build-FinalBar {
             Value = 'screen-native-underlay-rgba-site'
         },
         [pscustomobject]@{
+            Key = 'e31_hole_composition'
+            Value = $QnxHoleComposition
+        },
+        [pscustomobject]@{
             Key = 'e26_javascript_playback_bridge'
             Value = 'off'
         },
@@ -1059,15 +1065,17 @@ function Build-FinalBar {
         $descriptorText.Replace($appStagingLeaf, $stagingLeaf)
     $libraryAnchor =
         '<env var="LD_LIBRARY_PATH" value="app/native/lib"/>'
-    $mediaEnvironment = @'
+    $mediaEnvironment = @"
     <env var="BB10_WPE_GSTREAMER_DOM_MEDIA" value="0"/>
     <env var="BB10_WPE_E26_STANDARD_HTML_VIDEO" value="1"/>
     <env var="BB10_WPE_E26_NATIVE_UNDERLAY" value="1"/>
-'@.TrimEnd()
+    <env var="BB10_WPE_QNX_HOLE_COMPOSITION" value="$QnxHoleComposition"/>
+"@.TrimEnd()
     if ([Regex]::Matches(
             $descriptorText,
             [Regex]::Escape($libraryAnchor)).Count -ne 1 -or
             $descriptorText.Contains('BB10_WPE_GSTREAMER_DOM_MEDIA') -or
+            $descriptorText.Contains('BB10_WPE_QNX_HOLE_COMPOSITION') -or
             $descriptorText.Contains('BB10_WPE_E23_OPENMAX_TEXTUREMAPPER') -or
             $descriptorText.Contains('WEBKIT_GST_DISABLE_GL_SINK')) {
         throw "$buildLabel app-base descriptor media environment anchor is invalid"
