@@ -682,6 +682,16 @@ function Build-FinalBar {
             throw "$buildLabel must enable WebKit media autoplay exactly once"
         }
     }
+    if ($buildId -ge 240) {
+        Assert-AsciiMarkers -Path (
+            Join-Path $staging 'BB10Browser44') -Patterns @(
+            'GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=webkit-mse-hybrid-config-r1'
+        )
+        if ([Regex]::Matches(
+                $settingsText, '(?m)^media-source=on\r?$').Count -ne 1) {
+            throw "$buildLabel must enable WebKit MediaSource exactly once"
+        }
+    }
     if ($buildId -ge 237) {
         Assert-AsciiMarkers -Path (
             Join-Path $staging 'BB10Browser44') -Patterns @(
@@ -705,6 +715,16 @@ function Build-FinalBar {
                         $forbiddenB237Style,
                         [StringComparison]::Ordinal) -ge 0) {
                     throw "$buildLabel retains unsafe B237 YouTube style: $forbiddenB237Style"
+                }
+            }
+            if ($buildId -ge 240) {
+                Assert-AsciiMarkers -Path $integrationPath -Patterns @(
+                    "youtubeMsePolicy: 'webkit-setting-configurable-hybrid'"
+                )
+                if ($integrationText.IndexOf(
+                        "youtubeMsePolicy: 'webkit-setting-disabled'",
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "$buildLabel retains the B239 MediaSource-disabled marker"
                 }
             }
         } else {
@@ -867,7 +887,11 @@ function Build-FinalBar {
         },
         [pscustomobject]@{
             Key = 'e26_media_source_runtime'
-            Value = 'off'
+            Value = $(if ($buildId -ge 240) {
+                'webkit-mse-on-configurable-hybrid'
+            } else {
+                'off'
+            })
         },
         [pscustomobject]@{
             Key = 'e26_gstreamer_dom_runtime'
@@ -1071,7 +1095,11 @@ function Build-FinalBar {
         decoder = 'qnx-mmrenderer-hardware'
         codecs = 'h264-aac-mp3'
         composition = 'screen-native-underlay-rgba-site'
-        media_source_runtime = 'off'
+        media_source_runtime = $(if ($buildId -ge 240) {
+            'webkit-mse-on-configurable-hybrid'
+        } else {
+            'off'
+        })
         target_max_dimensions = '720x720'
         target_fps = '30-60'
         screen_post_diagnostics = $screenPostDiagnostics

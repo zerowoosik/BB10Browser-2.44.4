@@ -98,7 +98,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 239) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 240) {
+    '78a495ab44798b74bcec0c2d8967cbb2db726ab9ac2261f85aa03f5b9051f650'
+} elseif ($ExpectedBuildId -ge 239) {
     '826d4dbc66797fc453c614e0b64605654d568c7bb3f911c5e2e2ead5e43c63b9'
 } elseif ($ExpectedBuildId -ge 232) {
     'f8fa9b4196b9ee760916d540d9e923106cac96f77de3f198de76250f628ba09c'
@@ -149,7 +151,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 239) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 239) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 240) {
+    [long]4801
+} elseif ($ExpectedBuildId -ge 239) {
     [long]4785
 } elseif ($ExpectedBuildId -ge 232) {
     [long]4767
@@ -1064,6 +1068,13 @@ if ($ExpectedBuildId -ge 239) {
         }
     }
 }
+if ($ExpectedBuildId -ge 240) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=webkit-mse-hybrid-config-r1'
+        )
+}
 if ($ExpectedBuildId -ge 203) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
@@ -1283,7 +1294,9 @@ if ($ExpectedBuildId -ge 224 -and $ExpectedBuildId -lt 235 -and
     }
 }
 if ($ExpectedBuildId -ge 200) {
-    $expectedYouTubeMsePolicy = if ($ExpectedBuildId -ge 235) {
+    $expectedYouTubeMsePolicy = if ($ExpectedBuildId -ge 240) {
+        "youtubeMsePolicy: 'webkit-setting-configurable-hybrid'"
+    } elseif ($ExpectedBuildId -ge 235) {
         "youtubeMsePolicy: 'webkit-setting-disabled'"
     } else {
         "nativeState.youtubeMsePolicy = 'progressive-native';"
@@ -6849,6 +6862,11 @@ if ($ExpectedBuildId -ge 200) {
             [regex]::Matches(
                 $settingsText, '(?m)^media-autoplay=on\r?$').Count -ne 1) {
         throw 'Packaged B239 settings must enable WebKit autoplay exactly once'
+    }
+    if ($ExpectedBuildId -ge 240 -and
+            [regex]::Matches(
+                $settingsText, '(?m)^media-source=on\r?$').Count -ne 1) {
+        throw 'Packaged B240 settings must enable WebKit MediaSource exactly once'
     }
     foreach ($expectedB200ImageSetting in @(
         'fcp-image-admission=off',
