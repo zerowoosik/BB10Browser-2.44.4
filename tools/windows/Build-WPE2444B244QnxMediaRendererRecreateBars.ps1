@@ -1185,6 +1185,7 @@ function Build-FinalBar {
         decoder = 'qnx-mmrenderer-hardware'
         codecs = 'h264-aac-mp3'
         composition = 'screen-native-underlay-rgba-site'
+        hole_composition = $QnxHoleComposition
         media_source_runtime = $(if ($buildId -ge 246) {
             'youtube-document-start-before-gstreamer-progressive-h264-other-sites-mse-on'
         } elseif ($buildId -ge 245) {
