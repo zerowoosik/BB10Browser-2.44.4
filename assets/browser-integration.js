@@ -1635,26 +1635,16 @@
      * playback methods, DOM geometry and controls. QNX mm-renderer owns only
      * H.264/AAC decoding and the Screen video surface below the RGBA page. */
     function installNativeMediaBridge() {
-        /* E10 uses WebCore's ordinary GStreamer HTMLMediaElement backend.
-         * Do not disable MSE, rewrite video geometry, replace media methods,
-         * or add controls: the page and WebCore retain full ownership. */
-        if (window.__bb10GStreamerDOMMedia === true)
-            return;
-        if (window.top !== window || window.__bb10NativeMediaBridge)
-            return;
-        var messageHandler = window.webkit && window.webkit.messageHandlers &&
-            window.webkit.messageHandlers.bb10Media;
         var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
-
-        /* BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1: changing the WebKit
-         * setting while reusing an existing WebView does not remove the
-         * MediaSource constructor already installed on its DOMWindow. Do the
-         * same YouTube-only capability selection at document start, before
-         * the site chooses a blob/MSE source. This is not a playback bridge:
-         * HTMLMediaElement methods, source selection, controls and geometry
-         * remain page/WebCore owned. */
         var youtubeMseDisabled = 0;
-        if (isYouTubeHost) {
+
+        /* BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R2: this gate must run
+         * before the GStreamer/WebCore fast return below. B245 placed the
+         * same mutation after that return, so it was present in the BAR but
+         * never executed and YouTube still selected a blob/MSE source. Keep
+         * the change top-frame and YouTube-only; HTMLMediaElement methods,
+         * source assignment, controls and geometry remain page/WebCore owned. */
+        if (window.top === window && isYouTubeHost) {
             var mseNames = ['MediaSource', 'WebKitMediaSource',
                 'ManagedMediaSource'];
             for (var mseIndex = 0; mseIndex < mseNames.length; mseIndex++) {
@@ -1676,7 +1666,31 @@
                     } catch (ignoreAgain) {}
                 }
             }
+            try {
+                Object.defineProperty(window,
+                    '__bb10YouTubeProgressivePolicy', {
+                        configurable: false,
+                        enumerable: false,
+                        writable: false,
+                        value: {
+                            version: 2,
+                            mode: 'progressive-h264-aac',
+                            mediaSourceDisabled: youtubeMseDisabled,
+                            javascriptPlaybackBridge: false
+                        }
+                    });
+            } catch (ignorePolicyMarker) {}
         }
+
+        /* E10 uses WebCore's ordinary GStreamer HTMLMediaElement backend.
+         * Do not disable MSE, rewrite video geometry, replace media methods,
+         * or add controls: the page and WebCore retain full ownership. */
+        if (window.__bb10GStreamerDOMMedia === true)
+            return;
+        if (window.top !== window || window.__bb10NativeMediaBridge)
+            return;
+        var messageHandler = window.webkit && window.webkit.messageHandlers &&
+            window.webkit.messageHandlers.bb10Media;
 
         /* E28 uses WebCore's Q20 codec policy. The page keeps its real
          * HTMLMediaElement methods and controls; JavaScript does not forward
@@ -1692,7 +1706,7 @@
                 geometryOwner: 'texturemapper-holepunch',
                 youtubeMsePolicy: 'webkit-setting-youtube-progressive-auto',
                 youtubeMseCapabilityGate:
-                    'youtube-progressive-document-start-capability-gate-r1',
+                    'youtube-progressive-document-start-before-gstreamer-gate-r2',
                 youtubeMseDisabled: youtubeMseDisabled
             };
             if (isYouTubeHost) {
