@@ -9,25 +9,27 @@ fi
 source_root=$1
 file="$source_root/Source/WebCore/platform/graphics/texmap/BitmapTexture.cpp"
 expected_input_sha256=6aecedf3a2a7e15916b048b8c6897c97c46b395ebc6445024d0ebfd4d578ca5d
+failed_egl_input_sha256=443bfea85e865ff2d182c7e26fc3284b9bb5762ce30f171252852e992d674e61
 marker=BB10_WPE2444_QNX_DEFERRED_GL_DELETE_E27_R1
 complete="$source_root/.bb10-e27-deferred-gl-delete-r1-complete"
 
 test -f "$file"
 actual_input_sha256=$(sha256sum "$file" | awk '{print $1}')
-if [[ "$actual_input_sha256" != "$expected_input_sha256" ]]; then
-    if grep -Fq "$marker" "$file"; then
-        echo "refusing already-patched or unexpected E27 source: $actual_input_sha256" >&2
-    else
+case "$actual_input_sha256" in
+    "$expected_input_sha256"|"$failed_egl_input_sha256") ;;
+    *)
         echo "unexpected BitmapTexture.cpp input hash: $actual_input_sha256" >&2
-    fi
-    exit 65
-fi
+        exit 65
+        ;;
+esac
 
-python3 - "$file" <<'PY'
+python3 - "$file" "$actual_input_sha256" "$failed_egl_input_sha256" <<'PY'
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
+input_sha256 = sys.argv[2]
+failed_egl_input_sha256 = sys.argv[3]
 text = path.read_text()
 
 def replace_once(old: str, new: str) -> None:
@@ -36,6 +38,13 @@ def replace_once(old: str, new: str) -> None:
     if count != 1:
         raise SystemExit(f"E27 patch anchor count mismatch ({count}): {old[:80]!r}")
     text = text.replace(old, new, 1)
+
+if input_sha256 == failed_egl_input_sha256:
+    replace_once('#include <EGL/egl.h>\n', '')
+    replace_once('eglGetCurrentContext() == EGL_NO_CONTEXT', '!GLContext::current()')
+    replace_once('eglGetCurrentContext() != EGL_NO_CONTEXT', 'GLContext::current()')
+    path.write_text(text)
+    raise SystemExit(0)
 
 replace_once(
 '''#if OS(QNX)
@@ -46,7 +55,6 @@ replace_once(
 #endif
 ''',
 '''#if OS(QNX)
-#include <EGL/egl.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -139,7 +147,7 @@ static void bb10DeleteGLResources(const BB10DeferredGLResources& resources)
 
 static void bb10DrainDeferredGLDeletes()
 {
-    if (eglGetCurrentContext() == EGL_NO_CONTEXT)
+    if (!GLContext::current())
         return;
 
     Vector<BB10DeferredGLResources> pending;
@@ -164,7 +172,7 @@ static void bb10DrainDeferredGLDeletes()
 
 static void bb10DeleteOrDeferGLResources(const BB10DeferredGLResources& resources)
 {
-    if (eglGetCurrentContext() != EGL_NO_CONTEXT) {
+    if (GLContext::current()) {
         bb10DrainDeferredGLDeletes();
         bb10DeleteGLResources(resources);
         return;
@@ -266,14 +274,15 @@ path.write_text(text)
 PY
 
 grep -Fq "$marker" "$file"
-grep -Fq 'eglGetCurrentContext() == EGL_NO_CONTEXT' "$file"
+grep -Fq 'if (!GLContext::current())' "$file"
 grep -Fq 'bb10DrainDeferredGLDeletes();' "$file"
 grep -Fq 'bb10DeleteOrDeferGLResources({ m_id' "$file"
 
 output_sha256=$(sha256sum "$file" | awk '{print $1}')
 cat > "$complete" <<EOF
 schema=wpe2444-e27-deferred-gl-delete-patch-r1
-input_sha256=$expected_input_sha256
+input_sha256=$actual_input_sha256
+base_input_sha256=$expected_input_sha256
 output_sha256=$output_sha256
 marker=$marker
 status=pass

@@ -9,9 +9,10 @@ Set-StrictMode -Version Latest
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $patchPath = Join-Path $AppRoot 'tools\media\patch-wpe2444-qnx-deferred-gl-delete-e27-r1.sh'
-$patchSha256 = 'eb525d10d79b3c738b2803815aca215d75f602dfbd1f53b6023d7b9c44bfbab1'
+$patchSha256 = 'f879d2621656782c0895ccca1fd29028ca25510fc6b7f024f1f5973518528482'
 $bitmapInputSha256 = '6aecedf3a2a7e15916b048b8c6897c97c46b395ebc6445024d0ebfd4d578ca5d'
-$bitmapOutputSha256 = '443bfea85e865ff2d182c7e26fc3284b9bb5762ce30f171252852e992d674e61'
+$bitmapFailedEglSha256 = '443bfea85e865ff2d182c7e26fc3284b9bb5762ce30f171252852e992d674e61'
+$bitmapOutputSha256 = 'd57350979cc9664291e791a079b37dafae7e25a2e31df74c9e67e04ee3dc057f'
 $parentEngineSha256 = '7d8c28ceb8f89a5b8d569e6ecac75412d3d14076af8eaacd4f593b3931f47aa3'
 $scope = 'wpe2444-e27-deferred-gl-delete-r1'
 
@@ -155,6 +156,7 @@ sync
 $tokens = @{
     PATCH_SHA = $patchSha256
     BITMAP_INPUT_SHA = $bitmapInputSha256
+    BITMAP_FAILED_EGL_SHA = $bitmapFailedEglSha256
     BITMAP_OUTPUT_SHA = $bitmapOutputSha256
     PARENT_ENGINE_SHA = $parentEngineSha256
 }
@@ -166,7 +168,11 @@ bitmap=/source/Source/WebCore/platform/graphics/texmap/BitmapTexture.cpp
 test -s /source/.bb10-e26-r1-clone-complete
 test -s /source/.bb10-e27-r1-clone-complete
 grep -Fxq role=source /source/.bb10-e27-r1-clone-complete
-test "$(sha256sum "$bitmap" | awk '{print $1}')" = '@@BITMAP_INPUT_SHA@@'
+bitmap_before=$(sha256sum "$bitmap" | awk '{print $1}')
+case "$bitmap_before" in
+  '@@BITMAP_INPUT_SHA@@'|'@@BITMAP_FAILED_EGL_SHA@@') ;;
+  *) echo "unexpected E27 resume BitmapTexture hash: $bitmap_before" >&2; exit 65 ;;
+esac
 sed 's/\r$//' /inputs/tools/media/patch-wpe2444-qnx-deferred-gl-delete-e27-r1.sh > "$patch"
 test "$(sha256sum "$patch" | awk '{print $1}')" = '@@PATCH_SHA@@'
 bash "$patch" /source
@@ -174,7 +180,7 @@ test "$(sha256sum "$bitmap" | awk '{print $1}')" = '@@BITMAP_OUTPUT_SHA@@'
 test -s /source/.bb10-e27-deferred-gl-delete-r1-complete
 grep -Fxq status=pass /source/.bb10-e27-deferred-gl-delete-r1-complete
 grep -Fq BB10_WPE2444_QNX_DEFERRED_GL_DELETE_E27_R1 "$bitmap"
-grep -Fq 'eglGetCurrentContext() == EGL_NO_CONTEXT' "$bitmap"
+grep -Fq 'if (!GLContext::current())' "$bitmap"
 grep -Fq 'bb10DeleteOrDeferGLResources({ m_id' "$bitmap"
 sync
 echo E27_DEFERRED_GL_DELETE_SOURCE_OK=1
@@ -325,6 +331,7 @@ step=manifest
   echo engine_sha256=$engine_sha
   echo patch_sha256=@@PATCH_SHA@@
   echo bitmap_input_sha256=@@BITMAP_INPUT_SHA@@
+  echo bitmap_failed_egl_sha256=@@BITMAP_FAILED_EGL_SHA@@
   echo bitmap_output_sha256=@@BITMAP_OUTPUT_SHA@@
   echo crash_signature=bitmap-texture-delete-without-current-egl-context
   echo crash_fix=defer-gl-resource-delete-until-current-context
