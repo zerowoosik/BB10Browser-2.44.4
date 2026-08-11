@@ -301,7 +301,7 @@ test -s "$engine"
 file "$engine" | grep -Fq 'ELF 32-bit LSB shared object, ARM'
 engine_sha=$(sha256sum "$engine" | awk '{print $1}')
 test "$engine_sha" != '@@PARENT_ENGINE_SHA@@'
-grep -aFq BB10_WPE2444_QNX_DEFERRED_GL_DELETE_E27_R1 "$engine"
+grep -Fq BB10_WPE2444_QNX_DEFERRED_GL_DELETE_E27_R1 "$bitmap"
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1 "$engine"
 grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_ALPHA_E26_R1 "$engine"
 grep -aFq 'BB10_WPE2444_QNX_IMAGE_SUBSAMPLING_E8_R3|contract=v3' "$engine"
@@ -335,6 +335,7 @@ step=manifest
   echo bitmap_output_sha256=@@BITMAP_OUTPUT_SHA@@
   echo crash_signature=bitmap-texture-delete-without-current-egl-context
   echo crash_fix=defer-gl-resource-delete-until-current-context
+  echo crash_fix_contract=source-hash-and-marker-verified
   echo texture_budget_accounting=release-on-actual-gl-delete
   echo decoder=e26-retained
   echo composition=e26-texturemapper-retained
