@@ -153,8 +153,7 @@ else:
 
                 if (looping) {
                     bool restartFailed = mmr_seek(m_context, "0")
-                        || (mmr_speed_set(m_context, 1000)
-                            && mmr_play(m_context));
+                        || mmr_speed_set(m_context, 1000);
                     if (restartFailed) {
                         m_playWhenReady = false;
                         m_paused = true;
