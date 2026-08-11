@@ -6593,6 +6593,14 @@ static void configure_wpe_child_environment(void)
     setenv("XDG_CACHE_HOME", xdg_cache_home, 1);
     setenv("FONTCONFIG_CACHE_PATH", fontconfig_cache_dir, 1);
     setenv("FC_CACHEDIR", fontconfig_cache_dir, 1);
+    /* Decoder rank alone is not a capability contract: YouTube asks
+     * canPlayType(), MediaSource.isTypeSupported(), and MediaCapabilities
+     * before selecting a stream. Export the same policy to WebCore so all
+     * three answers match the codecs that can run reliably on Q20. */
+    if (g_media_video_h264_only_enabled)
+        setenv("BB10_WPE_MEDIA_CODEC_POLICY", "h264-only", 1);
+    else
+        setenv("BB10_WPE_MEDIA_CODEC_POLICY", "auto", 1);
     if (media_runtime_plugins_enabled) {
         if (g_media_video_h264_only_enabled)
             setenv("GST_PLUGIN_FEATURE_RANK",
@@ -8341,16 +8349,16 @@ static void browser_apply_mobile_user_agent(void)
                 autoplay_source ? autoplay_source : "default-on");
     }
 
-    /* Keep the standard HTMLMediaElement and YouTube player API intact. The
-     * QNX hole-punch backend rejects MediaSource inputs, so WebKit can route
-     * progressive H.264/AAC to mm-renderer and MSE/DASH to its ordinary media
-     * backend. B240 exposes that engine capability as a reversible app knob;
-     * media-source=off restores the B239 policy without rebuilding. */
-    media_source_backend_default = g_gstreamer_dom_media_enabled ?
-        media_playback_enabled : 0;
+    /* Keep standard HTMLMediaElement controls and site JavaScript intact.
+     * The QNX native backend cannot consume a MediaSource object. In auto
+     * mode, disable MSE only for YouTube so it requests a progressive
+     * H.264/AAC URL that mm-renderer can own; other sites retain compiled
+     * GStreamer MSE. An explicit on/off runtime knob still wins. */
+    media_source_backend_default = media_playback_enabled;
     media_source_enabled = media_source_backend_default;
     {
         char media_source_buf[16];
+        bool media_source_explicit = false;
 
         if (read_config_text(LOG_DIR "/media-source.txt",
                     "data/media-source.txt", media_source_buf,
@@ -8358,9 +8366,16 @@ static void browser_apply_mobile_user_agent(void)
             if (strcasecmp(media_source_buf, "auto") != 0 &&
                     strcasecmp(media_source_buf, "default") != 0 &&
                     strcasecmp(media_source_buf, "inherit") != 0) {
+                media_source_explicit = true;
                 media_source_enabled = media_playback_enabled &&
                     browser_text_is_true(media_source_buf);
             }
+        }
+        if (!media_source_explicit &&
+                !g_gstreamer_dom_media_enabled &&
+                browser_url_is_youtube_web(policy_url)) {
+            media_source_enabled = 0;
+            media_source_source = "youtube-progressive-h264-auto";
         }
     }
     browser_set_bool_setting(settings,
@@ -8372,7 +8387,7 @@ static void browser_apply_mobile_user_agent(void)
     browser_set_bool_setting(settings,
             g_webkit_settings_set_enable_mediasource_fn,
             "enable-mediasource", media_source_enabled);
-    app_log("GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=webkit-mse-hybrid-config-r1",
+    app_log("GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=youtube-progressive-h264-auto-r1",
             media_source_enabled, media_source_backend_default,
             media_source_source ? media_source_source : "backend-default",
             g_gstreamer_dom_media_enabled ? "gstreamer" :

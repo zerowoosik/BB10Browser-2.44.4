@@ -98,7 +98,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 240) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 242) {
+    '5254c9d7cba2cae91344a7342c2de040315d0bab38740bdd7c9e7f60ac93f49c'
+} elseif ($ExpectedBuildId -ge 240) {
     '78a495ab44798b74bcec0c2d8967cbb2db726ab9ac2261f85aa03f5b9051f650'
 } elseif ($ExpectedBuildId -ge 239) {
     '826d4dbc66797fc453c614e0b64605654d568c7bb3f911c5e2e2ead5e43c63b9'
@@ -151,7 +153,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 240) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 240) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 242) {
+    [long]4803
+} elseif ($ExpectedBuildId -ge 240) {
     [long]4801
 } elseif ($ExpectedBuildId -ge 239) {
     [long]4785
@@ -1071,9 +1075,16 @@ if ($ExpectedBuildId -ge 239) {
 if ($ExpectedBuildId -ge 240) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
-        -Patterns @(
-            'GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=webkit-mse-hybrid-config-r1'
-        )
+        -Patterns $(if ($ExpectedBuildId -ge 242) {
+            @(
+                'BB10_WPE_MEDIA_CODEC_POLICY',
+                'GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=youtube-progressive-h264-auto-r1'
+            )
+        } else {
+            @(
+                'GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=webkit-mse-hybrid-config-r1'
+            )
+        })
 }
 if ($ExpectedBuildId -ge 203) {
     Assert-FileContainsAsciiPatternsLowMemory `
@@ -1294,7 +1305,9 @@ if ($ExpectedBuildId -ge 224 -and $ExpectedBuildId -lt 235 -and
     }
 }
 if ($ExpectedBuildId -ge 200) {
-    $expectedYouTubeMsePolicy = if ($ExpectedBuildId -ge 240) {
+    $expectedYouTubeMsePolicy = if ($ExpectedBuildId -ge 242) {
+        "youtubeMsePolicy: 'webkit-setting-youtube-progressive-auto'"
+    } elseif ($ExpectedBuildId -ge 240) {
         "youtubeMsePolicy: 'webkit-setting-configurable-hybrid'"
     } elseif ($ExpectedBuildId -ge 235) {
         "youtubeMsePolicy: 'webkit-setting-disabled'"
@@ -6863,7 +6876,12 @@ if ($ExpectedBuildId -ge 200) {
                 $settingsText, '(?m)^media-autoplay=on\r?$').Count -ne 1) {
         throw 'Packaged B239 settings must enable WebKit autoplay exactly once'
     }
-    if ($ExpectedBuildId -ge 240 -and
+    if ($ExpectedBuildId -ge 242 -and
+            [regex]::Matches(
+                $settingsText, '(?m)^media-source=auto\r?$').Count -ne 1) {
+        throw 'Packaged B242 settings must select automatic per-site MediaSource exactly once'
+    }
+    if ($ExpectedBuildId -ge 240 -and $ExpectedBuildId -lt 242 -and
             [regex]::Matches(
                 $settingsText, '(?m)^media-source=on\r?$').Count -ne 1) {
         throw 'Packaged B240 settings must enable WebKit MediaSource exactly once'
