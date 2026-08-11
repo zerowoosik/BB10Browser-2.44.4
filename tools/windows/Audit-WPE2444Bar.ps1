@@ -1332,6 +1332,37 @@ if ($ExpectedBuildId -ge 200) {
         }
     }
 }
+if ($ExpectedBuildId -ge 245) {
+    foreach ($expectedB245YouTubeGateToken in @(
+        'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
+        'youtube-progressive-document-start-capability-gate-r1',
+        'youtubeMseDisabled: youtubeMseDisabled'
+    )) {
+        if ($integrationText.IndexOf(
+                $expectedB245YouTubeGateToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "Packaged B245 integration is missing the YouTube document-start gate token: $expectedB245YouTubeGateToken"
+        }
+    }
+    if ([Regex]::Matches(
+            $integrationText,
+            'var\s+youtubeMseDisabled\s*=\s*0\s*;').Count -ne 1 -or
+            $integrationText.IndexOf(
+                'var mseDisabled = 0;',
+                [StringComparison]::Ordinal) -ge 0) {
+        throw 'Packaged B245 YouTube document-start gate is duplicated or retains the stale late gate'
+    }
+    $gateIndex = $integrationText.IndexOf(
+        'BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R1',
+        [StringComparison]::Ordinal)
+    $webCoreBranchIndex = $integrationText.IndexOf(
+        'if (!messageHandler) {',
+        [StringComparison]::Ordinal)
+    if ($gateIndex -lt 0 -or $webCoreBranchIndex -lt 0 -or
+            $gateIndex -ge $webCoreBranchIndex) {
+        throw 'Packaged B245 must apply the YouTube capability gate before the WebCore branch'
+    }
+}
 if ($ExpectedBuildId -ge 201) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
