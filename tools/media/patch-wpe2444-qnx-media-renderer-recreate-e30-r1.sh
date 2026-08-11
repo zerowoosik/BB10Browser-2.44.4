@@ -109,11 +109,11 @@ else:
         attempt_begin,
     )
     attempt_text = cpp_text[attempt_begin:attempt_end]
-    if attempt_text.count("            destroyRenderer();\n") != 5:
+    if attempt_text.count("destroyRenderer();") != 5:
         raise SystemExit("E30 createRendererAttempt cleanup count mismatch")
     attempt_text = attempt_text.replace(
-        "            destroyRenderer();\n",
-        "            releaseRendererContext();\n",
+        "destroyRenderer();",
+        "releaseRendererContext();",
     )
     cpp_text = cpp_text[:attempt_begin] + attempt_text + cpp_text[attempt_end:]
 

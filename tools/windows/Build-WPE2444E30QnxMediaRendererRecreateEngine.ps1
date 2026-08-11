@@ -13,7 +13,7 @@ if ($FinalizeBuiltArtifacts -and -not $Resume) {
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $patchPath = Join-Path $AppRoot 'tools\media\patch-wpe2444-qnx-media-renderer-recreate-e30-r1.sh'
-$patchSha256 = '3f472c839b4ed144374a036f0771f9fd5274b972390e19d7569bdd057247f83f'
+$patchSha256 = '56c87d3aeb812586f57caf9cc525e7e0863a3ca20373300b91fa7bebb3a74455'
 $parentEngineSha256 = 'e71317b4f3b6d997e7fbbebe3ee52ac4eb96d19cc3f8b9cb9f0f348588670971'
 $scope = 'wpe2444-e30-qnx-media-renderer-recreate-r1'
 
