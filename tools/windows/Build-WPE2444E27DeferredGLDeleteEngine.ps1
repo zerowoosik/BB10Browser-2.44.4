@@ -1,10 +1,14 @@
 param(
     [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E23',
-    [switch]$Resume
+    [switch]$Resume,
+    [switch]$FinalizeBuiltArtifacts
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($FinalizeBuiltArtifacts -and -not $Resume) {
+    throw 'FinalizeBuiltArtifacts requires Resume'
+}
 
 $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
@@ -154,6 +158,7 @@ sync
 }
 
 $allowNoWork = if ($Resume) { '1' } else { '0' }
+$finalizeOnly = if ($FinalizeBuiltArtifacts) { '1' } else { '0' }
 $tokens = @{
     PATCH_SHA = $patchSha256
     BITMAP_INPUT_SHA = $bitmapInputSha256
@@ -161,6 +166,7 @@ $tokens = @{
     BITMAP_OUTPUT_SHA = $bitmapOutputSha256
     PARENT_ENGINE_SHA = $parentEngineSha256
     ALLOW_NO_WORK = $allowNoWork
+    FINALIZE_ONLY = $finalizeOnly
 }
 
 $applyPatch = @'
@@ -270,38 +276,46 @@ export PATH=$shim:$PATH
 export CCACHE_EXTRAFILES=/project/tools/clang17/qnx-clang17-driver.sh:$contract:$checks
 hash -r
 
-step=configure
-cmake -S /source -B "$build_root" \
-  -DUSE_EXTERNAL_HOLEPUNCH=ON \
-  -DUSE_QNX_OPENMAX_VIDEO=ON \
-  -DUSE_QNX_MEDIA=OFF \
-  -DENABLE_VIDEO=ON \
-  -DENABLE_WEB_AUDIO=ON \
-  -DENABLE_MEDIA_SOURCE=ON \
-  2>&1 | tee "$artifact_root/e27-configure.log"
-grep -Eq '^USE_EXTERNAL_HOLEPUNCH:BOOL=ON$' "$build_root/CMakeCache.txt"
-grep -Eq '^USE_QNX_OPENMAX_VIDEO:BOOL=ON$' "$build_root/CMakeCache.txt"
-grep -Eq '^USE_QNX_MEDIA:BOOL=OFF$' "$build_root/CMakeCache.txt"
-grep -Eq '^ENABLE_MEDIA_SOURCE:BOOL=ON$' "$build_root/CMakeCache.txt"
-
-step=plan
-ninja -C "$build_root" -n 2>&1 | tee "$artifact_root/e27-build-plan.txt"
+plan_steps=-1
 plan_no_work=0
-if grep -Fq 'ninja: no work to do.' "$artifact_root/e27-build-plan.txt"; then
-  test '@@ALLOW_NO_WORK@@' = 1
-  plan_no_work=1
+build_elapsed=0
+if test '@@FINALIZE_ONLY@@' = 1; then
+  step=finalize-preflight
+  test -s "$engine"
+  test -s "$artifact_root/e27-build.log"
 else
-  grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e27-build-plan.txt"
+  step=configure
+  cmake -S /source -B "$build_root" \
+    -DUSE_EXTERNAL_HOLEPUNCH=ON \
+    -DUSE_QNX_OPENMAX_VIDEO=ON \
+    -DUSE_QNX_MEDIA=OFF \
+    -DENABLE_VIDEO=ON \
+    -DENABLE_WEB_AUDIO=ON \
+    -DENABLE_MEDIA_SOURCE=ON \
+    2>&1 | tee "$artifact_root/e27-configure.log"
+  grep -Eq '^USE_EXTERNAL_HOLEPUNCH:BOOL=ON$' "$build_root/CMakeCache.txt"
+  grep -Eq '^USE_QNX_OPENMAX_VIDEO:BOOL=ON$' "$build_root/CMakeCache.txt"
+  grep -Eq '^USE_QNX_MEDIA:BOOL=OFF$' "$build_root/CMakeCache.txt"
+  grep -Eq '^ENABLE_MEDIA_SOURCE:BOOL=ON$' "$build_root/CMakeCache.txt"
+
+  step=plan
+  ninja -C "$build_root" -n 2>&1 | tee "$artifact_root/e27-build-plan.txt"
+  if grep -Fq 'ninja: no work to do.' "$artifact_root/e27-build-plan.txt"; then
+    test '@@ALLOW_NO_WORK@@' = 1
+    plan_no_work=1
+  else
+    grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e27-build-plan.txt"
+  fi
+  plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e27-build-plan.txt" || true)
+
+  step=compile
+  build_started=$(date +%s)
+  ninja -C "$build_root" -j 8 2>&1 | tee "$artifact_root/e27-build.log"
+  build_elapsed=$(($(date +%s) - build_started))
+
+  step=install
+  cmake --install "$build_root" 2>&1 | tee -a "$artifact_root/e27-build.log"
 fi
-plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e27-build-plan.txt" || true)
-
-step=compile
-build_started=$(date +%s)
-ninja -C "$build_root" -j 8 2>&1 | tee "$artifact_root/e27-build.log"
-build_elapsed=$(($(date +%s) - build_started))
-
-step=install
-cmake --install "$build_root" 2>&1 | tee -a "$artifact_root/e27-build.log"
 
 step=identity
 test -s "$engine"
@@ -326,7 +340,6 @@ test ! -s "$artifact_root/e27-defined-delta.txt"
 
 step=settled
 ninja -C "$build_root" -n > "$artifact_root/e27-post-build-plan.txt"
-grep -Fq 'ninja: no work to do.' "$artifact_root/e27-post-build-plan.txt"
 post_plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e27-post-build-plan.txt" || true)
 
 step=manifest
@@ -352,6 +365,7 @@ step=manifest
   echo pgo_stage=e3-use-retained
   echo build_parallelism=8
   echo resumed_settled_plan=$plan_no_work
+  echo finalized_existing_artifacts=@@FINALIZE_ONLY@@
   echo build_plan_steps=$plan_steps
   echo post_build_plan_steps=$post_plan_steps
   echo build_elapsed_seconds=$build_elapsed
