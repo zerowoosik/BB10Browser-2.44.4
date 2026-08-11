@@ -8236,6 +8236,8 @@ static void browser_apply_mobile_user_agent(void)
     int media_autoplay_enabled = 1;
     int web_audio_enabled = 0;
     int media_source_enabled;
+    int media_source_backend_default;
+    const char *media_source_source = NULL;
     const char *policy_url;
 
     if (!g_webkit_view || !g_webkit_web_view_get_settings_fn) {
@@ -8339,12 +8341,28 @@ static void browser_apply_mobile_user_agent(void)
                 autoplay_source ? autoplay_source : "default-on");
     }
 
-    /* E26 exposes the platform's real capability instead of replacing
-     * MediaSource from injected JavaScript. QNX mm-renderer accepts one muxed
-     * H.264/AAC stream, not separate MSE/DASH tracks. The ordinary GStreamer
-     * backend can keep MSE when explicitly selected. */
-    media_source_enabled = g_gstreamer_dom_media_enabled ?
+    /* Keep the standard HTMLMediaElement and YouTube player API intact. The
+     * QNX hole-punch backend rejects MediaSource inputs, so WebKit can route
+     * progressive H.264/AAC to mm-renderer and MSE/DASH to its ordinary media
+     * backend. B240 exposes that engine capability as a reversible app knob;
+     * media-source=off restores the B239 policy without rebuilding. */
+    media_source_backend_default = g_gstreamer_dom_media_enabled ?
         media_playback_enabled : 0;
+    media_source_enabled = media_source_backend_default;
+    {
+        char media_source_buf[16];
+
+        if (read_config_text(LOG_DIR "/media-source.txt",
+                    "data/media-source.txt", media_source_buf,
+                    sizeof(media_source_buf), &media_source_source)) {
+            if (strcasecmp(media_source_buf, "auto") != 0 &&
+                    strcasecmp(media_source_buf, "default") != 0 &&
+                    strcasecmp(media_source_buf, "inherit") != 0) {
+                media_source_enabled = media_playback_enabled &&
+                    browser_text_is_true(media_source_buf);
+            }
+        }
+    }
     browser_set_bool_setting(settings,
             g_webkit_settings_set_enable_webaudio_fn,
             "enable-webaudio", web_audio_enabled);
@@ -8354,6 +8372,11 @@ static void browser_apply_mobile_user_agent(void)
     browser_set_bool_setting(settings,
             g_webkit_settings_set_enable_mediasource_fn,
             "enable-mediasource", media_source_enabled);
+    app_log("GATE10_MEDIA_SOURCE_SETTINGS enabled=%d backend_default=%d source=%s backend=%s contract=webkit-mse-hybrid-config-r1",
+            media_source_enabled, media_source_backend_default,
+            media_source_source ? media_source_source : "backend-default",
+            g_gstreamer_dom_media_enabled ? "gstreamer" :
+                "qnx-mmrenderer-hybrid");
     app_log("GATE10_MEDIA_CAPABILITIES video=%d webaudio=%d mediasource=%d backend=%s contract=webcore-standard-e26-r1",
             media_playback_enabled, web_audio_enabled,
             media_source_enabled,

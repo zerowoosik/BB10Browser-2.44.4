@@ -1646,11 +1646,11 @@
             window.webkit.messageHandlers.bb10Media;
         var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
 
-        /* B200 uses WebCore's QNX MediaPlayer backend. The page keeps its
-         * real HTMLMediaElement methods and controls; JavaScript no longer
-         * forwards play/pause/geometry to the UI process. YouTube still needs
-         * its progressive, muxed H.264/AAC fallback because the Q20 decoder
-         * cannot consume separate MSE/DASH tracks. */
+        /* B240 uses WebCore's hybrid media selection. The page keeps its real
+         * HTMLMediaElement methods and controls; JavaScript does not forward
+         * play/pause/geometry to the UI process. Progressive H.264/AAC can use
+         * QNX mm-renderer while MSE inputs remain available to WebKit's normal
+         * media backend. */
         if (!messageHandler) {
             var nativeState = {
                 version: 2,
@@ -1658,7 +1658,7 @@
                 codecPolicy: 'h264-aac-mp4-hls',
                 javascriptPlaybackBridge: false,
                 geometryOwner: 'texturemapper-holepunch',
-                youtubeMsePolicy: 'webkit-setting-disabled'
+                youtubeMsePolicy: 'webkit-setting-configurable-hybrid'
             };
             if (isYouTubeHost) {
                 /* YouTube's current mobile shell parks the real video one
