@@ -922,11 +922,6 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     target->screen_context = backend->screen_context;
     if (!target->is_chrome && requested_hole_composition &&
             !strcmp(requested_hole_composition, "source-color")) {
-        /* The MSM8960 Screen driver rejects SOURCE_COLOR on an RGBA8888
-         * child window when its buffers are created (errno=25).  SOURCE_COLOR
-         * does not consume alpha, so use the matching RGBX8888 path instead.
-         * WebCore's hole-punch layer still contributes black RGB pixels. */
-        format = SCREEN_FORMAT_RGBX8888;
         transparency = SCREEN_TRANSPARENCY_SOURCE_COLOR;
         hole_composition = "source-color";
     }
@@ -991,9 +986,9 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     }
 
     /* WebCore's external-hole-punch layer replaces the video rectangle with
-     * transparent black. SOURCE_OVER consumes its alpha; SOURCE_COLOR uses
-     * the resulting black RGB value as the key. The separate chrome surface
-     * is never color-keyed. */
+     * transparent black. Preserve that alpha in the site surface so the QNX
+     * hardware video child below it is visible while ordinary DOM and native
+     * media controls remain above. The separate chrome surface stays RGBX. */
     if (!target->is_chrome &&
             transparency == SCREEN_TRANSPARENCY_SOURCE_COLOR &&
             screen_set_window_property_iv(target->screen_window,
@@ -1111,8 +1106,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     bb10_trace("GATE6_WINDOW_VISIBLE visible=%d zorder=%d window=%p native_window=%p",
             visible, zorder, (void*)target->screen_window, (void*)target->native_window);
     if (!target->is_chrome)
-        bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=%s transparency=%s reference_color=%08x site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1",
-                format == SCREEN_FORMAT_RGBX8888 ? "rgbx8888" : "rgba8888",
+        bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgba8888 transparency=%s reference_color=%08x site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1",
                 hole_composition, reference_color);
     return;
 
