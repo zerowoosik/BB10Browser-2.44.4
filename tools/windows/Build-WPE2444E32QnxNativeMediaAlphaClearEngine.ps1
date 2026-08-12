@@ -305,7 +305,7 @@ edge=$(grep -F -m 1 "build $engine_rel:" "$build_root/build.ninja")
 test -n "$edge"
 edge_after_rule=${edge#*: }
 inputs=${edge_after_rule#* }
-inputs=${inputs%% ||*}
+inputs=$(printf '%s\n' "$inputs" | sed -e 's/ || .*$/ /' -e 's/ | / /g')
 link_path=$(awk -v target="build $engine_rel:" '
   index($0, target) == 1 { found = 1; next }
   found && /^  LINK_PATH = / { sub(/^  LINK_PATH = /, ""); print; exit }
@@ -325,6 +325,7 @@ test -n "$inputs"
 test -n "$link_libraries"
 test "$rsp_rel" = CMakeFiles/WebKit.rsp
 case "$inputs$link_path$link_libraries" in
+  *'|'*) echo 'E32 response-file expansion retained a Ninja dependency separator' >&2; exit 1 ;;
   *'$'*) echo 'E32 response-file expansion contains an unsupported Ninja escape' >&2; exit 1 ;;
 esac
 printf '%s  %s  %s\n' "$inputs" "$link_path" "$link_libraries" > "$build_root/$rsp_rel"
