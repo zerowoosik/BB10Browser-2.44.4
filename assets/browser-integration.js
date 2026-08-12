@@ -1697,24 +1697,26 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1: YouTube's current mobile
+        /* BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1: YouTube's current mobile
          * shell creates ytm-watch-player-controls on WPE 2.44.4 but leaves
          * it empty, so there is no usable play button or scrubber even when
          * the real HTMLVideoElement and native QNX video plane are healthy.
          * Render a small, page-local control surface over that real video.
-         * This is not a playback bridge: play, pause and currentTime remain
-         * ordinary HTMLMediaElement operations in WebCore. */
+         * This is not a native-process playback bridge. The overlay first
+         * asks YouTube's own in-page player API to select/control its source,
+         * then falls back to ordinary HTMLMediaElement operations in WebCore. */
         function installYouTubeCompatibilityControls() {
             if (window.__bb10YouTubeCompatibilityControls)
                 return;
             var controls = {
-                version: 1,
-                policy: 'native-video-dom-controls-b256',
+                version: 2,
+                policy: 'youtube-player-api-dom-controls-b257',
                 installed: false,
                 available: false,
                 playing: false,
                 currentTime: 0,
-                duration: 0
+                duration: 0,
+                playerState: -1
             };
             var root = null;
             var playButton = null;
@@ -1737,6 +1739,19 @@
                     container.querySelector('video.html5-main-video,video');
                 return video || documentRef.querySelector(
                     'video.html5-main-video,#movie_player video,video');
+            }
+
+            function playerApi() {
+                var player = documentRef.getElementById('movie_player');
+                return player && typeof player.playVideo === 'function' ?
+                    player : null;
+            }
+
+            function playerNumber(player, method) {
+                if (!player || typeof player[method] !== 'function')
+                    return NaN;
+                try { return Number(player[method]()); } catch (ignore) {}
+                return NaN;
             }
 
             function stopControlEvent(event) {
@@ -1811,17 +1826,45 @@
             function togglePlayback(event) {
                 stopControlEvent(event);
                 var video = activeVideo();
-                if (!video)
+                var player = playerApi();
+                var playerState = playerNumber(player, 'getPlayerState');
+                if (!video && !player)
                     return;
                 try {
-                    if (video.paused || video.ended) {
-                        if (video.ended && isFinite(video.duration))
-                            video.currentTime = 0;
-                        var result = video.play();
-                        if (result && typeof result.catch === 'function')
-                            result.catch(function () {});
+                    if (playerState === 1 || playerState === 3 ||
+                            (video && !video.paused && !video.ended)) {
+                        if (player && typeof player.pauseVideo === 'function')
+                            player.pauseVideo();
+                        else if (video)
+                            video.pause();
                     } else {
-                        video.pause();
+                        if (playerState === 0 && player &&
+                                typeof player.seekTo === 'function')
+                            player.seekTo(0, true);
+                        else if (video && video.ended &&
+                                isFinite(video.duration))
+                            video.currentTime = 0;
+                        if (player)
+                            player.playVideo();
+                        else if (video) {
+                            var result = video.play();
+                            if (result && typeof result.catch === 'function')
+                                result.catch(function () {});
+                        }
+                        /* playVideo() owns YouTube's initial source selection.
+                         * Once that source exists, a normal video.play() is a
+                         * harmless compatibility nudge on old WebKit. */
+                        setTimeout(function () {
+                            var selected = activeVideo();
+                            if (!selected || !selected.paused ||
+                                    !String(selected.currentSrc || ''))
+                                return;
+                            try {
+                                var retry = selected.play();
+                                if (retry && typeof retry.catch === 'function')
+                                    retry.catch(function () {});
+                            } catch (ignoreRetry) {}
+                        }, 200);
                     }
                 } catch (ignore) {}
                 setTimeout(update, 0);
@@ -1830,25 +1873,39 @@
             function skip(seconds, event) {
                 stopControlEvent(event);
                 var video = activeVideo();
-                if (!video)
+                var player = playerApi();
+                if (!video && !player)
                     return;
-                var duration = Number(video.duration);
-                var target = Number(video.currentTime) + seconds;
+                var duration = video ? Number(video.duration) : NaN;
+                var current = video ? Number(video.currentTime) : NaN;
+                if (!isFinite(duration) || duration <= 0)
+                    duration = playerNumber(player, 'getDuration');
+                if (!isFinite(current) || current < 0)
+                    current = playerNumber(player, 'getCurrentTime');
+                var target = current + seconds;
                 if (!isFinite(target))
                     return;
                 if (target < 0)
                     target = 0;
                 if (isFinite(duration) && duration > 0 && target > duration)
                     target = duration;
-                try { video.currentTime = target; } catch (ignore) {}
+                try {
+                    if (player && typeof player.seekTo === 'function')
+                        player.seekTo(target, true);
+                    else if (video)
+                        video.currentTime = target;
+                } catch (ignore) {}
                 setTimeout(update, 0);
             }
 
             function seek(event) {
                 stopControlEvent(event);
                 var video = activeVideo();
+                var player = playerApi();
                 var duration = video && Number(video.duration);
-                if (!video || !isFinite(duration) || duration <= 0 ||
+                if (!isFinite(duration) || duration <= 0)
+                    duration = playerNumber(player, 'getDuration');
+                if ((!video && !player) || !isFinite(duration) || duration <= 0 ||
                         !progress)
                     return;
                 var point = event && event.changedTouches &&
@@ -1859,7 +1916,12 @@
                     return;
                 var ratio = (Number(point.clientX) - rect.left) / rect.width;
                 ratio = Math.max(0, Math.min(1, ratio));
-                try { video.currentTime = ratio * duration; } catch (ignore) {}
+                try {
+                    if (player && typeof player.seekTo === 'function')
+                        player.seekTo(ratio * duration, true);
+                    else if (video)
+                        video.currentTime = ratio * duration;
+                } catch (ignore) {}
                 setTimeout(update, 0);
             }
 
@@ -1975,6 +2037,7 @@
                     return;
                 var container = playerContainer();
                 var video = activeVideo();
+                var player = playerApi();
                 var rect = container && container.getBoundingClientRect &&
                     container.getBoundingClientRect();
                 if (!container || !rect || rect.width < 120 ||
@@ -1993,24 +2056,31 @@
                     'important');
                 root.style.setProperty('height', Math.round(rect.height) + 'px',
                     'important');
-                controls.available = !!video;
-                if (!video) {
+                controls.available = !!(video || player);
+                if (!video && !player) {
                     centerButton.style.setProperty(
                         'display', 'block', 'important');
                     playButton.disabled = true;
                     return;
                 }
                 playButton.disabled = false;
-                var duration = Number(video.duration);
-                var current = Number(video.currentTime);
+                var duration = video ? Number(video.duration) : NaN;
+                var current = video ? Number(video.currentTime) : NaN;
+                var playerState = playerNumber(player, 'getPlayerState');
+                if (!isFinite(duration) || duration <= 0)
+                    duration = playerNumber(player, 'getDuration');
+                if (!isFinite(current) || current < 0)
+                    current = playerNumber(player, 'getCurrentTime');
                 if (!isFinite(duration) || duration <= 0)
                     duration = 0;
                 if (!isFinite(current) || current < 0)
                     current = 0;
-                var playing = !video.paused && !video.ended;
+                var playing = playerState === 1 || playerState === 3 ||
+                    (!!video && !video.paused && !video.ended);
                 controls.playing = playing;
                 controls.currentTime = Math.round(current * 10) / 10;
                 controls.duration = Math.round(duration * 10) / 10;
+                controls.playerState = isFinite(playerState) ? playerState : -1;
                 playButton.textContent = playing ? 'II' : '\u25b6';
                 playButton.setAttribute('aria-label',
                     playing ? 'Pause video' : 'Play video');
@@ -2120,7 +2190,7 @@
                 nativeState.youtubeGeometryPolicy =
                     'visible-player-slot-native-underlay-e26-r5-container-height';
                 nativeState.youtubeControlsPolicy =
-                    'native-video-dom-controls-b256';
+                    'youtube-player-api-dom-controls-b257';
                 installYouTubeCompatibilityControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
