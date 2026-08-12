@@ -1739,7 +1739,16 @@
                     'background-color:transparent!important;' +
                     'background-image:none!important;' +
                     '}' +
-                    '#player-container-id #player,' +
+                    /* BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1: #player is
+                     * YouTube's in-flow 16:9 sizing box. Making it absolute
+                     * collapses #player-container-id and the sibling custom
+                     * controls to zero height. Preserve that sizing role;
+                     * only its internal media layers fill the slot. */
+                    '#player-container-id #player{' +
+                    'position:relative!important;inset:auto!important;' +
+                    'left:auto!important;top:auto!important;' +
+                    'width:100%!important;height:auto!important;' +
+                    'transform:none!important;}' +
                     '#player-container-id #movie_player,' +
                     '#player-container-id .html5-video-container{' +
                     'position:absolute!important;inset:0!important;' +
@@ -1765,7 +1774,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-underlay-e26-r3-safe-paint';
+                    'visible-player-slot-native-underlay-e26-r4-player-flow';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;

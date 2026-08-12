@@ -1404,11 +1404,23 @@ if ($ExpectedBuildId -ge 202) {
     )
     if ($ExpectedBuildId -ge 238) {
         $expectedB202YouTubeGeometryTokens += @(
-            "'visible-player-slot-native-underlay-e26-r3-safe-paint';",
             '#movie_player.playing-mode .ytp-cued-thumbnail-overlay',
             'background-image:none!important;',
             'object-fit:contain!important;'
         )
+        if ($ExpectedBuildId -ge 254) {
+            $expectedB202YouTubeGeometryTokens += @(
+                'BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1',
+                "'visible-player-slot-native-underlay-e26-r4-player-flow';",
+                "'#player-container-id #player{' +",
+                "'position:relative!important;inset:auto!important;' +",
+                "'width:100%!important;height:auto!important;' +"
+            )
+        } else {
+            $expectedB202YouTubeGeometryTokens += @(
+                "'visible-player-slot-native-underlay-e26-r3-safe-paint';"
+            )
+        }
         foreach ($forbiddenB237Style in @(
             'visible-player-slot-native-underlay-e26-r2-flatten',
             'isolation:auto!important;contain:none!important;',
@@ -1419,6 +1431,12 @@ if ($ExpectedBuildId -ge 202) {
                     [StringComparison]::Ordinal) -ge 0) {
                 throw "Packaged B238 integration retains unsafe B237 YouTube style: $forbiddenB237Style"
             }
+        }
+        if ($ExpectedBuildId -ge 254 -and
+                $integrationText.IndexOf(
+                    'visible-player-slot-native-underlay-e26-r3-safe-paint',
+                    [StringComparison]::Ordinal) -ge 0) {
+            throw 'Packaged B254 retains the zero-height B253 YouTube player policy'
         }
     } elseif ($ExpectedBuildId -ge 237) {
         $expectedB202YouTubeGeometryTokens += @(
