@@ -305,7 +305,11 @@ edge=$(grep -F -m 1 "build $engine_rel:" "$build_root/build.ninja")
 test -n "$edge"
 edge_after_rule=${edge#*: }
 inputs=${edge_after_rule#* }
-inputs=$(printf '%s\n' "$inputs" | sed -e 's/ || .*$/ /' -e 's/ | / /g')
+# Only explicit build-edge inputs belong in the linker response file. Ninja's
+# single- and double-pipe suffixes are implicit/order-only dependencies; adding
+# those paths as ordinary inputs duplicates the WebCore/JavaScriptCore object
+# libraries that LINK_LIBRARIES already supplies.
+inputs=$(printf '%s\n' "$inputs" | sed -e 's/ || .*$//' -e 's/ | .*$//')
 link_path=$(awk -v target="build $engine_rel:" '
   index($0, target) == 1 { found = 1; next }
   found && /^  LINK_PATH = / { sub(/^  LINK_PATH = /, ""); print; exit }
@@ -330,6 +334,9 @@ case "$inputs$link_path$link_libraries" in
 esac
 printf '%s  %s  %s\n' "$inputs" "$link_path" "$link_libraries" > "$build_root/$rsp_rel"
 test -s "$build_root/$rsp_rel"
+duplicate_objects=$(tr ' ' '\n' < "$build_root/$rsp_rel" | sed '/^$/d' | grep '\.o$' | sort | uniq -d | wc -l)
+test "$duplicate_objects" -eq 0
+test "$(grep -oF "$object_rel" "$build_root/$rsp_rel" | wc -l)" -eq 1
 rsp_sha=$(sha256sum "$build_root/$rsp_rel" | awk '{print $1}')
 
 step=link
