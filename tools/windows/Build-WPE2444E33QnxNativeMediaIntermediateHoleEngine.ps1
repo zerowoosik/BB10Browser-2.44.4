@@ -13,7 +13,7 @@ $patchPath = Join-Path $AppRoot `
 $patchSha256 =
     'b1a4f6cf9b1d3d081b8373a462a40cd92feaf68e654ad982b8b482da2ae477ee'
 $parentEngineSha256 =
-    'b1cd7b09c04c2d15bd9915c4ec1bcf96dd15c537cfcb167b93b563e4a05232c1'
+    '304a2ae43560bd1cdcc62c0f0a7505e0767fe61a57abd6a4103cf1f220258422'
 $scope = 'wpe2444-e33-qnx-native-media-intermediate-hole-r1'
 
 $parentVolumes = [ordered]@{
