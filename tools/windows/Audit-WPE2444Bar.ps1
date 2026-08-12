@@ -1420,6 +1420,20 @@ if ($ExpectedBuildId -ge 202) {
                 "'width:100%!important;height:100%!important;' +",
                 "'padding-bottom:0!important;transform:none!important;}' +"
             )
+            if ($ExpectedBuildId -ge 256) {
+                $expectedB202YouTubeGeometryTokens += @(
+                    'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
+                    'function installYouTubeCompatibilityControls() {',
+                    "policy: 'native-video-dom-controls-b256'",
+                    "root.id = '__bb10_youtube_compat_controls';",
+                    "bottom.className = 'bb10-bottom';",
+                    "progress.className = 'bb10-progress';",
+                    'bindControlTap(centerButton, togglePlayback, false);',
+                    'try { video.currentTime = ratio * duration; }',
+                    "'native-video-dom-controls-b256';",
+                    'installYouTubeCompatibilityControls();'
+                )
+            }
         } elseif ($ExpectedBuildId -ge 254) {
             $expectedB202YouTubeGeometryTokens += @(
                 'BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1',
@@ -1455,6 +1469,19 @@ if ($ExpectedBuildId -ge 202) {
                     'visible-player-slot-native-underlay-e26-r4-player-flow',
                     [StringComparison]::Ordinal) -ge 0) {
             throw 'Packaged B255 retains the misplaced B254 YouTube player-flow policy'
+        }
+        if ($ExpectedBuildId -ge 256) {
+            foreach ($forbiddenB256MediaOverride in @(
+                'HTMLMediaElement.prototype.play =',
+                'HTMLMediaElement.prototype.pause =',
+                'HTMLMediaElement.prototype.currentTime ='
+            )) {
+                if ($integrationText.IndexOf(
+                        $forbiddenB256MediaOverride,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "Packaged B256 controls replace an HTMLMediaElement API: $forbiddenB256MediaOverride"
+                }
+            }
         }
     } elseif ($ExpectedBuildId -ge 237) {
         $expectedB202YouTubeGeometryTokens += @(
