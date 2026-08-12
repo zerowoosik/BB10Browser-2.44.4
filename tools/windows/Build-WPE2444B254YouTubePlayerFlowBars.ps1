@@ -59,6 +59,9 @@ Replace-Required 'PackageBuildId = 253' 'PackageBuildId = 254'
 Replace-Required `
     'e646c8b6db790ab2c4c87da97d30954bb6567396' `
     $pinnedAppCommit
+$nestedAnchor =
+    '$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }'
+$nestedPlayerFlowTransform = @'
 $playerFlowAudit =
     "                'BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1'," +
     [Environment]::NewLine +
@@ -72,6 +75,10 @@ $playerFlowAudit =
 Replace-Required `
     "                'visible-player-slot-native-underlay-e26-r3-safe-paint'," `
     $playerFlowAudit
+
+$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+'@
+Replace-Required $nestedAnchor $nestedPlayerFlowTransform
 
 $directory = Split-Path -Parent $generated
 if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
