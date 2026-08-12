@@ -1697,6 +1697,345 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
+        /* BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1: YouTube's current mobile
+         * shell creates ytm-watch-player-controls on WPE 2.44.4 but leaves
+         * it empty, so there is no usable play button or scrubber even when
+         * the real HTMLVideoElement and native QNX video plane are healthy.
+         * Render a small, page-local control surface over that real video.
+         * This is not a playback bridge: play, pause and currentTime remain
+         * ordinary HTMLMediaElement operations in WebCore. */
+        function installYouTubeCompatibilityControls() {
+            if (window.__bb10YouTubeCompatibilityControls)
+                return;
+            var controls = {
+                version: 1,
+                policy: 'native-video-dom-controls-b256',
+                installed: false,
+                available: false,
+                playing: false,
+                currentTime: 0,
+                duration: 0
+            };
+            var root = null;
+            var playButton = null;
+            var centerButton = null;
+            var progress = null;
+            var progressFill = null;
+            var timeLabel = null;
+            var timer = 0;
+            window.__bb10YouTubeCompatibilityControls = controls;
+
+            function playerContainer() {
+                return documentRef.getElementById('player-container-id') ||
+                    documentRef.querySelector('ytm-player') ||
+                    documentRef.getElementById('player-container');
+            }
+
+            function activeVideo() {
+                var container = playerContainer();
+                var video = container && container.querySelector &&
+                    container.querySelector('video.html5-main-video,video');
+                return video || documentRef.querySelector(
+                    'video.html5-main-video,#movie_player video,video');
+            }
+
+            function stopControlEvent(event) {
+                if (!event)
+                    return;
+                try { event.preventDefault(); } catch (ignore) {}
+                try { event.stopPropagation(); } catch (ignoreAgain) {}
+            }
+
+            function formatTime(value) {
+                value = Number(value);
+                if (!isFinite(value) || value < 0)
+                    value = 0;
+                value = Math.floor(value);
+                var hours = Math.floor(value / 3600);
+                var minutes = Math.floor((value % 3600) / 60);
+                var seconds = value % 60;
+                return (hours ? hours + ':' +
+                    (minutes < 10 ? '0' : '') : '') + minutes + ':' +
+                    (seconds < 10 ? '0' : '') + seconds;
+            }
+
+            function makeButton(className, label, text) {
+                var button = documentRef.createElement('button');
+                button.type = 'button';
+                button.className = className;
+                button.setAttribute('aria-label', label);
+                button.textContent = text;
+                return button;
+            }
+
+            function bindControlTap(node, handler, allowMove) {
+                var startX = 0;
+                var startY = 0;
+                var moved = false;
+                var lastTouchMs = 0;
+                node.addEventListener('touchstart', function (event) {
+                    var touch = event.touches && event.touches[0];
+                    if (touch) {
+                        startX = touch.clientX;
+                        startY = touch.clientY;
+                    }
+                    moved = false;
+                    event.stopPropagation();
+                }, true);
+                node.addEventListener('touchmove', function (event) {
+                    var touch = event.touches && event.touches[0];
+                    if (touch && (Math.abs(touch.clientX - startX) > 8 ||
+                            Math.abs(touch.clientY - startY) > 8))
+                        moved = true;
+                    event.stopPropagation();
+                    if (allowMove)
+                        event.preventDefault();
+                }, true);
+                node.addEventListener('touchend', function (event) {
+                    event.stopPropagation();
+                    if (moved && !allowMove)
+                        return;
+                    event.preventDefault();
+                    lastTouchMs = Date.now();
+                    handler(event);
+                }, true);
+                node.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (Date.now() - lastTouchMs < 650)
+                        return;
+                    handler(event);
+                }, false);
+            }
+
+            function togglePlayback(event) {
+                stopControlEvent(event);
+                var video = activeVideo();
+                if (!video)
+                    return;
+                try {
+                    if (video.paused || video.ended) {
+                        if (video.ended && isFinite(video.duration))
+                            video.currentTime = 0;
+                        var result = video.play();
+                        if (result && typeof result.catch === 'function')
+                            result.catch(function () {});
+                    } else {
+                        video.pause();
+                    }
+                } catch (ignore) {}
+                setTimeout(update, 0);
+            }
+
+            function skip(seconds, event) {
+                stopControlEvent(event);
+                var video = activeVideo();
+                if (!video)
+                    return;
+                var duration = Number(video.duration);
+                var target = Number(video.currentTime) + seconds;
+                if (!isFinite(target))
+                    return;
+                if (target < 0)
+                    target = 0;
+                if (isFinite(duration) && duration > 0 && target > duration)
+                    target = duration;
+                try { video.currentTime = target; } catch (ignore) {}
+                setTimeout(update, 0);
+            }
+
+            function seek(event) {
+                stopControlEvent(event);
+                var video = activeVideo();
+                var duration = video && Number(video.duration);
+                if (!video || !isFinite(duration) || duration <= 0 ||
+                        !progress)
+                    return;
+                var point = event && event.changedTouches &&
+                    event.changedTouches.length ? event.changedTouches[0] :
+                    event;
+                var rect = progress.getBoundingClientRect();
+                if (!point || !rect || rect.width <= 0)
+                    return;
+                var ratio = (Number(point.clientX) - rect.left) / rect.width;
+                ratio = Math.max(0, Math.min(1, ratio));
+                try { video.currentTime = ratio * duration; } catch (ignore) {}
+                setTimeout(update, 0);
+            }
+
+            function createControls() {
+                if (root || !documentRef.documentElement)
+                    return !!root;
+                var style = documentRef.createElement('style');
+                style.id = '__bb10_youtube_compat_controls_style';
+                style.textContent =
+                    '#__bb10_youtube_compat_controls{' +
+                    'position:fixed!important;display:none;overflow:hidden!important;' +
+                    'z-index:2147483646!important;pointer-events:none!important;' +
+                    'font-family:Arial,sans-serif!important;color:#fff!important;' +
+                    'box-sizing:border-box!important;}' +
+                    '#__bb10_youtube_compat_controls *{' +
+                    'box-sizing:border-box!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-center-play{' +
+                    'position:absolute!important;left:50%!important;top:50%!important;' +
+                    'width:58px!important;height:58px!important;margin:-29px 0 0 -29px!important;' +
+                    'padding:0 0 1px 4px!important;border:2px solid rgba(255,255,255,.92)!important;' +
+                    'border-radius:50%!important;background:rgba(0,0,0,.72)!important;' +
+                    'color:#fff!important;font:30px/54px Arial,sans-serif!important;' +
+                    'text-align:center!important;pointer-events:auto!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-bottom{' +
+                    'position:absolute!important;left:0!important;right:0!important;bottom:0!important;' +
+                    'height:50px!important;padding:12px 6px 4px!important;' +
+                    'display:flex!important;align-items:center!important;gap:5px!important;' +
+                    'background:linear-gradient(to bottom,transparent,rgba(0,0,0,.88))!important;' +
+                    'pointer-events:auto!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-control-button{' +
+                    'display:block!important;width:38px!important;min-width:38px!important;' +
+                    'height:32px!important;margin:0!important;padding:0!important;' +
+                    'border:1px solid rgba(255,255,255,.72)!important;border-radius:4px!important;' +
+                    'background:rgba(12,12,12,.82)!important;color:#fff!important;' +
+                    'font:bold 15px/30px Arial,sans-serif!important;text-align:center!important;' +
+                    'pointer-events:auto!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-play-pause{' +
+                    'font-size:18px!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-progress{' +
+                    'position:relative!important;display:block!important;flex:1 1 auto!important;' +
+                    'height:24px!important;min-width:72px!important;margin:0 2px!important;' +
+                    'pointer-events:auto!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-progress-track{' +
+                    'position:absolute!important;left:0!important;right:0!important;top:10px!important;' +
+                    'height:5px!important;border-radius:3px!important;' +
+                    'background:rgba(255,255,255,.48)!important;overflow:visible!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-progress-fill{' +
+                    'display:block!important;width:0;height:5px!important;border-radius:3px!important;' +
+                    'background:#f00!important;position:relative!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-progress-fill:after{' +
+                    'content:""!important;position:absolute!important;right:-5px!important;top:-3px!important;' +
+                    'width:11px!important;height:11px!important;border-radius:50%!important;' +
+                    'background:#f00!important;}' +
+                    '#__bb10_youtube_compat_controls .bb10-time{' +
+                    'display:block!important;width:82px!important;min-width:82px!important;' +
+                    'color:#fff!important;font:12px/32px Arial,sans-serif!important;' +
+                    'text-align:center!important;white-space:nowrap!important;' +
+                    'text-shadow:0 1px 2px #000!important;}' ;
+                appendEarly(style);
+
+                root = documentRef.createElement('div');
+                root.id = '__bb10_youtube_compat_controls';
+                root.setAttribute('role', 'group');
+                root.setAttribute('aria-label', 'Video controls');
+                centerButton = makeButton(
+                    'bb10-center-play', 'Play video', '\u25b6');
+                var bottom = documentRef.createElement('div');
+                bottom.className = 'bb10-bottom';
+                playButton = makeButton(
+                    'bb10-control-button bb10-play-pause',
+                    'Play video', '\u25b6');
+                var backButton = makeButton(
+                    'bb10-control-button', 'Back 10 seconds', '-10');
+                progress = documentRef.createElement('div');
+                progress.className = 'bb10-progress';
+                progress.setAttribute('role', 'slider');
+                progress.setAttribute('aria-label', 'Video progress');
+                var progressTrack = documentRef.createElement('span');
+                progressTrack.className = 'bb10-progress-track';
+                progressFill = documentRef.createElement('span');
+                progressFill.className = 'bb10-progress-fill';
+                progressTrack.appendChild(progressFill);
+                progress.appendChild(progressTrack);
+                var forwardButton = makeButton(
+                    'bb10-control-button', 'Forward 10 seconds', '+10');
+                timeLabel = documentRef.createElement('span');
+                timeLabel.className = 'bb10-time';
+                timeLabel.textContent = '0:00 / 0:00';
+                bottom.appendChild(playButton);
+                bottom.appendChild(backButton);
+                bottom.appendChild(progress);
+                bottom.appendChild(forwardButton);
+                bottom.appendChild(timeLabel);
+                root.appendChild(centerButton);
+                root.appendChild(bottom);
+                appendEarly(root);
+
+                bindControlTap(centerButton, togglePlayback, false);
+                bindControlTap(playButton, togglePlayback, false);
+                bindControlTap(backButton, function (event) {
+                    skip(-10, event);
+                }, false);
+                bindControlTap(forwardButton, function (event) {
+                    skip(10, event);
+                }, false);
+                bindControlTap(progress, seek, true);
+                controls.installed = true;
+                return true;
+            }
+
+            function update() {
+                if (!createControls() || !root)
+                    return;
+                var container = playerContainer();
+                var video = activeVideo();
+                var rect = container && container.getBoundingClientRect &&
+                    container.getBoundingClientRect();
+                if (!container || !rect || rect.width < 120 ||
+                        rect.height < 90 || rect.bottom <= 0 ||
+                        rect.top >= window.innerHeight) {
+                    root.style.setProperty('display', 'none', 'important');
+                    controls.available = false;
+                    return;
+                }
+                root.style.setProperty('display', 'block', 'important');
+                root.style.setProperty('left', Math.round(rect.left) + 'px',
+                    'important');
+                root.style.setProperty('top', Math.round(rect.top) + 'px',
+                    'important');
+                root.style.setProperty('width', Math.round(rect.width) + 'px',
+                    'important');
+                root.style.setProperty('height', Math.round(rect.height) + 'px',
+                    'important');
+                controls.available = !!video;
+                if (!video) {
+                    centerButton.style.setProperty(
+                        'display', 'block', 'important');
+                    playButton.disabled = true;
+                    return;
+                }
+                playButton.disabled = false;
+                var duration = Number(video.duration);
+                var current = Number(video.currentTime);
+                if (!isFinite(duration) || duration <= 0)
+                    duration = 0;
+                if (!isFinite(current) || current < 0)
+                    current = 0;
+                var playing = !video.paused && !video.ended;
+                controls.playing = playing;
+                controls.currentTime = Math.round(current * 10) / 10;
+                controls.duration = Math.round(duration * 10) / 10;
+                playButton.textContent = playing ? 'II' : '\u25b6';
+                playButton.setAttribute('aria-label',
+                    playing ? 'Pause video' : 'Play video');
+                centerButton.style.setProperty('display',
+                    playing ? 'none' : 'block', 'important');
+                progressFill.style.width = (duration ?
+                    Math.max(0, Math.min(100, current * 100 / duration)) : 0) +
+                    '%';
+                progress.setAttribute('aria-valuemin', '0');
+                progress.setAttribute('aria-valuemax', String(duration || 0));
+                progress.setAttribute('aria-valuenow', String(current || 0));
+                timeLabel.textContent = formatTime(current) + ' / ' +
+                    formatTime(duration);
+            }
+
+            function start() {
+                update();
+                if (!timer)
+                    timer = setInterval(update, 250);
+            }
+            if (documentRef.readyState === 'loading')
+                documentRef.addEventListener('DOMContentLoaded', start, false);
+            start();
+        }
+
         if (!messageHandler) {
             var nativeState = {
                 version: 2,
@@ -1780,6 +2119,9 @@
                 }
                 nativeState.youtubeGeometryPolicy =
                     'visible-player-slot-native-underlay-e26-r5-container-height';
+                nativeState.youtubeControlsPolicy =
+                    'native-video-dom-controls-b256';
+                installYouTubeCompatibilityControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;
