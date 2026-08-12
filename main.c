@@ -1018,6 +1018,10 @@ static int g_crash_shared_fd = -1;
 static int g_crash_sandbox_fd = -1;
 static const char *g_runtime_debug_log_path;
 static bool g_native_overlay_dirty = true;
+/* The full-size native parent is painted opaque while startup/navigation is
+ * covered.  Once WPE owns the visible page it must receive one transparent
+ * front buffer, even when the separate chrome sibling handles later UI. */
+static bool g_native_parent_surface_transparent;
 static int g_native_overlay_alpha = 255;
 /* Keep the opaque native cover only for startup/recovery. A lightweight,
  * independent FCP probe retires it without enabling the diagnostic suite. */
@@ -1188,6 +1192,12 @@ static const char g_bb10_qnx_media_composited_window_contract[]
     "usage=preserve-read-write-video-clear-overlay|"
     "pipeline=screen-composited|"
     "ordering=below-rgba-source-over-site";
+static const char g_bb10_native_parent_transparent_contract[]
+        __attribute__((used)) =
+    "BB10_NATIVE_PARENT_TRANSPARENT_B252_R1|"
+    "opaque=startup-navigation-recovery|"
+    "ready=single-transparent-front-buffer|"
+    "chrome=independent-rgba-sibling";
 static const char g_bb10_gstreamer_dom_media_contract[]
         __attribute__((used)) =
     "BB10_GSTREAMER_DOM_MEDIA_APP_V1|"
@@ -21145,6 +21155,7 @@ static void render_status(const app_state_t *state)
         else
             draw_native_startup_splash(state);
         bbutil_swap();
+        g_native_parent_surface_transparent = false;
         render_native_chrome_overlay(state);
         return;
     }
@@ -21172,17 +21183,30 @@ static void render_status(const app_state_t *state)
             draw_hangul_input_indicator(state);
         }
         bbutil_swap();
+        g_native_parent_surface_transparent = false;
         render_native_chrome_overlay(state);
         return;
     }
 
     if (state->browser_ready) {
-        /* Once the Site View is visible the full-size application parent is
-         * completely behind WPE.  Swapping it before the native chrome child
-         * adds one needless vsync and a 720x720 clear to every toolbar input.
-         * Present only the 720x96 child so a top-edge tap costs one frame. */
+        /* Loading/startup leaves an opaque white front buffer on the full-size
+         * parent.  The independent chrome path used to return here forever,
+         * so that stale buffer could mask the RGBA Site View and its native
+         * media underlay.  Retire it with exactly one transparent post, then
+         * keep the low-cost 720x96-only updates for later toolbar input. */
         if (!g_web_address_bar_enabled &&
                 bbutil_chrome_overlay_available()) {
+            if (!g_native_parent_surface_transparent) {
+                glDisable(GL_SCISSOR_TEST);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                bbutil_native_gpu_command_checkpoint();
+                bbutil_swap();
+                g_native_parent_surface_transparent = true;
+                app_log("GATE10_NATIVE_PARENT_TRANSPARENT "
+                        "marker=BB10_NATIVE_PARENT_TRANSPARENT_B252_R1");
+            }
             render_native_chrome_overlay(state);
             return;
         }
@@ -21194,6 +21218,7 @@ static void render_status(const app_state_t *state)
         draw_loading_cover_progress(state);
 
         bbutil_swap();
+        g_native_parent_surface_transparent = false;
         render_native_chrome_overlay(state);
         return;
     }
@@ -21201,6 +21226,7 @@ static void render_status(const app_state_t *state)
     draw_native_startup_splash(state);
 
     bbutil_swap();
+    g_native_parent_surface_transparent = false;
     render_native_chrome_overlay(state);
 }
 
