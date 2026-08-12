@@ -318,10 +318,11 @@ case "$inputs$link_path$link_libraries" in
 esac
 printf '%s  %s  %s\n' "$inputs" "$link_path" "$link_libraries" > "$build_root/$rsp_rel"
 test -s "$build_root/$rsp_rel"
-duplicate_objects=$(tr ' ' '\n' < "$build_root/$rsp_rel" | sed '/^$/d' | grep '\.o$' | sort | uniq -d | wc -l)
+duplicate_objects=$(tr ' ' '\n' < "$build_root/$rsp_rel" | sed '/^$/d;s#/\./#/#g' | grep '\.o$' | sort | uniq -d | wc -l)
 test "$duplicate_objects" -eq 0
 for object_rel in "${objects[@]}"; do
-  test "$(grep -oF "$object_rel" "$build_root/$rsp_rel" | wc -l)" -eq 1
+  object_count=$(tr ' ' '\n' < "$build_root/$rsp_rel" | sed '/^$/d;s#/\./#/#g' | grep -Fxc "$object_rel" || true)
+  test "$object_count" -eq 1
 done
 rsp_sha=$(sha256sum "$build_root/$rsp_rel" | awk '{print $1}')
 
