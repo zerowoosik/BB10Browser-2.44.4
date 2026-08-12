@@ -1181,6 +1181,13 @@ static const char g_bb10_webcore_media_contract[] __attribute__((used)) =
     "youtube-hidden-geometry-fallback=off|"
     "initial-square=defer-1s|"
     "javascript-playback-bridge=off";
+static const char g_bb10_qnx_media_composited_window_contract[]
+        __attribute__((used)) =
+    "BB10_QNX_MEDIA_COMPOSITED_WINDOW_B251_R1|"
+    "scope=BB10Browser44-WebCoreMedia|"
+    "usage=preserve-read-write-video-clear-overlay|"
+    "pipeline=screen-composited|"
+    "ordering=below-rgba-source-over-site";
 static const char g_bb10_gstreamer_dom_media_contract[]
         __attribute__((used)) =
     "BB10_GSTREAMER_DOM_MEDIA_APP_V1|"
@@ -14858,6 +14865,66 @@ static void browser_media_publish_event(const char *name, unsigned int detail)
             NULL, NULL, NULL);
 }
 
+static bool browser_media_make_webcore_window_composited(
+        screen_window_t window, const char *identifier)
+{
+    int usage_before = 0;
+    int usage_requested;
+    int usage_after = 0;
+    int pipeline_before = -1;
+    int pipeline_after = -1;
+    int usage_get_rc;
+    int usage_set_rc = 0;
+    int usage_verify_rc;
+    int pipeline_before_rc;
+    int pipeline_after_rc;
+    int usage_set_errno = 0;
+    bool composited;
+
+    if (!window)
+        return false;
+    (void)g_bb10_qnx_media_composited_window_contract[0];
+    usage_get_rc = screen_get_window_property_iv(window,
+            SCREEN_PROPERTY_USAGE, &usage_before);
+    pipeline_before_rc = screen_get_window_property_iv(window,
+            SCREEN_PROPERTY_PIPELINE, &pipeline_before);
+    if (usage_get_rc != 0) {
+        app_log("GATE10_WEBCORE_MEDIA_COMPOSITION_ERROR window=%p id=%s stage=get-usage rc=%d errno=%d contract=%s",
+                (void *)window, identifier ? identifier : "unknown",
+                usage_get_rc, errno,
+                g_bb10_qnx_media_composited_window_contract);
+        return false;
+    }
+
+    usage_requested = usage_before & ~SCREEN_USAGE_OVERLAY;
+    if (usage_requested != usage_before) {
+        usage_set_rc = screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_USAGE, &usage_requested);
+        if (usage_set_rc != 0)
+            usage_set_errno = errno;
+        else if (bbutil_screen_context())
+            (void)screen_flush_context(bbutil_screen_context(), 0);
+    }
+    usage_verify_rc = screen_get_window_property_iv(window,
+            SCREEN_PROPERTY_USAGE, &usage_after);
+    pipeline_after_rc = screen_get_window_property_iv(window,
+            SCREEN_PROPERTY_PIPELINE, &pipeline_after);
+    composited = usage_set_rc == 0 && usage_verify_rc == 0 &&
+        !(usage_after & SCREEN_USAGE_OVERLAY);
+
+    app_log("GATE10_WEBCORE_MEDIA_COMPOSITION window=%p id=%s usage_before=0x%x usage_requested=0x%x usage_after=0x%x overlay_before=%d overlay_after=%d pipeline_before=%d pipeline_after=%d rc=%d/%d/%d/%d errno=%d result=%s contract=%s",
+            (void *)window, identifier ? identifier : "unknown",
+            usage_before, usage_requested, usage_after,
+            (usage_before & SCREEN_USAGE_OVERLAY) ? 1 : 0,
+            usage_verify_rc == 0 && (usage_after & SCREEN_USAGE_OVERLAY) ? 1 : 0,
+            pipeline_before, pipeline_after, usage_get_rc, usage_set_rc,
+            usage_verify_rc,
+            pipeline_before_rc || pipeline_after_rc ? -1 : 0,
+            usage_set_errno, composited ? "composited" : "failed",
+            g_bb10_qnx_media_composited_window_contract);
+    return composited;
+}
+
 static bool browser_media_apply_screen_window(const char *reason)
 {
     int slot_position[2] = { g_media_screen_x, g_media_screen_y };
@@ -15342,6 +15409,20 @@ static bool browser_media_register_screen_window(screen_window_t window)
     identifier[sizeof(identifier) - 1] = '\0';
     if (strncmp(identifier, WEBCORE_MEDIA_WINDOW_ID_PREFIX,
                 strlen(WEBCORE_MEDIA_WINDOW_ID_PREFIX)) == 0) {
+        /* QNX Screen treats SCREEN_USAGE_OVERLAY as a non-composited hardware
+         * layer.  Such a layer cannot appear through the transparent pixels
+         * in WPE's RGBA source-over window, even when parentage and z-order
+         * are correct.  Preserve the decoder/video usage flags but opt this
+         * mm-renderer window into normal Screen composition before exposing
+         * it or associating it with WebCore geometry. */
+        (void)screen_set_window_property_iv(window,
+                SCREEN_PROPERTY_VISIBLE, &hidden);
+        if (!browser_media_make_webcore_window_composited(window,
+                    identifier)) {
+            app_log("GATE10_WEBCORE_MEDIA_WINDOW_REGISTER_REJECT window=%p id=%s reason=screen-composition-unavailable action=keep-hidden",
+                    (void *)window, identifier);
+            return true;
+        }
         for (index = 0; index < MEDIA_WINDOW_SLOT_COUNT; ++index) {
             if (g_webcore_media_windows[index].window == window ||
                     (g_webcore_media_windows[index].window &&
@@ -15366,8 +15447,6 @@ static bool browser_media_register_screen_window(screen_window_t window)
                 "%.*s",
                 (int)sizeof(g_webcore_media_windows[empty_slot].identifier) - 1,
                 identifier);
-        (void)screen_set_window_property_iv(window,
-                SCREEN_PROPERTY_VISIBLE, &hidden);
         browser_media_screen_metrics_reset(window, "window-register");
         g_media_screen_aspect_resolved = false;
         g_media_screen_aspect_probe_count = 0;
