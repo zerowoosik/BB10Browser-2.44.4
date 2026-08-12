@@ -11,7 +11,7 @@ $image = 'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5b
 $patchPath = Join-Path $AppRoot `
     'tools\media\patch-wpe2444-qnx-native-media-intermediate-hole-e33-r1.sh'
 $patchSha256 =
-    '509bf05c7409b2f843157644f61620ada0136ecb03e10ad68a4c7e7d3d7f06d7'
+    'b1a4f6cf9b1d3d081b8373a462a40cd92feaf68e654ad982b8b482da2ae477ee'
 $parentEngineSha256 =
     'b1cd7b09c04c2d15bd9915c4ec1bcf96dd15c537cfcb167b93b563e4a05232c1'
 $scope = 'wpe2444-e33-qnx-native-media-intermediate-hole-r1'

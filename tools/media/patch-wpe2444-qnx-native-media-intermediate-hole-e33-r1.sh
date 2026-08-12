@@ -398,9 +398,13 @@ else:
     )
     layer = replace_once(
         layer,
+        "void TextureMapperLayer::paintWithIntermediateSurface(TextureMapperPaintOptions& options, const IntRect& rect)\n"
+        "{\n"
         "    auto surface = options.textureMapper.acquireTextureFromPool(rect.size(), { BitmapTexture::Flags::SupportsAlpha });\n"
         "    {\n"
         "        SetForScope scopedSurface(options.surface, surface);\n",
+        "void TextureMapperLayer::paintWithIntermediateSurface(TextureMapperPaintOptions& options, const IntRect& rect)\n"
+        "{\n"
         "    auto surface = options.textureMapper.acquireTextureFromPool(rect.size(), { BitmapTexture::Flags::SupportsAlpha });\n"
         "#if OS(QNX)\n"
         "    IntRect bb10SurfaceTargetRect(rect);\n"
@@ -413,6 +417,8 @@ else:
         "paintWithIntermediateSurface registration",
     )
     second_anchor = (
+        "void TextureMapperLayer::paintSelfAndChildrenWithIntermediateSurface(TextureMapperPaintOptions& options, const IntRect& rect)\n"
+        "{\n"
         "    auto surface = options.textureMapper.acquireTextureFromPool(rect.size(), { BitmapTexture::Flags::SupportsAlpha });\n"
         "    {\n"
         "        SetForScope scopedSurface(options.surface, surface);\n"
@@ -420,6 +426,8 @@ else:
     layer = replace_once(
         layer,
         second_anchor,
+        "void TextureMapperLayer::paintSelfAndChildrenWithIntermediateSurface(TextureMapperPaintOptions& options, const IntRect& rect)\n"
+        "{\n"
         "    auto surface = options.textureMapper.acquireTextureFromPool(rect.size(), { BitmapTexture::Flags::SupportsAlpha });\n"
         "#if OS(QNX)\n"
         "    IntRect bb10SurfaceTargetRect(rect);\n"
