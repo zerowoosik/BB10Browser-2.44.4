@@ -59,6 +59,19 @@ Replace-Required 'PackageBuildId = 253' 'PackageBuildId = 254'
 Replace-Required `
     'e646c8b6db790ab2c4c87da97d30954bb6567396' `
     $pinnedAppCommit
+$playerFlowAudit =
+    "                'BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1'," +
+    [Environment]::NewLine +
+    "                'visible-player-slot-native-underlay-e26-r4-player-flow'," +
+    [Environment]::NewLine +
+    "                '#player-container-id #player{'," +
+    [Environment]::NewLine +
+    "                'position:relative!important;inset:auto!important;'," +
+    [Environment]::NewLine +
+    "                'width:100%!important;height:auto!important;',"
+Replace-Required `
+    "                'visible-player-slot-native-underlay-e26-r3-safe-paint'," `
+    $playerFlowAudit
 
 $directory = Split-Path -Parent $generated
 if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
