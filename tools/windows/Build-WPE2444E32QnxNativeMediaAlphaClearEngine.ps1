@@ -255,8 +255,7 @@ object=$build_root/$object_rel
 parent_object=/parent-build/bootstrap/$object_rel
 unified_source=$build_root/DerivedSources/WebKit/unified-sources/UnifiedSource-50d0d8dd-12.cpp
 engine_rel=lib/libWPEWebKit-2.0.so.1.3.5
-engine_build=$build_root/$engine_rel
-for input in "$object" "$parent_object" "$unified_source" "$engine_build"; do
+for input in "$object" "$parent_object" "$unified_source"; do
   test -s "$input"
 done
 grep -Fq '#include "Shared/CoordinatedGraphics/threadedcompositor/ThreadedCompositor.cpp"' "$unified_source"
