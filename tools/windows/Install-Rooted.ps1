@@ -26,7 +26,10 @@ foreach ($required in @($bar, $plink, $pscp, $KeyPath)) {
 & $plink -batch -ssh $target -i $KeyPath 'echo DEVICE_SSH_OK; date; uname -a'
 if ($LASTEXITCODE -ne 0) { throw 'Device SSH check failed' }
 
-& $pscp -batch -scp -i $KeyPath $bar "${target}:$remoteBar"
+# Suppress per-block progress updates.  When this script itself runs through
+# the Mac-to-Windows SSH hop, relaying thousands of carriage-return updates
+# can throttle the device SCP stream without adding install evidence.
+& $pscp -batch -q -scp -i $KeyPath $bar "${target}:$remoteBar"
 if ($LASTEXITCODE -ne 0) { throw 'BAR copy failed' }
 
 $install = ". /base/scripts/sudtools.sh; " +
