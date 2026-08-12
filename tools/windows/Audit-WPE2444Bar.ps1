@@ -1420,7 +1420,24 @@ if ($ExpectedBuildId -ge 202) {
                 "'width:100%!important;height:100%!important;' +",
                 "'padding-bottom:0!important;transform:none!important;}' +"
             )
-            if ($ExpectedBuildId -ge 256) {
+            if ($ExpectedBuildId -ge 257) {
+                $expectedB202YouTubeGeometryTokens += @(
+                    'BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1',
+                    'function installYouTubeCompatibilityControls() {',
+                    "policy: 'youtube-player-api-dom-controls-b257'",
+                    'function playerApi() {',
+                    "typeof player.playVideo === 'function'",
+                    'player.playVideo();',
+                    'player.pauseVideo();',
+                    'player.seekTo(ratio * duration, true);',
+                    "root.id = '__bb10_youtube_compat_controls';",
+                    "bottom.className = 'bb10-bottom';",
+                    "progress.className = 'bb10-progress';",
+                    'bindControlTap(centerButton, togglePlayback, false);',
+                    "'youtube-player-api-dom-controls-b257';",
+                    'installYouTubeCompatibilityControls();'
+                )
+            } elseif ($ExpectedBuildId -ge 256) {
                 $expectedB202YouTubeGeometryTokens += @(
                     'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
                     'function installYouTubeCompatibilityControls() {',
@@ -1480,6 +1497,17 @@ if ($ExpectedBuildId -ge 202) {
                         $forbiddenB256MediaOverride,
                         [StringComparison]::Ordinal) -ge 0) {
                     throw "Packaged B256 controls replace an HTMLMediaElement API: $forbiddenB256MediaOverride"
+                }
+            }
+        }
+        if ($ExpectedBuildId -ge 257) {
+            foreach ($staleB256ControlsToken in @(
+                'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
+                "'native-video-dom-controls-b256'")) {
+                if ($integrationText.IndexOf(
+                        $staleB256ControlsToken,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "Packaged B257 retains stale B256 controls: $staleB256ControlsToken"
                 }
             }
         }
