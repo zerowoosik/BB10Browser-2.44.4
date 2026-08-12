@@ -1739,16 +1739,21 @@
                     'background-color:transparent!important;' +
                     'background-image:none!important;' +
                     '}' +
-                    /* BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1: #player is
-                     * YouTube's in-flow 16:9 sizing box. Making it absolute
-                     * collapses #player-container-id and the sibling custom
-                     * controls to zero height. Preserve that sizing role;
-                     * only its internal media layers fill the slot. */
+                    /* BB10_YOUTUBE_PLAYER_CONTAINER_HEIGHT_B255_R1: YouTube's
+                     * custom controls are a static sibling of its absolute
+                     * #player and position their overlay against the player
+                     * container. Preserve that ownership: give the container
+                     * the 16:9 slot, keep #player absolute, and remove its
+                     * now-duplicate aspect-ratio padding. */
+                    'body:not([faux-fullscreen=true]):not([shorts-player=true]) ' +
+                    '#player-container-id{' +
+                    'height:56.25vw!important;' +
+                    'max-height:calc(100vh - 48px)!important;}' +
                     '#player-container-id #player{' +
-                    'position:relative!important;inset:auto!important;' +
-                    'left:auto!important;top:auto!important;' +
-                    'width:100%!important;height:auto!important;' +
-                    'transform:none!important;}' +
+                    'position:absolute!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'padding-bottom:0!important;transform:none!important;}' +
                     '#player-container-id #movie_player,' +
                     '#player-container-id .html5-video-container{' +
                     'position:absolute!important;inset:0!important;' +
@@ -1774,7 +1779,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-underlay-e26-r4-player-flow';
+                    'visible-player-slot-native-underlay-e26-r5-container-height';
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;

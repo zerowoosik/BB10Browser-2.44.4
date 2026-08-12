@@ -1408,7 +1408,19 @@ if ($ExpectedBuildId -ge 202) {
             'background-image:none!important;',
             'object-fit:contain!important;'
         )
-        if ($ExpectedBuildId -ge 254) {
+        if ($ExpectedBuildId -ge 255) {
+            $expectedB202YouTubeGeometryTokens += @(
+                'BB10_YOUTUBE_PLAYER_CONTAINER_HEIGHT_B255_R1',
+                "'visible-player-slot-native-underlay-e26-r5-container-height';",
+                "'#player-container-id{' +",
+                "'height:56.25vw!important;' +",
+                "'max-height:calc(100vh - 48px)!important;}' +",
+                "'#player-container-id #player{' +",
+                "'position:absolute!important;inset:0!important;' +",
+                "'width:100%!important;height:100%!important;' +",
+                "'padding-bottom:0!important;transform:none!important;}' +"
+            )
+        } elseif ($ExpectedBuildId -ge 254) {
             $expectedB202YouTubeGeometryTokens += @(
                 'BB10_YOUTUBE_PLAYER_FLOW_HEIGHT_B254_R1',
                 "'visible-player-slot-native-underlay-e26-r4-player-flow';",
@@ -1436,7 +1448,13 @@ if ($ExpectedBuildId -ge 202) {
                 $integrationText.IndexOf(
                     'visible-player-slot-native-underlay-e26-r3-safe-paint',
                     [StringComparison]::Ordinal) -ge 0) {
-            throw 'Packaged B254 retains the zero-height B253 YouTube player policy'
+            throw 'Packaged B254+ retains the zero-height B253 YouTube player policy'
+        }
+        if ($ExpectedBuildId -ge 255 -and
+                $integrationText.IndexOf(
+                    'visible-player-slot-native-underlay-e26-r4-player-flow',
+                    [StringComparison]::Ordinal) -ge 0) {
+            throw 'Packaged B255 retains the misplaced B254 YouTube player-flow policy'
         }
     } elseif ($ExpectedBuildId -ge 237) {
         $expectedB202YouTubeGeometryTokens += @(
