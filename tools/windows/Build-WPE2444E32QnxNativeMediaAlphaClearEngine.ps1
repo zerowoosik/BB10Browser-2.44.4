@@ -259,12 +259,22 @@ cmake -S /source -B "$build_root" \
   -DENABLE_MEDIA_SOURCE=ON \
   2>&1 | tee "$artifact_root/e32-configure.log"
 
+# The inherited E31 objects were already built with the same compiler,
+# options, PGO profile and dependencies. CMake's ephemeral driver discovery
+# changes Ninja command hashes even when those commands are byte-equivalent.
+# Refresh only those hashes; input mtimes still leave the E32 unified WebKit
+# object dirty, so the real source change cannot be hidden by this operation.
+step=restat
+ninja -C "$build_root" -t restat
+
 step=plan
 ninja -C "$build_root" -n 2>&1 | tee "$artifact_root/e32-build-plan.txt"
 ! grep -Fq 'ninja: no work to do.' "$artifact_root/e32-build-plan.txt"
-grep -Fq 'ThreadedCompositor.cpp.o' "$artifact_root/e32-build-plan.txt"
+grep -Fq 'UnifiedSource-50d0d8dd-12.cpp.o' "$artifact_root/e32-build-plan.txt"
 grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$artifact_root/e32-build-plan.txt"
 plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e32-build-plan.txt" || true)
+test "$plan_steps" -gt 0
+test "$plan_steps" -le 32
 
 step=compile
 build_started=$(date +%s)
@@ -299,7 +309,7 @@ test ! -s "$artifact_root/e32-defined-delta.txt"
 
 step=settled
 ninja -C "$build_root" -n > "$artifact_root/e32-post-build-plan.txt"
-! grep -Fq 'ThreadedCompositor.cpp.o' "$artifact_root/e32-post-build-plan.txt"
+! grep -Fq 'UnifiedSource-50d0d8dd-12.cpp.o' "$artifact_root/e32-post-build-plan.txt"
 post_plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$artifact_root/e32-post-build-plan.txt" || true)
 
 step=manifest
