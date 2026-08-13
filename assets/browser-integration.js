@@ -1697,413 +1697,133 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1: YouTube's current mobile
-         * shell creates ytm-watch-player-controls on WPE 2.44.4 but leaves
-         * it empty, so there is no usable play button or scrubber even when
-         * the real HTMLVideoElement and native QNX video plane are healthy.
-         * Render a small, page-local control surface over that real video.
-         * This is not a native-process playback bridge. The overlay first
-         * asks YouTube's own in-page player API to select/control its source,
-         * then falls back to ordinary HTMLMediaElement operations in WebCore. */
-        function installYouTubeCompatibilityControls() {
-            if (window.__bb10YouTubeCompatibilityControls)
+        /* BB10_YOUTUBE_NATIVE_VIDEO_CONTROLS_B258_R1: YouTube removes the
+         * controls attribute from its real HTMLVideoElement because its own
+         * mobile control host normally supplies the UI. That host is empty on
+         * WPE 2.44.4. Restore only the standard HTMLMediaElement controls and
+         * let WebCore own every play, pause and seek operation. No page-local
+         * buttons or playback API calls are installed here. */
+        function installYouTubeNativeVideoControls() {
+            if (window.__bb10YouTubeNativeVideoControls)
                 return;
-            var controls = {
-                version: 2,
-                policy: 'youtube-player-api-dom-controls-b257',
-                installed: false,
-                available: false,
-                playing: false,
-                currentTime: 0,
-                duration: 0,
-                playerState: -1
+            var controlsState = {
+                version: 1,
+                policy: 'webcore-html-video-native-controls-b258',
+                installed: true,
+                matchedVideos: 0,
+                restoreCount: 0,
+                observer: 'pending'
             };
-            var root = null;
-            var playButton = null;
-            var centerButton = null;
-            var progress = null;
-            var progressFill = null;
-            var timeLabel = null;
-            var timer = 0;
-            window.__bb10YouTubeCompatibilityControls = controls;
+            var nativeControlsObserver = null;
+            var nativeControlsFallbackTimer = 0;
+            window.__bb10YouTubeNativeVideoControls = controlsState;
 
-            function playerContainer() {
-                return documentRef.getElementById('player-container-id') ||
-                    documentRef.querySelector('ytm-player') ||
-                    documentRef.getElementById('player-container');
-            }
-
-            function activeVideo() {
-                var container = playerContainer();
-                var video = container && container.querySelector &&
-                    container.querySelector('video.html5-main-video,video');
-                return video || documentRef.querySelector(
-                    'video.html5-main-video,#movie_player video,video');
-            }
-
-            function playerApi() {
-                var player = documentRef.getElementById('movie_player');
-                return player && typeof player.playVideo === 'function' ?
-                    player : null;
-            }
-
-            function playerNumber(player, method) {
-                if (!player || typeof player[method] !== 'function')
-                    return NaN;
-                try { return Number(player[method]()); } catch (ignore) {}
-                return NaN;
-            }
-
-            function stopControlEvent(event) {
-                if (!event)
-                    return;
-                try { event.preventDefault(); } catch (ignore) {}
-                try { event.stopPropagation(); } catch (ignoreAgain) {}
-            }
-
-            function formatTime(value) {
-                value = Number(value);
-                if (!isFinite(value) || value < 0)
-                    value = 0;
-                value = Math.floor(value);
-                var hours = Math.floor(value / 3600);
-                var minutes = Math.floor((value % 3600) / 60);
-                var seconds = value % 60;
-                return (hours ? hours + ':' +
-                    (minutes < 10 ? '0' : '') : '') + minutes + ':' +
-                    (seconds < 10 ? '0' : '') + seconds;
-            }
-
-            function makeButton(className, label, text) {
-                var button = documentRef.createElement('button');
-                button.type = 'button';
-                button.className = className;
-                button.setAttribute('aria-label', label);
-                button.textContent = text;
-                return button;
-            }
-
-            function bindControlTap(node, handler, allowMove) {
-                var startX = 0;
-                var startY = 0;
-                var moved = false;
-                var lastTouchMs = 0;
-                node.addEventListener('touchstart', function (event) {
-                    var touch = event.touches && event.touches[0];
-                    if (touch) {
-                        startX = touch.clientX;
-                        startY = touch.clientY;
-                    }
-                    moved = false;
-                    event.stopPropagation();
-                }, true);
-                node.addEventListener('touchmove', function (event) {
-                    var touch = event.touches && event.touches[0];
-                    if (touch && (Math.abs(touch.clientX - startX) > 8 ||
-                            Math.abs(touch.clientY - startY) > 8))
-                        moved = true;
-                    event.stopPropagation();
-                    if (allowMove)
-                        event.preventDefault();
-                }, true);
-                node.addEventListener('touchend', function (event) {
-                    event.stopPropagation();
-                    if (moved && !allowMove)
-                        return;
-                    event.preventDefault();
-                    lastTouchMs = Date.now();
-                    handler(event);
-                }, true);
-                node.addEventListener('click', function (event) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (Date.now() - lastTouchMs < 650)
-                        return;
-                    handler(event);
-                }, false);
-            }
-
-            function togglePlayback(event) {
-                stopControlEvent(event);
-                var video = activeVideo();
-                var player = playerApi();
-                var playerState = playerNumber(player, 'getPlayerState');
-                if (!video && !player)
-                    return;
-                try {
-                    if (playerState === 1 || playerState === 3 ||
-                            (video && !video.paused && !video.ended)) {
-                        if (player && typeof player.pauseVideo === 'function')
-                            player.pauseVideo();
-                        else if (video)
-                            video.pause();
-                    } else {
-                        if (playerState === 0 && player &&
-                                typeof player.seekTo === 'function')
-                            player.seekTo(0, true);
-                        else if (video && video.ended &&
-                                isFinite(video.duration))
-                            video.currentTime = 0;
-                        if (player)
-                            player.playVideo();
-                        else if (video) {
-                            var result = video.play();
-                            if (result && typeof result.catch === 'function')
-                                result.catch(function () {});
-                        }
-                        /* playVideo() owns YouTube's initial source selection.
-                         * Once that source exists, a normal video.play() is a
-                         * harmless compatibility nudge on old WebKit. */
-                        setTimeout(function () {
-                            var selected = activeVideo();
-                            if (!selected || !selected.paused ||
-                                    !String(selected.currentSrc || ''))
-                                return;
-                            try {
-                                var retry = selected.play();
-                                if (retry && typeof retry.catch === 'function')
-                                    retry.catch(function () {});
-                            } catch (ignoreRetry) {}
-                        }, 200);
-                    }
-                } catch (ignore) {}
-                setTimeout(update, 0);
-            }
-
-            function skip(seconds, event) {
-                stopControlEvent(event);
-                var video = activeVideo();
-                var player = playerApi();
-                if (!video && !player)
-                    return;
-                var duration = video ? Number(video.duration) : NaN;
-                var current = video ? Number(video.currentTime) : NaN;
-                if (!isFinite(duration) || duration <= 0)
-                    duration = playerNumber(player, 'getDuration');
-                if (!isFinite(current) || current < 0)
-                    current = playerNumber(player, 'getCurrentTime');
-                var target = current + seconds;
-                if (!isFinite(target))
-                    return;
-                if (target < 0)
-                    target = 0;
-                if (isFinite(duration) && duration > 0 && target > duration)
-                    target = duration;
-                try {
-                    if (player && typeof player.seekTo === 'function')
-                        player.seekTo(target, true);
-                    else if (video)
-                        video.currentTime = target;
-                } catch (ignore) {}
-                setTimeout(update, 0);
-            }
-
-            function seek(event) {
-                stopControlEvent(event);
-                var video = activeVideo();
-                var player = playerApi();
-                var duration = video && Number(video.duration);
-                if (!isFinite(duration) || duration <= 0)
-                    duration = playerNumber(player, 'getDuration');
-                if ((!video && !player) || !isFinite(duration) || duration <= 0 ||
-                        !progress)
-                    return;
-                var point = event && event.changedTouches &&
-                    event.changedTouches.length ? event.changedTouches[0] :
-                    event;
-                var rect = progress.getBoundingClientRect();
-                if (!point || !rect || rect.width <= 0)
-                    return;
-                var ratio = (Number(point.clientX) - rect.left) / rect.width;
-                ratio = Math.max(0, Math.min(1, ratio));
-                try {
-                    if (player && typeof player.seekTo === 'function')
-                        player.seekTo(ratio * duration, true);
-                    else if (video)
-                        video.currentTime = ratio * duration;
-                } catch (ignore) {}
-                setTimeout(update, 0);
-            }
-
-            function createControls() {
-                if (root || !documentRef.documentElement)
-                    return !!root;
-                var style = documentRef.createElement('style');
-                style.id = '__bb10_youtube_compat_controls_style';
-                style.textContent =
-                    '#__bb10_youtube_compat_controls{' +
-                    'position:fixed!important;display:none;overflow:hidden!important;' +
-                    'z-index:2147483646!important;pointer-events:none!important;' +
-                    'font-family:Arial,sans-serif!important;color:#fff!important;' +
-                    'box-sizing:border-box!important;}' +
-                    '#__bb10_youtube_compat_controls *{' +
-                    'box-sizing:border-box!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-center-play{' +
-                    'position:absolute!important;left:50%!important;top:50%!important;' +
-                    'width:58px!important;height:58px!important;margin:-29px 0 0 -29px!important;' +
-                    'padding:0 0 1px 4px!important;border:2px solid rgba(255,255,255,.92)!important;' +
-                    'border-radius:50%!important;background:rgba(0,0,0,.72)!important;' +
-                    'color:#fff!important;font:30px/54px Arial,sans-serif!important;' +
-                    'text-align:center!important;pointer-events:auto!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-bottom{' +
-                    'position:absolute!important;left:0!important;right:0!important;bottom:0!important;' +
-                    'height:50px!important;padding:12px 6px 4px!important;' +
-                    'display:flex!important;align-items:center!important;gap:5px!important;' +
-                    'background:linear-gradient(to bottom,transparent,rgba(0,0,0,.88))!important;' +
-                    'pointer-events:auto!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-control-button{' +
-                    'display:block!important;width:38px!important;min-width:38px!important;' +
-                    'height:32px!important;margin:0!important;padding:0!important;' +
-                    'border:1px solid rgba(255,255,255,.72)!important;border-radius:4px!important;' +
-                    'background:rgba(12,12,12,.82)!important;color:#fff!important;' +
-                    'font:bold 15px/30px Arial,sans-serif!important;text-align:center!important;' +
-                    'pointer-events:auto!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-play-pause{' +
-                    'font-size:18px!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-progress{' +
-                    'position:relative!important;display:block!important;flex:1 1 auto!important;' +
-                    'height:24px!important;min-width:72px!important;margin:0 2px!important;' +
-                    'pointer-events:auto!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-progress-track{' +
-                    'position:absolute!important;left:0!important;right:0!important;top:10px!important;' +
-                    'height:5px!important;border-radius:3px!important;' +
-                    'background:rgba(255,255,255,.48)!important;overflow:visible!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-progress-fill{' +
-                    'display:block!important;width:0;height:5px!important;border-radius:3px!important;' +
-                    'background:#f00!important;position:relative!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-progress-fill:after{' +
-                    'content:""!important;position:absolute!important;right:-5px!important;top:-3px!important;' +
-                    'width:11px!important;height:11px!important;border-radius:50%!important;' +
-                    'background:#f00!important;}' +
-                    '#__bb10_youtube_compat_controls .bb10-time{' +
-                    'display:block!important;width:82px!important;min-width:82px!important;' +
-                    'color:#fff!important;font:12px/32px Arial,sans-serif!important;' +
-                    'text-align:center!important;white-space:nowrap!important;' +
-                    'text-shadow:0 1px 2px #000!important;}' ;
-                appendEarly(style);
-
-                root = documentRef.createElement('div');
-                root.id = '__bb10_youtube_compat_controls';
-                root.setAttribute('role', 'group');
-                root.setAttribute('aria-label', 'Video controls');
-                centerButton = makeButton(
-                    'bb10-center-play', 'Play video', '\u25b6');
-                var bottom = documentRef.createElement('div');
-                bottom.className = 'bb10-bottom';
-                playButton = makeButton(
-                    'bb10-control-button bb10-play-pause',
-                    'Play video', '\u25b6');
-                var backButton = makeButton(
-                    'bb10-control-button', 'Back 10 seconds', '-10');
-                progress = documentRef.createElement('div');
-                progress.className = 'bb10-progress';
-                progress.setAttribute('role', 'slider');
-                progress.setAttribute('aria-label', 'Video progress');
-                var progressTrack = documentRef.createElement('span');
-                progressTrack.className = 'bb10-progress-track';
-                progressFill = documentRef.createElement('span');
-                progressFill.className = 'bb10-progress-fill';
-                progressTrack.appendChild(progressFill);
-                progress.appendChild(progressTrack);
-                var forwardButton = makeButton(
-                    'bb10-control-button', 'Forward 10 seconds', '+10');
-                timeLabel = documentRef.createElement('span');
-                timeLabel.className = 'bb10-time';
-                timeLabel.textContent = '0:00 / 0:00';
-                bottom.appendChild(playButton);
-                bottom.appendChild(backButton);
-                bottom.appendChild(progress);
-                bottom.appendChild(forwardButton);
-                bottom.appendChild(timeLabel);
-                root.appendChild(centerButton);
-                root.appendChild(bottom);
-                appendEarly(root);
-
-                bindControlTap(centerButton, togglePlayback, false);
-                bindControlTap(playButton, togglePlayback, false);
-                bindControlTap(backButton, function (event) {
-                    skip(-10, event);
-                }, false);
-                bindControlTap(forwardButton, function (event) {
-                    skip(10, event);
-                }, false);
-                bindControlTap(progress, seek, true);
-                controls.installed = true;
-                return true;
-            }
-
-            function update() {
-                if (!createControls() || !root)
-                    return;
-                var container = playerContainer();
-                var video = activeVideo();
-                var player = playerApi();
-                var rect = container && container.getBoundingClientRect &&
-                    container.getBoundingClientRect();
-                if (!container || !rect || rect.width < 120 ||
-                        rect.height < 90 || rect.bottom <= 0 ||
-                        rect.top >= window.innerHeight) {
-                    root.style.setProperty('display', 'none', 'important');
-                    controls.available = false;
-                    return;
+            function isYouTubePlayerVideo(video) {
+                if (!video || String(video.nodeName).toLowerCase() !== 'video')
+                    return false;
+                var className = ' ' + String(video.className || '') + ' ';
+                if (className.indexOf(' html5-main-video ') >= 0)
+                    return true;
+                var ancestor = video.parentNode;
+                var depth = 0;
+                while (ancestor && ancestor !== documentRef && depth++ < 16) {
+                    if (ancestor.id === 'movie_player' ||
+                            ancestor.id === 'player-container-id' ||
+                            ancestor.id === 'player-container')
+                        return true;
+                    ancestor = ancestor.parentNode;
                 }
-                root.style.setProperty('display', 'block', 'important');
-                root.style.setProperty('left', Math.round(rect.left) + 'px',
-                    'important');
-                root.style.setProperty('top', Math.round(rect.top) + 'px',
-                    'important');
-                root.style.setProperty('width', Math.round(rect.width) + 'px',
-                    'important');
-                root.style.setProperty('height', Math.round(rect.height) + 'px',
-                    'important');
-                controls.available = !!(video || player);
-                if (!video && !player) {
-                    centerButton.style.setProperty(
-                        'display', 'block', 'important');
-                    playButton.disabled = true;
-                    return;
-                }
-                playButton.disabled = false;
-                var duration = video ? Number(video.duration) : NaN;
-                var current = video ? Number(video.currentTime) : NaN;
-                var playerState = playerNumber(player, 'getPlayerState');
-                if (!isFinite(duration) || duration <= 0)
-                    duration = playerNumber(player, 'getDuration');
-                if (!isFinite(current) || current < 0)
-                    current = playerNumber(player, 'getCurrentTime');
-                if (!isFinite(duration) || duration <= 0)
-                    duration = 0;
-                if (!isFinite(current) || current < 0)
-                    current = 0;
-                var playing = playerState === 1 || playerState === 3 ||
-                    (!!video && !video.paused && !video.ended);
-                controls.playing = playing;
-                controls.currentTime = Math.round(current * 10) / 10;
-                controls.duration = Math.round(duration * 10) / 10;
-                controls.playerState = isFinite(playerState) ? playerState : -1;
-                playButton.textContent = playing ? 'II' : '\u25b6';
-                playButton.setAttribute('aria-label',
-                    playing ? 'Pause video' : 'Play video');
-                centerButton.style.setProperty('display',
-                    playing ? 'none' : 'block', 'important');
-                progressFill.style.width = (duration ?
-                    Math.max(0, Math.min(100, current * 100 / duration)) : 0) +
-                    '%';
-                progress.setAttribute('aria-valuemin', '0');
-                progress.setAttribute('aria-valuemax', String(duration || 0));
-                progress.setAttribute('aria-valuenow', String(current || 0));
-                timeLabel.textContent = formatTime(current) + ' / ' +
-                    formatTime(duration);
+                return false;
             }
 
-            function start() {
-                update();
-                if (!timer)
-                    timer = setInterval(update, 250);
+            function ensureNativeControls(video) {
+                if (!isYouTubePlayerVideo(video))
+                    return;
+                controlsState.matchedVideos++;
+                var restored = false;
+                try {
+                    if (video.controls !== true) {
+                        video.controls = true;
+                        restored = true;
+                    }
+                } catch (ignoreControlsProperty) {}
+                try {
+                    if (!video.hasAttribute('controls')) {
+                        video.setAttribute('controls', '');
+                        restored = true;
+                    }
+                } catch (ignoreControlsAttribute) {}
+                if (restored)
+                    controlsState.restoreCount++;
+            }
+
+            function scanForPlayerVideos(root) {
+                if (!root)
+                    return;
+                if (root.nodeType === 1 &&
+                        String(root.nodeName).toLowerCase() === 'video')
+                    ensureNativeControls(root);
+                var videos = root.querySelectorAll && root.querySelectorAll(
+                    'video.html5-main-video,#movie_player video,' +
+                    '#player-container-id video,#player-container video');
+                if (!videos)
+                    return;
+                for (var index = 0; index < videos.length; index++)
+                    ensureNativeControls(videos[index]);
+            }
+
+            function startNativeControls() {
+                scanForPlayerVideos(documentRef);
+                if (controlsState.observer !== 'pending' ||
+                        !documentRef.documentElement)
+                    return;
+                var MutationObserverConstructor = window.MutationObserver ||
+                    window.WebKitMutationObserver;
+                if (MutationObserverConstructor) {
+                    nativeControlsObserver = new MutationObserverConstructor(
+                        function (mutations) {
+                            for (var index = 0; index < mutations.length;
+                                    index++) {
+                                var mutation = mutations[index];
+                                if (mutation.type === 'attributes') {
+                                    ensureNativeControls(mutation.target);
+                                    continue;
+                                }
+                                for (var addedIndex = 0;
+                                        addedIndex < mutation.addedNodes.length;
+                                        addedIndex++) {
+                                    scanForPlayerVideos(
+                                        mutation.addedNodes[addedIndex]);
+                                }
+                            }
+                        });
+                    nativeControlsObserver.observe(documentRef.documentElement, {
+                        childList: true,
+                        subtree: true,
+                        attributes: true,
+                        attributeFilter: ['controls']
+                    });
+                    controlsState.observer = 'mutation-observer';
+                } else {
+                    nativeControlsFallbackTimer = setInterval(function () {
+                        scanForPlayerVideos(documentRef);
+                    }, 1000);
+                    controlsState.observer = 'one-second-fallback';
+                }
+            }
+
+            var mediaEvents = ['loadstart', 'loadedmetadata', 'emptied'];
+            for (var eventIndex = 0; eventIndex < mediaEvents.length;
+                    eventIndex++) {
+                documentRef.addEventListener(mediaEvents[eventIndex],
+                    function (event) {
+                        ensureNativeControls(event.target);
+                    }, true);
             }
             if (documentRef.readyState === 'loading')
-                documentRef.addEventListener('DOMContentLoaded', start, false);
-            start();
+                documentRef.addEventListener('DOMContentLoaded',
+                    startNativeControls, false);
+            startNativeControls();
         }
 
         if (!messageHandler) {
@@ -2190,8 +1910,8 @@
                 nativeState.youtubeGeometryPolicy =
                     'visible-player-slot-native-underlay-e26-r5-container-height';
                 nativeState.youtubeControlsPolicy =
-                    'youtube-player-api-dom-controls-b257';
-                installYouTubeCompatibilityControls();
+                    'webcore-html-video-native-controls-b258';
+                installYouTubeNativeVideoControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;
