@@ -1420,7 +1420,19 @@ if ($ExpectedBuildId -ge 202) {
                 "'width:100%!important;height:100%!important;' +",
                 "'padding-bottom:0!important;transform:none!important;}' +"
             )
-            if ($ExpectedBuildId -ge 257) {
+            if ($ExpectedBuildId -ge 258) {
+                $expectedB202YouTubeGeometryTokens += @(
+                    'BB10_YOUTUBE_NATIVE_VIDEO_CONTROLS_B258_R1',
+                    'function installYouTubeNativeVideoControls() {',
+                    "policy: 'webcore-html-video-native-controls-b258'",
+                    'function ensureNativeControls(video) {',
+                    'video.controls = true;',
+                    "video.setAttribute('controls', '');",
+                    "attributeFilter: ['controls']",
+                    "'webcore-html-video-native-controls-b258';",
+                    'installYouTubeNativeVideoControls();'
+                )
+            } elseif ($ExpectedBuildId -ge 257) {
                 $expectedB202YouTubeGeometryTokens += @(
                     'BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1',
                     'function installYouTubeCompatibilityControls() {',
@@ -1500,7 +1512,27 @@ if ($ExpectedBuildId -ge 202) {
                 }
             }
         }
-        if ($ExpectedBuildId -ge 257) {
+        if ($ExpectedBuildId -ge 258) {
+            foreach ($forbiddenB258CustomControlsToken in @(
+                'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
+                'BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1',
+                "'native-video-dom-controls-b256'",
+                "'youtube-player-api-dom-controls-b257'",
+                '__bb10_youtube_compat_controls',
+                'installYouTubeCompatibilityControls()',
+                'player.playVideo();',
+                'player.pauseVideo();',
+                'player.seekTo(',
+                'video.play()',
+                'video.pause()',
+                'video.currentTime =')) {
+                if ($integrationText.IndexOf(
+                        $forbiddenB258CustomControlsToken,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "Packaged B258 retains a custom playback control or API call: $forbiddenB258CustomControlsToken"
+                }
+            }
+        } elseif ($ExpectedBuildId -ge 257) {
             foreach ($staleB256ControlsToken in @(
                 'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
                 "'native-video-dom-controls-b256'")) {
