@@ -35,13 +35,45 @@ if ($upperCount -ne 27 -or $lowerCount -ne 4) {
 }
 $text = $text.Replace('B258', 'B259').Replace('b258', 'b259')
 
+$nativeControlsAudit = @'
+    if (-not [Regex]::IsMatch(
+            $mainVideoTag, '\scontrols(?:\s|=|>)',
+            [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        throw "B259 YouTube video is missing standard controls: $mainVideoTag"
+    }
+'@
+$youtubeControlsAudit = @'
+    if ([Regex]::IsMatch(
+            $mainVideoTag, '\scontrols(?:\s|=|>)',
+            [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        throw "B259 YouTube-owned player exposes duplicate HTML video controls: $mainVideoTag"
+    }
+'@
+$nativeControlsAuditCount = [Regex]::Matches(
+    $text, [Regex]::Escape($nativeControlsAudit)).Count
+if ($nativeControlsAuditCount -ne 1) {
+    throw "B259 native-controls audit transform mismatch: $nativeControlsAuditCount"
+}
+$text = $text.Replace($nativeControlsAudit, $youtubeControlsAudit)
+$nativeVideoOutputCount = [Regex]::Matches(
+    $text, [Regex]::Escape('B259_NATIVE_VIDEO_TAG')).Count
+if ($nativeVideoOutputCount -ne 1) {
+    throw "B259 video output transform mismatch: $nativeVideoOutputCount"
+}
+$text = $text.Replace('B259_NATIVE_VIDEO_TAG', 'B259_YOUTUBE_VIDEO_TAG')
+
 $anchor =
     '    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $localDump).'
 $ownerAudit = @'
     if ($dumpText.IndexOf(
-            'data-bb10-youtube-controls-owner="html-video"',
+            'data-bb10-youtube-controls-owner="youtube"',
             [StringComparison]::Ordinal) -lt 0) {
-        throw 'B259 incomplete YouTube controller did not select HTML video controls'
+        throw 'B259 visible YouTube control did not retain YouTube ownership'
+    }
+    if ($dumpText.IndexOf(
+            'data-bb10-youtube-control-host="empty"',
+            [StringComparison]::Ordinal) -lt 0) {
+        throw 'B259 empty YouTube control host was not identified'
     }
     if (-not [Regex]::IsMatch(
             $dumpText, '\bytp-large-play-button\b',
@@ -49,11 +81,17 @@ $ownerAudit = @'
         throw 'B259 full DOM is missing the YouTube large-play control'
     }
     if ($dumpText.IndexOf(
-            'html[data-bb10-youtube-controls-owner="html-video"] #movie_player .ytp-large-play-button{',
+            'html[data-bb10-youtube-control-host="empty"] #player-container-id #player-control-container,',
             [StringComparison]::Ordinal) -lt 0) {
-        throw 'B259 full DOM is missing the duplicate YouTube play-overlay suppression rule'
+        throw 'B259 full DOM is missing empty-host hit-test passthrough'
     }
-    Write-Output 'B259_YOUTUBE_DECORATIVE_PLAY_HIDDEN=1'
+    if ($dumpText.IndexOf(
+            'BB10_YOUTUBE_FALLBACK_OVERLAY_B259_R4',
+            [StringComparison]::Ordinal) -ge 0) {
+        throw 'B259 full DOM retains the superseded YouTube button suppression'
+    }
+    Write-Output 'B259_YOUTUBE_OWN_CONTROLS_SELECTED=1'
+    Write-Output 'B259_EMPTY_CONTROL_HOST_PASSTHROUGH=1'
 '@
 $ownerAudit += [Environment]::NewLine + $anchor
 $anchorCount = [Regex]::Matches(
