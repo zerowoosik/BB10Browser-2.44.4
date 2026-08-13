@@ -1697,26 +1697,34 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_NATIVE_VIDEO_CONTROLS_B258_R1: YouTube removes the
-         * controls attribute from its real HTMLVideoElement because its own
-         * mobile control host normally supplies the UI. That host is empty on
-         * WPE 2.44.4. Restore only the standard HTMLMediaElement controls and
-         * let WebCore own every play, pause and seek operation. No page-local
-         * buttons or playback API calls are installed here. */
-        function installYouTubeNativeVideoControls() {
-            if (window.__bb10YouTubeNativeVideoControls)
+        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R1: YouTube's mobile
+         * shell always creates a custom-control host, but on WPE 2.44.4 that
+         * host can remain an empty pair of custom elements. Do not mistake
+         * the empty shell for a usable controller. Prefer YouTube's own
+         * populated transport/timeline UI when it exists; otherwise expose
+         * the standard HTMLVideoElement controls as the fallback. Exactly one
+         * owner is selected at a time. Playback methods are never called or
+         * replaced here. */
+        function installYouTubeAdaptiveVideoControls() {
+            if (window.__bb10YouTubeAdaptiveVideoControls)
                 return;
             var controlsState = {
                 version: 1,
-                policy: 'webcore-html-video-native-controls-b258',
+                policy: 'youtube-ui-or-html-video-controls-b259',
                 installed: true,
+                owner: 'pending',
                 matchedVideos: 0,
-                restoreCount: 0,
-                observer: 'pending'
+                ownerSwitches: 0,
+                observer: 'pending',
+                youtubeInteractiveCount: 0,
+                youtubeSeekCount: 0,
+                youtubeInteractiveInPlayer: 0,
+                youtubeSeekInPlayer: 0
             };
-            var nativeControlsObserver = null;
-            var nativeControlsFallbackTimer = 0;
-            window.__bb10YouTubeNativeVideoControls = controlsState;
+            var controlsObserver = null;
+            var controlsFallbackTimer = 0;
+            var evaluationTimer = 0;
+            window.__bb10YouTubeAdaptiveVideoControls = controlsState;
 
             function isYouTubePlayerVideo(video) {
                 if (!video || String(video.nodeName).toLowerCase() !== 'video')
@@ -1736,94 +1744,191 @@
                 return false;
             }
 
-            function ensureNativeControls(video) {
+            function overlapsPlayer(node, playerRect, seekSurface) {
+                if (!playerRect || playerRect.width <= 0 ||
+                        playerRect.height <= 0)
+                    return false;
+                var rect;
+                try { rect = node.getBoundingClientRect(); }
+                catch (ignoreRect) { return false; }
+                if (!rect || rect.width <= 0 || rect.height <= 0 ||
+                        rect.right <= playerRect.left ||
+                        rect.left >= playerRect.right ||
+                        rect.bottom <= playerRect.top ||
+                        rect.top >= playerRect.bottom)
+                    return false;
+                /* A usable timeline belongs in the lower half of the player.
+                 * This rejects the broken WPE layout that parked YouTube's
+                 * progress strip behind the page header. */
+                if (seekSurface && rect.top + rect.height / 2 <
+                        playerRect.top + playerRect.height / 2)
+                    return false;
+                return true;
+            }
+
+            function inspectControlTree(root, result, visited, playerRect) {
+                if (!root || visited.indexOf(root) >= 0)
+                    return;
+                visited.push(root);
+                var nodes = [];
+                try {
+                    nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                } catch (ignoreQuery) {}
+                for (var index = 0; index < nodes.length; index++) {
+                    var node = nodes[index];
+                    var name = String(node.nodeName || '').toLowerCase();
+                    var role = String(node.getAttribute &&
+                        node.getAttribute('role') || '').toLowerCase();
+                    var className = ' ' + String(node.className || '') + ' ';
+                    var interactive = name === 'button' || name === 'input' ||
+                        role === 'button' || role === 'slider';
+                    var seek = role === 'slider' || name === 'input' &&
+                        String(node.type || '').toLowerCase() === 'range' ||
+                        / (?:ytp-progress-bar|ytp-scrubber-container|player-progress|scrubber|timeline) /.test(
+                            className);
+                    if (interactive) {
+                        result.interactive++;
+                        if (overlapsPlayer(node, playerRect, false))
+                            result.interactiveInPlayer++;
+                    }
+                    if (seek) {
+                        result.seek++;
+                        if (overlapsPlayer(node, playerRect, true))
+                            result.seekInPlayer++;
+                    }
+                    try {
+                        if (node.shadowRoot)
+                            inspectControlTree(node.shadowRoot, result, visited,
+                                playerRect);
+                    } catch (ignoreShadowRoot) {}
+                }
+            }
+
+            function youtubeOwnControlsReady() {
+                var result = {
+                    interactive: 0,
+                    seek: 0,
+                    interactiveInPlayer: 0,
+                    seekInPlayer: 0
+                };
+                var roots = [];
+                var playerRect = null;
+                try {
+                    var playerSlot = documentRef.querySelector(
+                        '#player-container-id,#movie_player');
+                    if (playerSlot)
+                        playerRect = playerSlot.getBoundingClientRect();
+                } catch (ignorePlayerRect) {}
+                try {
+                    var desktopChrome = documentRef.querySelector(
+                        '#movie_player .ytp-chrome-bottom,' +
+                        '#movie_player .ytp-chrome-controls');
+                    if (desktopChrome)
+                        roots.push(desktopChrome);
+                } catch (ignoreDesktopChrome) {}
+                try {
+                    var mobileControls = documentRef.querySelector(
+                        '#player-control-container');
+                    if (mobileControls)
+                        roots.push(mobileControls);
+                } catch (ignoreMobileControls) {}
+                for (var index = 0; index < roots.length; index++)
+                    inspectControlTree(roots[index], result, [], playerRect);
+                controlsState.youtubeInteractiveCount = result.interactive;
+                controlsState.youtubeSeekCount = result.seek;
+                controlsState.youtubeInteractiveInPlayer =
+                    result.interactiveInPlayer;
+                controlsState.youtubeSeekInPlayer = result.seekInPlayer;
+                /* A full YouTube controller has a seek surface plus a
+                 * transport button. Some mobile revisions expose the seek
+                 * surface only through a closed custom-element root; four or
+                 * more interactive descendants is the conservative fallback.
+                 * The empty WPE host has zero of both. */
+                return result.interactiveInPlayer > 0 &&
+                        result.seekInPlayer > 0 ||
+                    result.interactiveInPlayer >= 4;
+            }
+
+            function applyOwner(video, youtubeOwnsControls) {
                 if (!isYouTubePlayerVideo(video))
                     return;
                 controlsState.matchedVideos++;
-                var restored = false;
                 try {
-                    if (video.controls !== true) {
-                        video.controls = true;
-                        restored = true;
+                    if (youtubeOwnsControls) {
+                        if (video.controls)
+                            video.controls = false;
+                        if (video.hasAttribute('controls'))
+                            video.removeAttribute('controls');
+                    } else {
+                        if (!video.controls)
+                            video.controls = true;
+                        if (!video.hasAttribute('controls'))
+                            video.setAttribute('controls', '');
                     }
-                } catch (ignoreControlsProperty) {}
-                try {
-                    if (!video.hasAttribute('controls')) {
-                        video.setAttribute('controls', '');
-                        restored = true;
-                    }
-                } catch (ignoreControlsAttribute) {}
-                if (restored)
-                    controlsState.restoreCount++;
+                } catch (ignoreControlsMutation) {}
             }
 
-            function scanForPlayerVideos(root) {
-                if (!root)
-                    return;
-                if (root.nodeType === 1 &&
-                        String(root.nodeName).toLowerCase() === 'video')
-                    ensureNativeControls(root);
-                var videos = root.querySelectorAll && root.querySelectorAll(
-                    'video.html5-main-video,#movie_player video,' +
-                    '#player-container-id video,#player-container video');
-                if (!videos)
-                    return;
+            function evaluateControlOwner() {
+                evaluationTimer = 0;
+                var youtubeOwnsControls = youtubeOwnControlsReady();
+                var owner = youtubeOwnsControls ? 'youtube' : 'html-video';
+                if (controlsState.owner !== owner) {
+                    controlsState.owner = owner;
+                    controlsState.ownerSwitches++;
+                }
+                try {
+                    documentRef.documentElement.setAttribute(
+                        'data-bb10-youtube-controls-owner', owner);
+                } catch (ignoreOwnerMarker) {}
+                var videos = [];
+                try {
+                    videos = documentRef.querySelectorAll(
+                        'video.html5-main-video,#movie_player video,' +
+                        '#player-container-id video,#player-container video');
+                } catch (ignoreVideos) {}
                 for (var index = 0; index < videos.length; index++)
-                    ensureNativeControls(videos[index]);
+                    applyOwner(videos[index], youtubeOwnsControls);
             }
 
-            function startNativeControls() {
-                scanForPlayerVideos(documentRef);
+            function scheduleEvaluation() {
+                if (evaluationTimer)
+                    return;
+                evaluationTimer = setTimeout(evaluateControlOwner, 0);
+            }
+
+            function startAdaptiveControls() {
+                evaluateControlOwner();
                 if (controlsState.observer !== 'pending' ||
                         !documentRef.documentElement)
                     return;
                 var MutationObserverConstructor = window.MutationObserver ||
                     window.WebKitMutationObserver;
                 if (MutationObserverConstructor) {
-                    nativeControlsObserver = new MutationObserverConstructor(
-                        function (mutations) {
-                            for (var index = 0; index < mutations.length;
-                                    index++) {
-                                var mutation = mutations[index];
-                                if (mutation.type === 'attributes') {
-                                    ensureNativeControls(mutation.target);
-                                    continue;
-                                }
-                                for (var addedIndex = 0;
-                                        addedIndex < mutation.addedNodes.length;
-                                        addedIndex++) {
-                                    scanForPlayerVideos(
-                                        mutation.addedNodes[addedIndex]);
-                                }
-                            }
-                        });
-                    nativeControlsObserver.observe(documentRef.documentElement, {
+                    controlsObserver = new MutationObserverConstructor(
+                        scheduleEvaluation);
+                    controlsObserver.observe(documentRef.documentElement, {
                         childList: true,
                         subtree: true,
                         attributes: true,
-                        attributeFilter: ['controls']
+                        attributeFilter: ['controls', 'class', 'hidden']
                     });
                     controlsState.observer = 'mutation-observer';
                 } else {
-                    nativeControlsFallbackTimer = setInterval(function () {
-                        scanForPlayerVideos(documentRef);
-                    }, 1000);
+                    controlsFallbackTimer = setInterval(
+                        evaluateControlOwner, 1000);
                     controlsState.observer = 'one-second-fallback';
                 }
             }
 
             var mediaEvents = ['loadstart', 'loadedmetadata', 'emptied'];
             for (var eventIndex = 0; eventIndex < mediaEvents.length;
-                    eventIndex++) {
+                    eventIndex++)
                 documentRef.addEventListener(mediaEvents[eventIndex],
-                    function (event) {
-                        ensureNativeControls(event.target);
-                    }, true);
-            }
+                    scheduleEvaluation, true);
             if (documentRef.readyState === 'loading')
                 documentRef.addEventListener('DOMContentLoaded',
-                    startNativeControls, false);
-            startNativeControls();
+                    startAdaptiveControls, false);
+            startAdaptiveControls();
         }
 
         if (!messageHandler) {
@@ -1910,8 +2015,8 @@
                 nativeState.youtubeGeometryPolicy =
                     'visible-player-slot-native-underlay-e26-r5-container-height';
                 nativeState.youtubeControlsPolicy =
-                    'webcore-html-video-native-controls-b258';
-                installYouTubeNativeVideoControls();
+                    'youtube-ui-or-html-video-controls-b259';
+                installYouTubeAdaptiveVideoControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;

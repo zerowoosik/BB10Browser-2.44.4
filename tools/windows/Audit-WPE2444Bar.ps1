@@ -1420,7 +1420,27 @@ if ($ExpectedBuildId -ge 202) {
                 "'width:100%!important;height:100%!important;' +",
                 "'padding-bottom:0!important;transform:none!important;}' +"
             )
-            if ($ExpectedBuildId -ge 258) {
+            if ($ExpectedBuildId -ge 259) {
+                $expectedB202YouTubeGeometryTokens += @(
+                    'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R1',
+                    'function installYouTubeAdaptiveVideoControls() {',
+                    "policy: 'youtube-ui-or-html-video-controls-b259'",
+                    'function youtubeOwnControlsReady() {',
+                    'function inspectControlTree(root, result, visited, playerRect) {',
+                    'function overlapsPlayer(node, playerRect, seekSurface) {',
+                    "return result.interactiveInPlayer > 0 &&",
+                    'result.seekInPlayer > 0 ||',
+                    "var owner = youtubeOwnsControls ? 'youtube' : 'html-video';",
+                    "'data-bb10-youtube-controls-owner', owner",
+                    'video.controls = false;',
+                    "video.removeAttribute('controls');",
+                    'video.controls = true;',
+                    "video.setAttribute('controls', '');",
+                    "attributeFilter: ['controls', 'class', 'hidden']",
+                    "'youtube-ui-or-html-video-controls-b259';",
+                    'installYouTubeAdaptiveVideoControls();'
+                )
+            } elseif ($ExpectedBuildId -ge 258) {
                 $expectedB202YouTubeGeometryTokens += @(
                     'BB10_YOUTUBE_NATIVE_VIDEO_CONTROLS_B258_R1',
                     'function installYouTubeNativeVideoControls() {',
@@ -1512,7 +1532,31 @@ if ($ExpectedBuildId -ge 202) {
                 }
             }
         }
-        if ($ExpectedBuildId -ge 258) {
+        if ($ExpectedBuildId -ge 259) {
+            foreach ($forbiddenB259ControlToken in @(
+                'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
+                'BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1',
+                'BB10_YOUTUBE_NATIVE_VIDEO_CONTROLS_B258_R1',
+                "'native-video-dom-controls-b256'",
+                "'youtube-player-api-dom-controls-b257'",
+                "'webcore-html-video-native-controls-b258'",
+                '__bb10_youtube_compat_controls',
+                '__bb10YouTubeNativeVideoControls',
+                'installYouTubeCompatibilityControls()',
+                'installYouTubeNativeVideoControls()',
+                'player.playVideo();',
+                'player.pauseVideo();',
+                'player.seekTo(',
+                'video.play()',
+                'video.pause()',
+                'video.currentTime =')) {
+                if ($integrationText.IndexOf(
+                        $forbiddenB259ControlToken,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "Packaged B259 retains a superseded control implementation or playback API call: $forbiddenB259ControlToken"
+                }
+            }
+        } elseif ($ExpectedBuildId -ge 258) {
             foreach ($forbiddenB258CustomControlsToken in @(
                 'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
                 'BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1',
