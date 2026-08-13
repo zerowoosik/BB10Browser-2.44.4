@@ -13,7 +13,7 @@ $parent = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B253NativeMediaIntermediateHoleBars.ps1'
 $expectedParentSha256 =
     '9494c769f73ecf2ab9630b609fd8088062b81d09678eac7ca952818b2d2be63c'
-$pinnedAppCommit = 'c9117df6635393c87116ed0408f79d56d90caed4'
+$pinnedAppCommit = 'a6d84c3dbdb29fa66d94250812fcfcfd8dfe301b'
 
 if (-not (Test-Path -LiteralPath $parent -PathType Leaf)) {
     throw "Missing B253 parent packager: $parent"
@@ -83,7 +83,7 @@ $youtubeAdaptiveControlsAudit =
     [Environment]::NewLine +
     "                'padding-bottom:0!important;transform:none!important;'," +
     [Environment]::NewLine +
-    "                'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R3'," +
+    "                'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R4'," +
     [Environment]::NewLine +
     "                'youtube-ui-or-html-video-controls-b259'," +
     [Environment]::NewLine +
@@ -99,7 +99,7 @@ $youtubeAdaptiveControlsAudit =
     [Environment]::NewLine +
     "                'youtubeLargePlayVisible: false'," +
     [Environment]::NewLine +
-    "                'return youtubeLargePlayVisible ||'," +
+    "                'return result.interactive > 0 && result.seek > 0 ||'," +
     [Environment]::NewLine +
     "                'youtubeInteractiveInPlayer'," +
     [Environment]::NewLine +
@@ -130,6 +130,16 @@ $youtubeAdaptiveControlsAudit =
     "                `"attributeFilter: ['controls', 'class', 'hidden',`"," +
     [Environment]::NewLine +
     "                `"'aria-hidden']`"," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_FALLBACK_OVERLAY_B259_R4'," +
+    [Environment]::NewLine +
+    "                `"'#movie_player .ytp-cued-thumbnail-overlay{' +`"," +
+    [Environment]::NewLine +
+    "                `"'#movie_player .ytp-large-play-button{' +`"," +
+    [Environment]::NewLine +
+    "                `"'display:none!important;visibility:hidden!important;' +`"," +
+    [Environment]::NewLine +
+    "                `"'opacity:0!important;pointer-events:none!important;}' +`"," +
     [Environment]::NewLine +
     "                'installYouTubeAdaptiveVideoControls();',"
 Replace-Required `
