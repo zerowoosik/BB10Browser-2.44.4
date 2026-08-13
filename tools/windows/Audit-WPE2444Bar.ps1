@@ -1423,7 +1423,7 @@ if ($ExpectedBuildId -ge 202) {
                 $expectedB202YouTubeGeometryTokens += @(
                     "'padding-bottom:0!important;transform:none!important;' +",
                     "'z-index:0!important;}' +",
-                    'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R3',
+                    'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R4',
                     'function installYouTubeAdaptiveVideoControls() {',
                     "policy: 'youtube-ui-or-html-video-controls-b259'",
                     'function youtubeOwnControlsReady() {',
@@ -1432,7 +1432,7 @@ if ($ExpectedBuildId -ge 202) {
                     'function youtubeLargePlayButtonVisible(playerRect) {',
                     "'#movie_player .ytp-large-play-button');",
                     'youtubeLargePlayVisible: false',
-                    'return youtubeLargePlayVisible ||',
+                    "return result.interactive > 0 && result.seek > 0 ||",
                     'result.interactive >= 4;',
                     "var owner = youtubeOwnsControls ? 'youtube' : 'html-video';",
                     "'data-bb10-youtube-controls-owner', owner",
@@ -1448,6 +1448,12 @@ if ($ExpectedBuildId -ge 202) {
                     "video.setAttribute('controls', '');",
                     "attributeFilter: ['controls', 'class', 'hidden',",
                     "'aria-hidden']",
+                    'BB10_YOUTUBE_FALLBACK_OVERLAY_B259_R4',
+                    "'html[data-bb10-youtube-controls-owner=`"html-video`"] ' +",
+                    "'#movie_player .ytp-cued-thumbnail-overlay{' +",
+                    "'#movie_player .ytp-large-play-button{' +",
+                    "'display:none!important;visibility:hidden!important;' +",
+                    "'opacity:0!important;pointer-events:none!important;}' +",
                     "'youtube-ui-or-html-video-controls-b259';",
                     'installYouTubeAdaptiveVideoControls();'
                 )

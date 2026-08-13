@@ -39,15 +39,21 @@ $anchor =
     '    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $localDump).'
 $ownerAudit = @'
     if ($dumpText.IndexOf(
-            'data-bb10-youtube-controls-owner="youtube"',
+            'data-bb10-youtube-controls-owner="html-video"',
             [StringComparison]::Ordinal) -lt 0) {
-        throw 'B259 visible YouTube large-play control did not own the player'
+        throw 'B259 incomplete YouTube controller did not select HTML video controls'
     }
     if (-not [Regex]::IsMatch(
             $dumpText, '\bytp-large-play-button\b',
             [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
         throw 'B259 full DOM is missing the YouTube large-play control'
     }
+    if ($dumpText.IndexOf(
+            'html[data-bb10-youtube-controls-owner="html-video"] #movie_player .ytp-large-play-button{',
+            [StringComparison]::Ordinal) -lt 0) {
+        throw 'B259 full DOM is missing the duplicate YouTube play-overlay suppression rule'
+    }
+    Write-Output 'B259_YOUTUBE_DECORATIVE_PLAY_HIDDEN=1'
 '@
 $ownerAudit += [Environment]::NewLine + $anchor
 $anchorCount = [Regex]::Matches(
@@ -56,29 +62,6 @@ if ($anchorCount -ne 1) {
     throw "B259 DOM owner audit anchor mismatch: $anchorCount"
 }
 $text = $text.Replace($anchor, $ownerAudit)
-
-$nativeControlsAudit = @'
-    if (-not [Regex]::IsMatch(
-            $mainVideoTag, '\scontrols(?:\s|=|>)',
-            [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-        throw "B259 YouTube video is missing standard controls: $mainVideoTag"
-    }
-'@
-$youtubeControlsAudit = @'
-    if ([Regex]::IsMatch(
-            $mainVideoTag, '\scontrols(?:\s|=|>)',
-            [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-        throw "B259 YouTube video still exposes duplicate native controls: $mainVideoTag"
-    }
-    Write-Output 'B259_YOUTUBE_LARGE_PLAY_READY=1'
-    Write-Output 'B259_NATIVE_CONTROLS_ABSENT=1'
-'@
-$nativeControlsAuditCount = [Regex]::Matches(
-    $text, [Regex]::Escape($nativeControlsAudit)).Count
-if ($nativeControlsAuditCount -ne 1) {
-    throw "B259 native-controls audit transform mismatch: $nativeControlsAuditCount"
-}
-$text = $text.Replace($nativeControlsAudit, $youtubeControlsAudit)
 
 $directory = Split-Path -Parent $generated
 if (-not (Test-Path -LiteralPath $directory -PathType Container)) {

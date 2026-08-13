@@ -1697,7 +1697,7 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R3: YouTube's mobile
+        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R4: YouTube's mobile
          * shell always creates a custom-control host, but on WPE 2.44.4 that
          * host can remain an empty pair of custom elements. Do not mistake
          * the empty shell for a usable controller. Prefer YouTube's own
@@ -1873,12 +1873,12 @@
                  * exist. Four or more interactive descendants is the
                  * conservative fallback for revisions whose seek surface is
                  * hidden in a closed custom-element root. The empty WPE host
-                 * has zero of both. A visible YouTube large-play overlay is
-                 * also a real playback control; while it owns the player,
-                 * exposing HTMLVideoElement controls would stack a second
-                 * circular play button behind it. */
-                return youtubeLargePlayVisible ||
-                    result.interactive > 0 && result.seek > 0 ||
+                 * has zero of both. A standalone large-play overlay is not a
+                 * controller: on this WPE port its tap is delivered but does
+                 * not start WebCore media. Keep its visibility only as
+                 * diagnostics; the fallback CSS below hides that decorative
+                 * overlay and exposes the working HTMLVideoElement controls. */
+                return result.interactive > 0 && result.seek > 0 ||
                     result.interactive >= 4;
             }
 
@@ -2043,6 +2043,23 @@
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'margin:0!important;transform:none!important;}' +
+                    /* BB10_YOUTUBE_FALLBACK_OVERLAY_B259_R4: A lone YouTube
+                     * large-play overlay receives WPE touch events but does
+                     * not start this port's WebCore media pipeline. When the
+                     * adaptive policy selected HTMLVideoElement controls,
+                     * leave the thumbnail painted, make YouTube's empty
+                     * overlay shells non-interactive, and hide only the
+                     * duplicate decorative play button. The real video and
+                     * its standard controls remain the sole touch target. */
+                    'html[data-bb10-youtube-controls-owner="html-video"] ' +
+                    '#player-container-id #player-control-container,' +
+                    'html[data-bb10-youtube-controls-owner="html-video"] ' +
+                    '#movie_player .ytp-cued-thumbnail-overlay{' +
+                    'pointer-events:none!important;}' +
+                    'html[data-bb10-youtube-controls-owner="html-video"] ' +
+                    '#movie_player .ytp-large-play-button{' +
+                    'display:none!important;visibility:hidden!important;' +
+                    'opacity:0!important;pointer-events:none!important;}' +
                     '#player-container-id #movie_player,' +
                     '#player-container-id .html5-video-container{' +
                     'position:absolute!important;inset:0!important;' +
