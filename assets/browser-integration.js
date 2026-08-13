@@ -1840,13 +1840,15 @@
                     result.interactiveInPlayer;
                 controlsState.youtubeSeekInPlayer = result.seekInPlayer;
                 /* A full YouTube controller has a seek surface plus a
-                 * transport button. Some mobile revisions expose the seek
-                 * surface only through a closed custom-element root; four or
-                 * more interactive descendants is the conservative fallback.
-                 * The empty WPE host has zero of both. */
-                return result.interactiveInPlayer > 0 &&
-                        result.seekInPlayer > 0 ||
-                    result.interactiveInPlayer >= 4;
+                 * transport button. Its momentary geometry does not decide
+                 * ownership: B259 anchors the control host to the player slot
+                 * below, while this test decides only whether real controls
+                 * exist. Four or more interactive descendants is the
+                 * conservative fallback for revisions whose seek surface is
+                 * hidden in a closed custom-element root. The empty WPE host
+                 * has zero of both. */
+                return result.interactive > 0 && result.seek > 0 ||
+                    result.interactive >= 4;
             }
 
             function applyOwner(video, youtubeOwnsControls) {
@@ -1987,7 +1989,28 @@
                     'position:absolute!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
-                    'padding-bottom:0!important;transform:none!important;}' +
+                    'padding-bottom:0!important;transform:none!important;' +
+                    'z-index:0!important;}' +
+                    /* BB10_YOUTUBE_CONTROL_HOST_SLOT_B259_R2: The mobile
+                     * control host is a sibling of absolute #player. Give the
+                     * host the same containing block and stacking slot so a
+                     * populated YouTube controller paints over the video,
+                     * rather than at the document top or behind the native
+                     * media plane. This does not create any controls. */
+                    '#player-container-id #player-control-container{' +
+                    'display:block!important;position:absolute!important;' +
+                    'inset:0!important;left:0!important;top:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'margin:0!important;overflow:hidden!important;' +
+                    'z-index:2!important;transform:none!important;}' +
+                    '#player-container-id #player-control-container>' +
+                    'ytm-custom-control,' +
+                    '#player-container-id #player-control-container ' +
+                    'ytm-watch-player-controls{' +
+                    'display:block!important;position:absolute!important;' +
+                    'inset:0!important;left:0!important;top:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'margin:0!important;transform:none!important;}' +
                     '#player-container-id #movie_player,' +
                     '#player-container-id .html5-video-container{' +
                     'position:absolute!important;inset:0!important;' +

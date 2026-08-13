@@ -1417,21 +1417,28 @@ if ($ExpectedBuildId -ge 202) {
                 "'max-height:calc(100vh - 48px)!important;}' +",
                 "'#player-container-id #player{' +",
                 "'position:absolute!important;inset:0!important;' +",
-                "'width:100%!important;height:100%!important;' +",
-                "'padding-bottom:0!important;transform:none!important;}' +"
+                "'width:100%!important;height:100%!important;' +"
             )
             if ($ExpectedBuildId -ge 259) {
                 $expectedB202YouTubeGeometryTokens += @(
+                    "'padding-bottom:0!important;transform:none!important;' +",
+                    "'z-index:0!important;}' +",
                     'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R1',
                     'function installYouTubeAdaptiveVideoControls() {',
                     "policy: 'youtube-ui-or-html-video-controls-b259'",
                     'function youtubeOwnControlsReady() {',
                     'function inspectControlTree(root, result, visited, playerRect) {',
                     'function overlapsPlayer(node, playerRect, seekSurface) {',
-                    "return result.interactiveInPlayer > 0 &&",
-                    'result.seekInPlayer > 0 ||',
+                    "return result.interactive > 0 && result.seek > 0 ||",
+                    'result.interactive >= 4;',
                     "var owner = youtubeOwnsControls ? 'youtube' : 'html-video';",
                     "'data-bb10-youtube-controls-owner', owner",
+                    'BB10_YOUTUBE_CONTROL_HOST_SLOT_B259_R2',
+                    "'#player-container-id #player-control-container{' +",
+                    "'margin:0!important;overflow:hidden!important;' +",
+                    "'z-index:2!important;transform:none!important;}' +",
+                    "'ytm-custom-control,' +",
+                    "'ytm-watch-player-controls{' +",
                     'video.controls = false;',
                     "video.removeAttribute('controls');",
                     'video.controls = true;',
@@ -1442,6 +1449,7 @@ if ($ExpectedBuildId -ge 202) {
                 )
             } elseif ($ExpectedBuildId -ge 258) {
                 $expectedB202YouTubeGeometryTokens += @(
+                    "'padding-bottom:0!important;transform:none!important;}' +",
                     'BB10_YOUTUBE_NATIVE_VIDEO_CONTROLS_B258_R1',
                     'function installYouTubeNativeVideoControls() {',
                     "policy: 'webcore-html-video-native-controls-b258'",
@@ -1454,6 +1462,7 @@ if ($ExpectedBuildId -ge 202) {
                 )
             } elseif ($ExpectedBuildId -ge 257) {
                 $expectedB202YouTubeGeometryTokens += @(
+                    "'padding-bottom:0!important;transform:none!important;}' +",
                     'BB10_YOUTUBE_PLAYER_API_CONTROLS_B257_R1',
                     'function installYouTubeCompatibilityControls() {',
                     "policy: 'youtube-player-api-dom-controls-b257'",
@@ -1471,6 +1480,7 @@ if ($ExpectedBuildId -ge 202) {
                 )
             } elseif ($ExpectedBuildId -ge 256) {
                 $expectedB202YouTubeGeometryTokens += @(
+                    "'padding-bottom:0!important;transform:none!important;}' +",
                     'BB10_YOUTUBE_COMPAT_CONTROLS_B256_R1',
                     'function installYouTubeCompatibilityControls() {',
                     "policy: 'native-video-dom-controls-b256'",
@@ -1482,6 +1492,9 @@ if ($ExpectedBuildId -ge 202) {
                     "'native-video-dom-controls-b256';",
                     'installYouTubeCompatibilityControls();'
                 )
+            } else {
+                $expectedB202YouTubeGeometryTokens +=
+                    "'padding-bottom:0!important;transform:none!important;}' +"
             }
         } elseif ($ExpectedBuildId -ge 254) {
             $expectedB202YouTubeGeometryTokens += @(
