@@ -1423,13 +1423,16 @@ if ($ExpectedBuildId -ge 202) {
                 $expectedB202YouTubeGeometryTokens += @(
                     "'padding-bottom:0!important;transform:none!important;' +",
                     "'z-index:0!important;}' +",
-                    'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R1',
+                    'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R3',
                     'function installYouTubeAdaptiveVideoControls() {',
                     "policy: 'youtube-ui-or-html-video-controls-b259'",
                     'function youtubeOwnControlsReady() {',
                     'function inspectControlTree(root, result, visited, playerRect) {',
                     'function overlapsPlayer(node, playerRect, seekSurface) {',
-                    "return result.interactive > 0 && result.seek > 0 ||",
+                    'function youtubeLargePlayButtonVisible(playerRect) {',
+                    "'#movie_player .ytp-large-play-button');",
+                    'youtubeLargePlayVisible: false',
+                    'return youtubeLargePlayVisible ||',
                     'result.interactive >= 4;',
                     "var owner = youtubeOwnsControls ? 'youtube' : 'html-video';",
                     "'data-bb10-youtube-controls-owner', owner",
@@ -1443,7 +1446,8 @@ if ($ExpectedBuildId -ge 202) {
                     "video.removeAttribute('controls');",
                     'video.controls = true;',
                     "video.setAttribute('controls', '');",
-                    "attributeFilter: ['controls', 'class', 'hidden']",
+                    "attributeFilter: ['controls', 'class', 'hidden',",
+                    "'aria-hidden']",
                     "'youtube-ui-or-html-video-controls-b259';",
                     'installYouTubeAdaptiveVideoControls();'
                 )

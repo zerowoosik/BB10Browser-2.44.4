@@ -1697,7 +1697,7 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R1: YouTube's mobile
+        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R3: YouTube's mobile
          * shell always creates a custom-control host, but on WPE 2.44.4 that
          * host can remain an empty pair of custom elements. Do not mistake
          * the empty shell for a usable controller. Prefer YouTube's own
@@ -1719,7 +1719,8 @@
                 youtubeInteractiveCount: 0,
                 youtubeSeekCount: 0,
                 youtubeInteractiveInPlayer: 0,
-                youtubeSeekInPlayer: 0
+                youtubeSeekInPlayer: 0,
+                youtubeLargePlayVisible: false
             };
             var controlsObserver = null;
             var controlsFallbackTimer = 0;
@@ -1804,6 +1805,28 @@
                 }
             }
 
+            function youtubeLargePlayButtonVisible(playerRect) {
+                var button = null;
+                try {
+                    button = documentRef.querySelector(
+                        '#movie_player .ytp-large-play-button');
+                } catch (ignoreLargePlayQuery) {}
+                if (!button || !overlapsPlayer(button, playerRect, false))
+                    return false;
+                try {
+                    if (button.hasAttribute('hidden') ||
+                            button.getAttribute('aria-hidden') === 'true')
+                        return false;
+                    var style = window.getComputedStyle ?
+                        window.getComputedStyle(button) : null;
+                    if (style && (style.display === 'none' ||
+                            style.visibility === 'hidden' ||
+                            parseFloat(style.opacity) <= 0))
+                        return false;
+                } catch (ignoreLargePlayStyle) {}
+                return true;
+            }
+
             function youtubeOwnControlsReady() {
                 var result = {
                     interactive: 0,
@@ -1819,6 +1842,8 @@
                     if (playerSlot)
                         playerRect = playerSlot.getBoundingClientRect();
                 } catch (ignorePlayerRect) {}
+                var youtubeLargePlayVisible =
+                    youtubeLargePlayButtonVisible(playerRect);
                 try {
                     var desktopChrome = documentRef.querySelector(
                         '#movie_player .ytp-chrome-bottom,' +
@@ -1839,6 +1864,8 @@
                 controlsState.youtubeInteractiveInPlayer =
                     result.interactiveInPlayer;
                 controlsState.youtubeSeekInPlayer = result.seekInPlayer;
+                controlsState.youtubeLargePlayVisible =
+                    youtubeLargePlayVisible;
                 /* A full YouTube controller has a seek surface plus a
                  * transport button. Its momentary geometry does not decide
                  * ownership: B259 anchors the control host to the player slot
@@ -1846,8 +1873,12 @@
                  * exist. Four or more interactive descendants is the
                  * conservative fallback for revisions whose seek surface is
                  * hidden in a closed custom-element root. The empty WPE host
-                 * has zero of both. */
-                return result.interactive > 0 && result.seek > 0 ||
+                 * has zero of both. A visible YouTube large-play overlay is
+                 * also a real playback control; while it owns the player,
+                 * exposing HTMLVideoElement controls would stack a second
+                 * circular play button behind it. */
+                return youtubeLargePlayVisible ||
+                    result.interactive > 0 && result.seek > 0 ||
                     result.interactive >= 4;
             }
 
@@ -1912,7 +1943,8 @@
                         childList: true,
                         subtree: true,
                         attributes: true,
-                        attributeFilter: ['controls', 'class', 'hidden']
+                        attributeFilter: ['controls', 'class', 'hidden',
+                            'aria-hidden']
                     });
                     controlsState.observer = 'mutation-observer';
                 } else {
