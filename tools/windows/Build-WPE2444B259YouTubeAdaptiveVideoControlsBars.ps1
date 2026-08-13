@@ -13,7 +13,7 @@ $parent = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B253NativeMediaIntermediateHoleBars.ps1'
 $expectedParentSha256 =
     '9494c769f73ecf2ab9630b609fd8088062b81d09678eac7ca952818b2d2be63c'
-$pinnedAppCommit = 'd0e6d0d4f1821d3799bbf9828ae9af2162cfdf59'
+$pinnedAppCommit = 'b43727b98240c56fa9fbfd70f1d3cf092ca5fdf0'
 
 if (-not (Test-Path -LiteralPath $parent -PathType Leaf)) {
     throw "Missing B253 parent packager: $parent"
@@ -98,6 +98,18 @@ $youtubeAdaptiveControlsAudit =
     "                'youtubeSeekInPlayer'," +
     [Environment]::NewLine +
     "                'data-bb10-youtube-controls-owner'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_CONTROL_HOST_SLOT_B259_R2'," +
+    [Environment]::NewLine +
+    "                '#player-container-id #player-control-container{'," +
+    [Environment]::NewLine +
+    "                'margin:0!important;overflow:hidden!important;'," +
+    [Environment]::NewLine +
+    "                'z-index:2!important;transform:none!important;}'," +
+    [Environment]::NewLine +
+    "                'ytm-custom-control,'," +
+    [Environment]::NewLine +
+    "                'ytm-watch-player-controls{'," +
     [Environment]::NewLine +
     "                'video.controls = false;'," +
     [Environment]::NewLine +
