@@ -122,6 +122,8 @@ $remoteChildLogPathPattern = '^' +
     '/wpe-child-[A-Za-z0-9_.-]+[.]stderr[.]log$'
 $work = Join-Path $root ".device\site-tests\$stamp-$safeName"
 $launchFile = Join-Path $work 'launch.pps'
+$processMapScript = Join-Path $work 'webprocess-map-watcher.sh'
+$processLifecycleScript = Join-Path $work 'process-lifecycle-watcher.sh'
 $settingsBefore = Join-Path $work 'settings.before.conf'
 $settingsRestored = Join-Path $work 'settings.restored.conf'
 $settingsTest = Join-Path $work 'settings.test.conf'
@@ -138,6 +140,8 @@ $domDump = Join-Path $work 'dom-dump.html'
 $slackCaptchaLog = Join-Path $work 'slack-captcha.log'
 $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
 $remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
+$remoteProcessMapScript =
+    "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map-watcher.sh"
 $remoteProcessLifecycle =
     "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle.log"
 $remoteProcessLifecycleStop =
@@ -146,6 +150,8 @@ $remoteProcessLifecycleSample =
     "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle-sample.log"
 $remoteProcessLifecycleState =
     "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle-state.log"
+$remoteProcessLifecycleScript =
+    "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle-watcher.sh"
 $remoteMemoryProcessSample =
     "/var/tmp/bb10browser44-site-test-$stamp-process-sample.log"
 $remoteCpuProcessSample =
@@ -1687,6 +1693,7 @@ $children = @()
 $processes = @()
 $finalProcessInventory = @()
 $processLifecycle = @()
+$processLifecycleRaw = @()
 $memoryTimeline = @()
 $systemLines = @()
 $launchAttempts = 0
@@ -1905,6 +1912,33 @@ try {
         'then echo "pid=$p"; echo "$m"; exit 0; fi; fi; ' +
         'i=$(expr "$i" + 1); sleep 1; done; exit 1'
     $processWatcher = New-ProcessLifecycleWatcherCommand
+    [IO.File]::WriteAllText(
+        $processMapScript, $mapWatcher + "`n",
+        [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText(
+        $processLifecycleScript, $processWatcher,
+        [Text.UTF8Encoding]::new($false))
+    foreach ($watcherUpload in @(
+            [pscustomobject]@{
+                Local = $processMapScript
+                Remote = $remoteProcessMapScript
+            },
+            [pscustomobject]@{
+                Local = $processLifecycleScript
+                Remote = $remoteProcessLifecycleScript
+            }
+        )) {
+        & $pscp -batch -q -scp -i $KeyPath $watcherUpload.Local `
+            "${target}:$($watcherUpload.Remote)"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not upload watcher input: $($watcherUpload.Remote)"
+        }
+    }
+    Invoke-Device (
+        "test -f $remoteProcessMapScript; " +
+        "test ! -L $remoteProcessMapScript; " +
+        "test -f $remoteProcessLifecycleScript; " +
+        "test ! -L $remoteProcessLifecycleScript") | Out-Null
     $prelaunchProcessLines = @(
         Invoke-Device 'pidin ar 2>/dev/null')
     $prelaunchSiblingProcesses = @(Get-SiblingBrowserProcesses `
@@ -1927,7 +1961,11 @@ try {
             "test ! -e $remoteProcessLifecycle; " +
             "test ! -e $remoteProcessLifecycleStop; " +
             "test ! -e $remoteProcessLifecycleSample; " +
-            "test ! -e $remoteProcessLifecycleState"
+            "test ! -e $remoteProcessLifecycleState; " +
+            "test -f $remoteProcessMapScript; " +
+            "test ! -L $remoteProcessMapScript; " +
+            "test -f $remoteProcessLifecycleScript; " +
+            "test ! -L $remoteProcessLifecycleScript"
         Invoke-Device $preserveSharedCommand | Out-Null
     } else {
         Invoke-Device (
@@ -1973,8 +2011,14 @@ try {
     }
     $processLifecycleWatcherStarted = $true
     Invoke-Device (
-        "($mapWatcher) > $remoteProcessMap 2>&1 & " +
-        "($processWatcher) >/dev/null 2>&1 & " +
+        # `on -d` is the QNX-native detach path. A plain shell `&` keeps the
+        # PLINK channel open for compound jobs even after fd 0/1/2 redirects.
+        # Feed uploaded data scripts through trusted /bin/sh so pathtrust does
+        # not attempt to execute a writable /var/tmp file.
+        "on -d /bin/sh < $remoteProcessMapScript " +
+        "> $remoteProcessMap 2>&1 && " +
+        "on -d /bin/sh < $remoteProcessLifecycleScript " +
+        ">/dev/null 2>&1 && " +
         "cat $remoteLaunch > /pps/system/navigator/control") | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
@@ -2153,7 +2197,7 @@ try {
 
     # Stop the watcher only after the exact final inventory and CPU queries.
     # It emits one last state-aware snapshot before the terminal marker.
-    $processLifecycle = @(
+    $processLifecycleRaw = @(
         Stop-ProcessLifecycleWatcher -ReadLog)
     if (-not $requiredTextFoundInRawEvidence -and
             -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
@@ -2165,7 +2209,7 @@ try {
     $timing = Protect-SensitiveLines -Lines $timing
     $children = Protect-SensitiveLines -Lines $children
     $processes = Protect-SensitiveLines -Lines $processes
-    $processLifecycle = Protect-SensitiveLines -Lines $processLifecycle
+    $processLifecycle = Protect-SensitiveLines -Lines $processLifecycleRaw
     $memoryTimeline = Protect-SensitiveLines -Lines $memoryTimeline
     $systemLines = Protect-SensitiveLines -Lines $systemLines
     Write-Lines $debugLog $debug
@@ -2209,6 +2253,7 @@ finally {
             $emergencyLifecycle = @(
                 Stop-ProcessLifecycleWatcher -ReadLog)
             if ($emergencyLifecycle.Count -gt 0) {
+                $processLifecycleRaw = @($emergencyLifecycle)
                 $processLifecycle = Protect-SensitiveLines `
                     -Lines $emergencyLifecycle
                 Write-Lines $processLifecycleLog $processLifecycle
@@ -2332,7 +2377,9 @@ finally {
                     $processLifecycleWatcherStopped) {
                 "$remoteProcessLifecycle $remoteProcessLifecycleStop " +
                 "$remoteProcessLifecycleSample " +
-                "$remoteProcessLifecycleState"
+                "$remoteProcessLifecycleState " +
+                "$remoteProcessMapScript " +
+                "$remoteProcessLifecycleScript"
             }
             else {
                 # Keep the stop marker present if terminal state could not be
@@ -2613,7 +2660,7 @@ foreach ($overrideKey in @($SettingOverrides.Keys | Sort-Object)) {
         "$($SettingOverrides[$overrideKey])"
 }
 $lifecycleEvidence = Convert-ProcessLifecycleEvidence `
-    -Lines $processLifecycle -ExpectedRunToken $runToken `
+    -Lines $processLifecycleRaw -ExpectedRunToken $runToken `
     -ProcessDName $DName
 $processAttribution = Get-ProcessAttributionSummary `
     -LifecycleEvidence $lifecycleEvidence -CpuEvidence $cpuEvidence `
