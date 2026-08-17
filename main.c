@@ -14510,11 +14510,13 @@ static void browser_install_document_start_policy(void)
                     "    /* CAPTCHA instrumentation is observation-only.",
                     "    /* Q20 media integration.");
         }
-        if (g_gstreamer_dom_media_enabled) {
-            legacy_media_removed = strip_script_section(integration_script,
-                    "    /* Q20 hardware media bridge.",
-                    "}());");
-        }
+        /* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_STRIP_B261_R1:
+         * Preserve the historical bridge in the packaged source for rollback,
+         * but never send its unreachable post-nativeState tail to JSC. The
+         * single-line sentinel avoids depending on the bundle's line endings. */
+        legacy_media_removed = strip_script_section(integration_script,
+                "        var originalCreateElement = documentRef.createElement;",
+                "        /* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_END_B261_R1 */");
         integration_script_length = strlen(integration_script);
 
         /* Normal browsing injects the complete compatibility bundle only in
@@ -14528,7 +14530,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u stripped_address=%u stripped_probe=%u path=%s features=progressive-white,%s,%s,qnx-native-media",
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u stripped_address=%u stripped_probe=%u stripped_legacy_media=%u path=%s features=progressive-white,%s,%s,qnx-native-media",
                 content ? 1 : 0,
                 injected_frames == 0 ? "all-diagnostic" : "top",
                 (unsigned int)integration_script_length,
@@ -14536,6 +14538,7 @@ static void browser_install_document_start_policy(void)
                 (unsigned int)BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
                 (unsigned int)address_removed,
                 (unsigned int)probe_removed,
+                (unsigned int)legacy_media_removed,
                 integration_script_path_used,
                 g_chrome_view_active ? "external-chrome" :
                 (!g_web_address_bar_enabled ? "native-chrome" :

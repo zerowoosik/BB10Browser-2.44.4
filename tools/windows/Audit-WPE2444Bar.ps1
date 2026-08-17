@@ -1312,6 +1312,36 @@ if ($slackProbeStripBeginIndex -ge 0 -and
     $slackProbeRemovedBytes = [long][Text.Encoding]::UTF8.GetByteCount(
         $slackProbeRemovedText)
 }
+$legacyMediaStripBeginMarker =
+    '        var originalCreateElement = documentRef.createElement;'
+$legacyMediaStripEndMarker =
+    '        /* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_END_B261_R1 */'
+$legacyMediaStripBeginMatches = [regex]::Matches(
+    $integrationText,
+    [regex]::Escape($legacyMediaStripBeginMarker))
+$legacyMediaStripEndMatches = [regex]::Matches(
+    $integrationText,
+    [regex]::Escape($legacyMediaStripEndMarker))
+$legacyMediaStripBeginIndex = $integrationText.IndexOf(
+    $legacyMediaStripBeginMarker,
+    [StringComparison]::Ordinal)
+$legacyMediaStripEndIndex = if ($legacyMediaStripBeginIndex -ge 0) {
+    $integrationText.IndexOf(
+        $legacyMediaStripEndMarker,
+        $legacyMediaStripBeginIndex,
+        [StringComparison]::Ordinal)
+} else {
+    -1
+}
+$legacyMediaRemovedBytes = [long]0
+if ($legacyMediaStripBeginIndex -ge 0 -and
+        $legacyMediaStripEndIndex -gt $legacyMediaStripBeginIndex) {
+    $legacyMediaRemovedText = $integrationText.Substring(
+        $legacyMediaStripBeginIndex,
+        $legacyMediaStripEndIndex - $legacyMediaStripBeginIndex)
+    $legacyMediaRemovedBytes = [long][Text.Encoding]::UTF8.GetByteCount(
+        $legacyMediaRemovedText)
+}
 if ($ExpectedBuildId -ge 224 -and $ExpectedBuildId -lt 235 -and
         -not $IntermediateE3AppBase) {
     foreach ($expectedE23YouTubePolicyToken in @(
@@ -6929,18 +6959,108 @@ if ($ExpectedBuildId -ge 261) {
             "stripped_probe=$slackProbeRemovedBytes"
         )
     }
-
-    $simulatedProductionIntegrationText = $integrationText.Remove(
-        $slackProbeStripBeginIndex,
-        $slackProbeStripEndIndex - $slackProbeStripBeginIndex)
-    foreach ($removedSlackDiagnosticToken in @(
+    if ($legacyMediaStripBeginMatches.Count -ne 1 -or
+            $legacyMediaStripEndMatches.Count -ne 1 -or
+            $legacyMediaStripEndIndex -le $legacyMediaStripBeginIndex -or
+            $legacyMediaRemovedBytes -ne 51389) {
+        throw (
+            'B261 browser integration must contain exactly one ordered ' +
+            'legacy bb10Media strip range of 51389 bytes: ' +
+            "begin=$($legacyMediaStripBeginMatches.Count) " +
+            "end=$($legacyMediaStripEndMatches.Count) " +
+            "stripped_legacy_media=$legacyMediaRemovedBytes"
+        )
+    }
+    $slackDiagnosticTokens = @(
         'function installSlackTopProbe() {',
         'function installFrameInventory() {',
         'function installCaptchaFrameProbe() {',
         'installSlackTopProbe();',
         'installFrameInventory();',
         'installCaptchaFrameProbe();'
-    )) {
+    )
+    foreach ($slackDiagnosticToken in $slackDiagnosticTokens) {
+        if ($integrationText.IndexOf(
+                $slackDiagnosticToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw (
+                'B261 packaged Debug source is missing a Slack diagnostic ' +
+                "token: $slackDiagnosticToken"
+            )
+        }
+    }
+    $legacyMediaRollbackTokens = @(
+        '        var originalCreateElement = documentRef.createElement;',
+        'var CONTROL_HEIGHT = 44;',
+        'var bridge = {',
+        'window.__bb10NativeMediaBridge = bridge;',
+        'function post(parts) {',
+        'data-bb10-native-src',
+        '__bb10_native_media_style',
+        'function installConstructorSurfaces()',
+        'function youtubeDirectUrl()',
+        'bridge.nativeEvent = function',
+        'bridge.scan = function'
+    )
+    foreach ($legacyMediaRollbackToken in $legacyMediaRollbackTokens) {
+        if ($integrationText.IndexOf(
+                $legacyMediaRollbackToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw (
+                'B261 packaged rollback source is missing a legacy ' +
+                "bb10Media token: $legacyMediaRollbackToken"
+            )
+        }
+    }
+
+    $simulatedProductionIntegrationText = $integrationText.Remove(
+        $slackProbeStripBeginIndex,
+        $slackProbeStripEndIndex - $slackProbeStripBeginIndex)
+    $simulatedLegacyBeginMatches = [regex]::Matches(
+        $simulatedProductionIntegrationText,
+        [regex]::Escape($legacyMediaStripBeginMarker))
+    $simulatedLegacyEndMatches = [regex]::Matches(
+        $simulatedProductionIntegrationText,
+        [regex]::Escape($legacyMediaStripEndMarker))
+    $simulatedLegacyBeginIndex =
+        $simulatedProductionIntegrationText.IndexOf(
+            $legacyMediaStripBeginMarker,
+            [StringComparison]::Ordinal)
+    $simulatedLegacyEndIndex = if ($simulatedLegacyBeginIndex -ge 0) {
+        $simulatedProductionIntegrationText.IndexOf(
+            $legacyMediaStripEndMarker,
+            $simulatedLegacyBeginIndex,
+            [StringComparison]::Ordinal)
+    } else {
+        -1
+    }
+    $simulatedLegacyRemovedBytes = [long]0
+    if ($simulatedLegacyBeginIndex -ge 0 -and
+            $simulatedLegacyEndIndex -gt $simulatedLegacyBeginIndex) {
+        $simulatedLegacyRemovedBytes =
+            [long][Text.Encoding]::UTF8.GetByteCount(
+                $simulatedProductionIntegrationText.Substring(
+                    $simulatedLegacyBeginIndex,
+                    $simulatedLegacyEndIndex -
+                        $simulatedLegacyBeginIndex))
+    }
+    if ($simulatedLegacyBeginMatches.Count -ne 1 -or
+            $simulatedLegacyEndMatches.Count -ne 1 -or
+            $simulatedLegacyEndIndex -le $simulatedLegacyBeginIndex -or
+            $simulatedLegacyRemovedBytes -ne 51389) {
+        throw (
+            'B261 Slack-first production simulation did not retain exactly ' +
+            'one ordered 51389-byte legacy bb10Media strip range: ' +
+            "begin=$($simulatedLegacyBeginMatches.Count) " +
+            "end=$($simulatedLegacyEndMatches.Count) " +
+            "stripped_legacy_media=$simulatedLegacyRemovedBytes"
+        )
+    }
+    $simulatedProductionIntegrationText =
+        $simulatedProductionIntegrationText.Remove(
+            $simulatedLegacyBeginIndex,
+            $simulatedLegacyEndIndex - $simulatedLegacyBeginIndex)
+    foreach ($removedSlackDiagnosticToken in $slackDiagnosticTokens) {
         if ($simulatedProductionIntegrationText.IndexOf(
                 $removedSlackDiagnosticToken,
                 [StringComparison]::Ordinal) -ge 0) {
@@ -6950,14 +7070,37 @@ if ($ExpectedBuildId -ge 261) {
             )
         }
     }
+    foreach ($removedLegacyMediaToken in $legacyMediaRollbackTokens) {
+        if ($simulatedProductionIntegrationText.IndexOf(
+                $removedLegacyMediaToken,
+                [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B261 simulated production integration retained a legacy ' +
+                "bb10Media token: $removedLegacyMediaToken"
+            )
+        }
+    }
     foreach ($preservedIntegrationToken in @(
         'function installInternalScrollAppPolicy() {',
         'function installSlackInteractionPolicy() {',
         'installSlackInteractionPolicy();',
         '/* Q20 media integration.',
+        'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5',
+        'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
+        'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
+        'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
         'function installYouTubeFullscreenStateSync() {',
         'function installYouTubeAdaptiveVideoControls() {',
-        'installYouTubeAdaptiveVideoControls();'
+        'installYouTubeAdaptiveVideoControls();',
+        'function handleFullscreenChange() {',
+        'if (!messageHandler) {',
+        'var nativeState = {',
+        "backend: 'webcore-qnx-mmrenderer'",
+        'javascriptPlaybackBridge: false',
+        'window.__bb10WebCoreNativeMedia = nativeState;',
+        'window.__bb10NativeMediaBridge = nativeState;',
+        '/* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_END_B261_R1 */',
+        'installNativeMediaBridge();'
     )) {
         if ($simulatedProductionIntegrationText.IndexOf(
                 $preservedIntegrationToken,
@@ -6967,6 +7110,83 @@ if ($ExpectedBuildId -ge 261) {
                 "policy/media token: $preservedIntegrationToken"
             )
         }
+    }
+
+    $nativeAddressStripBeginMarker =
+        '    /* This is deliberately inside the already-visible Site View.'
+    $nativeAddressStripEndMarker =
+        '    /* Telegram Web K scrolls chat lists and conversations inside nested,'
+    $simulatedAddressBeginMatches = [regex]::Matches(
+        $simulatedProductionIntegrationText,
+        [regex]::Escape($nativeAddressStripBeginMarker))
+    $simulatedAddressEndMatches = [regex]::Matches(
+        $simulatedProductionIntegrationText,
+        [regex]::Escape($nativeAddressStripEndMarker))
+    $simulatedAddressBeginIndex =
+        $simulatedProductionIntegrationText.IndexOf(
+            $nativeAddressStripBeginMarker,
+            [StringComparison]::Ordinal)
+    $simulatedAddressEndIndex = if ($simulatedAddressBeginIndex -ge 0) {
+        $simulatedProductionIntegrationText.IndexOf(
+            $nativeAddressStripEndMarker,
+            $simulatedAddressBeginIndex,
+            [StringComparison]::Ordinal)
+    } else {
+        -1
+    }
+    $simulatedAddressRemovedBytes = [long]0
+    if ($simulatedAddressBeginIndex -ge 0 -and
+            $simulatedAddressEndIndex -gt $simulatedAddressBeginIndex) {
+        $simulatedAddressRemovedBytes =
+            [long][Text.Encoding]::UTF8.GetByteCount(
+                $simulatedProductionIntegrationText.Substring(
+                    $simulatedAddressBeginIndex,
+                    $simulatedAddressEndIndex -
+                        $simulatedAddressBeginIndex))
+    }
+    if ($simulatedAddressBeginMatches.Count -ne 1 -or
+            $simulatedAddressEndMatches.Count -ne 1 -or
+            $simulatedAddressEndIndex -le $simulatedAddressBeginIndex -or
+            $simulatedAddressRemovedBytes -ne 21316) {
+        throw (
+            'B261 Slack-and-legacy-stripped simulation must retain exactly ' +
+            'one ordered 21316-byte native address strip range: ' +
+            "begin=$($simulatedAddressBeginMatches.Count) " +
+            "end=$($simulatedAddressEndMatches.Count) " +
+            "stripped_address=$simulatedAddressRemovedBytes"
+        )
+    }
+    $simulatedNativeChromeIntegrationText =
+        $simulatedProductionIntegrationText.Remove(
+            $simulatedAddressBeginIndex,
+            $simulatedAddressEndIndex - $simulatedAddressBeginIndex)
+    $simulatedNativeChromeIntegrationBytes =
+        [Text.Encoding]::UTF8.GetBytes(
+            $simulatedNativeChromeIntegrationText)
+    $simulatedNativeChromeIntegrationByteCount =
+        [long]$simulatedNativeChromeIntegrationBytes.LongLength
+    $simulatedNativeChromeIntegrationAlgorithm =
+        [Security.Cryptography.SHA256]::Create()
+    try {
+        $simulatedNativeChromeIntegrationSha256 =
+            ([BitConverter]::ToString(
+                $simulatedNativeChromeIntegrationAlgorithm.ComputeHash(
+                    $simulatedNativeChromeIntegrationBytes))).Replace(
+                '-',
+                '').ToLowerInvariant()
+    }
+    finally {
+        $simulatedNativeChromeIntegrationAlgorithm.Dispose()
+    }
+    if ($simulatedNativeChromeIntegrationByteCount -ne 43032 -or
+            $simulatedNativeChromeIntegrationSha256 -cne
+                '8fc311e104c986dbf7801e2aaecb2566190dd7daafe0fb4d99b075068c826dc0') {
+        throw (
+            'B261 final simulated native-chrome integration identity ' +
+            'mismatch: ' +
+            "bytes=$simulatedNativeChromeIntegrationByteCount " +
+            "sha256=$simulatedNativeChromeIntegrationSha256"
+        )
     }
 
     $slackProbeStripBeginLiteral =
@@ -6984,6 +7204,90 @@ if ($ExpectedBuildId -ge 261) {
     $slackProbeDiagnosticFramesPattern =
         'int\s+injected_frames\s*=\s*' +
         'g_slack_captcha_probe_enabled\s*\?\s*0\s*:\s*1\s*;'
+    $nativeAddressStripBeginLiteral =
+        '"' + $nativeAddressStripBeginMarker + '"'
+    $nativeAddressStripEndLiteral =
+        '"' + $nativeAddressStripEndMarker + '"'
+    $nativeAddressStripCallPattern =
+        '(?m)^ {8}if \(!g_web_address_bar_enabled\) \{\r?\n' +
+        ' {12}address_removed = strip_script_section\(' +
+        'integration_script,\r?\n' +
+        ' {20}' + [regex]::Escape($nativeAddressStripBeginLiteral) +
+        ',\r?\n {20}' +
+        [regex]::Escape($nativeAddressStripEndLiteral) +
+        '\);\r?\n {8}\}\r?$'
+    $nativeAddressBarDefaultPattern =
+        '(?m)^static bool g_web_address_bar_enabled = false;\r?$'
+    $legacyMediaStripBeginLiteral =
+        '"' + $legacyMediaStripBeginMarker + '"'
+    $legacyMediaStripEndLiteral =
+        '"' + $legacyMediaStripEndMarker + '"'
+    $legacyMediaStripCallPattern =
+        '(?m)^ {8}/\* ' +
+        'BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_STRIP_B261_R1:' +
+        '\r?\n(?: {9}\*[^\r\n]*\r?\n)+' +
+        ' {8}legacy_media_removed = strip_script_section\(' +
+        'integration_script,\r?\n' +
+        ' {16}' + [regex]::Escape($legacyMediaStripBeginLiteral) +
+        ',\r?\n {16}' +
+        [regex]::Escape($legacyMediaStripEndLiteral) +
+        '\);\r?\n {8}integration_script_length = ' +
+        'strlen\(integration_script\);\r?$'
+    $conditionalLegacyMediaStripPattern =
+        '(?s)if\s*\(\s*g_gstreamer_dom_media_enabled\s*\)\s*\{\s*' +
+        '(?:/\*.*?\*/\s*)?legacy_media_removed\s*=\s*' +
+        'strip_script_section\s*\('
+    $mediaMessageHandlerRegistrationPattern =
+        'register_script_message_handler_fn\s*\(\s*manager\s*,\s*' +
+        'MEDIA_MESSAGE_HANDLER'
+    $mediaMessageHandlerSignalPattern =
+        '"script-message-received::"\s*MEDIA_MESSAGE_HANDLER'
+    $mediaMessageHandlerWordCount = [regex]::Matches(
+        $mainSourceText,
+        '\bMEDIA_MESSAGE_HANDLER\b').Count
+    $quotedBb10MediaCount = [regex]::Matches(
+        $mainSourceText,
+        [regex]::Escape('"bb10Media"')).Count
+    $browserMediaMessageCallbackCount = [regex]::Matches(
+        $mainSourceText,
+        '\bbrowser_media_message_cb\b').Count
+    $browserMediaMessageCallbackWitnessCount = [regex]::Matches(
+        $mainSourceText,
+        '(?m)^ {8}\(void\)browser_media_message_cb;\r?$').Count
+    $registerScriptMessageHandlerCallCount = [regex]::Matches(
+        $mainSourceText,
+        '\bg_webkit_user_content_manager_' +
+        'register_script_message_handler_fn\s*\(').Count
+    $specificMediaMessageHandlerRegistrationCount = [regex]::Matches(
+        $mainSourceText,
+        $mediaMessageHandlerRegistrationPattern).Count
+    $specificMediaMessageHandlerSignalCount = [regex]::Matches(
+        $mainSourceText,
+        $mediaMessageHandlerSignalPattern).Count
+    if ($mediaMessageHandlerWordCount -ne 1 -or
+            $quotedBb10MediaCount -ne 1 -or
+            $browserMediaMessageCallbackCount -ne 2 -or
+            $browserMediaMessageCallbackWitnessCount -ne 1 -or
+            $registerScriptMessageHandlerCallCount -ne 4 -or
+            $specificMediaMessageHandlerRegistrationCount -ne 0 -or
+            $specificMediaMessageHandlerSignalCount -ne 0) {
+        throw (
+            'B261 page-visible media handler must remain fail-closed: ' +
+            "MEDIA_MESSAGE_HANDLER=$mediaMessageHandlerWordCount " +
+            "quoted_bb10Media=$quotedBb10MediaCount " +
+            "browser_media_message_cb=$browserMediaMessageCallbackCount " +
+            "callback_witness=$browserMediaMessageCallbackWitnessCount " +
+            'register_script_message_handler_fn_calls=' +
+            "$registerScriptMessageHandlerCallCount " +
+            'specific_registration=' +
+            "$specificMediaMessageHandlerRegistrationCount " +
+            "specific_signal=$specificMediaMessageHandlerSignalCount"
+        )
+    }
+    $nativeMediaHandlerOffLog =
+        'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off formats=h264-aac-mp4-hls'
+    $b261IntegrationGateLog =
+        'GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u stripped_address=%u stripped_probe=%u stripped_legacy_media=%u path=%s features=progressive-white,%s,%s,qnx-native-media'
     $stripScriptSectionSourceTokens = @(
         'static size_t strip_script_section(char *script, const char *begin_marker,',
         'begin = strstr(script, begin_marker);',
@@ -7009,6 +7313,30 @@ if ($ExpectedBuildId -ge 261) {
             [regex]::Matches(
                 $mainSourceText,
                 $slackProbeDiagnosticFramesPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $nativeAddressStripCallPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $nativeAddressBarDefaultPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $legacyMediaStripCallPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $conditionalLegacyMediaStripPattern).Count -ne 0 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $mediaMessageHandlerRegistrationPattern).Count -ne 0 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $mediaMessageHandlerSignalPattern).Count -ne 0 -or
+            $mainSourceText.IndexOf(
+                $nativeMediaHandlerOffLog,
+                [StringComparison]::Ordinal) -lt 0 -or
+            $mainSourceText.IndexOf(
+                $b261IntegrationGateLog,
+                [StringComparison]::Ordinal) -lt 0 -or
             $mainSourceText.IndexOf(
                 'The port intentionally has video playback disabled.',
                 [StringComparison]::Ordinal) -ge 0 -or
@@ -7016,8 +7344,14 @@ if ($ExpectedBuildId -ge 261) {
                 $settingsText,
                 '(?m)^slack-captcha-probe=off\r?$').Count -ne 1 -or
             -not $stripScriptSectionSourceComplete) {
-        throw 'B261 app must strip the ordered Slack diagnostic section only when its probe is disabled and retain all-frame Debug diagnostics'
+        throw 'B261 app must preserve Debug probe behavior, strip native address and unreachable legacy media payloads, keep the nativeState path, and leave the page-visible media message handler disconnected'
     }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            $b261IntegrationGateLog,
+            $nativeMediaHandlerOffLog
+        )
 }
 foreach ($noTouchSourceContract in @(
     '"clean-e3-no-touch-ab-v7"',
@@ -7728,4 +8062,8 @@ if ($settingsText -notmatch '(?m)^chrome-view-smoke=off\s*$') {
 "ENTRY_SHA256=$entryHash"
 if ($ExpectedBuildId -ge 261) {
     "INTEGRATION_STRIPPED_PROBE_BYTES=$slackProbeRemovedBytes"
+    "INTEGRATION_STRIPPED_LEGACY_MEDIA_BYTES=$legacyMediaRemovedBytes"
+    "INTEGRATION_STRIPPED_ADDRESS_BYTES=$simulatedAddressRemovedBytes"
+    "INTEGRATION_FINAL_NATIVE_CHROME_BYTES=$simulatedNativeChromeIntegrationByteCount"
+    "INTEGRATION_FINAL_NATIVE_CHROME_SHA256=$simulatedNativeChromeIntegrationSha256"
 }

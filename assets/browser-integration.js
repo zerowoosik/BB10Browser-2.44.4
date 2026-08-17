@@ -3449,6 +3449,7 @@
             }, 250);
         }
         bridge.scan = function () { scan(documentRef); updateYouTubeSource(); };
+        /* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_END_B261_R1 */
     }
 
     installNativeMediaBridge();
