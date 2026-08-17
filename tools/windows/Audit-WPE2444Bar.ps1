@@ -1283,6 +1283,22 @@ if ($integrationBytes.Length -ge $integrationMaxBytes) {
     throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
 }
 $integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
+if ($ExpectedBuildId -ge 261) {
+    try {
+        $integrationText = [Text.UTF8Encoding]::new(
+            $false, $true).GetString($integrationBytes)
+    } catch {
+        throw 'B261 packaged browser integration must be valid UTF-8'
+    }
+    if ($integrationText.Length -gt 0 -and
+            [int]$integrationText[0] -eq 0xfeff) {
+        throw 'B261 packaged browser integration must not contain a UTF-8 BOM'
+    }
+    if ($integrationText.IndexOf(
+            "`r", [StringComparison]::Ordinal) -ge 0) {
+        throw 'B261 packaged browser integration must use LF-only line endings'
+    }
+}
 $slackProbeStripBeginMarker =
     '    /* CAPTCHA instrumentation is observation-only.'
 $slackProbeStripEndMarker = '    /* Q20 media integration.'

@@ -1115,6 +1115,38 @@ try {
         Copy-Item -LiteralPath (Join-Path $archivedAssets $assetName) `
             -Destination (Join-Path $staging "assets\$assetName")
     }
+    if ($BuildId -ge 261) {
+        # Windows Git archive/export may apply core.autocrlf to unpinned text
+        # attributes. Normalize the document-start integration payload here so
+        # the audited byte ranges and the device runtime are host-independent.
+        $stagedIntegration =
+            Join-Path $staging 'assets\browser-integration.js'
+        $integrationBytesBefore =
+            (Get-Item -LiteralPath $stagedIntegration).Length
+        $integrationUtf8 = [Text.UTF8Encoding]::new($false, $true)
+        $stagedIntegrationText = $integrationUtf8.GetString(
+            [IO.File]::ReadAllBytes($stagedIntegration))
+        if ($stagedIntegrationText.Length -gt 0 -and
+                [int]$stagedIntegrationText[0] -eq 0xfeff) {
+            throw 'B261 browser integration must not contain a UTF-8 BOM'
+        }
+        $stagedIntegrationText = $stagedIntegrationText.Replace(
+            "`r`n", "`n")
+        if ($stagedIntegrationText.IndexOf(
+                "`r", [StringComparison]::Ordinal) -ge 0) {
+            throw 'B261 browser integration contains an unsupported bare CR'
+        }
+        [IO.File]::WriteAllText(
+            $stagedIntegration,
+            $stagedIntegrationText,
+            [Text.UTF8Encoding]::new($false))
+        $integrationBytesAfter =
+            (Get-Item -LiteralPath $stagedIntegration).Length
+        Write-Output (
+            'B261_INTEGRATION_LF_NORMALIZED ' +
+            "before=$integrationBytesBefore after=$integrationBytesAfter"
+        )
+    }
     foreach ($licenseName in $packagedLicenseNames) {
         Copy-Item -LiteralPath (Join-Path $archivedLicenses $licenseName) `
             -Destination (Join-Path $staging "licenses\$licenseName")
