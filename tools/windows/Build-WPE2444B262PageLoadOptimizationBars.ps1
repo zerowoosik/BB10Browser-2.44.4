@@ -23,7 +23,7 @@ $expectedParentSha256 =
 
 # B262_PIN_ANCHOR: replace this sentinel with the final 40-hex functional
 # commit only after the B262 source/assets and fail-closed audit agree.
-$pinnedAppCommit = 'c79950e2efb52889759614b954c137150a2bd6be'
+$pinnedAppCommit = 'c79950e2e9423c97358a4328f38ab82df21b54a4'
 $expectedSettingsSha256 =
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
 
