@@ -13,7 +13,7 @@ $parent = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B253NativeMediaIntermediateHoleBars.ps1'
 $expectedParentSha256 =
     '9494c769f73ecf2ab9630b609fd8088062b81d09678eac7ca952818b2d2be63c'
-$pinnedAppCommit = 'b5e80b5617699fdc3f40854c0750ef56e022b505'
+$pinnedAppCommit = '695f34ef37fa77f969c7655b5c11535baec8ef5c'
 $expectedSettingsSha256 =
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
 
