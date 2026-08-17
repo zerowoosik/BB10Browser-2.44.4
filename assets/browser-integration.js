@@ -1704,6 +1704,7 @@
             var observer = null;
             var lastPublished = -1;
             var realFullscreenWasActive = false;
+            var fullscreenTransitionGeneration = 0;
             window.__bb10YouTubeFullscreenState = state;
 
             function realFullscreenElement() {
@@ -1734,17 +1735,31 @@
              * then leave that attribute behind when the real element exits.
              * Remember an observed real element so a pure faux-fullscreen
              * session is never altered. On the real true-to-false transition,
-             * remove only the stale true value and publish the restored inline
-             * state immediately. */
+             * let the page finish its own exit handler, then recheck the exit
+             * generation and remove only the stale true value. */
             function handleFullscreenChange() {
-                if (realFullscreenElement()) {
+                var fullscreenElement = realFullscreenElement();
+                if (fullscreenElement) {
+                    fullscreenTransitionGeneration += 1;
                     realFullscreenWasActive = true;
-                } else if (realFullscreenWasActive) {
+                    publish();
+                    return;
+                }
+                if (realFullscreenWasActive) {
                     realFullscreenWasActive = false;
-                    var body = documentRef.body;
-                    if (body &&
-                            body.getAttribute('faux-fullscreen') === 'true')
-                        body.removeAttribute('faux-fullscreen');
+                    var exitGeneration = ++fullscreenTransitionGeneration;
+                    window.setTimeout(function () {
+                        if (fullscreenTransitionGeneration !== exitGeneration ||
+                                realFullscreenElement()) {
+                            publish();
+                            return;
+                        }
+                        var body = documentRef.body;
+                        if (body && body.getAttribute('faux-fullscreen') ===
+                                'true')
+                            body.removeAttribute('faux-fullscreen');
+                        publish();
+                    }, 0);
                 }
                 publish();
             }

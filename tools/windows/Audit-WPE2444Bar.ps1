@@ -1518,10 +1518,78 @@ if ($ExpectedBuildId -ge 202) {
                         $expectedB202YouTubeGeometryTokens += @(
                             'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
                             'var realFullscreenWasActive = false;',
+                            'var fullscreenTransitionGeneration = 0;',
                             'function realFullscreenElement() {',
                             'function handleFullscreenChange() {',
+                            'var exitGeneration = ++fullscreenTransitionGeneration;',
                             "body.removeAttribute('faux-fullscreen');"
                         )
+
+                        $b261RealFullscreenElementPattern =
+                            '(?s)function\s+realFullscreenElement\(\)\s*\{\s*' +
+                            'return\s+documentRef\.fullscreenElement\s*\|\|\s*' +
+                            'documentRef\.webkitFullscreenElement\s*\|\|\s*' +
+                            'documentRef\.webkitCurrentFullScreenElement\s*' +
+                            '\|\|\s*null\s*;\s*\}'
+                        $b261FullscreenExitPattern =
+                            '(?s)function\s+handleFullscreenChange\(\)\s*\{\s*' +
+                            'var\s+fullscreenElement\s*=\s*' +
+                            'realFullscreenElement\(\)\s*;\s*' +
+                            'if\s*\(fullscreenElement\)\s*\{\s*' +
+                            'fullscreenTransitionGeneration\s*\+=\s*1\s*;\s*' +
+                            'realFullscreenWasActive\s*=\s*true\s*;\s*' +
+                            'publish\(\)\s*;\s*return\s*;\s*\}\s*' +
+                            'if\s*\(realFullscreenWasActive\)\s*\{\s*' +
+                            'realFullscreenWasActive\s*=\s*false\s*;\s*' +
+                            'var\s+exitGeneration\s*=\s*' +
+                            '\+\+fullscreenTransitionGeneration\s*;\s*' +
+                            'window\.setTimeout\s*\(\s*function\s*\(\)\s*\{\s*' +
+                            'if\s*\(fullscreenTransitionGeneration\s*!==\s*' +
+                            'exitGeneration\s*\|\|\s*' +
+                            'realFullscreenElement\(\)\)\s*\{\s*' +
+                            'publish\(\)\s*;\s*return\s*;\s*\}\s*' +
+                            'var\s+body\s*=\s*documentRef\.body\s*;\s*' +
+                            'if\s*\(body\s*&&\s*' +
+                            'body\.getAttribute\(''faux-fullscreen''\)\s*' +
+                            '===\s*''true''\)\s*' +
+                            'body\.removeAttribute\(''faux-fullscreen''\)\s*;\s*' +
+                            'publish\(\)\s*;\s*\}\s*,\s*0\s*\)\s*;\s*' +
+                            '\}\s*publish\(\)\s*;\s*\}'
+                        $b261FullscreenWiringPattern =
+                            '(?s)realFullscreenWasActive\s*=\s*' +
+                            '!!realFullscreenElement\(\)\s*;\s*' +
+                            'documentRef\.addEventListener\(\s*' +
+                            '''fullscreenchange''\s*,\s*' +
+                            'handleFullscreenChange\s*,\s*false\s*\)\s*;\s*' +
+                            'documentRef\.addEventListener\(\s*' +
+                            '''webkitfullscreenchange''\s*,\s*' +
+                            'handleFullscreenChange\s*,\s*false\s*\)\s*;'
+                        $b261FullscreenInstallerPattern =
+                            '(?m)^\s*installYouTubeFullscreenStateSync\(\);\s*$'
+                        $b261ForbiddenDirectPublishListenerPattern =
+                            '(?s)documentRef\.addEventListener\(\s*' +
+                            '''(?:webkit)?fullscreenchange''\s*,\s*publish\b'
+                        if ([regex]::Matches(
+                                $integrationText,
+                                $b261RealFullscreenElementPattern).Count -ne 1 -or
+                                [regex]::Matches(
+                                    $integrationText,
+                                    $b261FullscreenExitPattern).Count -ne 1 -or
+                                [regex]::Matches(
+                                    $integrationText,
+                                    $b261FullscreenWiringPattern).Count -ne 1 -or
+                                [regex]::Matches(
+                                    $integrationText,
+                                    $b261FullscreenInstallerPattern).Count -ne 1 -or
+                                [regex]::Matches(
+                                    $integrationText,
+                                    $b261ForbiddenDirectPublishListenerPattern).Count -ne 0) {
+                            throw (
+                                'B261 YouTube fullscreen state sync must keep ' +
+                                'the exact real-element getter, deferred guarded ' +
+                                'exit cleanup, handler wiring, and one installer'
+                            )
+                        }
                     }
                 }
             } elseif ($ExpectedBuildId -ge 258) {
@@ -6862,6 +6930,45 @@ if ($ExpectedBuildId -ge 261) {
         )
     }
 
+    $simulatedProductionIntegrationText = $integrationText.Remove(
+        $slackProbeStripBeginIndex,
+        $slackProbeStripEndIndex - $slackProbeStripBeginIndex)
+    foreach ($removedSlackDiagnosticToken in @(
+        'function installSlackTopProbe() {',
+        'function installFrameInventory() {',
+        'function installCaptchaFrameProbe() {',
+        'installSlackTopProbe();',
+        'installFrameInventory();',
+        'installCaptchaFrameProbe();'
+    )) {
+        if ($simulatedProductionIntegrationText.IndexOf(
+                $removedSlackDiagnosticToken,
+                [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B261 simulated production integration retained a Slack ' +
+                "diagnostic token: $removedSlackDiagnosticToken"
+            )
+        }
+    }
+    foreach ($preservedIntegrationToken in @(
+        'function installInternalScrollAppPolicy() {',
+        'function installSlackInteractionPolicy() {',
+        'installSlackInteractionPolicy();',
+        '/* Q20 media integration.',
+        'function installYouTubeFullscreenStateSync() {',
+        'function installYouTubeAdaptiveVideoControls() {',
+        'installYouTubeAdaptiveVideoControls();'
+    )) {
+        if ($simulatedProductionIntegrationText.IndexOf(
+                $preservedIntegrationToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw (
+                'B261 simulated production integration removed a required ' +
+                "policy/media token: $preservedIntegrationToken"
+            )
+        }
+    }
+
     $slackProbeStripBeginLiteral =
         '"' + $slackProbeStripBeginMarker + '"'
     $slackProbeStripEndLiteral =
@@ -6877,6 +6984,25 @@ if ($ExpectedBuildId -ge 261) {
     $slackProbeDiagnosticFramesPattern =
         'int\s+injected_frames\s*=\s*' +
         'g_slack_captcha_probe_enabled\s*\?\s*0\s*:\s*1\s*;'
+    $stripScriptSectionSourceTokens = @(
+        'static size_t strip_script_section(char *script, const char *begin_marker,',
+        'begin = strstr(script, begin_marker);',
+        'end = strstr(begin, end_marker);',
+        'removed = (size_t)(end - begin);',
+        'memmove(begin, end, strlen(end) + 1);',
+        'return removed;',
+        'integration_script_length = strlen(integration_script);'
+    )
+    $stripScriptSectionSourceComplete = $true
+    foreach ($stripScriptSectionSourceToken in
+            $stripScriptSectionSourceTokens) {
+        if ($mainSourceText.IndexOf(
+                $stripScriptSectionSourceToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            $stripScriptSectionSourceComplete = $false
+            break
+        }
+    }
     if ([regex]::Matches(
             $mainSourceText,
             $slackProbeStripCallPattern).Count -ne 1 -or
@@ -6888,7 +7014,8 @@ if ($ExpectedBuildId -ge 261) {
                 [StringComparison]::Ordinal) -ge 0 -or
             [regex]::Matches(
                 $settingsText,
-                '(?m)^slack-captcha-probe=off\r?$').Count -ne 1) {
+                '(?m)^slack-captcha-probe=off\r?$').Count -ne 1 -or
+            -not $stripScriptSectionSourceComplete) {
         throw 'B261 app must strip the ordered Slack diagnostic section only when its probe is disabled and retain all-frame Debug diagnostics'
     }
 }
