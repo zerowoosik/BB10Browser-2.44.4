@@ -14501,9 +14501,14 @@ static void browser_install_document_start_policy(void)
                     "    /* Telegram Web K scrolls chat lists and conversations inside nested,");
         }
         if (!g_slack_captcha_probe_enabled) {
+            /* BB10_BROWSER_INTEGRATION_SLACK_PROBE_STRIP_R1: keep the
+             * interaction policy above this marker, but omit the dormant
+             * multi-kilobyte diagnostic implementation before JSC parses the
+             * production document-start bundle. Diagnostic runs retain the
+             * complete all-frame script through injected_frames above. */
             probe_removed = strip_script_section(integration_script,
                     "    /* CAPTCHA instrumentation is observation-only.",
-                    "    /* The port intentionally has video playback disabled.");
+                    "    /* Q20 media integration.");
         }
         if (g_gstreamer_dom_media_enabled) {
             legacy_media_removed = strip_script_section(integration_script,

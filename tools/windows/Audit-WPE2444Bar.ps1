@@ -1283,6 +1283,35 @@ if ($integrationBytes.Length -ge $integrationMaxBytes) {
     throw "Packaged browser integration exceeds the native injection limit: bytes=$($integrationBytes.Length) limit=$integrationMaxBytes"
 }
 $integrationText = [Text.Encoding]::UTF8.GetString($integrationBytes)
+$slackProbeStripBeginMarker =
+    '    /* CAPTCHA instrumentation is observation-only.'
+$slackProbeStripEndMarker = '    /* Q20 media integration.'
+$slackProbeStripBeginMatches = [regex]::Matches(
+    $integrationText,
+    [regex]::Escape($slackProbeStripBeginMarker))
+$slackProbeStripEndMatches = [regex]::Matches(
+    $integrationText,
+    [regex]::Escape($slackProbeStripEndMarker))
+$slackProbeStripBeginIndex = $integrationText.IndexOf(
+    $slackProbeStripBeginMarker,
+    [StringComparison]::Ordinal)
+$slackProbeStripEndIndex = if ($slackProbeStripBeginIndex -ge 0) {
+    $integrationText.IndexOf(
+        $slackProbeStripEndMarker,
+        $slackProbeStripBeginIndex,
+        [StringComparison]::Ordinal)
+} else {
+    -1
+}
+$slackProbeRemovedBytes = [long]0
+if ($slackProbeStripBeginIndex -ge 0 -and
+        $slackProbeStripEndIndex -gt $slackProbeStripBeginIndex) {
+    $slackProbeRemovedText = $integrationText.Substring(
+        $slackProbeStripBeginIndex,
+        $slackProbeStripEndIndex - $slackProbeStripBeginIndex)
+    $slackProbeRemovedBytes = [long][Text.Encoding]::UTF8.GetByteCount(
+        $slackProbeRemovedText)
+}
 if ($ExpectedBuildId -ge 224 -and $ExpectedBuildId -lt 235 -and
         -not $IntermediateE3AppBase) {
     foreach ($expectedE23YouTubePolicyToken in @(
@@ -1485,6 +1514,15 @@ if ($ExpectedBuildId -ge 202) {
                         "'#player-container-id:-webkit-full-screen,' +",
                         "'#player-container-id:fullscreen,' +"
                     )
+                    if ($ExpectedBuildId -ge 261) {
+                        $expectedB202YouTubeGeometryTokens += @(
+                            'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
+                            'var realFullscreenWasActive = false;',
+                            'function realFullscreenElement() {',
+                            'function handleFullscreenChange() {',
+                            "body.removeAttribute('faux-fullscreen');"
+                        )
+                    }
                 }
             } elseif ($ExpectedBuildId -ge 258) {
                 $expectedB202YouTubeGeometryTokens += @(
@@ -6810,6 +6848,50 @@ foreach ($e1DefaultSetting in @(
     }
 }
 $mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
+if ($ExpectedBuildId -ge 261) {
+    if ($slackProbeStripBeginMatches.Count -ne 1 -or
+            $slackProbeStripEndMatches.Count -ne 1 -or
+            $slackProbeStripEndIndex -le $slackProbeStripBeginIndex -or
+            $slackProbeRemovedBytes -le 0) {
+        throw (
+            'B261 browser integration must contain exactly one ordered ' +
+            'Slack diagnostic strip range with stripped_probe > 0: ' +
+            "begin=$($slackProbeStripBeginMatches.Count) " +
+            "end=$($slackProbeStripEndMatches.Count) " +
+            "stripped_probe=$slackProbeRemovedBytes"
+        )
+    }
+
+    $slackProbeStripBeginLiteral =
+        '"' + $slackProbeStripBeginMarker + '"'
+    $slackProbeStripEndLiteral =
+        '"' + $slackProbeStripEndMarker + '"'
+    $slackProbeStripCallPattern =
+        '(?s)if\s*\(!g_slack_captcha_probe_enabled\)\s*\{\s*' +
+        '.*?BB10_BROWSER_INTEGRATION_SLACK_PROBE_STRIP_R1' +
+        '.*?probe_removed\s*=\s*strip_script_section\s*\(\s*' +
+        'integration_script\s*,\s*' +
+        [regex]::Escape($slackProbeStripBeginLiteral) + '\s*,\s*' +
+        [regex]::Escape($slackProbeStripEndLiteral) +
+        '\s*\)\s*;\s*\}'
+    $slackProbeDiagnosticFramesPattern =
+        'int\s+injected_frames\s*=\s*' +
+        'g_slack_captcha_probe_enabled\s*\?\s*0\s*:\s*1\s*;'
+    if ([regex]::Matches(
+            $mainSourceText,
+            $slackProbeStripCallPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $slackProbeDiagnosticFramesPattern).Count -ne 1 -or
+            $mainSourceText.IndexOf(
+                'The port intentionally has video playback disabled.',
+                [StringComparison]::Ordinal) -ge 0 -or
+            [regex]::Matches(
+                $settingsText,
+                '(?m)^slack-captcha-probe=off\r?$').Count -ne 1) {
+        throw 'B261 app must strip the ordered Slack diagnostic section only when its probe is disabled and retain all-frame Debug diagnostics'
+    }
+}
 foreach ($noTouchSourceContract in @(
     '"clean-e3-no-touch-ab-v7"',
     '"dom-cache-preserve-hits", boolean_values',
@@ -7517,3 +7599,6 @@ if ($settingsText -notmatch '(?m)^chrome-view-smoke=off\s*$') {
 "ENGINE_SHA256=$engineHash"
 "SETTINGS_SHA256=$settingsHash"
 "ENTRY_SHA256=$entryHash"
+if ($ExpectedBuildId -ge 261) {
+    "INTEGRATION_STRIPPED_PROBE_BYTES=$slackProbeRemovedBytes"
+}

@@ -1703,12 +1703,18 @@
             };
             var observer = null;
             var lastPublished = -1;
+            var realFullscreenWasActive = false;
             window.__bb10YouTubeFullscreenState = state;
+
+            function realFullscreenElement() {
+                return documentRef.fullscreenElement ||
+                    documentRef.webkitFullscreenElement ||
+                    documentRef.webkitCurrentFullScreenElement || null;
+            }
 
             function currentState() {
                 var body = documentRef.body;
-                return !!(documentRef.fullscreenElement ||
-                    documentRef.webkitFullscreenElement ||
+                return !!(realFullscreenElement() ||
                     body && body.getAttribute('faux-fullscreen') === 'true');
             }
 
@@ -1721,6 +1727,26 @@
                 if (!handler)
                     return;
                 try { handler.postMessage(active); } catch (ignorePost) {}
+            }
+
+            /* BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1: YouTube can
+             * set faux-fullscreen before requesting real WebKit fullscreen,
+             * then leave that attribute behind when the real element exits.
+             * Remember an observed real element so a pure faux-fullscreen
+             * session is never altered. On the real true-to-false transition,
+             * remove only the stale true value and publish the restored inline
+             * state immediately. */
+            function handleFullscreenChange() {
+                if (realFullscreenElement()) {
+                    realFullscreenWasActive = true;
+                } else if (realFullscreenWasActive) {
+                    realFullscreenWasActive = false;
+                    var body = documentRef.body;
+                    if (body &&
+                            body.getAttribute('faux-fullscreen') === 'true')
+                        body.removeAttribute('faux-fullscreen');
+                }
+                publish();
             }
 
             function observeBody() {
@@ -1736,9 +1762,11 @@
                 publish();
             }
 
-            documentRef.addEventListener('fullscreenchange', publish, false);
-            documentRef.addEventListener('webkitfullscreenchange', publish,
-                false);
+            realFullscreenWasActive = !!realFullscreenElement();
+            documentRef.addEventListener('fullscreenchange',
+                handleFullscreenChange, false);
+            documentRef.addEventListener('webkitfullscreenchange',
+                handleFullscreenChange, false);
             if (documentRef.body)
                 observeBody();
             else
