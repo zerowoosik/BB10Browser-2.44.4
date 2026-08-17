@@ -1547,7 +1547,12 @@ echo "PROCESS_WATCHER_END run_token=$run_token samples=$(expr "$sample_index" + 
         '__MAX_SECONDS__', "$processWatcherMaxSeconds")
     $command = $command.Replace(
         '__MAX_SAMPLES__', "$processWatcherMaxSamples")
-    $command
+    # PowerShell here-strings use CRLF on the Windows runner. PLINK forwards
+    # those bytes verbatim, while the QNX /bin/sh command parser expects LF;
+    # an embedded CR can make the whole background group fail before its
+    # first evidence record is written. Normalize the generated device script
+    # at the boundary instead of depending on the host checkout's EOL mode.
+    $command.Replace("`r`n", "`n")
 }
 
 function Stop-ProcessLifecycleWatcher {
