@@ -98,6 +98,12 @@ Replace-Required 'ExpectedSettingsBytes = 4803' `
 $nestedAnchor =
     '$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }'
 $nestedYouTubeAdaptiveControlsTransform = @'
+$legacyYouTubeGlobalStyleAudit =
+    "                'visible-player-slot-native-underlay-e26-r3-safe-paint'," +
+    [Environment]::NewLine +
+    "                '#movie_player.playing-mode .ytp-cued-thumbnail-overlay'," +
+    [Environment]::NewLine +
+    "                'background-image:none!important;'"
 $youtubeAdaptiveControlsAudit =
     "                'BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1'," +
     [Environment]::NewLine +
@@ -173,9 +179,9 @@ $youtubeAdaptiveControlsAudit =
     [Environment]::NewLine +
     "                'function handleFullscreenChange()'," +
     [Environment]::NewLine +
-    "                'installYouTubeAdaptiveVideoControls();',"
+    "                'installYouTubeAdaptiveVideoControls();'"
 Replace-Required `
-    "                'visible-player-slot-native-underlay-e26-r3-safe-paint'," `
+    $legacyYouTubeGlobalStyleAudit `
     $youtubeAdaptiveControlsAudit
 
 $lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
