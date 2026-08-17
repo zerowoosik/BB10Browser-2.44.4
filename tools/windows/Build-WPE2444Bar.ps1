@@ -86,7 +86,9 @@ $expectedE3ProfileVolume =
     'bb10browser-2444-pgo-profiles-e2-pgo-generate-r4'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 242) {
+$expectedHotBaselineSettingsSha256 = if ($BuildId -ge 260) {
+    'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
+} elseif ($BuildId -ge 242) {
     '5254c9d7cba2cae91344a7342c2de040315d0bab38740bdd7c9e7f60ac93f49c'
 } elseif ($BuildId -ge 240) {
     '78a495ab44798b74bcec0c2d8967cbb2db726ab9ac2261f85aa03f5b9051f650'
@@ -137,7 +139,9 @@ $expectedHotBaselineSettingsSha256 = if ($BuildId -ge 242) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($BuildId -ge 242) {
+$expectedHotBaselineSettingsBytes = if ($BuildId -ge 260) {
+    [long]4802
+} elseif ($BuildId -ge 242) {
     [long]4803
 } elseif ($BuildId -ge 240) {
     [long]4801
@@ -5299,9 +5303,9 @@ Assert-AppSourcePinned
     "scroll_raster_recovery_interval_ms_default=16"
     "idle_upload_tiles_default=3"
     "idle_upload_tiles_max=4"
-    "idle_prepaint_viewports_default=3"
-    "idle_prepaint_viewports_mid=6"
-    "idle_prepaint_viewports_max=10"
+    "idle_prepaint_viewports_default=$(if ($BuildId -ge 260) { 2 } else { 3 })"
+    "idle_prepaint_viewports_mid=$(if ($BuildId -ge 260) { 4 } else { 6 })"
+    "idle_prepaint_viewports_max=$(if ($BuildId -ge 260) { 6 } else { 10 })"
     "touch_tap_mode_default=wpe-touch"
     "touch_tap_slop_px_default=2"
     "touch_click_slop_px=8"
@@ -5922,9 +5926,9 @@ $provenance = [pscustomobject]@{
     scroll_raster_recovery_interval_ms_default = 16
     idle_upload_tiles_default = 3
     idle_upload_tiles_max = 4
-    idle_prepaint_viewports_default = 3
-    idle_prepaint_viewports_mid = 6
-    idle_prepaint_viewports_max = 10
+    idle_prepaint_viewports_default = $(if ($BuildId -ge 260) { 2 } else { 3 })
+    idle_prepaint_viewports_mid = $(if ($BuildId -ge 260) { 4 } else { 6 })
+    idle_prepaint_viewports_max = $(if ($BuildId -ge 260) { 6 } else { 10 })
     touch_tap_mode_default = 'wpe-touch'
     touch_tap_slop_px_default = 2
     touch_click_slop_px = 8

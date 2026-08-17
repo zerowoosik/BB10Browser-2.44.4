@@ -98,7 +98,9 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 242) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 260) {
+    'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
+} elseif ($ExpectedBuildId -ge 242) {
     '5254c9d7cba2cae91344a7342c2de040315d0bab38740bdd7c9e7f60ac93f49c'
 } elseif ($ExpectedBuildId -ge 240) {
     '78a495ab44798b74bcec0c2d8967cbb2db726ab9ac2261f85aa03f5b9051f650'
@@ -153,7 +155,9 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 242) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 242) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 260) {
+    [long]4802
+} elseif ($ExpectedBuildId -ge 242) {
     [long]4803
 } elseif ($ExpectedBuildId -ge 240) {
     [long]4801
@@ -1396,6 +1400,16 @@ if ($ExpectedBuildId -ge 201) {
             'media=webcore-native-aware'
         )
 }
+if ($ExpectedBuildId -ge 260) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'wpe_view_backend_set_fullscreen_handler',
+            'GATE10_WPE_FULLSCREEN_HANDLER installed=1',
+            'GATE10_ELEMENT_FULLSCREEN_SIGNAL enter_connected=',
+            'GATE10_UI_FULLSCREEN_STATE_SYNC registered='
+        )
+}
 if ($ExpectedBuildId -ge 202) {
     $expectedB202YouTubeGeometryTokens = @(
         '__bb10_youtube_native_media_geometry',
@@ -1460,6 +1474,18 @@ if ($ExpectedBuildId -ge 202) {
                     "'youtube-ui-or-html-video-controls-b259';",
                     'installYouTubeAdaptiveVideoControls();'
                 )
+                if ($ExpectedBuildId -ge 260) {
+                    $expectedB202YouTubeGeometryTokens += @(
+                        'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
+                        'function installYouTubeFullscreenStateSync() {',
+                        'window.webkit.messageHandlers.bb10FullscreenState',
+                        "body && body.getAttribute('faux-fullscreen') === 'true'",
+                        'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
+                        "'body[faux-fullscreen=true]{overflow:hidden!important;}' +",
+                        "'#player-container-id:-webkit-full-screen,' +",
+                        "'#player-container-id:fullscreen,' +"
+                    )
+                }
             } elseif ($ExpectedBuildId -ge 258) {
                 $expectedB202YouTubeGeometryTokens += @(
                     "'padding-bottom:0!important;transform:none!important;}' +",
@@ -6280,9 +6306,9 @@ foreach ($v12PackageSetting in @(
     'scroll_raster_recovery_interval_ms_default=16',
     'idle_upload_tiles_default=3',
     'idle_upload_tiles_max=4',
-    "idle_prepaint_viewports_default=$(if ($ExpectedBuildId -ge 164) { 3 } else { 2 })",
-    "idle_prepaint_viewports_mid=$(if ($ExpectedBuildId -ge 164) { 6 } else { 4 })",
-    "idle_prepaint_viewports_max=$(if ($ExpectedBuildId -ge 164) { 10 } else { 6 })",
+    "idle_prepaint_viewports_default=$(if ($ExpectedBuildId -ge 260) { 2 } elseif ($ExpectedBuildId -ge 164) { 3 } else { 2 })",
+    "idle_prepaint_viewports_mid=$(if ($ExpectedBuildId -ge 260) { 4 } elseif ($ExpectedBuildId -ge 164) { 6 } else { 4 })",
+    "idle_prepaint_viewports_max=$(if ($ExpectedBuildId -ge 260) { 6 } elseif ($ExpectedBuildId -ge 164) { 10 } else { 6 })",
     'touch_click_slop_px=8',
     'youtube_mobile_mode_default=on',
     'webapp_overlay_chrome_default=on',
@@ -7042,11 +7068,17 @@ if ($settingsText -notmatch '(?m)^scroll-raster-fast-threshold=0\.70\s*$' -or
         $settingsText -notmatch '(?m)^idle-upload-tiles-max=4\s*$') {
     throw 'Packaged settings must include the bounded V12 raster/recovery/upload profile'
 }
-if ($ExpectedBuildId -ge 164) {
+if ($ExpectedBuildId -ge 260) {
+    if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=2\s*$' -or
+            $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=4\s*$' -or
+            $settingsText -notmatch '(?m)^idle-prepaint-viewports-max=6\s*$') {
+        throw 'Packaged B260+ settings must include the interaction-first prepaint tiers 2/4/6'
+    }
+} elseif ($ExpectedBuildId -ge 164) {
     if ($settingsText -notmatch '(?m)^idle-prepaint-viewports=3\s*$' -or
             $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=6\s*$' -or
             $settingsText -notmatch '(?m)^idle-prepaint-viewports-max=10\s*$') {
-        throw 'Packaged settings must include the promoted idle prepaint tiers 3/6/10'
+        throw 'Packaged B164-B259 settings must include the promoted idle prepaint tiers 3/6/10'
     }
 } elseif ($settingsText -notmatch '(?m)^idle-prepaint-viewports=2\s*$' -or
         $settingsText -notmatch '(?m)^idle-prepaint-viewports-mid=4\s*$' -or

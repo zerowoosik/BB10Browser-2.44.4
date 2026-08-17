@@ -113,6 +113,7 @@
 #define INPUT_BRIDGE_SCRIPT_MAX_BYTES 32768
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
 #define MEDIA_PACING_MESSAGE_HANDLER "bb10MediaPacing"
+#define UI_FULLSCREEN_MESSAGE_HANDLER "bb10FullscreenState"
 #define MEDIA_PACING_HEARTBEAT_MS 1000
 #define MEDIA_PACING_ACTIVE_LEASE_MS 2500
 #define MEDIA_PACING_INACTIVE_GRACE_MS 1500
@@ -395,6 +396,7 @@ static unsigned int g_browser_navigation_generation;
 #define BB10_QNX_KEYCODE_BACKSPACE 0xF008
 #define WPE_KEYSYM_RETURN 0xFF0D
 #define WPE_KEYSYM_BACKSPACE 0xFF08
+#define WPE_KEYSYM_ESCAPE 0xFF1B
 
 typedef void *JSClassRef;
 typedef void *JSGlobalContextRef;
@@ -431,6 +433,9 @@ typedef void (*WPEViewBackendDestroyFn)(void *backend);
 typedef void (*WPEViewBackendDispatchSetSizeFn)(void *backend, uint32_t width, uint32_t height);
 typedef void (*WPEViewBackendDispatchSetDeviceScaleFactorFn)(void *backend, float scale_factor);
 typedef void (*WPEViewBackendAddActivityStateFn)(void *backend, uint32_t flags);
+typedef bool (*WPEViewBackendFullscreenHandlerFn)(void *userdata, bool enable);
+typedef void (*WPEViewBackendSetFullscreenHandlerFn)(void *backend,
+        WPEViewBackendFullscreenHandlerFn handler, void *userdata);
 typedef void (*WPEViewBackendDispatchPointerEventFn)(void *backend, struct wpe_input_pointer_event *event);
 typedef void (*WPEViewBackendDispatchAxisEventFn)(void *backend, struct wpe_input_axis_event *event);
 typedef void (*WPEViewBackendDispatchTouchEventFn)(void *backend, struct wpe_input_touch_event *event);
@@ -1246,6 +1251,8 @@ static int g_chrome_touch_id = -1;
 static int g_chrome_touch_start_x;
 static int g_chrome_touch_start_y;
 static void browser_restore_chrome_window(const char *reason);
+static void browser_set_element_fullscreen(app_state_t *state, bool active,
+        const char *reason);
 static void browser_media_stop(const char *reason);
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
@@ -2983,6 +2990,12 @@ static float g_device_scale_factor = 1.0f;
  * WebKit surface. */
 static bool g_fullscreen_after_load_enabled = true;
 static bool g_webview_fullscreen_active = false;
+/* HTML element fullscreen is independent from the product shell's permanent
+ * full-size Site View.  Keep a separate state so WebKit can own the element
+ * transition while the app only suppresses its native browser chrome. */
+static bool g_element_fullscreen_active = false;
+static bool g_element_fullscreen_restore_top_tab_visible = false;
+static bool g_element_fullscreen_restore_chrome_toolbar_visible = false;
 /* Internal-scroll web apps keep fixed headers/composers inside a 720px
  * viewport. Translating the Site View for compact chrome clips their bottom
  * edge, so those hosts use native chrome as an overlay instead. */
@@ -6870,6 +6883,8 @@ static int browser_desired_webview_inset(const app_state_t *state)
 
     if (!state)
         return 0;
+    if (g_element_fullscreen_active)
+        return 0;
     if (!g_fullscreen_after_load_enabled)
         return BROWSER_TOOLBAR_HEIGHT;
     if (state->browser_home_visible || !state->browser_top_tab_visible)
@@ -7779,6 +7794,7 @@ static bool browser_set_native_overlay_alpha(int alpha, const char *reason)
 static bool browser_native_chrome_available(const app_state_t *state)
 {
     return state && state->browser_ready && !g_web_address_bar_enabled &&
+        !g_element_fullscreen_active &&
         (g_webview_fullscreen_active || g_fullscreen_after_load_enabled ||
          g_loading_cover_visible || state->browser_home_visible);
 }
@@ -15811,6 +15827,10 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
         browser_apply_site_filter_policy(&g_state,
                 load_event == 0 ? "load-started" : "load-changed");
         if (load_event == 0) {
+            if (g_element_fullscreen_active) {
+                browser_set_element_fullscreen(&g_state, false,
+                        "navigation-start");
+            }
             browser_media_stop("navigation-start");
             g_state.browser_media_video_active_until_ms = 0;
             browser_end_input_streams(&g_state, false, "navigation-start");
@@ -16145,6 +16165,10 @@ static void browser_recover_after_web_process_death(const char *cause)
         state->browser_committed_url : BROWSER_DEFAULT_URL;
     long long now = now_ms();
 
+    if (g_element_fullscreen_active) {
+        browser_set_element_fullscreen(state, false,
+                "web-process-death");
+    }
     /* The renderer is already dead: clear local phase/touch ownership without
      * dispatching an End/UP into a stale backend. */
     browser_abandon_input_streams(state, "web-process-death");
@@ -16957,13 +16981,15 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
 
 static void browser_restore_chrome_window(const char *reason)
 {
-    int collapsed_height = g_state.browser_load_in_progress ?
-        CHROME_VIEW_COLLAPSED_HEIGHT : 0;
+    bool toolbar_visible = g_chrome_toolbar_visible &&
+        !g_element_fullscreen_active;
+    int collapsed_height = !g_element_fullscreen_active &&
+        g_state.browser_load_in_progress ? CHROME_VIEW_COLLAPSED_HEIGHT : 0;
     /* Keep only the 9px progress marker strip on-screen while loading and
      * move the toolbar fully off-screen once idle. The local Chrome View
      * itself remains alive, so a top-edge tap can reveal the complete 48px
      * toolbar without recreating a WebProcess or surface. */
-    int position[2] = { 0, g_chrome_toolbar_visible ? 0 :
+    int position[2] = { 0, toolbar_visible ? 0 :
         -(CHROME_VIEW_HEIGHT - collapsed_height) };
     int size[2] = { CHROME_VIEW_WIDTH, CHROME_VIEW_HEIGHT };
     int zorder = CHROME_VIEW_ZORDER;
@@ -16986,9 +17012,10 @@ static void browser_restore_chrome_window(const char *reason)
             SCREEN_PROPERTY_VISIBLE, &visible);
     screen_set_window_property_iv(g_chrome_screen_window,
             SCREEN_PROPERTY_SENSITIVITY, &sensitivity);
-    app_log("GATE9_CHROME_WINDOW_RESTORE reason=%s window=%p toolbar=%s collapsed_height=%d position=%d,%d rc=%d/%d/%d/%d",
+    app_log("GATE9_CHROME_WINDOW_RESTORE reason=%s window=%p toolbar=%s element_fullscreen=%d collapsed_height=%d position=%d,%d rc=%d/%d/%d/%d",
             reason ? reason : "unknown", (void *)g_chrome_screen_window,
-            g_chrome_toolbar_visible ? "visible" : "hidden",
+            toolbar_visible ? "visible" : "hidden",
+            g_element_fullscreen_active ? 1 : 0,
             collapsed_height,
             position[0], position[1],
             rc_position, rc_size, rc_zorder, rc_visible);
@@ -17017,6 +17044,94 @@ static void browser_set_chrome_toolbar_visible(bool visible,
         screen_flush_context(bbutil_screen_context(), 0);
     app_log("GATE9_CHROME_TOOLBAR visible=%d reason=%s",
             visible ? 1 : 0, reason ? reason : "unknown");
+}
+
+/* WebKit owns HTML fullscreen and its default signal handler performs the
+ * actual DOM/page transition.  The application only removes independent
+ * browser chrome and the compact Site-window translation while that element
+ * is fullscreen.  URL editing is intentionally not restored: a stale native
+ * editor must never cover the page after WebKit leaves fullscreen. */
+static void browser_set_element_fullscreen(app_state_t *state, bool active,
+        const char *reason)
+{
+    bool restore_top_tab;
+    bool restore_chrome_toolbar;
+
+    if (!state || g_element_fullscreen_active == active)
+        return;
+
+    restore_top_tab = active ? state->browser_top_tab_visible :
+        (g_element_fullscreen_restore_top_tab_visible ||
+            state->browser_load_in_progress);
+    restore_chrome_toolbar = active ? g_chrome_toolbar_visible :
+        g_element_fullscreen_restore_chrome_toolbar_visible;
+
+    if (active) {
+        g_element_fullscreen_restore_top_tab_visible =
+            restore_top_tab;
+        g_element_fullscreen_restore_chrome_toolbar_visible =
+            restore_chrome_toolbar;
+        g_element_fullscreen_active = true;
+
+        state->browser_url_caret_active = false;
+        state->browser_home_search_editing = false;
+        state->browser_touch_chrome_direction_decided = false;
+        state->browser_trackpad_chrome_direction = 0;
+        state->browser_trackpad_chrome_accum_y = 0;
+        browser_hide_top_tab(state, true, "element-fullscreen-enter");
+
+        g_chrome_touch_captured = false;
+        g_chrome_touch_moved = false;
+        g_chrome_touch_opened_toolbar = false;
+        g_chrome_touch_id = -1;
+        browser_set_chrome_toolbar_visible(false,
+                "element-fullscreen-enter");
+        /* set_chrome_toolbar_visible() may take its unchanged-state fast path;
+         * force the Screen position so even the loading marker is off-screen. */
+        browser_restore_chrome_window("element-fullscreen-enter");
+    } else {
+        g_element_fullscreen_active = false;
+
+        if (restore_top_tab) {
+            browser_show_small_top_tab(state, false,
+                    "element-fullscreen-leave");
+        } else {
+            browser_hide_top_tab(state, false,
+                    "element-fullscreen-leave");
+        }
+        browser_set_chrome_toolbar_visible(restore_chrome_toolbar,
+                "element-fullscreen-leave");
+        browser_restore_chrome_window("element-fullscreen-leave");
+        g_element_fullscreen_restore_top_tab_visible = false;
+        g_element_fullscreen_restore_chrome_toolbar_visible = false;
+    }
+
+    state->browser_webview_destination_dirty = true;
+    browser_sync_webview_destination(state, true,
+            active ? "element-fullscreen-enter" :
+                "element-fullscreen-leave");
+    g_native_overlay_dirty = true;
+    app_log("GATE10_ELEMENT_FULLSCREEN active=%d reason=%s restore_top_tab=%d restore_chrome_toolbar=%d webview_inset=%d",
+            active ? 1 : 0, reason ? reason : "webkit-signal",
+            restore_top_tab ? 1 : 0,
+            restore_chrome_toolbar ? 1 : 0,
+            browser_webview_inset());
+}
+
+/* WPE 1.14 asks the platform backend to acknowledge fullscreen before the
+ * WebKitWebView can update its FullscreenState or emit the public GLib
+ * signals. The Site View is already a fixed 720x720 Screen child, so the
+ * platform operation is deliberately an acknowledgement with no resize. */
+static bool bb10_wpe_fullscreen_handler(void *userdata, bool enable)
+{
+    app_state_t *state = (app_state_t *)userdata;
+
+    app_log("GATE10_WPE_FULLSCREEN_HANDLER enable=%d ready=%d action=ack-no-resize size=%dx%d",
+            enable ? 1 : 0,
+            state && state->browser_ready ? 1 : 0,
+            state ? state->browser_view_width : 0,
+            state ? state->browser_view_height : 0);
+    return true;
 }
 
 /* The renderer initially creates every WPE target at a transient Site-sized
@@ -17909,6 +18024,34 @@ static void webkit_input_focus_message_cb(void *manager,
     }
 }
 
+/* YouTube's mobile shell sometimes implements its own faux-fullscreen by
+ * toggling a body attribute instead of invoking the Fullscreen API. This
+ * one-bit UI state notification only suppresses/restores browser chrome; it
+ * never invokes or replaces any HTMLMediaElement playback/control method. */
+static void webkit_ui_fullscreen_message_cb(void *manager,
+        void *message_value, void *user_data)
+{
+    int active;
+
+    (void)manager;
+    (void)user_data;
+    if (!message_value || !g_jsc_value_is_number_fn ||
+            !g_jsc_value_is_number_fn(message_value) ||
+            !g_jsc_value_to_int32_fn)
+        return;
+    if (!browser_url_is_youtube_web(g_state.browser_committed_url)) {
+        app_log("GATE10_UI_FULLSCREEN_STATE rejected=non-youtube");
+        return;
+    }
+    active = (int)g_jsc_value_to_int32_fn(message_value);
+    if (active != 0 && active != 1)
+        return;
+    browser_set_element_fullscreen(&g_state, active != 0,
+            active ? "youtube-faux-enter" : "youtube-faux-leave");
+    app_log("GATE10_UI_FULLSCREEN_STATE active=%d source=youtube-document-state playback_bridge=off",
+            active);
+}
+
 #define BROWSER_FILE_CHOOSER_MAX_FILES 8
 #define BROWSER_FILE_CHOOSER_PATH_MAX 1024
 
@@ -18261,16 +18404,39 @@ static void *webkit_create_cb(void *web_view, void *navigation_action,
     return NULL;
 }
 
+static int webkit_enter_fullscreen_cb(void *web_view, void *user_data)
+{
+    (void)user_data;
+    if (web_view == g_webkit_view)
+        browser_set_element_fullscreen(&g_state, true, "enter-fullscreen");
+
+    /* FALSE lets WebKit's default handler complete the element transition. */
+    return 0;
+}
+
+static int webkit_leave_fullscreen_cb(void *web_view, void *user_data)
+{
+    (void)user_data;
+    if (web_view == g_webkit_view)
+        browser_set_element_fullscreen(&g_state, false, "leave-fullscreen");
+
+    /* FALSE lets WebKit's default handler complete the element transition. */
+    return 0;
+}
+
 static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
     unsigned long input_focus_signal_id = 0;
+    unsigned long ui_fullscreen_signal_id = 0;
     unsigned long media_pacing_signal_id = 0;
 #if BB10_BUILD_DIAGNOSTICS
     unsigned long live_probe_signal_id = 0;
 #endif
     unsigned long policy_signal_id = 0;
     unsigned long create_signal_id = 0;
+    unsigned long enter_fullscreen_signal_id = 0;
+    unsigned long leave_fullscreen_signal_id = 0;
 
     if (!view) {
         return;
@@ -18342,6 +18508,25 @@ static void connect_webkit_load_diagnostics(void *view)
     app_log("GATE5_SINGLE_VIEW_POLICY policy_connected=%d policy_signal_id=%lu create_connected=%d create_signal_id=%lu",
             policy_signal_id ? 1 : 0, policy_signal_id,
             create_signal_id ? 1 : 0, create_signal_id);
+    if (view == g_webkit_view) {
+        enter_fullscreen_signal_id = g_signal_connect_data_fn(view,
+                "enter-fullscreen",
+                (void *)webkit_enter_fullscreen_cb,
+                NULL,
+                NULL,
+                0);
+        leave_fullscreen_signal_id = g_signal_connect_data_fn(view,
+                "leave-fullscreen",
+                (void *)webkit_leave_fullscreen_cb,
+                NULL,
+                NULL,
+                0);
+        app_log("GATE10_ELEMENT_FULLSCREEN_SIGNAL enter_connected=%d enter_signal_id=%lu leave_connected=%d leave_signal_id=%lu default_handler=continue",
+                enter_fullscreen_signal_id ? 1 : 0,
+                enter_fullscreen_signal_id,
+                leave_fullscreen_signal_id ? 1 : 0,
+                leave_fullscreen_signal_id);
+    }
     if (g_webkit_file_chooser_request_select_files_fn &&
             g_webkit_file_chooser_request_cancel_fn) {
         unsigned long chooser_signal_id = g_signal_connect_data_fn(view,
@@ -18383,6 +18568,35 @@ static void connect_webkit_load_diagnostics(void *view)
                 input_focus_signal_id);
     } else if (view == g_webkit_view) {
         app_log("GATE9_INPUT_FOCUS_BRIDGE registered=0 connected=0 reason=api-missing");
+    }
+    if (view == g_webkit_view &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_is_number_fn && g_jsc_value_to_int32_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            ui_fullscreen_signal_id = g_signal_connect_data_fn(manager,
+                    "script-message-received::"
+                    UI_FULLSCREEN_MESSAGE_HANDLER,
+                    (void *)webkit_ui_fullscreen_message_cb,
+                    NULL,
+                    NULL,
+                    0);
+            if (ui_fullscreen_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager, UI_FULLSCREEN_MESSAGE_HANDLER, NULL);
+            }
+        }
+        app_log("GATE10_UI_FULLSCREEN_STATE_SYNC registered=%d connected=%d signal_id=%lu payload=int scope=youtube-state-only playback_bridge=off",
+                registered ? 1 : 0,
+                ui_fullscreen_signal_id ? 1 : 0,
+                ui_fullscreen_signal_id);
+    } else if (view == g_webkit_view) {
+        app_log("GATE10_UI_FULLSCREEN_STATE_SYNC registered=0 connected=0 reason=api-missing");
     }
     if (view == g_webkit_view && g_gstreamer_dom_media_enabled &&
             g_media_video_frame_pacing_enabled &&
@@ -18544,6 +18758,8 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     WPEViewBackendDispatchSetDeviceScaleFactorFn
         wpe_view_backend_dispatch_set_device_scale_factor_fn = NULL;
     WPEViewBackendAddActivityStateFn wpe_view_backend_add_activity_state_fn = NULL;
+    WPEViewBackendSetFullscreenHandlerFn
+        wpe_view_backend_set_fullscreen_handler_fn = NULL;
     WPEViewBackendDispatchPointerEventFn wpe_view_backend_dispatch_pointer_event_fn = NULL;
     WPEViewBackendDispatchAxisEventFn wpe_view_backend_dispatch_axis_event_fn = NULL;
     WPEViewBackendDispatchTouchEventFn wpe_view_backend_dispatch_touch_event_fn = NULL;
@@ -18609,6 +18825,9 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_add_activity_state_fn,
             WPEViewBackendAddActivityStateFn,
             "wpe_view_backend_add_activity_state");
+    LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_set_fullscreen_handler_fn,
+            WPEViewBackendSetFullscreenHandlerFn,
+            "wpe_view_backend_set_fullscreen_handler");
     LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_dispatch_pointer_event_fn,
             WPEViewBackendDispatchPointerEventFn,
             "wpe_view_backend_dispatch_pointer_event");
@@ -19019,6 +19238,11 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     }
     app_log("wpe html view backend=%p", g_wpe_view_backend);
     flush_runtime_logs_if_due(true);
+
+    wpe_view_backend_set_fullscreen_handler_fn(g_wpe_view_backend,
+            bb10_wpe_fullscreen_handler, state);
+    app_log("GATE10_WPE_FULLSCREEN_HANDLER installed=1 backend=%p policy=ack-no-resize-once",
+            g_wpe_view_backend);
 
     wpe_view_backend_dispatch_set_device_scale_factor_fn(g_wpe_view_backend,
             g_device_scale_factor);
@@ -21121,10 +21345,12 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     bbutil_native_gpu_command_checkpoint();
-    draw_browser_top_tab(&chrome_state);
-    draw_loading_cover_progress(&chrome_state);
-    draw_keyboard_modifier_indicators(&chrome_state);
-    draw_hangul_input_indicator(&chrome_state);
+    if (!g_element_fullscreen_active) {
+        draw_browser_top_tab(&chrome_state);
+        draw_loading_cover_progress(&chrome_state);
+        draw_keyboard_modifier_indicators(&chrome_state);
+        draw_hangul_input_indicator(&chrome_state);
+    }
 
     if (bbutil_present_chrome_overlay() != EXIT_SUCCESS) {
         app_log("GATE9_NATIVE_CHROME_RENDER present=0");
@@ -22045,6 +22271,20 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
         effective_sym = effective_sym - 'a' + 'A';
     }
     browser_consume_sticky_modifiers(sym, cap);
+
+    /* Back/Escape belongs to the fullscreen element before browser history.
+     * Normalize both physical forms to the XKB Escape keysym and let WebKit
+     * emit leave-fullscreen; never mutate the DOM or playback state here. */
+    if (g_element_fullscreen_active &&
+            (is_escape_key(sym, cap) || is_backspace_key(sym, cap))) {
+        if ((flags & SCREEN_FLAG_KEY_REPEAT) == 0) {
+            bool dispatched = browser_dispatch_web_key(WPE_KEYSYM_ESCAPE, 0,
+                    input_ms, arrival_sequence);
+            app_log("GATE10_ELEMENT_FULLSCREEN_EXIT_KEY raw_sym=%d raw_cap=%d dispatched=%d action=webkit-escape",
+                    sym, cap, dispatched ? 1 : 0);
+        }
+        return;
+    }
 
     if (!state->url_editing && !state->browser_home_search_editing &&
             !state->browser_engine_parked) {
@@ -23205,7 +23445,8 @@ static bool browser_handle_chrome_touch(int screen_event_type,
 {
     int effective_touch_id = touch_id >= 0 ? touch_id : 0;
 
-    if (!g_chrome_view_active || !g_chrome_view_ready ||
+    if (g_element_fullscreen_active || !g_chrome_view_active ||
+            !g_chrome_view_ready ||
             !g_chrome_wpe_view_backend)
         return false;
     if (screen_event_type == SCREEN_EVENT_MTOUCH_TOUCH) {
@@ -24755,6 +24996,11 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
 
     if (!state->browser_ready)
         return state->browser_home_visible;
+
+    /* With native chrome suppressed, every display pixel belongs to the
+     * fullscreen element.  Do not fall through to the legacy 96px toolbar. */
+    if (g_element_fullscreen_active)
+        return false;
 
     if (browser_native_chrome_available(state)) {
         if (state->browser_top_tab_visible) {

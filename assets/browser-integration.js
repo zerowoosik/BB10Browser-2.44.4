@@ -1682,6 +1682,72 @@
             } catch (ignorePolicyMarker) {}
         }
 
+        /* BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1: YouTube mobile can
+         * implement fullscreen by toggling body[faux-fullscreen=true]
+         * without invoking the Fullscreen API. Publish only that one-bit UI
+         * state so the app can hide its independent browser chrome. This
+         * observer never calls, replaces or forwards media playback methods
+         * and never creates a control. */
+        function installYouTubeFullscreenStateSync() {
+            if (!isYouTubeHost || window.top !== window ||
+                    window.__bb10YouTubeFullscreenState)
+                return;
+            var handler = window.webkit && window.webkit.messageHandlers &&
+                window.webkit.messageHandlers.bb10FullscreenState;
+            var state = {
+                version: 1,
+                installed: !!handler,
+                active: false,
+                source: 'youtube-document-state-only',
+                javascriptPlaybackBridge: false
+            };
+            var observer = null;
+            var lastPublished = -1;
+            window.__bb10YouTubeFullscreenState = state;
+
+            function currentState() {
+                var body = documentRef.body;
+                return !!(documentRef.fullscreenElement ||
+                    documentRef.webkitFullscreenElement ||
+                    body && body.getAttribute('faux-fullscreen') === 'true');
+            }
+
+            function publish() {
+                var active = currentState() ? 1 : 0;
+                state.active = active === 1;
+                if (active === lastPublished)
+                    return;
+                lastPublished = active;
+                if (!handler)
+                    return;
+                try { handler.postMessage(active); } catch (ignorePost) {}
+            }
+
+            function observeBody() {
+                if (!documentRef.body)
+                    return;
+                if (!observer && window.MutationObserver) {
+                    observer = new MutationObserver(publish);
+                    observer.observe(documentRef.body, {
+                        attributes: true,
+                        attributeFilter: ['faux-fullscreen']
+                    });
+                }
+                publish();
+            }
+
+            documentRef.addEventListener('fullscreenchange', publish, false);
+            documentRef.addEventListener('webkitfullscreenchange', publish,
+                false);
+            if (documentRef.body)
+                observeBody();
+            else
+                documentRef.addEventListener('DOMContentLoaded', observeBody,
+                    false);
+        }
+
+        installYouTubeFullscreenStateSync();
+
         /* E10 uses WebCore's ordinary GStreamer HTMLMediaElement backend.
          * Do not disable MSE, rewrite video geometry, replace media methods,
          * or add controls: the page and WebCore retain full ownership. */
@@ -2026,6 +2092,43 @@
                     '#player-container-id{' +
                     'height:56.25vw!important;' +
                     'max-height:calc(100vh - 48px)!important;}' +
+                    /* BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1: Mobile
+                     * YouTube normally uses body[faux-fullscreen=true], while
+                     * other player revisions request Fullscreen API on the
+                     * container, #player or #movie_player. Old WebKit can keep
+                     * the inline containing block in either path, leaving the
+                     * video and YouTube's sibling control host at the old 16:9
+                     * size. Expand only the active fullscreen target to the
+                     * viewport; the shared inset rules below then keep the
+                     * page-owned video and controls in the same geometry. */
+                    'body[faux-fullscreen=true]{overflow:hidden!important;}' +
+                    'body[faux-fullscreen=true] #player-container-id{' +
+                    'position:fixed!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100vw!important;height:100vh!important;' +
+                    'min-width:100vw!important;min-height:100vh!important;' +
+                    'max-width:none!important;max-height:none!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'overflow:hidden!important;' +
+                    'z-index:2147483000!important;}' +
+                    '#player-container-id:-webkit-full-screen,' +
+                    '#player-container-id #player:-webkit-full-screen,' +
+                    '#player-container-id #movie_player:-webkit-full-screen{' +
+                    'position:fixed!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100vw!important;height:100vh!important;' +
+                    'max-width:none!important;max-height:none!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'overflow:hidden!important;}' +
+                    '#player-container-id:fullscreen,' +
+                    '#player-container-id #player:fullscreen,' +
+                    '#player-container-id #movie_player:fullscreen{' +
+                    'position:fixed!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100vw!important;height:100vh!important;' +
+                    'max-width:none!important;max-height:none!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'overflow:hidden!important;}' +
                     '#player-container-id #player{' +
                     'position:absolute!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
