@@ -114,6 +114,7 @@
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
 #define MEDIA_PACING_MESSAGE_HANDLER "bb10MediaPacing"
 #define UI_FULLSCREEN_MESSAGE_HANDLER "bb10FullscreenState"
+#define LOADING_READY_MESSAGE_HANDLER "bb10LoadingReady"
 #define MEDIA_PACING_HEARTBEAT_MS 1000
 #define MEDIA_PACING_ACTIVE_LEASE_MS 2500
 #define MEDIA_PACING_INACTIVE_GRACE_MS 1500
@@ -132,6 +133,10 @@
 #define BROWSER_FOREGROUND_INPUT_RESTORE_DELAY_MS 16
 #define BROWSER_INTEGRATION_SCRIPT_FILE "assets/browser-integration.js"
 #define BROWSER_INTEGRATION_SCRIPT_MAX_BYTES 262144
+#define BROWSER_COMMON_SCRIPT_FILE "assets/browser-common.js"
+#define BROWSER_COMMON_SCRIPT_MAX_BYTES 32768
+#define BROWSER_SITE_COMPAT_SCRIPT_FILE "assets/browser-site-compat.js"
+#define BROWSER_SITE_COMPAT_SCRIPT_MAX_BYTES 16384
 #define CHROME_VIEW_HTML_FILE "assets/chrome-view.html"
 #define CHROME_VIEW_HTML_MAX_BYTES 16384
 #define CHROME_VIEW_WIDTH 720
@@ -1022,7 +1027,12 @@ static long long g_runtime_log_last_flush_ms;
 static int g_crash_shared_fd = -1;
 static int g_crash_sandbox_fd = -1;
 static const char *g_runtime_debug_log_path;
-static bool g_native_overlay_dirty = true;
+/* BB10_NATIVE_OVERLAY_DAMAGE_SPLIT_B262_R1: The full-size parent and the
+ * small chrome sibling have very different
+ * costs. Keep their damage independent so progress/title animation cannot
+ * re-post the opaque 720x720 loading cover. */
+static bool g_native_parent_surface_dirty = true;
+static bool g_native_chrome_dirty = true;
 /* The full-size native parent is painted opaque while startup/navigation is
  * covered.  Once WPE owns the visible page it must receive one transparent
  * front buffer, even when the separate chrome sibling handles later UI. */
@@ -1061,14 +1071,31 @@ static long long g_address_bar_probe_due_ms;
 static bool g_loading_paint_probe_pending;
 static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
-static int g_loading_paint_probe_interval_ms = 500;
+static int g_loading_paint_probe_interval_ms = 2000;
 static unsigned int g_loading_cover_generation;
+static bool g_loading_ready_handler_registered;
+static bool g_loading_ready_push_received;
+static unsigned int g_loading_ready_navigation_generation;
+static unsigned int g_loading_ready_cover_generation;
+static unsigned long long g_loading_ready_token;
+static unsigned long long g_loading_ready_token_sequence;
+static long long g_loading_ready_bind_started_ms;
+/* BB10_LOADING_READY_PUSH_B262_R1: document-ready is pushed once with a
+ * native generation/token contract; polling is only a compatibility guard. */
+#define LOADING_READY_FALLBACK_POLL_MS 2000
+#define LOADING_READY_FALLBACK_GRACE_MS 2000
 static bool g_native_surface_check_pending = true;
 static unsigned long long g_native_loop_count;
 static unsigned long long g_native_overlay_swap_count;
 static unsigned long long g_native_overlay_skip_count;
 static long long g_native_overlay_last_stats_ms;
 static long long g_native_chrome_input_started_ms;
+static unsigned int g_native_chrome_render_failure_streak;
+static long long g_native_chrome_render_retry_due_ms;
+static long long g_native_chrome_render_last_failure_log_ms;
+static unsigned int g_native_chrome_render_suppressed_failure_logs;
+#define NATIVE_CHROME_RENDER_MAX_BACKOFF_MS 2000
+#define NATIVE_CHROME_RENDER_FAILURE_LOG_MS 2000
 static int g_startup_progress_pct = 8;
 static GLuint g_progress_circle_texture;
 static GLuint g_app_icon_texture;
@@ -1081,6 +1108,32 @@ static int g_app_icon_width;
 static int g_app_icon_height;
 static float g_app_icon_tex_x;
 static float g_app_icon_tex_y;
+
+static bool browser_native_chrome_has_sibling(void)
+{
+    return !g_web_address_bar_enabled &&
+        bbutil_chrome_overlay_available();
+}
+
+static void browser_mark_native_parent_surface_dirty(void)
+{
+    g_native_parent_surface_dirty = true;
+}
+
+static void browser_mark_native_chrome_dirty(void)
+{
+    g_native_chrome_dirty = true;
+    /* Preserve the legacy parent-rendered toolbar when sibling creation is
+     * unavailable or explicitly disabled. */
+    if (!browser_native_chrome_has_sibling())
+        g_native_parent_surface_dirty = true;
+}
+
+static void browser_mark_native_overlay_dirty(void)
+{
+    g_native_parent_surface_dirty = true;
+    g_native_chrome_dirty = true;
+}
 
 typedef struct {
     const char *name;
@@ -4649,10 +4702,12 @@ static void configure_wpe_child_environment(void)
             char *end = NULL;
             long parsed = strtol(poll_buf, &end, 10);
 
-            if (end != poll_buf && *end == '\0' && parsed >= 100 && parsed <= 2000) {
-                g_loading_paint_probe_interval_ms = (int)parsed;
+            if (end != poll_buf && *end == '\0' &&
+                    parsed >= 100 && parsed <= 10000) {
+                g_loading_paint_probe_interval_ms = parsed < 2000 ?
+                    2000 : (int)parsed;
             } else {
-                app_log("GATE0_LOADING_COVER_POLL_INVALID raw=%s fallback_ms=500",
+                app_log("GATE0_LOADING_COVER_POLL_INVALID raw=%s fallback_ms=2000",
                         poll_buf);
             }
         }
@@ -6805,7 +6860,7 @@ static void set_jsc_status(app_state_t *state, bool ok, const char *format, ...)
     va_end(args);
 
     state->jsc_smoke_ran = true;
-    g_native_overlay_dirty = true;
+    browser_mark_native_parent_surface_dirty();
     app_log("JSC_SMOKE_%s: %s", ok ? "OK" : "FAIL", state->jsc_status);
     fprintf(stderr, "JSC_SMOKE_%s: %s\n", ok ? "OK" : "FAIL", state->jsc_status);
 }
@@ -6821,7 +6876,7 @@ static void set_wpe_status(app_state_t *state, bool ok, const char *format, ...)
     va_end(args);
 
     state->wpe_smoke_ran = true;
-    g_native_overlay_dirty = true;
+    browser_mark_native_parent_surface_dirty();
     app_log("WPE_LOAD_%s: %s", ok ? "OK" : "FAIL", state->wpe_status);
     fprintf(stderr, "WPE_LOAD_%s: %s\n", ok ? "OK" : "FAIL", state->wpe_status);
 }
@@ -6834,7 +6889,15 @@ static void set_browser_status(app_state_t *state, const char *format, ...)
     vsnprintf(state->browser_status, sizeof(state->browser_status), format, args);
     va_end(args);
 
-    g_native_overlay_dirty = true;
+    /* browser_status is visible on the parent only during native home,
+     * startup, failure, and parked-engine recovery. Normal progress/title
+     * changes belong to the independent chrome sibling. */
+    if (!state->browser_ready || state->browser_home_visible ||
+            g_loading_cover_failed || state->browser_engine_parked) {
+        browser_mark_native_parent_surface_dirty();
+    } else {
+        browser_mark_native_chrome_dirty();
+    }
     if (g_app_diagnostics_enabled)
         app_log("BROWSER_STATUS updated=1 length=%u",
                 (unsigned int)strlen(state->browser_status));
@@ -7627,6 +7690,38 @@ static bool browser_url_is_youtube_web(const char *url)
         browser_url_host_matches_domain(url, "m.youtube.com", false);
 }
 
+/* B262 media injection has a deliberately broader scope than the mobile-URL
+ * rewrite above. Keep the sets separate: music and short links must not be
+ * rewritten to m.youtube.com, while the MSE/fullscreen policy must validate
+ * every exact document host allowed to receive the YouTube user script.
+ * Privacy-enhanced documents are limited to the /embed/ path just like the
+ * native WebKitUserScript allowlist. */
+static bool browser_url_is_youtube_media_document(const char *url)
+{
+    const char *scheme;
+    const char *path;
+
+    if (!browser_uri_scheme_is(url, "https"))
+        return false;
+    if (browser_url_is_youtube_web(url) ||
+            browser_url_host_matches_domain(
+                url, "music.youtube.com", false) ||
+            browser_url_host_matches_domain(url, "youtu.be", false)) {
+        return true;
+    }
+    if (!browser_url_host_matches_domain(
+                url, "youtube-nocookie.com", false) &&
+            !browser_url_host_matches_domain(
+                url, "www.youtube-nocookie.com", false)) {
+        return false;
+    }
+    scheme = strstr(url, "://");
+    if (!scheme)
+        return false;
+    path = strpbrk(scheme + 3, "/?#");
+    return path && strncmp(path, "/embed/", 7) == 0;
+}
+
 static bool browser_url_uses_internal_scroll_web_app(const char *url)
 {
     if (!g_webapp_overlay_chrome_enabled)
@@ -7808,7 +7903,7 @@ static void browser_set_startup_progress(int progress, const char *stage)
     if (g_startup_progress_pct == progress)
         return;
     g_startup_progress_pct = progress;
-    g_native_overlay_dirty = true;
+    browser_mark_native_parent_surface_dirty();
     app_log("GATE0_NATIVE_SPLASH progress=%d stage=%s", progress,
             stage ? stage : "unknown");
 }
@@ -7823,7 +7918,7 @@ static void browser_leave_native_home(app_state_t *state, const char *reason)
     state->browser_home_press_inside = false;
     state->browser_home_press_touch_id = -1;
     state->browser_home_query_cursor = strlen(state->browser_home_query);
-    g_native_overlay_dirty = true;
+    browser_mark_native_overlay_dirty();
     app_log("GATE9_NATIVE_HOME visible=0 reason=%s",
             reason ? reason : "navigation");
 }
@@ -7907,7 +8002,7 @@ static void browser_show_small_top_tab(app_state_t *state, bool animate,
      * WPE creates or reattaches a renderer target. Do not let the normal
      * destination fast path trust that stale cache after chrome changes. */
     state->browser_webview_destination_dirty = true;
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_TOP_TAB visible=1 editing=0 reveal=%d target=%d animate=%d reason=%s url=%s",
             state->browser_top_tab_reveal_px,
             state->browser_top_tab_target_px, animate ? 1 : 0,
@@ -7937,7 +8032,7 @@ static void browser_activate_url_caret(app_state_t *state, const char *how)
         return;
     state->browser_url_caret_active = true;
     state->browser_url_cursor = strlen(state->browser_url);
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_NATIVE_URL_EDIT action=caret-activate via=%s length=%u",
             how ? how : "unknown",
             (unsigned int)state->browser_url_cursor);
@@ -7997,7 +8092,7 @@ static void browser_animate_small_top_tab(app_state_t *state, bool show,
     state->browser_top_tab_target_px = 0;
     state->browser_top_tab_animation_started_ms = now_ms();
     state->browser_top_tab_animation_last_frame_ms = 0;
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_TOP_TAB target=hidden reveal=%d animate=1 reason=%s",
             state->browser_top_tab_reveal_px,
             reason ? reason : "scroll-toward-bottom");
@@ -8074,7 +8169,7 @@ static void browser_step_top_tab_animation(app_state_t *state)
         state->browser_top_tab_animation_started_ms = 0;
         state->browser_top_tab_animation_last_frame_ms = 0;
     }
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
 }
 
 static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
@@ -8107,7 +8202,7 @@ static void browser_hide_top_tab(app_state_t *state, bool cancel_edit,
         browser_set_native_overlay_alpha(255,
                 reason ? reason : "transparent-web-address-overlay");
     }
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_TOP_TAB visible=0 cancel_edit=%d reason=%s",
             cancel_edit ? 1 : 0, reason ? reason : "unknown");
 }
@@ -8131,7 +8226,7 @@ static void browser_enter_fullscreen_after_load(app_state_t *state)
             state->browser_url_cursor = strlen(state->browser_url);
     }
     browser_set_native_overlay_alpha(255, "load-finished-web-address-bar");
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_ADDRESS_BAR owner=%s native_top_edge=%d",
             g_chrome_view_active ? "external-chrome-view" :
             (g_web_address_bar_enabled ? "document" : "native"),
@@ -8406,7 +8501,7 @@ static void browser_apply_mobile_user_agent(void)
         }
         if (!media_source_explicit &&
                 !g_gstreamer_dom_media_enabled &&
-                browser_url_is_youtube_web(policy_url)) {
+                browser_url_is_youtube_media_document(policy_url)) {
             media_source_enabled = 0;
             media_source_source = "youtube-progressive-h264-auto";
         }
@@ -9403,6 +9498,15 @@ static void browser_reset_loading_cover_retire(void)
     g_loading_cover_retire_reason[0] = '\0';
 }
 
+static void browser_reset_loading_ready_push(void)
+{
+    g_loading_ready_push_received = false;
+    g_loading_ready_navigation_generation = 0;
+    g_loading_ready_cover_generation = 0;
+    g_loading_ready_token = 0;
+    g_loading_ready_bind_started_ms = 0;
+}
+
 static bool browser_read_surface_ack(unsigned int *generation_out,
         unsigned long long *frame_out)
 {
@@ -9446,9 +9550,9 @@ static void browser_request_loading_cover_retire(const char *reason,
 
     if (!g_loading_cover_visible || g_loading_cover_failed)
         return;
-    /* Paint Timing can be returned by every 500ms probe while the cover is
-     * still waiting for its backend ACK.  A duplicate is not a new repaint
-     * request and must not reset or inflate the bounded retry budget. */
+    /* A fallback reply or duplicate push can arrive while the cover is still
+     * waiting for its backend ACK. It is not a new repaint request and must
+     * not reset or inflate the bounded retry budget. */
     if (g_loading_cover_retire_pending &&
             g_loading_cover_retire_navigation_generation ==
                 g_browser_navigation_generation &&
@@ -9514,7 +9618,7 @@ static void browser_finish_loading_cover_retire(void)
     g_loading_cover_visible = false;
     g_loading_cover_retired = true;
     g_loading_cover_retire_pending = false;
-    g_native_overlay_dirty = true;
+    browser_mark_native_overlay_dirty();
     app_log("GATE0_LOADING_COVER_HIDE reason=%s paint_signal=%ld ack_generation=%u ack_frame=%llu ack_wait_ms=%lld cover_ms=%lld",
             g_loading_cover_retire_reason,
             g_loading_cover_retire_paint_signal,
@@ -9524,11 +9628,13 @@ static void browser_finish_loading_cover_retire(void)
             g_loading_cover_started_ms > 0 ?
                 now - g_loading_cover_started_ms : -1);
     browser_reset_loading_cover_retire();
+    browser_reset_loading_ready_push();
 }
 
 static void browser_show_navigation_cover(const char *reason)
 {
     browser_reset_loading_cover_retire();
+    browser_reset_loading_ready_push();
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
     g_loading_cover_failed = false;
@@ -9539,7 +9645,7 @@ static void browser_show_navigation_cover(const char *reason)
     g_loading_cover_generation++;
     browser_set_native_overlay_alpha(255,
             reason ? reason : "navigation-loading-cover");
-    g_native_overlay_dirty = true;
+    browser_mark_native_overlay_dirty();
     app_log("GATE0_LOADING_COVER_SHOW reason=%s generation=%u",
             reason ? reason : "navigation", g_loading_cover_generation);
     browser_publish_scroll_metadata();
@@ -9547,15 +9653,19 @@ static void browser_show_navigation_cover(const char *reason)
 
 static void browser_prepare_navigation_cover(const char *reason, bool force)
 {
+    /* Every main-frame load owns a new push token even when the opaque cover
+     * itself is retained across a superseding navigation. */
+    browser_reset_loading_ready_push();
+    g_loading_paint_probe_pending = false;
+    g_loading_paint_last_probe_ms = 0;
     if (!force && g_loading_cover_retired && !g_loading_cover_failed) {
         /* Invalidate an older asynchronous FCP reply, but keep the last web
          * frame visible while WebKit prepares this navigation. */
         g_loading_cover_generation++;
-        g_loading_paint_probe_pending = false;
-        g_loading_paint_last_probe_ms = 0;
         g_loading_cover_started_ms = 0;
         g_loading_surface_ready = false;
         browser_reset_loading_cover_retire();
+        browser_reset_loading_ready_push();
         browser_publish_scroll_metadata();
         app_log("GATE0_LOADING_COVER_SKIP reason=%s generation=%u mode=retain-previous-frame",
                 reason ? reason : "navigation", g_loading_cover_generation);
@@ -11036,6 +11146,7 @@ static void browser_show_native_home(app_state_t *state)
     g_loading_cover_visible = true;
     g_loading_cover_retired = false;
     browser_reset_loading_cover_retire();
+    browser_reset_loading_ready_push();
     browser_publish_scroll_metadata();
     /* The Site View was created at 720x720 already. Marking this UI state at
      * Gate5 enables the independent native address child during the first
@@ -11044,7 +11155,7 @@ static void browser_show_native_home(app_state_t *state)
         g_webview_fullscreen_active = true;
     browser_set_startup_progress(100, "native-home-ready");
     set_browser_status(state, "Home ready");
-    g_native_overlay_dirty = true;
+    browser_mark_native_overlay_dirty();
     app_log("GATE5_NATIVE_HOME visible=1 configured_start_ignored=%s auto_remote_ignored=%d layout=2x4 search=google",
             configured_start[0] ? configured_start : "(none)",
             legacy_auto_remote ? 1 : 0);
@@ -11596,6 +11707,7 @@ static bool browser_refresh_title(app_state_t *state)
         return false;
 
     snprintf(state->browser_title, sizeof(state->browser_title), "%s", displayed_title);
+    browser_mark_native_chrome_dirty();
     app_log("GATE5_TITLE_CHANGED title_length=%zu",
             strlen(state->browser_title));
     return true;
@@ -11700,7 +11812,7 @@ static bool browser_refresh_uri(app_state_t *state, void *view)
     }
     if (new_internal_scroll_app)
         browser_reset_internal_webapp_scrollbar(uri, "uri-changed");
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     browser_uri_for_log(state->browser_committed_url,
             log_uri, sizeof(log_uri));
     app_log("GATE5_URI_CHANGED uri=%s editing=%d internal_scroll_app=%d site_y=%d",
@@ -11750,7 +11862,7 @@ static void browser_refresh_load_progress(app_state_t *state)
 
     if (progress != state->browser_load_progress_pct) {
         state->browser_load_progress_pct = progress;
-        g_native_overlay_dirty = true;
+        browser_mark_native_chrome_dirty();
         app_log("GATE5_LOAD_PROGRESS pct=%d source=%s",
                 progress,
                 g_webkit_web_view_get_estimated_load_progress_fn ? "webkit" : "event-fallback");
@@ -12044,16 +12156,208 @@ static void browser_probe_performance_followup(app_state_t *state)
     browser_probe_waterfall("post-load-10s");
 }
 
+typedef struct {
+    unsigned int navigation_generation;
+    unsigned int cover_generation;
+} loading_paint_probe_context_t;
+
+static unsigned long long browser_next_loading_ready_token(void)
+{
+    if (!g_loading_ready_token_sequence) {
+        unsigned long long seed = (unsigned long long)now_ms();
+
+        g_loading_ready_token_sequence = (seed << 16) ^
+            (unsigned long long)(unsigned int)getpid();
+    }
+    g_loading_ready_token_sequence++;
+    if (!g_loading_ready_token_sequence)
+        g_loading_ready_token_sequence = 1;
+    return g_loading_ready_token_sequence;
+}
+
+/* browser-common.js installs this bind point at document start. COMMITTED
+ * supplies a token owned by the current native navigation; finishReady()
+ * either posts immediately when it already ran or posts once when it later
+ * observes page-owned visual content. */
+static void browser_bind_loading_ready_push(app_state_t *state)
+{
+    char script[512];
+
+    browser_reset_loading_ready_push();
+    if (!state || !state->browser_ready || !state->browser_load_committed ||
+            !g_loading_cover_visible || g_loading_cover_failed ||
+            !g_loading_cover_fcp_enabled ||
+            !g_loading_ready_handler_registered || !g_webkit_view ||
+            !g_webkit_web_view_run_javascript_fn) {
+        return;
+    }
+
+    g_loading_ready_navigation_generation =
+        g_browser_navigation_generation;
+    g_loading_ready_cover_generation = g_loading_cover_generation;
+    g_loading_ready_token = browser_next_loading_ready_token();
+    g_loading_ready_bind_started_ms = now_ms();
+    snprintf(script, sizeof(script),
+            "(function(){var f=window.__bb10BindLoadingReady;"
+            "return typeof f==='function'&&!!f(%u,%u,'%llu');})()",
+            g_loading_ready_navigation_generation,
+            g_loading_ready_cover_generation,
+            g_loading_ready_token);
+    g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
+            NULL, NULL, NULL);
+    app_log("GATE0_LOADING_READY_BIND navigation_generation=%u cover_generation=%u token=%llu fallback_ms=%d marker=BB10_LOADING_READY_PUSH_B262_R1",
+            g_loading_ready_navigation_generation,
+            g_loading_ready_cover_generation,
+            g_loading_ready_token,
+            LOADING_READY_FALLBACK_POLL_MS);
+}
+
+/* Script-message handlers are page-callable. Parse decimal fields with an
+ * explicit digit budget and checked accumulation before comparing tokens. */
+static bool browser_parse_bounded_unsigned_decimal(const char **cursor_in_out,
+        size_t max_digits, unsigned long long maximum,
+        unsigned long long *value_out)
+{
+    const char *cursor;
+    unsigned long long value = 0;
+    size_t digits = 0;
+
+    if (!cursor_in_out || !*cursor_in_out || !value_out)
+        return false;
+    cursor = *cursor_in_out;
+    while (*cursor >= '0' && *cursor <= '9') {
+        unsigned long long digit =
+            (unsigned long long)(*cursor - '0');
+
+        if (digits >= max_digits ||
+                value > (maximum - digit) / 10ULL) {
+            return false;
+        }
+        value = value * 10ULL + digit;
+        cursor++;
+        digits++;
+    }
+    if (!digits)
+        return false;
+    *cursor_in_out = cursor;
+    *value_out = value;
+    return true;
+}
+
+static bool browser_parse_loading_ready_payload(const char *text,
+        unsigned int *navigation_generation,
+        unsigned int *cover_generation,
+        unsigned long long *token)
+{
+    static const char prefix[] =
+        "{\"schema\":\"bb10-loading-ready-v1\","
+        "\"navigationGeneration\":";
+    static const char cover_separator[] = ",\"coverGeneration\":";
+    static const char token_separator[] = ",\"token\":\"";
+    char canonical[256];
+    const char *cursor;
+    unsigned long long parsed_navigation = 0;
+    unsigned long long parsed_cover = 0;
+    unsigned long long parsed_token = 0;
+
+    if (!text || strlen(text) >= sizeof(canonical) ||
+            !navigation_generation || !cover_generation || !token) {
+        return false;
+    }
+    if (strncmp(text, prefix, sizeof(prefix) - 1) != 0)
+        return false;
+    cursor = text + sizeof(prefix) - 1;
+    if (!browser_parse_bounded_unsigned_decimal(&cursor, 10,
+                UINT_MAX, &parsed_navigation) ||
+            strncmp(cursor, cover_separator,
+                sizeof(cover_separator) - 1) != 0) {
+        return false;
+    }
+    cursor += sizeof(cover_separator) - 1;
+    if (!browser_parse_bounded_unsigned_decimal(&cursor, 10,
+                UINT_MAX, &parsed_cover) ||
+            strncmp(cursor, token_separator,
+                sizeof(token_separator) - 1) != 0) {
+        return false;
+    }
+    cursor += sizeof(token_separator) - 1;
+    if (!browser_parse_bounded_unsigned_decimal(&cursor, 20,
+                ULLONG_MAX, &parsed_token) || strcmp(cursor, "\"}") != 0 ||
+            !parsed_navigation || !parsed_cover || !parsed_token) {
+        return false;
+    }
+    snprintf(canonical, sizeof(canonical),
+            "{\"schema\":\"bb10-loading-ready-v1\","
+            "\"navigationGeneration\":%u,\"coverGeneration\":%u,"
+            "\"token\":\"%llu\"}",
+            (unsigned int)parsed_navigation, (unsigned int)parsed_cover,
+            parsed_token);
+    if (strcmp(text, canonical) != 0)
+        return false;
+    *navigation_generation = (unsigned int)parsed_navigation;
+    *cover_generation = (unsigned int)parsed_cover;
+    *token = parsed_token;
+    return true;
+}
+
+static void webkit_loading_ready_message_cb(void *manager,
+        void *message_value, void *user_data)
+{
+    char *text = NULL;
+    unsigned int navigation_generation = 0;
+    unsigned int cover_generation = 0;
+    unsigned long long token = 0;
+    bool accepted = false;
+
+    (void)manager;
+    (void)user_data;
+    if (!message_value || !g_jsc_value_to_string_fn)
+        return;
+    text = g_jsc_value_to_string_fn(message_value);
+    if (browser_parse_loading_ready_payload(text,
+                &navigation_generation, &cover_generation, &token) &&
+            !g_loading_ready_push_received &&
+            g_loading_cover_visible && !g_loading_cover_failed &&
+            g_state.browser_ready && g_state.browser_load_committed &&
+            navigation_generation == g_browser_navigation_generation &&
+            navigation_generation ==
+                g_loading_ready_navigation_generation &&
+            cover_generation == g_loading_cover_generation &&
+            cover_generation == g_loading_ready_cover_generation &&
+            token == g_loading_ready_token) {
+        g_loading_ready_push_received = true;
+        accepted = true;
+        browser_request_loading_cover_retire(
+                "document-visual-ready-push", 1);
+    }
+    if (accepted) {
+        app_log("GATE0_LOADING_READY_PUSH accepted=1 navigation_generation=%u cover_generation=%u token=%llu",
+                navigation_generation, cover_generation, token);
+    }
+    if (text && g_g_free_fn)
+        g_g_free_fn(text);
+}
+
 static void browser_loading_paint_finished_cb(void *source_object, void *result, void *user_data)
 {
-    g_error_compat_t *error = NULL;
+    loading_paint_probe_context_t *context =
+        (loading_paint_probe_context_t *)user_data;
+    GError *error = NULL;
     void *javascript_result = NULL;
     void *value = NULL;
     char *text = NULL;
     long fcp_ms = 0;
-    unsigned int generation = (unsigned int)(uintptr_t)user_data;
+    unsigned int navigation_generation = context ?
+        context->navigation_generation : 0;
+    unsigned int cover_generation = context ?
+        context->cover_generation : 0;
+    bool current = navigation_generation ==
+            g_browser_navigation_generation &&
+        cover_generation == g_loading_cover_generation &&
+        g_state.browser_load_committed && !g_loading_cover_failed;
 
-    if (generation == g_loading_cover_generation) {
+    free(context);
+    if (current) {
         g_loading_paint_probe_pending = false;
     }
     if (!g_webkit_web_view_run_javascript_finish_fn ||
@@ -12065,6 +12369,8 @@ static void browser_loading_paint_finished_cb(void *source_object, void *result,
     javascript_result = g_webkit_web_view_run_javascript_finish_fn(
             source_object, result, (void **)&error);
     if (!javascript_result) {
+        if (error)
+            g_error_free(error);
         return;
     }
     value = g_webkit_javascript_result_get_js_value_fn(javascript_result);
@@ -12079,10 +12385,11 @@ static void browser_loading_paint_finished_cb(void *source_object, void *result,
         }
     }
 
-    if (generation == g_loading_cover_generation &&
+    if (current &&
             fcp_ms > 0 && g_loading_cover_visible) {
         browser_request_loading_cover_retire(
-                fcp_ms == 1 ? "document-visual-ready" : "fcp",
+                fcp_ms == 1 ? "document-visual-ready-fallback" :
+                    "fcp-fallback",
                 fcp_ms);
     }
     if (text && g_g_free_fn) {
@@ -12091,11 +12398,13 @@ static void browser_loading_paint_finished_cb(void *source_object, void *result,
     if (g_webkit_javascript_result_unref_fn) {
         g_webkit_javascript_result_unref_fn(javascript_result);
     }
+    if (error)
+        g_error_free(error);
 }
 
-/* Polling is intentionally silent and bounded by a config knob. The callback logs only
- * the one transition that removes the cover, so it cannot create an I/O
- * storm while the page is busy. */
+/* The script-message push is the normal readiness path. Keep a low-frequency
+ * poll for an older packaged asset, a lost handler, or a bind function that
+ * was replaced by page code. */
 static void browser_probe_loading_paint(app_state_t *state)
 {
     static const char *paint_js =
@@ -12108,6 +12417,8 @@ static void browser_probe_loading_paint(app_state_t *state)
         "var w=window.__bb10ProgressiveWhite;"
         "return w&&w.ready?'1':'0';}catch(e){return '0';}})()";
     long long now;
+    int fallback_interval_ms;
+    loading_paint_probe_context_t *context;
 
     if (!state || !g_loading_cover_visible ||
             g_loading_cover_retire_pending || !state->browser_ready ||
@@ -12127,15 +12438,28 @@ static void browser_probe_loading_paint(app_state_t *state)
     if (g_loading_paint_probe_pending) {
         return;
     }
-    if (g_loading_paint_last_probe_ms > 0 &&
-            now - g_loading_paint_last_probe_ms < g_loading_paint_probe_interval_ms) {
+    if (g_loading_ready_bind_started_ms > 0 &&
+            now - g_loading_ready_bind_started_ms <
+                LOADING_READY_FALLBACK_GRACE_MS) {
         return;
     }
+    fallback_interval_ms = g_loading_paint_probe_interval_ms;
+    if (fallback_interval_ms < LOADING_READY_FALLBACK_POLL_MS)
+        fallback_interval_ms = LOADING_READY_FALLBACK_POLL_MS;
+    if (g_loading_paint_last_probe_ms > 0 &&
+            now - g_loading_paint_last_probe_ms < fallback_interval_ms) {
+        return;
+    }
+    context = malloc(sizeof(*context));
+    if (!context)
+        return;
+    context->navigation_generation = g_browser_navigation_generation;
+    context->cover_generation = g_loading_cover_generation;
     g_loading_paint_last_probe_ms = now;
     g_loading_paint_probe_pending = true;
     g_webkit_web_view_run_javascript_fn(g_webkit_view,
             paint_js, NULL, browser_loading_paint_finished_cb,
-            (void *)(uintptr_t)g_loading_cover_generation);
+            context);
 }
 
 /* b52: save the full JS-rendered DOM to a file so it can be pulled to a PC
@@ -12596,7 +12920,7 @@ static void content_filter_install_complete(content_filter_install_t *install,
             g_content_filter_failed = true;
         }
         g_content_filter_toggle_pending = false;
-        g_native_overlay_dirty = true;
+        browser_mark_native_chrome_dirty();
     }
     if (naver_telemetry)
         g_naver_telemetry_filter_active = installed;
@@ -12620,7 +12944,7 @@ static void content_filter_install_abort(content_filter_install_t *install)
             g_content_filter_active = false;
             g_content_filter_failed = true;
         }
-        g_native_overlay_dirty = true;
+        browser_mark_native_chrome_dirty();
     }
     content_filter_install_cleanup(install);
 }
@@ -12839,7 +13163,7 @@ static void browser_install_content_filters(void *manager)
     g_content_filter_active = false;
     g_content_filter_failed = false;
     g_content_filter_toggle_pending = content_enabled;
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     if (!manager || !g_webkit_user_content_filter_store_new_fn ||
             !g_webkit_user_content_filter_store_load_fn ||
             !g_webkit_user_content_filter_store_load_finish_fn ||
@@ -12908,7 +13232,7 @@ static void content_filter_apply_strong_layer(bool wanted, bool reload)
         g_webkit_user_content_manager_remove_filter_by_id_fn(
                 g_content_filter_manager, CONTENT_FILTER_STRONG_IDENTIFIER);
     g_content_filter_strong_active = false;
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
 }
 
 static bool content_filter_site_from_url(const char *url, char *out,
@@ -13161,7 +13485,7 @@ static void content_filter_reconcile(int level, bool reload_after)
         content_filter_apply_strong_layer(true, reload_after);
     g_content_filter_level = level;
     g_content_filter_site_bypassed = level == 0;
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
 }
 
 static void browser_apply_site_filter_policy(app_state_t *state,
@@ -13239,6 +13563,29 @@ static void browser_install_document_start_policy(void)
 {
     static const char *fast_style =
         "html,body,button,input,textarea,select,option{font-family:'Malgun Gothic',Arial,sans-serif!important;}";
+    static const char *const telegram_url_allow_list[] = {
+        "https://web.telegram.org/*",
+        NULL
+    };
+    static const char *const site_compat_url_allow_list[] = {
+        "https://web.telegram.org/*",
+        "https://slack.com/*",
+        "https://*.slack.com/*",
+        NULL
+    };
+    /* The integration script is registered TOP_FRAME. The nocookie entries
+     * cover a direct top-document /embed/ navigation only; third-party
+     * YouTube iframes intentionally retain their unmodified document state. */
+    static const char *const youtube_url_allow_list[] = {
+        "https://youtube.com/*",
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://music.youtube.com/*",
+        "https://youtu.be/*",
+        "https://youtube-nocookie.com/embed/*",
+        "https://www.youtube-nocookie.com/embed/*",
+        NULL
+    };
 #if BB10_BUILD_DIAGNOSTICS
     /*
      * A load-finished timestamp alone cannot distinguish the visible-tile
@@ -13903,6 +14250,17 @@ static void browser_install_document_start_policy(void)
     size_t input_bridge_length = 0;
     char input_bridge_path[768];
     const char *input_bridge_path_used = INPUT_BRIDGE_SCRIPT_FILE;
+    char *common_script = NULL;
+    size_t common_script_length = 0;
+    char common_script_path[768];
+    const char *common_script_path_used = BROWSER_COMMON_SCRIPT_FILE;
+    bool common_script_installed = false;
+    char *site_compat_script = NULL;
+    size_t site_compat_script_length = 0;
+    char site_compat_script_path[768];
+    const char *site_compat_script_path_used =
+        BROWSER_SITE_COMPAT_SCRIPT_FILE;
+    bool site_compat_script_installed = false;
     char *integration_script = NULL;
     size_t integration_script_length = 0;
     char integration_script_path[768];
@@ -14251,7 +14609,7 @@ static void browser_install_document_start_policy(void)
 
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
         content = g_webkit_user_script_new_fn(telegram_startup_raf_script,
-                1, 0, NULL, NULL);
+                1, 0, telegram_url_allow_list, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
@@ -14260,7 +14618,7 @@ static void browser_install_document_start_policy(void)
                 content ? 1 : 0);
 
         content = g_webkit_user_script_new_fn(telegram_media_compat_script,
-                1, 0, NULL, NULL);
+                1, 0, telegram_url_allow_list, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
@@ -14458,6 +14816,83 @@ static void browser_install_document_start_policy(void)
 #endif
     }
 
+    /* BB10_BROWSER_SCRIPT_SPLIT_B262_R1: install the small all-page policy
+     * separately so ordinary documents never parse the YouTube compatibility
+     * bundle. Packaged-path fallback matches the existing integration asset. */
+    common_script = read_text_file_allocated(BROWSER_COMMON_SCRIPT_FILE,
+            BROWSER_COMMON_SCRIPT_MAX_BYTES, &common_script_length);
+    if (!common_script) {
+        const char *package_name = package_name_from_home(getenv("HOME"));
+        if (package_name && package_name[0]) {
+            snprintf(common_script_path, sizeof(common_script_path),
+                    "/apps/%s/native/%s", package_name,
+                    BROWSER_COMMON_SCRIPT_FILE);
+            common_script = read_text_file_allocated(common_script_path,
+                    BROWSER_COMMON_SCRIPT_MAX_BYTES, &common_script_length);
+            common_script_path_used = common_script_path;
+        }
+    }
+    if (common_script && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = NULL;
+        content = g_webkit_user_script_new_fn(common_script,
+                1, 0, NULL, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+            common_script_installed = true;
+        }
+        app_log("GATE5_BROWSER_COMMON installed=%d frames=top time=document-start bytes=%u max_bytes=%u path=%s features=progressive-white,loading-ready-push,qnx-native-state",
+                common_script_installed ? 1 : 0,
+                (unsigned int)common_script_length,
+                (unsigned int)BROWSER_COMMON_SCRIPT_MAX_BYTES,
+                common_script_path_used);
+    } else {
+        app_log("GATE5_BROWSER_COMMON installed=0 errno=%d max_bytes=%u path=%s",
+                errno, (unsigned int)BROWSER_COMMON_SCRIPT_MAX_BYTES,
+                common_script_path_used);
+    }
+    free(common_script);
+
+    site_compat_script = read_text_file_allocated(
+            BROWSER_SITE_COMPAT_SCRIPT_FILE,
+            BROWSER_SITE_COMPAT_SCRIPT_MAX_BYTES,
+            &site_compat_script_length);
+    if (!site_compat_script) {
+        const char *package_name = package_name_from_home(getenv("HOME"));
+        if (package_name && package_name[0]) {
+            snprintf(site_compat_script_path,
+                    sizeof(site_compat_script_path), "/apps/%s/native/%s",
+                    package_name, BROWSER_SITE_COMPAT_SCRIPT_FILE);
+            site_compat_script = read_text_file_allocated(
+                    site_compat_script_path,
+                    BROWSER_SITE_COMPAT_SCRIPT_MAX_BYTES,
+                    &site_compat_script_length);
+            site_compat_script_path_used = site_compat_script_path;
+        }
+    }
+    if (site_compat_script && g_webkit_user_script_new_fn &&
+            g_webkit_user_script_unref_fn) {
+        content = NULL;
+        content = g_webkit_user_script_new_fn(site_compat_script,
+                1, 0, site_compat_url_allow_list, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+            site_compat_script_installed = true;
+        }
+        app_log("GATE5_BROWSER_SITE_COMPAT installed=%d frames=top time=document-start bytes=%u max_bytes=%u path=%s allowlist=telegram,slack runtime_hostname_guard=1",
+                site_compat_script_installed ? 1 : 0,
+                (unsigned int)site_compat_script_length,
+                (unsigned int)BROWSER_SITE_COMPAT_SCRIPT_MAX_BYTES,
+                site_compat_script_path_used);
+    } else {
+        app_log("GATE5_BROWSER_SITE_COMPAT installed=0 errno=%d max_bytes=%u path=%s",
+                errno, (unsigned int)BROWSER_SITE_COMPAT_SCRIPT_MAX_BYTES,
+                site_compat_script_path_used);
+    }
+    free(site_compat_script);
+
     if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
         content = NULL;
         content = g_webkit_user_script_new_fn(
@@ -14490,17 +14925,34 @@ static void browser_install_document_start_policy(void)
     if (integration_script && g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
         size_t raw_length = integration_script_length;
+        size_t progressive_removed = 0;
         size_t address_removed = 0;
         size_t probe_removed = 0;
+        size_t site_compat_removed = 0;
         size_t legacy_media_removed = 0;
-        int injected_frames = g_slack_captcha_probe_enabled ? 0 : 1;
+        bool split_production = common_script_installed &&
+            site_compat_script_installed && !g_web_address_bar_enabled &&
+            !g_slack_captcha_probe_enabled;
+        int injected_frames = split_production ? 1 :
+            (g_slack_captcha_probe_enabled ? 0 : 1);
+        const char *const *integration_allow_list =
+            split_production ? youtube_url_allow_list : NULL;
 
+        if (split_production) {
+            progressive_removed = strip_script_section(integration_script,
+                    "    /* A committed WPE frame can still be the compositor's uninitialised black",
+                    "    /* This is deliberately inside the already-visible Site View.");
+        }
         if (!g_web_address_bar_enabled) {
             address_removed = strip_script_section(integration_script,
                     "    /* This is deliberately inside the already-visible Site View.",
                     "    /* Telegram Web K scrolls chat lists and conversations inside nested,");
         }
-        if (!g_slack_captcha_probe_enabled) {
+        if (split_production) {
+            site_compat_removed = strip_script_section(integration_script,
+                    "    /* Telegram Web K scrolls chat lists and conversations inside nested,",
+                    "    /* Q20 media integration.");
+        } else if (!g_slack_captcha_probe_enabled) {
             /* BB10_BROWSER_INTEGRATION_SLACK_PROBE_STRIP_R1: keep the
              * interaction policy above this marker, but omit the dormant
              * multi-kilobyte diagnostic implementation before JSC parses the
@@ -14519,27 +14971,36 @@ static void browser_install_document_start_policy(void)
                 "        /* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_END_B261_R1 */");
         integration_script_length = strlen(integration_script);
 
-        /* Normal browsing injects the complete compatibility bundle only in
-         * the top document. The tiny child-frame white bootstrap above keeps
-         * iframe surfaces safe. Explicit Slack CAPTCHA diagnostics retain the
-         * former all-frame bundle because their probes run in provider frames. */
+        /* BB10_BROWSER_INTEGRATION_YOUTUBE_ALLOWLIST_B262_R1: normal
+         * production injects only the remaining YouTube top-document policy
+         * and keeps the exact runtime host/path guard as a second boundary.
+         * DOM-chrome, diagnostic probe and missing-split-asset fallbacks
+         * retain the complete global bundle, preserving rollback behaviour. */
         content = NULL;
         content = g_webkit_user_script_new_fn(integration_script,
-                injected_frames, 0, NULL, NULL);
+                injected_frames, 0, integration_allow_list, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u stripped_address=%u stripped_probe=%u stripped_legacy_media=%u path=%s features=progressive-white,%s,%s,qnx-native-media",
+        app_log("GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u split_production=%d allowlist=%s stripped_progressive=%u stripped_address=%u stripped_probe=%u stripped_site_compat=%u stripped_legacy_media=%u path=%s features=%s,%s,%s,qnx-native-media",
                 content ? 1 : 0,
                 injected_frames == 0 ? "all-diagnostic" : "top",
                 (unsigned int)integration_script_length,
                 (unsigned int)raw_length,
                 (unsigned int)BROWSER_INTEGRATION_SCRIPT_MAX_BYTES,
+                split_production ? 1 : 0,
+                split_production ?
+                    "youtube-top-document-native-url-plus-host-path" :
+                    "global-rollback",
+                (unsigned int)progressive_removed,
                 (unsigned int)address_removed,
                 (unsigned int)probe_removed,
+                (unsigned int)site_compat_removed,
                 (unsigned int)legacy_media_removed,
                 integration_script_path_used,
+                split_production ? "youtube-top-document-start" :
+                    "progressive-white",
                 g_chrome_view_active ? "external-chrome" :
                 (!g_web_address_bar_enabled ? "native-chrome" :
                  "dom-address"),
@@ -15881,10 +16342,12 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             g_state.browser_telegram_retry_pending = false;
             g_state.browser_telegram_retry_pending_started_ms = 0;
             g_timing_navigation_started_ms = now_ms();
-            startup_timing_log("event=NAV_START generation=%u uri=%s free_mb=%lld",
-                    g_browser_navigation_generation,
-                    log_uri,
-                    device_free_memory_mb());
+            if (g_startup_timing_enabled) {
+                startup_timing_log("event=NAV_START generation=%u uri=%s free_mb=%lld",
+                        g_browser_navigation_generation,
+                        log_uri,
+                        device_free_memory_mb());
+            }
             browser_live_benchmark_navigation_state("started", "load-start",
                     g_browser_navigation_generation,
                     g_state.browser_committed_url, false);
@@ -15928,18 +16391,21 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             /* COMMITTED is only a new renderer target, not proof of a painted
              * pixel. Keep the native white cover until the document visual
              * gate, FCP probe, or load-finished fallback retires it. */
-            startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
-                    g_browser_navigation_generation,
-                    g_timing_navigation_started_ms > 0 ?
-                    now_ms() - g_timing_navigation_started_ms : -1,
-                    log_uri,
-                    device_free_memory_mb());
+            browser_bind_loading_ready_push(&g_state);
+            if (g_startup_timing_enabled) {
+                startup_timing_log("event=NAV_COMMIT generation=%u nav_ms=%lld uri=%s free_mb=%lld",
+                        g_browser_navigation_generation,
+                        g_timing_navigation_started_ms > 0 ?
+                        now_ms() - g_timing_navigation_started_ms : -1,
+                        log_uri,
+                        device_free_memory_mb());
+            }
             browser_live_benchmark_navigation_state("committed", "load-commit",
                     g_browser_navigation_generation,
                     g_state.browser_committed_url, false);
             if (g_state.browser_load_progress_pct < 50) {
                 g_state.browser_load_progress_pct = 50;
-                g_native_overlay_dirty = true;
+                browser_mark_native_chrome_dirty();
             }
             set_browser_status(&g_state, "Committed");
             if (g_app_diagnostics_enabled) {
@@ -15995,18 +16461,23 @@ static void webkit_load_changed_cb(void *web_view, int load_event, void *user_da
             app_log("GATE5_LOAD_FINISHED title_length=%zu url=%s",
                     strlen(g_state.browser_title),
                     log_uri);
-            startup_timing_log("event=NAV_LOAD_FINISHED generation=%u nav_ms=%lld uri=%s free_mb=%lld",
-                    g_browser_navigation_generation,
-                    g_timing_navigation_started_ms > 0 ?
-                    now_ms() - g_timing_navigation_started_ms : -1,
-                    log_uri,
-                    device_free_memory_mb());
+            if (g_startup_timing_enabled) {
+                startup_timing_log("event=NAV_LOAD_FINISHED generation=%u nav_ms=%lld uri=%s free_mb=%lld",
+                        g_browser_navigation_generation,
+                        g_timing_navigation_started_ms > 0 ?
+                        now_ms() - g_timing_navigation_started_ms : -1,
+                        log_uri,
+                        device_free_memory_mb());
+            }
             browser_live_benchmark_navigation_state("finished", "load-finished",
                     g_browser_navigation_generation,
                     g_state.browser_committed_url, true);
-            app_log("GATE9_POST_LOAD_GRACE ms=%d soft_suspend_mb=%d hard_guard_mb=%d",
-                    BROWSER_GOV_POST_LOAD_GRACE_MS, browser_governor_suspend_mb(),
-                    g_state.browser_mem_guard_mb);
+            if (g_app_diagnostics_enabled) {
+                app_log("GATE9_POST_LOAD_GRACE ms=%d soft_suspend_mb=%d hard_guard_mb=%d",
+                        BROWSER_GOV_POST_LOAD_GRACE_MS,
+                        browser_governor_suspend_mb(),
+                        g_state.browser_mem_guard_mb);
+            }
             browser_apply_fast_page_policy("load-finished");
             if (g_app_diagnostics_enabled) {
                 /* Heavy Debug probes run from the 10s follow-up only after
@@ -16102,8 +16573,9 @@ static int webkit_load_failed_cb(void *web_view,
         g_loading_cover_retired = false;
         g_loading_cover_failed = true;
         g_loading_paint_probe_pending = false;
+        browser_reset_loading_ready_push();
         browser_set_native_overlay_alpha(255, "load-failed-white-cover");
-        g_native_overlay_dirty = true;
+        browser_mark_native_overlay_dirty();
         set_browser_status(&g_state, "Load failed: %s",
                 (error && error->message) ? error->message : "unknown");
         app_log("GATE5_LOAD_FAILED uri=%s message_present=%d",
@@ -16199,9 +16671,10 @@ static void browser_recover_after_web_process_death(const char *cause)
     g_loading_cover_retired = false;
     g_loading_surface_ready = false;
     browser_reset_loading_cover_retire();
+    browser_reset_loading_ready_push();
     g_loading_cover_started_ms = 0;
     g_loading_paint_probe_pending = false;
-    g_native_overlay_dirty = true;
+    browser_mark_native_overlay_dirty();
 
     /* Loading the crash page relaunches the WebProcess; if that relaunch also
      * dies, an unbounded loop respawns the process several times a second.
@@ -16895,7 +17368,10 @@ static void browser_force_repaint(const char *reason)
         g_state.browser_webview_reassert_due_ms = now_ms() + 16;
         g_state.browser_webview_reassert_pass = 0;
     }
-    g_native_overlay_dirty = true;
+    /* Repainting the hidden Site child does not change the already-opaque
+     * parent cover. Only the progress/chrome sibling needs a UI refresh;
+     * query_surface_size() promotes this to parent damage if EGL changed. */
+    browser_mark_native_chrome_dirty();
     g_native_surface_check_pending = true;
     browser_publish_scroll_metadata();
     if (bbutil_screen_context())
@@ -17118,7 +17594,9 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
     browser_sync_webview_destination(state, true,
             active ? "element-fullscreen-enter" :
                 "element-fullscreen-leave");
-    g_native_overlay_dirty = true;
+    /* Fullscreen only changes native chrome visibility. The parent remains
+     * either the current cover or its already-posted transparent buffer. */
+    browser_mark_native_chrome_dirty();
     app_log("GATE10_ELEMENT_FULLSCREEN active=%d reason=%s restore_top_tab=%d restore_chrome_toolbar=%d webview_inset=%d",
             active ? 1 : 0, reason ? reason : "webkit-signal",
             restore_top_tab ? 1 : 0,
@@ -18047,8 +18525,9 @@ static void webkit_ui_fullscreen_message_cb(void *manager,
             !g_jsc_value_is_number_fn(message_value) ||
             !g_jsc_value_to_int32_fn)
         return;
-    if (!browser_url_is_youtube_web(g_state.browser_committed_url)) {
-        app_log("GATE10_UI_FULLSCREEN_STATE rejected=non-youtube");
+    if (!browser_url_is_youtube_media_document(
+                g_state.browser_committed_url)) {
+        app_log("GATE10_UI_FULLSCREEN_STATE rejected=non-youtube-media-document");
         return;
     }
     active = (int)g_jsc_value_to_int32_fn(message_value);
@@ -18436,6 +18915,7 @@ static void connect_webkit_load_diagnostics(void *view)
 {
     char error[256];
     unsigned long input_focus_signal_id = 0;
+    unsigned long loading_ready_signal_id = 0;
     unsigned long ui_fullscreen_signal_id = 0;
     unsigned long media_pacing_signal_id = 0;
 #if BB10_BUILD_DIAGNOSTICS
@@ -18576,6 +19056,37 @@ static void connect_webkit_load_diagnostics(void *view)
                 input_focus_signal_id);
     } else if (view == g_webkit_view) {
         app_log("GATE9_INPUT_FOCUS_BRIDGE registered=0 connected=0 reason=api-missing");
+    }
+    if (view == g_webkit_view &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_to_string_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            loading_ready_signal_id = g_signal_connect_data_fn(manager,
+                    "script-message-received::"
+                    LOADING_READY_MESSAGE_HANDLER,
+                    (void *)webkit_loading_ready_message_cb,
+                    NULL,
+                    NULL,
+                    0);
+            if (loading_ready_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager, LOADING_READY_MESSAGE_HANDLER, NULL);
+            }
+        }
+        if (registered && loading_ready_signal_id)
+            g_loading_ready_handler_registered = true;
+        app_log("GATE0_LOADING_READY_BRIDGE registered=%d connected=%d signal_id=%lu payload=bb10-loading-ready-v1",
+                registered ? 1 : 0,
+                loading_ready_signal_id ? 1 : 0,
+                loading_ready_signal_id);
+    } else if (view == g_webkit_view) {
+        app_log("GATE0_LOADING_READY_BRIDGE registered=0 connected=0 reason=api-missing");
     }
     if (view == g_webkit_view &&
             g_webkit_web_view_get_user_content_manager_fn &&
@@ -20008,7 +20519,8 @@ static void query_surface_size(app_state_t *state)
         state->screen_height = height;
         state->browser_webview_destination_dirty = true;
         browser_sync_webview_destination(state, false, "surface-size");
-        g_native_overlay_dirty = true;
+        g_native_parent_surface_transparent = false;
+        browser_mark_native_overlay_dirty();
     }
 }
 
@@ -20062,7 +20574,8 @@ static void configure_native_overlay_window(void)
     } else {
         app_log("GATE6_NATIVE_OVERLAY_VISIBLE visible=%d", visible);
     }
-    g_native_overlay_dirty = true;
+    g_native_parent_surface_transparent = false;
+    browser_mark_native_overlay_dirty();
     g_native_surface_check_pending = true;
 }
 
@@ -21160,7 +21673,7 @@ static void draw_browser_top_tab(const app_state_t *state)
                 }
             }
             if (pressed_live)
-                g_native_overlay_dirty = true;
+                browser_mark_native_chrome_dirty();
         }
 
         /* b165: passive editor = sky-blue field without caret; the first
@@ -21328,6 +21841,26 @@ static void draw_loading_cover_progress(const app_state_t *state)
  * UI into a sibling Screen child with an explicit higher z-order instead.
  * The 96px surface leaves room for the 78px editor plus the 16px endpoint
  * marker below its 2px progress line; all unused pixels remain transparent. */
+static void browser_log_native_chrome_render_failure(const char *stage)
+{
+    long long now;
+
+    if (!g_app_diagnostics_enabled)
+        return;
+    now = now_ms();
+    if (g_native_chrome_render_last_failure_log_ms > 0 &&
+            now - g_native_chrome_render_last_failure_log_ms <
+                NATIVE_CHROME_RENDER_FAILURE_LOG_MS) {
+        g_native_chrome_render_suppressed_failure_logs++;
+        return;
+    }
+    app_log("GATE9_NATIVE_CHROME_RENDER stage=%s ok=0 suppressed=%u",
+            stage ? stage : "unknown",
+            g_native_chrome_render_suppressed_failure_logs);
+    g_native_chrome_render_last_failure_log_ms = now;
+    g_native_chrome_render_suppressed_failure_logs = 0;
+}
+
 static bool render_native_chrome_overlay(const app_state_t *state)
 {
     app_state_t chrome_state;
@@ -21339,7 +21872,7 @@ static bool render_native_chrome_overlay(const app_state_t *state)
         return false;
     }
     if (bbutil_begin_chrome_overlay() != EXIT_SUCCESS) {
-        app_log("GATE9_NATIVE_CHROME_RENDER begin=0");
+        browser_log_native_chrome_render_failure("begin");
         return false;
     }
 
@@ -21361,7 +21894,7 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     }
 
     if (bbutil_present_chrome_overlay() != EXIT_SUCCESS) {
-        app_log("GATE9_NATIVE_CHROME_RENDER present=0");
+        browser_log_native_chrome_render_failure("present");
         return false;
     }
     if (last_visible != (state->browser_top_tab_visible ? 1 : 0) ||
@@ -21378,7 +21911,38 @@ static bool render_native_chrome_overlay(const app_state_t *state)
     return true;
 }
 
-static void render_status(const app_state_t *state)
+static bool render_native_chrome_overlay_or_rearm(
+        const app_state_t *state)
+{
+    int retry_delay_ms;
+
+    if (render_native_chrome_overlay(state)) {
+        g_native_chrome_render_failure_streak = 0;
+        g_native_chrome_render_retry_due_ms = 0;
+        return true;
+    }
+    if (g_native_chrome_render_failure_streak < UINT_MAX)
+        g_native_chrome_render_failure_streak++;
+    if (g_native_chrome_render_failure_streak <= 1)
+        retry_delay_ms = 50;
+    else if (g_native_chrome_render_failure_streak == 2)
+        retry_delay_ms = 200;
+    else if (g_native_chrome_render_failure_streak == 3)
+        retry_delay_ms = 750;
+    else
+        retry_delay_ms = NATIVE_CHROME_RENDER_MAX_BACKOFF_MS;
+    g_native_chrome_render_retry_due_ms = now_ms() + retry_delay_ms;
+    /* begin/present failures can be transient on the QNX EGL path. Preserve
+     * damage, but let present_native_overlay enforce the bounded backoff. If
+     * the sibling vanished, promote the retry to the full parent fallback.
+     * bbutil's present path attempts to restore the default parent surface. */
+    g_native_chrome_dirty = true;
+    if (!browser_native_chrome_has_sibling())
+        g_native_parent_surface_dirty = true;
+    return false;
+}
+
+static void render_status(const app_state_t *state, bool render_chrome)
 {
     bbutil_native_gpu_frame_begin();
     glViewport(0, 0, state->screen_width, state->screen_height);
@@ -21390,7 +21954,8 @@ static void render_status(const app_state_t *state)
             draw_native_startup_splash(state);
         bbutil_swap();
         g_native_parent_surface_transparent = false;
-        render_native_chrome_overlay(state);
+        if (render_chrome)
+            render_native_chrome_overlay_or_rearm(state);
         return;
     }
 
@@ -21418,7 +21983,8 @@ static void render_status(const app_state_t *state)
         }
         bbutil_swap();
         g_native_parent_surface_transparent = false;
-        render_native_chrome_overlay(state);
+        if (render_chrome)
+            render_native_chrome_overlay_or_rearm(state);
         return;
     }
 
@@ -21441,7 +22007,8 @@ static void render_status(const app_state_t *state)
                 app_log("GATE10_NATIVE_PARENT_TRANSPARENT "
                         "marker=BB10_NATIVE_PARENT_TRANSPARENT_B252_R1");
             }
-            render_native_chrome_overlay(state);
+            if (render_chrome)
+                render_native_chrome_overlay_or_rearm(state);
             return;
         }
         glDisable(GL_SCISSOR_TEST);
@@ -21453,7 +22020,8 @@ static void render_status(const app_state_t *state)
 
         bbutil_swap();
         g_native_parent_surface_transparent = false;
-        render_native_chrome_overlay(state);
+        if (render_chrome)
+            render_native_chrome_overlay_or_rearm(state);
         return;
     }
 
@@ -21461,7 +22029,8 @@ static void render_status(const app_state_t *state)
 
     bbutil_swap();
     g_native_parent_surface_transparent = false;
-    render_native_chrome_overlay(state);
+    if (render_chrome)
+        render_native_chrome_overlay_or_rearm(state);
 }
 
 /* b80: the WPE page is a separate child Screen window. Re-swapping this
@@ -21469,14 +22038,34 @@ static void render_status(const app_state_t *state)
  * server; present it solely when the visible overlay state changes. */
 static bool present_native_overlay(app_state_t *state, bool force)
 {
-    if (!force && !g_native_overlay_dirty) {
+    bool sibling_available = browser_native_chrome_has_sibling();
+    bool parent_dirty = force || g_native_parent_surface_dirty;
+    bool chrome_dirty = force || g_native_chrome_dirty;
+    long long present_ms = now_ms();
+    bool chrome_deferred = !force && sibling_available && chrome_dirty &&
+        present_ms > 0 && g_native_chrome_render_retry_due_ms > present_ms;
+
+    /* Without the sibling, the toolbar/progress fallback is drawn into the
+     * full parent and must retain the legacy all-in-one redraw behavior. */
+    if (!sibling_available && chrome_dirty)
+        parent_dirty = true;
+    if (!parent_dirty && (!chrome_dirty || chrome_deferred)) {
         g_native_overlay_skip_count++;
         return false;
     }
 
-    render_status(state);
+    /* Clear the damage consumed by this pass before drawing. draw routines
+     * may request another chrome frame (for example a held button); clearing
+     * afterwards used to discard that request. */
+    g_native_parent_surface_dirty = false;
+    g_native_chrome_dirty = chrome_deferred;
+    if (parent_dirty) {
+        render_status(state, sibling_available && chrome_dirty &&
+                !chrome_deferred);
+    } else if (chrome_dirty && !chrome_deferred) {
+        render_native_chrome_overlay_or_rearm(state);
+    }
     state->frames++;
-    g_native_overlay_dirty = false;
     g_native_overlay_swap_count++;
     return true;
 }
@@ -21490,9 +22079,11 @@ static void log_native_overlay_stats_if_due(void)
         return;
     }
     g_native_overlay_last_stats_ms = now;
-    app_log("GATE9_NATIVE_OVERLAY loops=%llu swaps=%llu skipped=%llu dirty=%d",
+    app_log("GATE9_NATIVE_OVERLAY loops=%llu swaps=%llu skipped=%llu parent_dirty=%d chrome_dirty=%d marker=BB10_NATIVE_OVERLAY_DAMAGE_SPLIT_B262_R1",
             g_native_loop_count, g_native_overlay_swap_count,
-            g_native_overlay_skip_count, g_native_overlay_dirty ? 1 : 0);
+            g_native_overlay_skip_count,
+            g_native_parent_surface_dirty ? 1 : 0,
+            g_native_chrome_dirty ? 1 : 0);
     app_log("GATE9_NATIVE_UI_GPU batch_fences=%llu present_fences=%llu marker=BB10_NATIVE_UI_GPU_BATCH_V1",
             bbutil_native_gpu_batch_fence_count(),
             bbutil_native_gpu_present_fence_count());
@@ -21587,7 +22178,7 @@ static bool is_alt_key(int sym, int cap)
 
 static void browser_log_modifier_state(const char *reason)
 {
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_KEY_MODIFIERS shift=%d alt=%d mode=one-shot reason=%s",
             g_keyboard_shift_active ? 1 : 0,
             g_keyboard_alt_active ? 1 : 0,
@@ -21628,7 +22219,7 @@ static void browser_consume_sticky_modifiers(int sym, int cap)
         return;
     g_keyboard_shift_active = false;
     g_keyboard_alt_active = false;
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
     app_log("GATE9_KEY_MODIFIERS shift=0 alt=0 mode=one-shot reason=consumed sym=%d cap=%d",
             sym, cap);
 }
@@ -21972,7 +22563,7 @@ static void browser_url_insert_composed(app_state_t *state,
     browser_insert_composed_utf8(state->browser_url,
             sizeof(state->browser_url), &state->browser_url_cursor,
             characters, count);
-    g_native_overlay_dirty = true;
+    browser_mark_native_chrome_dirty();
 }
 
 static void browser_home_search_insert_composed(app_state_t *state,
@@ -21983,7 +22574,7 @@ static void browser_home_search_insert_composed(app_state_t *state,
     browser_insert_composed_utf8(state->browser_home_query,
             sizeof(state->browser_home_query),
             &state->browser_home_query_cursor, characters, count);
-    g_native_overlay_dirty = true;
+    browser_mark_native_parent_surface_dirty();
 }
 
 static void browser_deliver_composed_text(const char *operation,
@@ -22334,7 +22925,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
             (effective_modifiers & KEYMOD_ALT)) {
         browser_flush_hangul("ime-toggle");
         hangul_toggle();
-        g_native_overlay_dirty = true;
+        browser_mark_native_chrome_dirty();
         app_log("GATE9_HANGUL_TOGGLE mode=%s trigger=Alt+Enter",
                 hangul_enabled() ? "han" : "A");
         return;
@@ -22491,7 +23082,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
                         length - state->browser_home_query_cursor + 1);
                 state->browser_home_query_cursor = previous;
             }
-            g_native_overlay_dirty = true;
+            browser_mark_native_parent_surface_dirty();
             return;
         }
         if (ch) {
@@ -22510,7 +23101,7 @@ static void browser_handle_keyboard(app_state_t *state, int flags, int sym, int 
                 state->browser_home_query[
                     state->browser_home_query_cursor++] = ch;
             }
-            g_native_overlay_dirty = true;
+            browser_mark_native_parent_surface_dirty();
             return;
         }
         return;
@@ -24922,7 +25513,7 @@ static bool browser_handle_native_home_touch(app_state_t *state, int type,
                 state->browser_home_pressed_slot;
             if (inside != state->browser_home_press_inside) {
                 state->browser_home_press_inside = inside;
-                g_native_overlay_dirty = true;
+                browser_mark_native_parent_surface_dirty();
                 present_native_overlay(state, false);
             }
         }
@@ -24937,7 +25528,7 @@ static bool browser_handle_native_home_touch(app_state_t *state, int type,
             state->browser_home_pressed_slot = -1;
             state->browser_home_press_inside = false;
             state->browser_home_press_touch_id = -1;
-            g_native_overlay_dirty = true;
+            browser_mark_native_parent_surface_dirty();
             if (activate && g_native_home_sites[slot].url) {
                 app_log("GATE9_NATIVE_HOME action=open slot=%d site=%s phase=release",
                         slot + 1, g_native_home_sites[slot].name);
@@ -24977,7 +25568,7 @@ static bool browser_handle_native_home_touch(app_state_t *state, int type,
         state->browser_home_pressed_slot = slot;
         state->browser_home_press_inside = true;
         state->browser_home_press_touch_id = effective_touch_id;
-        g_native_overlay_dirty = true;
+        browser_mark_native_parent_surface_dirty();
         /* Paint the pressed frame before a very short tap can queue its
          * RELEASE in the same BPS batch. This is home-only, so it cannot add
          * work to WebKit scrolling or page input. */
@@ -24988,7 +25579,7 @@ static bool browser_handle_native_home_touch(app_state_t *state, int type,
     }
     if (state->browser_home_search_editing) {
         state->browser_home_search_editing = false;
-        g_native_overlay_dirty = true;
+        browser_mark_native_parent_surface_dirty();
     }
     return true;
 }
@@ -25024,6 +25615,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                                 BROWSER_CHROME_BUTTON_WIDTH) {
                         g_chrome_pressed_control = 1;
                         g_chrome_pressed_until_ms = now_ms() + 160;
+                        browser_mark_native_chrome_dirty();
                         present_native_overlay(state, false);
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=back point=%d,%d",
                                 x, y);
@@ -25036,6 +25628,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                                 BROWSER_CHROME_BUTTON_WIDTH) {
                         g_chrome_pressed_control = 3;
                         g_chrome_pressed_until_ms = now_ms() + 160;
+                        browser_mark_native_chrome_dirty();
                         present_native_overlay(state, false);
                         if (state->browser_load_in_progress &&
                                 g_webkit_web_view_stop_loading_fn &&
@@ -25051,7 +25644,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                              * Clear it here and let the icon flip back. */
                             state->browser_load_in_progress = false;
                             state->browser_load_progress_pct = 0;
-                            g_native_overlay_dirty = true;
+                            browser_mark_native_chrome_dirty();
                             set_browser_status(state, "Loading stopped");
                         } else {
                             app_log("GATE9_NATIVE_CHROME_COMMAND action=reload point=%d,%d",
@@ -25063,6 +25656,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                                 BROWSER_CHROME_BUTTON_WIDTH) {
                         g_chrome_pressed_control = 2;
                         g_chrome_pressed_until_ms = now_ms() + 160;
+                        browser_mark_native_chrome_dirty();
                         present_native_overlay(state, false);
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=forward point=%d,%d",
                                 x, y);
@@ -25079,6 +25673,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                          * level, a long press toggles this site's exception. */
                         g_chrome_pressed_control = 4;
                         g_chrome_pressed_until_ms = now_ms() + 160;
+                        browser_mark_native_chrome_dirty();
                         present_native_overlay(state, false);
                         app_log("GATE9_NATIVE_CHROME_COMMAND action=ad-filter point=%d,%d",
                                 x, y);
@@ -25092,7 +25687,7 @@ static bool browser_handle_touch_command(app_state_t *state, int type, int x,
                              * holding Backspace through a long address. */
                             state->browser_url[0] = '\0';
                             state->browser_url_cursor = 0;
-                            g_native_overlay_dirty = true;
+                            browser_mark_native_chrome_dirty();
                             set_browser_status(state, "Address cleared");
                             app_log("GATE9_NATIVE_URL_EDIT action=clear-all point=%d,%d",
                                     x, y);
@@ -25419,7 +26014,6 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
         int set_rc = -1;
         int never = SCREEN_SENSITIVITY_NEVER;
 
-        g_native_overlay_dirty = true;
         g_native_surface_check_pending = true;
 
         if (screen_get_event_property_pv(screen_event, SCREEN_PROPERTY_WINDOW,
@@ -25427,10 +26021,19 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
             app_log("GATE9_FOREIGN_WINDOW_CREATE no window handle errno=%d", errno);
             break;
         }
-        if (child_window == bbutil_screen_window() ||
-                child_window == bbutil_chrome_overlay_window()) {
+        if (child_window == bbutil_screen_window()) {
+            g_native_parent_surface_transparent = false;
+            browser_mark_native_overlay_dirty();
             break;
         }
+        if (child_window == bbutil_chrome_overlay_window()) {
+            browser_mark_native_chrome_dirty();
+            break;
+        }
+        /* A Site/media child joining the group does not invalidate the
+         * already-posted parent cover. Refresh only sibling chrome; the
+         * pending EGL size query promotes real parent recreation to damage. */
+        browser_mark_native_chrome_dirty();
         screen_get_window_property_iv(child_window, SCREEN_PROPERTY_SENSITIVITY, &sens_before);
         screen_get_window_property_iv(child_window, SCREEN_PROPERTY_ZORDER, &child_zorder);
         set_rc = screen_set_window_property_iv(child_window, SCREEN_PROPERTY_SENSITIVITY, &never);
@@ -25448,7 +26051,7 @@ static void handle_screen_event(bps_event_t *event, app_state_t *state)
     }
 
     if (!state->browser_ready) {
-        g_native_overlay_dirty = true;
+        browser_mark_native_parent_surface_dirty();
     }
 
     /* b88: raw MOVE logging used to format and buffer 100+ lines/sec while
@@ -26268,7 +26871,7 @@ static bool run_gl_upload_repro(app_state_t *state)
     app_log("GATE10_GLREPRO_START unpack_ext=%d mode=%s full_rect=%d skip_read=%d",
             has_unpack, config_buf, full_rect_mode ? 1 : 0, skip_readpixels ? 1 : 0);
     set_browser_status(state, "GL repro running...");
-    render_status(state);
+    render_status(state, true);
 
     /* alloc mode: the real browser death is glTexImage2D returning 0x505 on
      * fresh textures once ~29 live — reproduce by allocating many textures
@@ -26556,7 +27159,7 @@ int main(int argc, char *argv[])
             if (domain == screen_get_domain()) {
                 handle_screen_event(event, &g_state);
             } else if (domain == virtualkeyboard_get_domain()) {
-                g_native_overlay_dirty = true;
+                browser_mark_native_overlay_dirty();
                 g_native_surface_check_pending = true;
                 /* b60: the system keyboard is another GL client; pause our
                  * compositor while it animates so the driver never juggles
@@ -26568,7 +27171,7 @@ int main(int argc, char *argv[])
                     g_state.browser_vkb_resume_ms = now_ms() + 800;
                 }
             } else if (domain == navigator_get_domain()) {
-                g_native_overlay_dirty = true;
+                browser_mark_native_overlay_dirty();
                 g_native_surface_check_pending = true;
                 app_log("NAVIGATOR_EVENT code=%d", code);
                 browser_handle_navigator_lifecycle(&g_state, code);

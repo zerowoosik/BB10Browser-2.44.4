@@ -998,6 +998,14 @@ try {
         'pgo-general-core.html',
         'webfont-blocker.json'
     )
+    if ($BuildId -ge 262) {
+        # B262 keeps the all-page and site-specific document-start payloads
+        # separate from the YouTube-only compatibility bundle.
+        $packagedAssetNames += @(
+            'browser-common.js',
+            'browser-site-compat.js'
+        )
+    }
     $packagedLicenseNames = @(
         'AdGuardFilters-GPL-3.0.txt',
         'List-KR-GPL-3.0.txt'
@@ -1117,35 +1125,54 @@ try {
     }
     if ($BuildId -ge 261) {
         # Windows Git archive/export may apply core.autocrlf to unpinned text
-        # attributes. Normalize the document-start integration payload here so
-        # the audited byte ranges and the device runtime are host-independent.
-        $stagedIntegration =
-            Join-Path $staging 'assets\browser-integration.js'
-        $integrationBytesBefore =
-            (Get-Item -LiteralPath $stagedIntegration).Length
-        $integrationUtf8 = [Text.UTF8Encoding]::new($false, $true)
-        $stagedIntegrationText = $integrationUtf8.GetString(
-            [IO.File]::ReadAllBytes($stagedIntegration))
-        if ($stagedIntegrationText.Length -gt 0 -and
-                [int]$stagedIntegrationText[0] -eq 0xfeff) {
-            throw 'B261 browser integration must not contain a UTF-8 BOM'
+        # attributes. Normalize every active document-start asset so audited
+        # byte ranges and the device runtime are host-independent.
+        $documentStartAssetNames = if ($BuildId -ge 262) {
+            @(
+                'browser-common.js',
+                'browser-site-compat.js',
+                'browser-integration.js'
+            )
+        } else {
+            @('browser-integration.js')
         }
-        $stagedIntegrationText = $stagedIntegrationText.Replace(
-            "`r`n", "`n")
-        if ($stagedIntegrationText.IndexOf(
-                "`r", [StringComparison]::Ordinal) -ge 0) {
-            throw 'B261 browser integration contains an unsupported bare CR'
+        foreach ($documentStartAssetName in $documentStartAssetNames) {
+            $stagedDocumentStartAsset = Join-Path $staging (
+                "assets\$documentStartAssetName")
+            $documentStartBytesBefore =
+                (Get-Item -LiteralPath $stagedDocumentStartAsset).Length
+            $documentStartUtf8 = [Text.UTF8Encoding]::new($false, $true)
+            $stagedDocumentStartText = $documentStartUtf8.GetString(
+                [IO.File]::ReadAllBytes($stagedDocumentStartAsset))
+            if ($stagedDocumentStartText.Length -gt 0 -and
+                    [int]$stagedDocumentStartText[0] -eq 0xfeff) {
+                throw (
+                    "B$BuildId document-start asset must not contain a " +
+                    "UTF-8 BOM: $documentStartAssetName"
+                )
+            }
+            $stagedDocumentStartText = $stagedDocumentStartText.Replace(
+                "`r`n", "`n")
+            if ($stagedDocumentStartText.IndexOf(
+                    "`r", [StringComparison]::Ordinal) -ge 0) {
+                throw (
+                    "B$BuildId document-start asset contains an unsupported " +
+                    "bare CR: $documentStartAssetName"
+                )
+            }
+            [IO.File]::WriteAllText(
+                $stagedDocumentStartAsset,
+                $stagedDocumentStartText,
+                [Text.UTF8Encoding]::new($false))
+            $documentStartBytesAfter =
+                (Get-Item -LiteralPath $stagedDocumentStartAsset).Length
+            Write-Output (
+                "B$($BuildId)_DOCUMENT_START_LF_NORMALIZED " +
+                "asset=$documentStartAssetName " +
+                "before=$documentStartBytesBefore " +
+                "after=$documentStartBytesAfter"
+            )
         }
-        [IO.File]::WriteAllText(
-            $stagedIntegration,
-            $stagedIntegrationText,
-            [Text.UTF8Encoding]::new($false))
-        $integrationBytesAfter =
-            (Get-Item -LiteralPath $stagedIntegration).Length
-        Write-Output (
-            'B261_INTEGRATION_LF_NORMALIZED ' +
-            "before=$integrationBytesBefore after=$integrationBytesAfter"
-        )
     }
     foreach ($licenseName in $packagedLicenseNames) {
         Copy-Item -LiteralPath (Join-Path $archivedLicenses $licenseName) `
@@ -5382,6 +5409,53 @@ try {
     if ([Regex]::Matches($descriptorText,
             [regex]::Escape($descriptorLibraryEnv)).Count -ne 1) {
         throw 'BAR descriptor must contain exactly one LD_LIBRARY_PATH anchor'
+    }
+    if ($BuildId -ge 262) {
+        $integrationAssetRow =
+            '    <asset path="assets/browser-integration.js">assets/browser-integration.js</asset>'
+        $commonAssetRow =
+            '    <asset path="assets/browser-common.js">assets/browser-common.js</asset>'
+        $siteCompatAssetRow =
+            '    <asset path="assets/browser-site-compat.js">assets/browser-site-compat.js</asset>'
+        $integrationAssetCount = [Regex]::Matches(
+            $descriptorText,
+            [regex]::Escape($integrationAssetRow)).Count
+        $commonAssetCount = [Regex]::Matches(
+            $descriptorText,
+            [regex]::Escape($commonAssetRow)).Count
+        $siteCompatAssetCount = [Regex]::Matches(
+            $descriptorText,
+            [regex]::Escape($siteCompatAssetRow)).Count
+        if ($integrationAssetCount -ne 1 -or
+                $commonAssetCount -notin @(0, 1) -or
+                $siteCompatAssetCount -notin @(0, 1) -or
+                $commonAssetCount -ne $siteCompatAssetCount) {
+            throw (
+                'B262 source descriptor split-asset contract mismatch: ' +
+                "integration=$integrationAssetCount " +
+                "common=$commonAssetCount site_compat=$siteCompatAssetCount"
+            )
+        }
+        if ($commonAssetCount -eq 0) {
+            $descriptorLineEnding = if ($descriptorText.Contains("`r`n")) {
+                "`r`n"
+            } else {
+                "`n"
+            }
+            $descriptorText = $descriptorText.Replace(
+                $integrationAssetRow,
+                $integrationAssetRow + $descriptorLineEnding +
+                    $commonAssetRow + $descriptorLineEnding +
+                    $siteCompatAssetRow)
+        }
+        if ([Regex]::Matches(
+                $descriptorText,
+                [regex]::Escape($commonAssetRow)).Count -ne 1 -or
+                [Regex]::Matches(
+                    $descriptorText,
+                    [regex]::Escape($siteCompatAssetRow)).Count -ne 1) {
+            throw 'B262 descriptor must contain each split asset exactly once'
+        }
     }
     if ($RequireE2PgoGenerate) {
         $descriptorPgoEnv =

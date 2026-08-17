@@ -42,6 +42,53 @@ function Get-RunMetrics {
         Sort-Object Name -Descending | Select-Object -First 1
     if (-not $dir) { return $null }
     $metrics = [ordered]@{ run_dir = $dir.Name }
+    $siteResult = $null
+    $resultPath = Join-Path $dir.FullName 'result.json'
+    if (Test-Path $resultPath) {
+        try {
+            $siteResult = Get-Content $resultPath -Raw | ConvertFrom-Json
+        }
+        catch {
+            $metrics.process_attribution_ready = $false
+            $metrics.process_attribution_error = 'result-json-invalid'
+        }
+    }
+    if ($siteResult) {
+        foreach ($identityName in @(
+                'run_token',
+                'navigation_generation',
+                'harness_source_sha256')) {
+            $identityProperty = $siteResult.PSObject.Properties[$identityName]
+            if ($null -ne $identityProperty) {
+                $metrics[$identityName] = $identityProperty.Value
+            }
+        }
+        $attributionProperty =
+            $siteResult.PSObject.Properties['process_attribution_ready']
+        if ($null -ne $attributionProperty) {
+            $metrics.process_attribution_ready =
+                [bool]$attributionProperty.Value
+        }
+        foreach ($cpuName in @(
+                'ui_cpu_s',
+                'site_web_cpu_s',
+                'web_auxiliary_cpu_s',
+                'web_cpu_s',
+                'network_cpu_s',
+                'browser_cpu_s')) {
+            $cpuProperty = $siteResult.PSObject.Properties[$cpuName]
+            if ($null -ne $cpuProperty -and $null -ne $cpuProperty.Value) {
+                $parsedCpu = 0.0
+                if ([double]::TryParse(
+                        "$($cpuProperty.Value)",
+                        [Globalization.NumberStyles]::Float,
+                        [Globalization.CultureInfo]::InvariantCulture,
+                        [ref]$parsedCpu) -and $parsedCpu -ge 0.0) {
+                    $metrics[$cpuName] = [Math]::Round($parsedCpu, 6)
+                }
+            }
+        }
+    }
     $timingPath = Join-Path $dir.FullName 'timing.log'
     if (Test-Path $timingPath) {
         $timing = Get-Content $timingPath
@@ -67,7 +114,9 @@ function Get-RunMetrics {
         }
     }
     $cpuPath = Join-Path $dir.FullName 'cpu-usage.log'
-    if (Test-Path $cpuPath) {
+    # Backward-compatible fallback for pre-v2 SiteTest results. New evidence
+    # always supplies the sum of all exact WebProcess PIDs in result.json.
+    if (-not $metrics.Contains('web_cpu_s') -and (Test-Path $cpuPath)) {
         $web = @(Get-Content $cpuPath | Where-Object { $_ -match 'WPEWebProcess' }) |
             Select-Object -First 1
         if ($web) {
@@ -99,6 +148,45 @@ function Get-Mad { param([double[]]$Values)
     $median = Get-Median $Values
     if ($null -eq $median) { return $null }
     return Get-Median @($Values | ForEach-Object { [Math]::Abs($_ - $median) })
+}
+
+function Get-AbbaPairedDeltas {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Runs,
+        [Parameter(Mandatory = $true)][string]$Metric,
+        [Parameter(Mandatory = $true)][int]$BlockCount
+    )
+
+    $deltas = [Collections.Generic.List[double]]::new()
+    foreach ($block in 1..$BlockCount) {
+        # Keep the original four positions, including failed records. Filtering
+        # first can incorrectly pair B2 with A1 when B1 or A2 failed.
+        $blockRuns = @($Runs | Where-Object { $_.block -eq $block } |
+            Sort-Object run)
+        if ($blockRuns.Count -ne 4) {
+            throw "ABBA block must retain exactly four original run records block=$block count=$($blockRuns.Count)"
+        }
+        foreach ($pair in @(
+                [pscustomobject]@{ A = 0; B = 1 },
+                [pscustomobject]@{ A = 3; B = 2 })) {
+            $aRun = $blockRuns[$pair.A]
+            $bRun = $blockRuns[$pair.B]
+            if ($aRun.arm -cne 'A' -or $bRun.arm -cne 'B') {
+                throw "ABBA arm order mismatch block=$block"
+            }
+            if ([bool]$aRun.failed -or [bool]$bRun.failed) { continue }
+            $aMetric = $aRun.PSObject.Properties[$Metric]
+            $bMetric = $bRun.PSObject.Properties[$Metric]
+            if ($null -eq $aMetric -or $null -eq $bMetric -or
+                    $null -eq $aMetric.Value -or
+                    $null -eq $bMetric.Value) {
+                continue
+            }
+            $deltas.Add(
+                [double]$bMetric.Value - [double]$aMetric.Value)
+        }
+    }
+    @($deltas.ToArray())
 }
 
 $runs = New-Object System.Collections.ArrayList
@@ -136,7 +224,9 @@ foreach ($block in 1..$Blocks) {
             arm = $arm
             value = $value
             failed = $runFailed -or ($null -eq $metrics) -or
-                (-not $metrics.Contains('load_ms'))
+                (-not $metrics.Contains('load_ms')) -or
+                ($metrics.Contains('process_attribution_ready') -and
+                    -not [bool]$metrics.process_attribution_ready)
         }
         if ($metrics) { foreach ($k in $metrics.Keys) { $record[$k] = $metrics[$k] } }
         [void]$runs.Add([pscustomobject]$record)
@@ -157,24 +247,23 @@ $summary = [ordered]@{
     total_runs = $runs.Count
     valid_runs = $valid.Count
 }
-foreach ($metric in @('load_ms', 'commit_ms', 'cover_ms', 'web_cpu_s')) {
+foreach ($metric in @(
+        'load_ms',
+        'commit_ms',
+        'cover_ms',
+        'ui_cpu_s',
+        'site_web_cpu_s',
+        'web_auxiliary_cpu_s',
+        'web_cpu_s',
+        'network_cpu_s',
+        'browser_cpu_s')) {
     $a = @($valid | Where-Object { $_.arm -eq 'A' -and $null -ne $_.$metric } |
         ForEach-Object { [double]$_.$metric })
     $b = @($valid | Where-Object { $_.arm -eq 'B' -and $null -ne $_.$metric } |
         ForEach-Object { [double]$_.$metric })
     if ($a.Count -eq 0 -or $b.Count -eq 0) { continue }
-    # Paired deltas: within each ABBA block pair A1-B1 and B2-A2 by adjacency.
-    $deltas = @()
-    foreach ($block in 1..$Blocks) {
-        $blockRuns = @($valid | Where-Object { $_.block -eq $block -and
-            $null -ne $_.$metric } | Sort-Object run)
-        $blockA = @($blockRuns | Where-Object arm -eq 'A')
-        $blockB = @($blockRuns | Where-Object arm -eq 'B')
-        $pairCount = [Math]::Min($blockA.Count, $blockB.Count)
-        for ($i = 0; $i -lt $pairCount; $i++) {
-            $deltas += [double]$blockB[$i].$metric - [double]$blockA[$i].$metric
-        }
-    }
+    $deltas = @(Get-AbbaPairedDeltas -Runs $runs -Metric $metric `
+        -BlockCount $Blocks)
     $summary["${metric}_A_raw"] = $a
     $summary["${metric}_B_raw"] = $b
     $summary["${metric}_A_median"] = Get-Median $a

@@ -80,6 +80,7 @@ param(
     [switch]$WaitForCaptchaResponse,
     [switch]$LeaveAppRunning,
     [switch]$PrivacySelfTest,
+    [switch]$AttributionSelfTest,
     [ValidateRange(20, 1800)]
     [int]$WaitSeconds = 75,
     [string]$DName = 'com.example.BB10Browser44Debug.testRel_wser44Debug60981b5b',
@@ -95,9 +96,14 @@ $settingsHelper = Join-Path $root 'tools\device\SettingsFile.ps1'
 $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
+$harnessSourceSha256 = (Get-FileHash -LiteralPath $PSCommandPath `
+    -Algorithm SHA256).Hash.ToLowerInvariant()
 $remoteDir = '/accounts/1000/shared/misc/BB10Browser44'
 $remoteSettings = "$remoteDir/settings.conf"
 $stamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+$runToken = "wpe2444-site-$stamp"
+$processWatcherMaxSeconds = [int]$WaitSeconds + 180
+$processWatcherMaxSamples = [int]$WaitSeconds + 180
 $safeName = ($Name -replace '[^A-Za-z0-9_.-]', '_')
 $remoteBackup = "$remoteDir/settings.pre-site-test-$stamp.conf"
 $remoteRestoreTemp = "$remoteDir/settings.restore-site-test-$stamp.conf"
@@ -132,19 +138,36 @@ $domDump = Join-Path $work 'dom-dump.html'
 $slackCaptchaLog = Join-Path $work 'slack-captcha.log'
 $remoteDomDump = "/accounts/1000/appdata/$DName/data/logs/dom-dump.html"
 $remoteProcessMap = "/var/tmp/bb10browser44-site-test-$stamp-webprocess-map.log"
+$remoteProcessLifecycle =
+    "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle.log"
+$remoteProcessLifecycleStop =
+    "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle.stop"
+$remoteProcessLifecycleSample =
+    "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle-sample.log"
+$remoteProcessLifecycleState =
+    "/var/tmp/bb10browser44-site-test-$stamp-process-lifecycle-state.log"
 $remoteMemoryProcessSample =
     "/var/tmp/bb10browser44-site-test-$stamp-process-sample.log"
 $remoteCpuProcessSample =
     "/var/tmp/bb10browser44-site-test-$stamp-cpu-sample.log"
 $remoteSlackCaptchaLog = '/dev/shmem/bb10browser44-slack-captcha.log'
 $resultJson = Join-Path $work 'result.json'
+$processLifecycleLog = Join-Path $work 'process-lifecycle.log'
 $preserveDeviceArtifactsEffective =
     [bool]($PreserveDeviceArtifacts -or $NoDeviceDeletion)
 
 if ($RecaptchaHandshakeTimeoutMs -ne 0 -and
-    $RecaptchaHandshakeTimeoutMs -lt 30000) {
+        $RecaptchaHandshakeTimeoutMs -lt 30000) {
     throw 'RecaptchaHandshakeTimeoutMs must be 0 (preserve current setting) or at least 30000'
 }
+if ($DName -cnotmatch '^[A-Za-z0-9._-]{1,200}$') {
+    throw 'DName contains characters that are unsafe for exact process attribution'
+}
+$deviceUiImage = $DName
+$deviceWebImage =
+    "/apps/$DName/native/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
+$deviceNetworkImage =
+    "/apps/$DName/native/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
 if ($RequireCaptchaResponse -and -not $SlackCaptchaProbe) {
     throw 'RequireCaptchaResponse requires SlackCaptchaProbe'
 }
@@ -342,6 +365,859 @@ function Get-TimingNavigationEvents {
     return @($records)
 }
 
+function Get-ExactCoreProcesses {
+    param(
+        [AllowNull()][AllowEmptyCollection()][object[]]$Lines,
+        [Parameter(Mandatory = $true)][string]$ProcessDName
+    )
+
+    $uiImage = $ProcessDName
+    $webImage =
+        "/apps/$ProcessDName/native/libexec/wpe-webkit-2.0/WPEWebProcess.bin"
+    $networkImage =
+        "/apps/$ProcessDName/native/libexec/wpe-webkit-2.0/WPENetworkProcess.bin"
+    $records = [Collections.Generic.List[object]]::new()
+    foreach ($lineObject in @($Lines)) {
+        $line = "$lineObject"
+        if ($line -notmatch '^\s*(?<pid>[0-9]+)\s+(?<image>\S+)') {
+            continue
+        }
+        $processPid = [int64]$Matches['pid']
+        $image = $Matches['image']
+        $role = if ($image -ceq $uiImage) {
+            'ui'
+        }
+        elseif ($image -ceq $webImage) {
+            'web'
+        }
+        elseif ($image -ceq $networkImage) {
+            'network'
+        }
+        else {
+            ''
+        }
+        if ($role) {
+            $records.Add([pscustomobject]@{
+                    Role = $role
+                    Pid = $processPid
+                    Image = $image
+                    Line = $line
+                })
+        }
+    }
+    @($records.ToArray() | Sort-Object Role, Pid)
+}
+
+function Get-SiblingBrowserProcesses {
+    param(
+        [AllowNull()][AllowEmptyCollection()][object[]]$Lines,
+        [Parameter(Mandatory = $true)][string]$TargetDName
+    )
+
+    $records = [Collections.Generic.List[object]]::new()
+    foreach ($lineObject in @($Lines)) {
+        $line = "$lineObject"
+        if ($line -notmatch '^\s*(?<pid>[0-9]+)\s+(?<image>\S+)') {
+            continue
+        }
+        $processPid = [int64]$Matches['pid']
+        $image = $Matches['image']
+        $candidateDName = ''
+        if ($image -match
+                '^(?<dname>com[.]example[.]BB10Browser44[A-Za-z0-9._-]*)$') {
+            $candidateDName = $Matches['dname']
+        }
+        elseif ($image -match
+                '^/apps/(?<dname>com[.]example[.]BB10Browser44[A-Za-z0-9._-]*)/native(?:/|$)') {
+            $candidateDName = $Matches['dname']
+        }
+        if ($candidateDName -and $candidateDName -cne $TargetDName) {
+            $records.Add([pscustomobject]@{
+                    DName = $candidateDName
+                    Pid = $processPid
+                    Image = $image
+                    Line = $line
+                })
+        }
+    }
+    @($records.ToArray() | Sort-Object DName, Pid)
+}
+
+function Convert-PidinCpuDurationSeconds {
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $value = 0.0
+    $trimmed = $Text.Trim()
+    if ([double]::TryParse(
+            $trimmed,
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$value)) {
+        if ($value -ge 0.0 -and -not [double]::IsNaN($value) -and
+                -not [double]::IsInfinity($value)) {
+            return [double]$value
+        }
+        return $null
+    }
+    if ($trimmed -match '^(?<milliseconds>[0-9]+(?:\.[0-9]+)?)ms$') {
+        return [double]::Parse(
+            $Matches['milliseconds'],
+            [Globalization.CultureInfo]::InvariantCulture) / 1000.0
+    }
+    if ($trimmed -notmatch
+            '^(?:(?<hours>[0-9]+)h)?(?:(?<minutes>[0-9]+)m)?(?:(?<seconds>[0-9]+(?:\.[0-9]+)?)s)?$') {
+        return $null
+    }
+    if (-not $Matches['hours'] -and -not $Matches['minutes'] -and
+            -not $Matches['seconds']) {
+        return $null
+    }
+    $seconds = 0.0
+    if ($Matches['hours']) {
+        $seconds += 3600.0 * [double]$Matches['hours']
+    }
+    if ($Matches['minutes']) {
+        $seconds += 60.0 * [double]$Matches['minutes']
+    }
+    if ($Matches['seconds']) {
+        $seconds += [double]::Parse(
+            $Matches['seconds'],
+            [Globalization.CultureInfo]::InvariantCulture)
+    }
+    [double]$seconds
+}
+
+function Convert-CpuUsageEvidence {
+    param(
+        [AllowNull()][AllowEmptyCollection()][object[]]$Lines,
+        [Parameter(Mandatory = $true)][object[]]$Inventory
+    )
+
+    $errors = [Collections.Generic.List[string]]::new()
+    $records = [Collections.Generic.List[object]]::new()
+    $inventoryByPid = @{}
+    foreach ($process in $Inventory) {
+        $inventoryByPid["$($process.Pid)"] = $process
+    }
+    $seen = @{}
+    foreach ($lineObject in @($Lines)) {
+        $line = "$lineObject"
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $parts = @($line -split ',', 4)
+        if ($parts.Count -ne 4) {
+            $errors.Add('cpu-row-field-count-invalid')
+            continue
+        }
+        $processPid = 0L
+        if (-not [int64]::TryParse(
+                $parts[0].Trim(), [ref]$processPid)) {
+            $errors.Add('cpu-row-pid-invalid')
+            continue
+        }
+        $pidKey = "$processPid"
+        if (-not $inventoryByPid.ContainsKey($pidKey)) {
+            $errors.Add("cpu-row-unattributed-pid:$processPid")
+            continue
+        }
+        if ($seen.ContainsKey($pidKey)) {
+            $errors.Add("cpu-row-duplicate-pid:$processPid")
+            continue
+        }
+        $seen[$pidKey] = $true
+        $process = $inventoryByPid[$pidKey]
+        $reportedImage = $parts[1].Trim()
+        $reportedCanonicalImage = $reportedImage.TrimStart('/')
+        $inventoryCanonicalImage = $process.Image.TrimStart('/')
+        # QNX reports the UI differently in the two pidin views used here:
+        # `pidin ar` names it by DName, while `%n` returns its exact sandboxed
+        # executable. Both forms below retain the full package identity. Web
+        # and Network must continue to match their exact /apps executable.
+        $imageMatches = if ($process.Role -ceq 'ui') {
+            $expectedUiCpuImage =
+                "accounts/1000/appdata/$($process.Image)/app/native/BB10Browser44"
+            $reportedCanonicalImage -ceq $inventoryCanonicalImage -or
+                $reportedCanonicalImage -ceq $expectedUiCpuImage
+        }
+        else {
+            $reportedCanonicalImage -ceq $inventoryCanonicalImage
+        }
+        if (-not $imageMatches) {
+            $errors.Add("cpu-row-image-mismatch:$processPid")
+            continue
+        }
+        $userSeconds = Convert-PidinCpuDurationSeconds -Text $parts[2]
+        $systemSeconds = Convert-PidinCpuDurationSeconds -Text $parts[3]
+        if ($null -eq $userSeconds -or $null -eq $systemSeconds) {
+            $errors.Add("cpu-row-duration-invalid:$processPid")
+            continue
+        }
+        $records.Add([pscustomobject]@{
+                role = $process.Role
+                pid = [int64]$process.Pid
+                image = $process.Image
+                reported_image = $reportedImage
+                user_seconds = [Math]::Round([double]$userSeconds, 6)
+                system_seconds = [Math]::Round([double]$systemSeconds, 6)
+                total_seconds = [Math]::Round(
+                    [double]$userSeconds + [double]$systemSeconds, 6)
+            })
+    }
+    [pscustomobject]@{
+        Records = @($records.ToArray() | Sort-Object role, pid)
+        Errors = @($errors.ToArray())
+    }
+}
+
+function Convert-ProcessLifecycleEvidence {
+    param(
+        [AllowNull()][AllowEmptyCollection()][object[]]$Lines,
+        [Parameter(Mandatory = $true)][string]$ExpectedRunToken,
+        [Parameter(Mandatory = $true)][string]$ProcessDName
+    )
+
+    $errors = [Collections.Generic.List[string]]::new()
+    $snapshots = [Collections.Generic.List[object]]::new()
+    $watcherBeginCount = 0
+    $watcherEndCount = 0
+    $watcherEndReason = ''
+    $current = $null
+    foreach ($lineObject in @($Lines)) {
+        $line = "$lineObject"
+        if ($line -match '^PROCESS_WATCHER_BEGIN\s+run_token=(\S+)\s+poll_ms=([0-9]+)$') {
+            $watcherBeginCount++
+            if ($Matches[1] -cne $ExpectedRunToken) {
+                $errors.Add('watcher-begin-run-token-mismatch')
+            }
+            continue
+        }
+        if ($line -match
+                '^PROCESS_WATCHER_END\s+run_token=(\S+)\s+samples=([0-9]+)\s+reason=(stop-file|deadline)$') {
+            $watcherEndCount++
+            if ($Matches[1] -cne $ExpectedRunToken) {
+                $errors.Add('watcher-end-run-token-mismatch')
+            }
+            $watcherEndReason = $Matches[3]
+            continue
+        }
+        if ($line -match
+                '^PROCESS_SNAPSHOT_BEGIN\s+run_token=(\S+)\s+sample=([0-9]+)\s+phase=([a-z-]+)\s+generation=(-?[0-9]+)$') {
+            if ($null -ne $current) {
+                $errors.Add('nested-process-snapshot')
+            }
+            if ($Matches[1] -cne $ExpectedRunToken) {
+                $errors.Add('snapshot-begin-run-token-mismatch')
+            }
+            $current = [pscustomobject]@{
+                RunToken = $Matches[1]
+                Sample = [int64]$Matches[2]
+                Phase = $Matches[3]
+                Generation = [int64]$Matches[4]
+                Processes = [Collections.Generic.List[object]]::new()
+            }
+            continue
+        }
+        if ($line -match
+                '^PROCESS_PID\s+role=(ui|web|network)\s+pid=([0-9]+)\s+state=(active|stopped|unknown)\s+image=(\S+)$') {
+            if ($null -eq $current) {
+                $errors.Add('process-pid-outside-snapshot')
+                continue
+            }
+            $role = $Matches[1]
+            $processPid = [int64]$Matches[2]
+            $state = $Matches[3]
+            $image = $Matches[4]
+            $validated = @(Get-ExactCoreProcesses `
+                -Lines @("$processPid $image") -ProcessDName $ProcessDName)
+            if ($validated.Count -ne 1 -or
+                    $validated[0].Role -cne $role) {
+                $errors.Add(
+                    "process-pid-image-role-mismatch:$processPid")
+                continue
+            }
+            $current.Processes.Add([pscustomobject]@{
+                    role = $role
+                    pid = $processPid
+                    state = $state
+                    image = $image
+                })
+            continue
+        }
+        if ($line -match
+                '^PROCESS_SNAPSHOT_END\s+run_token=(\S+)\s+sample=([0-9]+)$') {
+            if ($null -eq $current) {
+                $errors.Add('snapshot-end-without-begin')
+                continue
+            }
+            if ($Matches[1] -cne $ExpectedRunToken -or
+                    [int64]$Matches[2] -ne $current.Sample) {
+                $errors.Add('snapshot-end-identity-mismatch')
+            }
+            $snapshots.Add([pscustomobject]@{
+                    run_token = $current.RunToken
+                    sample = $current.Sample
+                    phase = $current.Phase
+                    generation = $current.Generation
+                    processes = @($current.Processes.ToArray() |
+                        Sort-Object role, pid)
+                })
+            $current = $null
+            continue
+        }
+        if ($line -match '^PROCESS_(?:WATCHER|SNAPSHOT|PID|SAMPLE)_') {
+            $errors.Add('unrecognized-process-lifecycle-record')
+        }
+    }
+    if ($null -ne $current) {
+        $errors.Add('unterminated-process-snapshot')
+    }
+    if ($watcherBeginCount -ne 1) {
+        $errors.Add("watcher-begin-count:$watcherBeginCount")
+    }
+    if ($watcherEndCount -ne 1) {
+        $errors.Add("watcher-end-count:$watcherEndCount")
+    }
+    [pscustomobject]@{
+        Snapshots = @($snapshots.ToArray())
+        Errors = @($errors.ToArray())
+        WatcherBeginCount = $watcherBeginCount
+        WatcherEndCount = $watcherEndCount
+        WatcherEndReason = $watcherEndReason
+    }
+}
+
+function Get-ProcessAttributionSummary {
+    param(
+        [Parameter(Mandatory = $true)][object]$LifecycleEvidence,
+        [Parameter(Mandatory = $true)][object]$CpuEvidence,
+        [Parameter(Mandatory = $true)][object[]]$FinalInventory,
+        [Parameter(Mandatory = $true)][int64]$NavigationGeneration,
+        [Parameter(Mandatory = $true)][string]$ExpectedRunToken
+    )
+
+    $errors = [Collections.Generic.List[string]]::new()
+    foreach ($message in @($LifecycleEvidence.Errors + $CpuEvidence.Errors)) {
+        $errors.Add("$message")
+    }
+    if ($LifecycleEvidence.WatcherEndReason -cne 'stop-file') {
+        $errors.Add(
+            "watcher-end-reason:$($LifecycleEvidence.WatcherEndReason)")
+    }
+    if ($NavigationGeneration -lt 0) {
+        $errors.Add('navigation-generation-missing')
+    }
+
+    $snapshots = @($LifecycleEvidence.Snapshots)
+    $phaseSpecs = @(
+        [pscustomobject]@{ Name = 'launch'; GenerationScoped = $false },
+        [pscustomobject]@{ Name = 'nav-start'; GenerationScoped = $true },
+        [pscustomobject]@{ Name = 'nav-commit'; GenerationScoped = $true },
+        [pscustomobject]@{ Name = 'nav-load-finished'; GenerationScoped = $true },
+        [pscustomobject]@{ Name = 'final'; GenerationScoped = $true }
+    )
+    $phaseMaps = [Collections.Generic.List[object]]::new()
+    $phaseSnapshotByName = @{}
+    foreach ($spec in $phaseSpecs) {
+        $matches = @($snapshots | Where-Object {
+                $_.phase -ceq $spec.Name -and
+                (-not $spec.GenerationScoped -or
+                    $_.generation -eq $NavigationGeneration)
+            })
+        $snapshot = $matches | Select-Object -Last 1
+        if ($null -eq $snapshot) {
+            $errors.Add("phase-snapshot-missing:$($spec.Name)")
+            $phaseMaps.Add([pscustomobject][ordered]@{
+                    phase = $spec.Name
+                    run_token = $ExpectedRunToken
+                    generation = $(if ($spec.GenerationScoped) {
+                        $NavigationGeneration
+                    } else { -1 })
+                    sample = -1
+                    ui_pids = @()
+                    active_ui_pids = @()
+                    stopped_ui_pids = @()
+                    unknown_ui_pids = @()
+                    site_web_pids = @()
+                    cached_web_pids = @()
+                    unknown_web_pids = @()
+                    network_pids = @()
+                    active_network_pids = @()
+                    stopped_network_pids = @()
+                    unknown_network_pids = @()
+                    complete = $false
+                })
+            continue
+        }
+        $phaseSnapshotByName[$spec.Name] = $snapshot
+        $uiPids = [int64[]]@($snapshot.processes |
+            Where-Object { $_.role -ceq 'ui' } |
+            ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $activeUiPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'ui' -and $_.state -ceq 'active'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $stoppedUiPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'ui' -and $_.state -ceq 'stopped'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $unknownUiPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'ui' -and $_.state -ceq 'unknown'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $networkPids = [int64[]]@($snapshot.processes |
+            Where-Object { $_.role -ceq 'network' } |
+            ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $activeNetworkPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'network' -and $_.state -ceq 'active'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $stoppedNetworkPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'network' -and $_.state -ceq 'stopped'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $unknownNetworkPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'network' -and $_.state -ceq 'unknown'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $activeWebPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'web' -and $_.state -ceq 'active'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $cachedWebPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'web' -and $_.state -ceq 'stopped'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $unknownWebPids = [int64[]]@($snapshot.processes |
+            Where-Object {
+                $_.role -ceq 'web' -and $_.state -ceq 'unknown'
+            } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+        $siteWebPids = if ($spec.Name -ceq 'launch') {
+            [int64[]]@()
+        }
+        elseif ($activeWebPids.Count -eq 1) {
+            [int64[]]@($activeWebPids[0])
+        }
+        else {
+            [int64[]]@()
+        }
+        $phaseComplete = if ($spec.Name -ceq 'launch') {
+            $uiPids.Count -eq 1 -and $activeUiPids.Count -eq 1
+        }
+        else {
+            $uiPids.Count -eq 1 -and $activeUiPids.Count -eq 1 -and
+                $networkPids.Count -eq 1 -and
+                $activeNetworkPids.Count -eq 1 -and
+                $activeWebPids.Count -eq 1 -and
+                $unknownWebPids.Count -eq 0
+        }
+        foreach ($process in @($snapshot.processes | Where-Object {
+                    $_.role -in @('ui', 'network') -and
+                    $_.state -cne 'active'
+                })) {
+            $errors.Add(
+                "phase-nonactive-$($process.role):$($spec.Name):$($process.pid):$($process.state)")
+        }
+        if (-not $phaseComplete) {
+            $errors.Add("phase-process-map-incomplete:$($spec.Name)")
+        }
+        $phaseMaps.Add([pscustomobject][ordered]@{
+                phase = $spec.Name
+                run_token = $snapshot.run_token
+                generation = [int64]$snapshot.generation
+                sample = [int64]$snapshot.sample
+                ui_pids = $uiPids
+                active_ui_pids = $activeUiPids
+                stopped_ui_pids = $stoppedUiPids
+                unknown_ui_pids = $unknownUiPids
+                site_web_pids = $siteWebPids
+                cached_web_pids = $cachedWebPids
+                unknown_web_pids = $unknownWebPids
+                network_pids = $networkPids
+                active_network_pids = $activeNetworkPids
+                stopped_network_pids = $stoppedNetworkPids
+                unknown_network_pids = $unknownNetworkPids
+                complete = [bool]$phaseComplete
+            })
+    }
+
+    $finalUi = @($FinalInventory | Where-Object { $_.Role -ceq 'ui' })
+    $finalWeb = @($FinalInventory | Where-Object { $_.Role -ceq 'web' })
+    $finalNetwork = @($FinalInventory |
+        Where-Object { $_.Role -ceq 'network' })
+    if ($finalUi.Count -ne 1) {
+        $errors.Add("final-ui-process-count:$($finalUi.Count)")
+    }
+    if ($finalWeb.Count -lt 1) {
+        $errors.Add('final-web-process-count:0')
+    }
+    if ($finalNetwork.Count -ne 1) {
+        $errors.Add("final-network-process-count:$($finalNetwork.Count)")
+    }
+
+    $history = @{}
+    foreach ($snapshot in $snapshots) {
+        foreach ($process in @($snapshot.processes)) {
+            $key = "$($process.role):$($process.pid)"
+            if (-not $history.ContainsKey($key)) {
+                $history[$key] = [pscustomobject]@{
+                    role = $process.role
+                    pid = [int64]$process.pid
+                    image = $process.image
+                    first_sample = [int64]$snapshot.sample
+                    last_sample = [int64]$snapshot.sample
+                    phases = [Collections.Generic.List[string]]::new()
+                    generations = [Collections.Generic.List[int64]]::new()
+                    states = [Collections.Generic.List[string]]::new()
+                }
+            }
+            $entry = $history[$key]
+            if ($entry.image -cne $process.image) {
+                $errors.Add("lifecycle-pid-image-changed:$($process.pid)")
+            }
+            $entry.last_sample = [int64]$snapshot.sample
+            if (-not $entry.phases.Contains("$($snapshot.phase)")) {
+                $entry.phases.Add("$($snapshot.phase)")
+            }
+            if (-not $entry.generations.Contains([int64]$snapshot.generation)) {
+                $entry.generations.Add([int64]$snapshot.generation)
+            }
+            if (-not $entry.states.Contains("$($process.state)")) {
+                $entry.states.Add("$($process.state)")
+            }
+        }
+    }
+
+    $finalKeys = @{}
+    foreach ($process in $FinalInventory) {
+        $finalKeys["$($process.Role):$($process.Pid)"] = $true
+    }
+    foreach ($key in $history.Keys) {
+        if (-not $finalKeys.ContainsKey($key)) {
+            $errors.Add("lifecycle-pid-missing-final-cpu:$key")
+        }
+    }
+    $cpuByPid = @{}
+    foreach ($record in @($CpuEvidence.Records)) {
+        $cpuByPid["$($record.pid)"] = $record
+    }
+    foreach ($process in $FinalInventory) {
+        if (-not $cpuByPid.ContainsKey("$($process.Pid)")) {
+            $errors.Add("final-cpu-row-missing:$($process.Role):$($process.Pid)")
+        }
+    }
+
+    $finalSnapshot = $phaseSnapshotByName['final']
+    if ($null -ne $finalSnapshot) {
+        $finalSnapshotKeys = @($finalSnapshot.processes | ForEach-Object {
+                "$($_.role):$($_.pid)"
+            } | Sort-Object -Unique)
+        $inventoryKeys = @($FinalInventory | ForEach-Object {
+                "$($_.Role):$($_.Pid)"
+            } | Sort-Object -Unique)
+        if (($finalSnapshotKeys -join ',') -cne
+                ($inventoryKeys -join ',')) {
+            $errors.Add('final-snapshot-inventory-mismatch')
+        }
+    }
+
+    $navStartSnapshot = $phaseSnapshotByName['nav-start']
+    $preNavigationWebPids = [int64[]]@()
+    if ($null -ne $navStartSnapshot) {
+        $preNavigationWebPids = [int64[]]@($snapshots |
+            Where-Object {
+                # Do not call a launch snapshot from the same one-second poll
+                # "prewarm": NAV_START may already have happened before the
+                # watcher observed it. Only an earlier sample proves that the
+                # PID existed before the target navigation observation.
+                $_.sample -lt $navStartSnapshot.sample
+            } |
+            ForEach-Object { $_.processes } |
+            Where-Object { $_.role -ceq 'web' } |
+            ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+    }
+    $siteWebPids = [int64[]]@($phaseMaps.ToArray() |
+        Where-Object {
+            $_.phase -in @(
+                'nav-start', 'nav-commit', 'nav-load-finished')
+        } |
+        ForEach-Object { $_.site_web_pids } | Sort-Object -Unique)
+    $cachedWebPids = [int64[]]@($snapshots |
+        ForEach-Object { $_.processes } |
+        Where-Object {
+            $_.role -ceq 'web' -and $_.state -ceq 'stopped'
+        } | ForEach-Object { [int64]$_.pid } | Sort-Object -Unique)
+    $prewarmReusedSitePids = [int64[]]@($preNavigationWebPids |
+        Where-Object { $_ -in $siteWebPids })
+    $prewarmOnlyPids = [int64[]]@($preNavigationWebPids |
+        Where-Object { $_ -notin $siteWebPids })
+    $siteCachedPids = [int64[]]@($siteWebPids |
+        Where-Object { $_ -in $cachedWebPids })
+
+    $finalPhaseMap = $phaseMaps.ToArray() |
+        Where-Object { $_.phase -ceq 'final' } | Select-Object -Last 1
+    if ($null -ne $finalPhaseMap -and
+            $finalPhaseMap.site_web_pids.Count -eq 1 -and
+            $finalPhaseMap.site_web_pids[0] -notin $siteWebPids) {
+        $errors.Add('final-site-web-not-mapped-to-navigation')
+    }
+
+    $attributedCpu = [Collections.Generic.List[object]]::new()
+    foreach ($record in @($CpuEvidence.Records)) {
+        $classification = $record.role
+        if ($record.role -ceq 'web') {
+            if ($record.pid -in $siteCachedPids) {
+                $classification = 'site-cached'
+            }
+            elseif ($record.pid -in $prewarmReusedSitePids) {
+                $classification = 'site-pre-navigation-reused'
+            }
+            elseif ($record.pid -in $siteWebPids) {
+                $classification = 'site'
+            }
+            elseif ($record.pid -in $prewarmOnlyPids) {
+                $classification = 'pre-navigation-only'
+            }
+            elseif ($record.pid -in $cachedWebPids) {
+                $classification = 'cache-only'
+            }
+            else {
+                $classification = 'auxiliary-web'
+            }
+        }
+        $attributedCpu.Add([pscustomobject][ordered]@{
+                role = $record.role
+                classification = $classification
+                pid = [int64]$record.pid
+                image = $record.image
+                reported_image = $record.reported_image
+                user_seconds = [double]$record.user_seconds
+                system_seconds = [double]$record.system_seconds
+                total_seconds = [double]$record.total_seconds
+            })
+    }
+    $uiCpu = [double](($attributedCpu.ToArray() |
+        Where-Object { $_.role -ceq 'ui' } |
+        Measure-Object total_seconds -Sum).Sum)
+    $networkCpu = [double](($attributedCpu.ToArray() |
+        Where-Object { $_.role -ceq 'network' } |
+        Measure-Object total_seconds -Sum).Sum)
+    $webCpu = [double](($attributedCpu.ToArray() |
+        Where-Object { $_.role -ceq 'web' } |
+        Measure-Object total_seconds -Sum).Sum)
+    $siteWebCpu = [double](($attributedCpu.ToArray() |
+        Where-Object { $_.pid -in $siteWebPids } |
+        Measure-Object total_seconds -Sum).Sum)
+    $auxiliaryWebCpu = [Math]::Max(0.0, $webCpu - $siteWebCpu)
+    $browserCpu = $uiCpu + $webCpu + $networkCpu
+
+    $lifecyclePids = @($history.Values | Sort-Object role, pid |
+        ForEach-Object {
+            [pscustomobject][ordered]@{
+                role = $_.role
+                pid = [int64]$_.pid
+                image = $_.image
+                first_sample = [int64]$_.first_sample
+                last_sample = [int64]$_.last_sample
+                phases = @($_.phases.ToArray())
+                generations = @($_.generations.ToArray())
+                states = @($_.states.ToArray())
+                final_cpu_present = $cpuByPid.ContainsKey("$($_.pid)")
+            }
+        })
+    $uniqueErrors = @($errors.ToArray() | Sort-Object -Unique)
+    [pscustomobject][ordered]@{
+        schema = 'wpe2444-site-process-attribution-v1'
+        complete = $uniqueErrors.Count -eq 0
+        failure_reasons = $uniqueErrors
+        run_token = $ExpectedRunToken
+        navigation_generation = $NavigationGeneration
+        phase_pid_map = @($phaseMaps.ToArray())
+        lifecycle_pids = $lifecyclePids
+        site_web_pids = $siteWebPids
+        pre_navigation_web_pids = $preNavigationWebPids
+        pre_navigation_reused_site_web_pids = $prewarmReusedSitePids
+        pre_navigation_only_web_pids = $prewarmOnlyPids
+        # Explicit aliases make the operational meaning clear to consumers:
+        # a process seen before target NAV_START is only a prewarm candidate,
+        # and reuse is proven only if the same PID serves the target generation.
+        prewarm_candidate_web_pids = $preNavigationWebPids
+        prewarm_reused_site_web_pids = $prewarmReusedSitePids
+        prewarm_only_web_pids = $prewarmOnlyPids
+        cached_web_pids = $cachedWebPids
+        site_cached_web_pids = $siteCachedPids
+        cpu_records = @($attributedCpu.ToArray())
+        cpu_seconds = [pscustomobject][ordered]@{
+            ui = [Math]::Round($uiCpu, 6)
+            web_site = [Math]::Round($siteWebCpu, 6)
+            web_auxiliary = [Math]::Round($auxiliaryWebCpu, 6)
+            web_total = [Math]::Round($webCpu, 6)
+            network = [Math]::Round($networkCpu, 6)
+            browser_total = [Math]::Round($browserCpu, 6)
+        }
+    }
+}
+
+if ($AttributionSelfTest) {
+    $fixtureInventoryLines = @(
+        "100 $deviceUiImage",
+        "101 $deviceWebImage 10 56",
+        "102 $deviceWebImage 0 12",
+        "103 $deviceNetworkImage 6 26",
+        '998 com.example.BB10Browser44.testRel_10Browser44d41af1d8',
+        '999 /apps/com.example.Unrelated/native/WPEWebProcess.bin'
+    )
+    $fixtureSiblings = @(Get-SiblingBrowserProcesses `
+        -Lines $fixtureInventoryLines -TargetDName $DName)
+    if ($fixtureSiblings.Count -ne 1 -or
+            $fixtureSiblings[0].Pid -ne 998) {
+        throw 'Attribution self-test sibling process detection mismatch'
+    }
+    $fixtureInventory = @(Get-ExactCoreProcesses `
+        -Lines $fixtureInventoryLines -ProcessDName $DName)
+    if ($fixtureInventory.Count -ne 4 -or
+            @($fixtureInventory | Where-Object Role -ceq 'web').Count -ne 2) {
+        throw 'Attribution self-test exact inventory mismatch'
+    }
+    $fixtureCpuLines = @(
+        "100,accounts/1000/appdata/$DName/app/native/BB10Browser44,1.250,0.250",
+        "101,$($deviceWebImage.TrimStart('/')),2m3.5s,500ms",
+        "102,$deviceWebImage,0.750,0.250",
+        "103,$deviceNetworkImage,2.000,1.000"
+    )
+    $fixtureCpu = Convert-CpuUsageEvidence `
+        -Lines $fixtureCpuLines -Inventory $fixtureInventory
+    if ($fixtureCpu.Errors.Count -ne 0 -or
+            $fixtureCpu.Records.Count -ne 4) {
+        throw 'Attribution self-test CPU parser mismatch'
+    }
+    $fixtureRunToken = 'wpe2444-site-fixture'
+    $fixtureLifecycleLines = @(
+        "PROCESS_WATCHER_BEGIN run_token=$fixtureRunToken poll_ms=1000",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=0 phase=lifecycle generation=-1",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=0",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=1 phase=launch generation=-1",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=1",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=2 phase=nav-start generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=2",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=3 phase=nav-commit generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=web pid=102 state=stopped image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=3",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=4 phase=nav-load-finished generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=web pid=102 state=stopped image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=4",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=5 phase=final generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=web pid=102 state=stopped image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=5",
+        "PROCESS_WATCHER_END run_token=$fixtureRunToken samples=6 reason=stop-file"
+    )
+    $fixtureLifecycle = Convert-ProcessLifecycleEvidence `
+        -Lines $fixtureLifecycleLines `
+        -ExpectedRunToken $fixtureRunToken -ProcessDName $DName
+    $fixtureSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $fixtureLifecycle -CpuEvidence $fixtureCpu `
+        -FinalInventory $fixtureInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    if (-not $fixtureSummary.complete -or
+            $fixtureSummary.site_web_pids.Count -ne 1 -or
+            $fixtureSummary.site_web_pids[0] -ne 101 -or
+            $fixtureSummary.cached_web_pids.Count -ne 1 -or
+            $fixtureSummary.cached_web_pids[0] -ne 102 -or
+            $fixtureSummary.pre_navigation_reused_site_web_pids.Count -ne 1 -or
+            [Math]::Abs(
+                [double]$fixtureSummary.cpu_seconds.browser_total - 129.5) -gt
+                0.000001) {
+        throw 'Attribution self-test complete summary mismatch'
+    }
+    $incompleteCpu = Convert-CpuUsageEvidence `
+        -Lines @($fixtureCpuLines | Select-Object -Skip 1) `
+        -Inventory $fixtureInventory
+    $incompleteSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $fixtureLifecycle -CpuEvidence $incompleteCpu `
+        -FinalInventory $fixtureInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    if ($incompleteSummary.complete -or
+            @($incompleteSummary.failure_reasons | Where-Object {
+                    $_ -ceq 'final-cpu-row-missing:ui:100'
+                }).Count -ne 1) {
+        throw 'Attribution self-test incomplete CPU acceptance mismatch'
+    }
+    $missingCachedCpu = Convert-CpuUsageEvidence `
+        -Lines @($fixtureCpuLines | Where-Object {
+                $_ -cnotmatch '^102,'
+            }) -Inventory $fixtureInventory
+    $missingCachedSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $fixtureLifecycle `
+        -CpuEvidence $missingCachedCpu `
+        -FinalInventory $fixtureInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    if ($missingCachedSummary.complete -or
+            @($missingCachedSummary.failure_reasons | Where-Object {
+                    $_ -ceq 'final-cpu-row-missing:web:102'
+                }).Count -ne 1) {
+        throw 'Attribution self-test missing cached Web CPU acceptance mismatch'
+    }
+    $omittedCachedInventory = @($fixtureInventory | Where-Object {
+            $_.Pid -ne 102
+        })
+    $omittedCachedSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $fixtureLifecycle `
+        -CpuEvidence $missingCachedCpu `
+        -FinalInventory $omittedCachedInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    if ($omittedCachedSummary.complete -or
+            @($omittedCachedSummary.failure_reasons | Where-Object {
+                    $_ -ceq 'lifecycle-pid-missing-final-cpu:web:102'
+                }).Count -ne 1) {
+        throw 'Attribution self-test omitted Web lifecycle acceptance mismatch'
+    }
+    $wrongPackageCpuLines = @($fixtureCpuLines)
+    $wrongPackageCpuLines[0] =
+        '100,accounts/1000/appdata/com.example.Sibling/app/native/BB10Browser44,1.250,0.250'
+    $wrongPackageCpu = Convert-CpuUsageEvidence `
+        -Lines $wrongPackageCpuLines -Inventory $fixtureInventory
+    if (@($wrongPackageCpu.Errors | Where-Object {
+                $_ -ceq 'cpu-row-image-mismatch:100'
+            }).Count -ne 1) {
+        throw 'Attribution self-test sibling UI CPU identity mismatch'
+    }
+    $stoppedUiLifecycleLines = @($fixtureLifecycleLines |
+        ForEach-Object {
+            "$_".Replace(
+                'role=ui pid=100 state=active',
+                'role=ui pid=100 state=stopped')
+        })
+    $stoppedUiLifecycle = Convert-ProcessLifecycleEvidence `
+        -Lines $stoppedUiLifecycleLines `
+        -ExpectedRunToken $fixtureRunToken -ProcessDName $DName
+    $stoppedUiSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $stoppedUiLifecycle -CpuEvidence $fixtureCpu `
+        -FinalInventory $fixtureInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    if ($stoppedUiSummary.complete -or
+            @($stoppedUiSummary.failure_reasons | Where-Object {
+                    $_ -ceq 'phase-nonactive-ui:nav-start:100:stopped'
+                }).Count -ne 1) {
+        throw 'Attribution self-test stopped UI acceptance mismatch'
+    }
+    "WPE2444_SITE_TEST_ATTRIBUTION_SELF_TEST_OK inventory=$($fixtureInventory.Count) cpu=$($fixtureCpu.Records.Count) phases=$($fixtureSummary.phase_pid_map.Count) negative_cases=5"
+    return
+}
+
 $ExpectedHost = $ExpectedHost.Trim().ToLowerInvariant()
 $startUri = $null
 if (-not [Uri]::TryCreate($StartUrl, [UriKind]::Absolute, [ref]$startUri)) {
@@ -517,11 +1393,201 @@ function Stop-DNameProcesses {
     }
 }
 
+function New-ProcessLifecycleWatcherCommand {
+    $template = @'
+run_token='__RUN_TOKEN__'
+out_path='__OUT_PATH__'
+stop_path='__STOP_PATH__'
+sample_path='__SAMPLE_PATH__'
+state_path='__STATE_PATH__'
+timing_path='/dev/shmem/bb10browser44-timing.log'
+ui_image='__UI_IMAGE__'
+web_image='__WEB_IMAGE__'
+network_image='__NETWORK_IMAGE__'
+max_seconds='__MAX_SECONDS__'
+max_samples='__MAX_SAMPLES__'
+sample_process_states()
+{
+    : > "$state_path"
+    awk -v ui="$ui_image" -v web="$web_image" -v network="$network_image" '
+        $2 == ui { print "ui " $1 " " $2 }
+        $2 == web { print "web " $1 " " $2 }
+        $2 == network { print "network " $1 " " $2 }
+    ' "$sample_path" | while read process_role process_pid process_image
+    do
+        # Resolve each exact process once per poll. All phase snapshots from
+        # this poll reuse the same state map, avoiding repeated pidin walks.
+        main_state=$(pidin -p "$process_pid" threads 2>/dev/null |
+            awk -v expected="$process_pid" '$1 == expected && $2 == 1 { print $5; exit }')
+        case "$main_state" in
+            STOPPED) process_state=stopped ;;
+            '') process_state=unknown ;;
+            *) process_state=active ;;
+        esac
+        echo "$process_role $process_pid $process_state $process_image" >> "$state_path"
+    done
+}
+snapshot_processes()
+{
+    snapshot_phase="$1"
+    snapshot_generation="$2"
+    snapshot_sample="$3"
+    echo "PROCESS_SNAPSHOT_BEGIN run_token=$run_token sample=$snapshot_sample phase=$snapshot_phase generation=$snapshot_generation"
+    while read process_role process_pid process_state process_image
+    do
+        echo "PROCESS_PID role=$process_role pid=$process_pid state=$process_state image=$process_image"
+    done < "$state_path"
+    echo "PROCESS_SNAPSHOT_END run_token=$run_token sample=$snapshot_sample"
+}
+echo "PROCESS_WATCHER_BEGIN run_token=$run_token poll_ms=1000" > "$out_path"
+sample_index=0
+launch_seen=0
+start_seen=''
+commit_seen=''
+load_seen=''
+watcher_started_at=$SECONDS
+watcher_elapsed=0
+while [ ! -e "$stop_path" ] &&
+        [ "$sample_index" -lt "$max_samples" ] &&
+        [ "$watcher_elapsed" -lt "$max_seconds" ]
+do
+    # Read phase markers before sampling PIDs. A phase label therefore always
+    # describes process state observed after that event, never a pre-event
+    # state retroactively labeled because the timing line landed mid-sample.
+    start_generation=$(grep ' event=NAV_START ' "$timing_path" 2>/dev/null |
+        tail -1 | sed -n 's/.* generation=\([0-9][0-9]*\).*/\1/p')
+    commit_generation=$(grep ' event=NAV_COMMIT ' "$timing_path" 2>/dev/null |
+        tail -1 | sed -n 's/.* generation=\([0-9][0-9]*\).*/\1/p')
+    load_generation=$(grep ' event=NAV_LOAD_FINISHED ' "$timing_path" 2>/dev/null |
+        tail -1 | sed -n 's/.* generation=\([0-9][0-9]*\).*/\1/p')
+    if pidin ar 2>/dev/null > "$sample_path"
+    then
+        sample_process_states
+        current_generation=$start_generation
+        if [ -z "$current_generation" ]; then current_generation=-1; fi
+        snapshot_processes lifecycle "$current_generation" "$sample_index" >> "$out_path"
+        if [ "$launch_seen" -eq 0 ] &&
+                awk -v ui="$ui_image" '$2 == ui { found=1 } END { exit found ? 0 : 1 }' "$sample_path"
+        then
+            snapshot_processes launch -1 "$sample_index" >> "$out_path"
+            launch_seen=1
+        fi
+        if [ -n "$start_generation" ] && [ "$start_generation" != "$start_seen" ]
+        then
+            snapshot_processes nav-start "$start_generation" "$sample_index" >> "$out_path"
+            start_seen=$start_generation
+        fi
+        if [ -n "$commit_generation" ] && [ "$commit_generation" != "$commit_seen" ]
+        then
+            snapshot_processes nav-commit "$commit_generation" "$sample_index" >> "$out_path"
+            commit_seen=$commit_generation
+        fi
+        if [ -n "$load_generation" ] && [ "$load_generation" != "$load_seen" ]
+        then
+            snapshot_processes nav-load-finished "$load_generation" "$sample_index" >> "$out_path"
+            load_seen=$load_generation
+        fi
+    else
+        echo "PROCESS_SAMPLE_ERROR run_token=$run_token sample=$sample_index" >> "$out_path"
+    fi
+    sample_index=$(expr "$sample_index" + 1)
+    sleep 1
+    watcher_elapsed=$(expr "$SECONDS" - "$watcher_started_at")
+done
+if [ -e "$stop_path" ]
+then
+    watcher_end_reason=stop-file
+else
+    watcher_end_reason=deadline
+fi
+start_generation=$(grep ' event=NAV_START ' "$timing_path" 2>/dev/null |
+    tail -1 | sed -n 's/.* generation=\([0-9][0-9]*\).*/\1/p')
+commit_generation=$(grep ' event=NAV_COMMIT ' "$timing_path" 2>/dev/null |
+    tail -1 | sed -n 's/.* generation=\([0-9][0-9]*\).*/\1/p')
+load_generation=$(grep ' event=NAV_LOAD_FINISHED ' "$timing_path" 2>/dev/null |
+    tail -1 | sed -n 's/.* generation=\([0-9][0-9]*\).*/\1/p')
+if pidin ar 2>/dev/null > "$sample_path"
+then
+    sample_process_states
+    if [ -n "$start_generation" ] && [ "$start_generation" != "$start_seen" ]
+    then
+        snapshot_processes nav-start "$start_generation" "$sample_index" >> "$out_path"
+        start_seen=$start_generation
+    fi
+    if [ -n "$commit_generation" ] && [ "$commit_generation" != "$commit_seen" ]
+    then
+        snapshot_processes nav-commit "$commit_generation" "$sample_index" >> "$out_path"
+        commit_seen=$commit_generation
+    fi
+    if [ -n "$load_generation" ] && [ "$load_generation" != "$load_seen" ]
+    then
+        snapshot_processes nav-load-finished "$load_generation" "$sample_index" >> "$out_path"
+        load_seen=$load_generation
+    fi
+    final_generation=$load_generation
+    if [ -z "$final_generation" ]; then final_generation=$load_seen; fi
+    if [ -z "$final_generation" ]; then final_generation=-1; fi
+    snapshot_processes final "$final_generation" "$sample_index" >> "$out_path"
+else
+    echo "PROCESS_SAMPLE_ERROR run_token=$run_token sample=$sample_index" >> "$out_path"
+fi
+echo "PROCESS_WATCHER_END run_token=$run_token samples=$(expr "$sample_index" + 1) reason=$watcher_end_reason" >> "$out_path"
+'@
+    $command = $template.Replace('__RUN_TOKEN__', $runToken)
+    $command = $command.Replace('__OUT_PATH__', $remoteProcessLifecycle)
+    $command = $command.Replace('__STOP_PATH__', $remoteProcessLifecycleStop)
+    $command = $command.Replace(
+        '__SAMPLE_PATH__', $remoteProcessLifecycleSample)
+    $command = $command.Replace(
+        '__STATE_PATH__', $remoteProcessLifecycleState)
+    $command = $command.Replace('__UI_IMAGE__', $deviceUiImage)
+    $command = $command.Replace('__WEB_IMAGE__', $deviceWebImage)
+    $command = $command.Replace('__NETWORK_IMAGE__', $deviceNetworkImage)
+    $command = $command.Replace(
+        '__MAX_SECONDS__', "$processWatcherMaxSeconds")
+    $command = $command.Replace(
+        '__MAX_SAMPLES__', "$processWatcherMaxSamples")
+    $command
+}
+
+function Stop-ProcessLifecycleWatcher {
+    param([switch]$ReadLog)
+
+    if (-not $script:processLifecycleWatcherStarted) { return @() }
+    $lines = @()
+    if (-not $script:processLifecycleWatcherStopped) {
+        # The stop marker is idempotent. Wait only a bounded interval for the
+        # watcher's terminal record so an exception path cannot leave a pidin
+        # poller running behind the next measurement.
+        $lines = @(Invoke-Device (
+            "test -e $remoteProcessLifecycleStop || " +
+            ": > $remoteProcessLifecycleStop; i=0; " +
+            'while [ "$i" -lt 15 ]; do ' +
+            "if grep -q '^PROCESS_WATCHER_END run_token=$runToken ' " +
+            "$remoteProcessLifecycle 2>/dev/null; then break; fi; " +
+            'sleep 1; i=$(expr "$i" + 1); done; ' +
+            "cat $remoteProcessLifecycle 2>/dev/null") -AllowFailure)
+        if (@($lines | Where-Object {
+                    "$_" -match
+                        "^PROCESS_WATCHER_END run_token=$([Regex]::Escape($runToken)) "
+                }).Count -eq 1) {
+            $script:processLifecycleWatcherStopped = $true
+        }
+    }
+    elseif ($ReadLog) {
+        $lines = @(Invoke-Device `
+            "cat $remoteProcessLifecycle 2>/dev/null" -AllowFailure)
+    }
+    if ($ReadLog) { return @($lines) }
+    return @()
+}
+
 $payload = "@control`nmsg::launchApp`ndat:json:{`"dname`":`"$DName`"}`nid::bb10browser44-site-test-$stamp`n"
 [IO.File]::WriteAllText($launchFile, $payload, [Text.Encoding]::ASCII)
 
 $backupCreated = $false
 $testStarted = $false
+$siblingContaminationDetected = $false
 $testError = $null
 $restoreError = ''
 $webAssemblyValue = if ($RequireWebAssembly) { 'on' } else { 'off' }
@@ -614,6 +1680,8 @@ $stderr = @()
 $timing = @()
 $children = @()
 $processes = @()
+$finalProcessInventory = @()
+$processLifecycle = @()
 $memoryTimeline = @()
 $systemLines = @()
 $launchAttempts = 0
@@ -626,10 +1694,24 @@ $settingsTestSha256 = ''
 $childLogIsolation = 'not-reached'
 $childLogBaseline = @{}
 $cpuUsage = @()
+$cpuEvidence = [pscustomobject]@{ Records = @(); Errors = @('not-collected') }
+$processLifecycleWatcherStarted = $false
+$processLifecycleWatcherStopped = $false
 $requiredTextFoundInRawEvidence =
     [string]::IsNullOrWhiteSpace($RequiredDomText)
 
 try {
+    # Fail before creating a settings backup or mutating the active settings.
+    # A concurrently running Debug/Release sibling invalidates CPU and memory
+    # attribution and must never cause this target package to be relaunched.
+    $initialProcessLines = @(
+        Invoke-Device 'pidin ar 2>/dev/null')
+    $initialSiblingProcesses = @(Get-SiblingBrowserProcesses `
+        -Lines $initialProcessLines -TargetDName $DName)
+    if ($initialSiblingProcesses.Count -gt 0) {
+        $siblingContaminationDetected = $true
+        throw "Sibling BB10Browser44 package is active; refusing a contaminated run before settings mutation target=$DName siblings=$($initialSiblingProcesses.Line -join ' | ')"
+    }
     Invoke-Device "mkdir -p $remoteDir; test -f $remoteSettings; cp -p $remoteSettings $remoteBackup; sync" | Out-Null
     $backupCreated = $true
     Copy-FromDevice $remoteBackup $settingsBefore | Out-Null
@@ -805,10 +1887,27 @@ try {
     # teardown to finish. Plain slay used to route through _exit(), leaking
     # one or more KGSL contexts on every test run until the 128-context device
     # limit was exhausted.
-    # Start the map watcher on-device immediately before Navigator launches the
-    # new app. A WebProcess can crash faster than a second PLINK round trip, so
-    # post-failure pidin cannot reliably recover its ASLR load base.
-    $mapWatcher = 'i=0; while [ "$i" -lt 30 ]; do p=$(pidin ar 2>/dev/null | awk ''/\/WPEWebProcess.bin/ { print $1; exit }''); if [ -n "$p" ]; then m=$(pidin -p "$p" mem 2>/dev/null); if echo "$m" | grep WPEWebKit-2.0.so.1 >/dev/null 2>&1; then echo "pid=$p"; echo "$m"; exit 0; fi; fi; i=$(expr "$i" + 1); sleep 1; done; exit 1'
+    # Start both watchers immediately before Navigator launches. The map
+    # watcher retains legacy crash symbolization evidence, but now accepts only
+    # this package's exact WebProcess executable. The lifecycle watcher records
+    # every exact UI/Web/Network PID and phase transition under this run token.
+    $mapWatcher =
+        'i=0; while [ "$i" -lt 30 ]; do ' +
+        'p=$(pidin ar 2>/dev/null | awk -v image=''' +
+        $deviceWebImage + ''' ''$2 == image { print $1; exit }''); ' +
+        'if [ -n "$p" ]; then m=$(pidin -p "$p" mem 2>/dev/null); ' +
+        'if echo "$m" | grep WPEWebKit-2.0.so.1 >/dev/null 2>&1; ' +
+        'then echo "pid=$p"; echo "$m"; exit 0; fi; fi; ' +
+        'i=$(expr "$i" + 1); sleep 1; done; exit 1'
+    $processWatcher = New-ProcessLifecycleWatcherCommand
+    $prelaunchProcessLines = @(
+        Invoke-Device 'pidin ar 2>/dev/null')
+    $prelaunchSiblingProcesses = @(Get-SiblingBrowserProcesses `
+        -Lines $prelaunchProcessLines -TargetDName $DName)
+    if ($prelaunchSiblingProcesses.Count -gt 0) {
+        $siblingContaminationDetected = $true
+        throw "Sibling BB10Browser44 package is active; refusing a contaminated run target=$DName siblings=$($prelaunchSiblingProcesses.Line -join ' | ')"
+    }
     Stop-DNameProcesses
     if ($preserveDeviceArtifactsEffective) {
         $preserveSharedCommand =
@@ -819,10 +1918,21 @@ try {
             "for f in /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog; do " +
             "[ -f `"`$f`" ] || continue; test ! -L `"`$f`"; " +
             "mv `"`$f`" $remotePreserveRamDir/; done; " +
-            "test ! -e $remoteProcessMap"
+            "test ! -e $remoteProcessMap; " +
+            "test ! -e $remoteProcessLifecycle; " +
+            "test ! -e $remoteProcessLifecycleStop; " +
+            "test ! -e $remoteProcessLifecycleSample; " +
+            "test ! -e $remoteProcessLifecycleState"
         Invoke-Device $preserveSharedCommand | Out-Null
     } else {
-        Invoke-Device "rm -f $remoteDir/debug.log $remoteDir/stderr.log /dev/shmem/bb10browser44-timing.log /dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog $remoteDomDump $remoteProcessMap" | Out-Null
+        Invoke-Device (
+            "rm -f $remoteDir/debug.log $remoteDir/stderr.log " +
+            '/dev/shmem/bb10browser44-timing.log ' +
+            "/dev/shmem/wpe-child-*.stderr.log $remoteSlackCaptchaLog " +
+            "$remoteDomDump $remoteProcessMap $remoteProcessLifecycle " +
+            "$remoteProcessLifecycleStop $remoteProcessLifecycleSample " +
+            "$remoteProcessLifecycleState") |
+            Out-Null
     }
     # b166 harness: prove per-run child-log isolation before launching. The
     # old fused purge+launch raced at least once (B160 collected logs were
@@ -856,7 +1966,11 @@ try {
         $childLogIsolation = 'leftover-detected'
         "SITE_TEST_CHILD_LOG_LEFTOVER name=$safeOutputName files=$($childLogLeftover -join ',')"
     }
-    Invoke-Device "($mapWatcher) > $remoteProcessMap 2>&1 & cat $remoteLaunch > /pps/system/navigator/control" | Out-Null
+    $processLifecycleWatcherStarted = $true
+    Invoke-Device (
+        "($mapWatcher) > $remoteProcessMap 2>&1 & " +
+        "($processWatcher) >/dev/null 2>&1 & " +
+        "cat $remoteLaunch > /pps/system/navigator/control") | Out-Null
     $launchAttempts = 1
     $launchCheck = Wait-AppProcessLaunch -ProcessDName $DName
     $launchDetectionSeconds += $launchCheck.ElapsedSeconds
@@ -915,29 +2029,39 @@ try {
         $memorySampleCleanup = if ($NoDeviceDeletion) { ':' } else {
             "rm -f $remoteMemoryProcessSample"
         }
-        $remoteMemoryWait = (
-            'test ! -e {3}; start=$SECONDS; i=0; ' +
-            'while [ $(expr $SECONDS - $start) -lt {0} ]; do ' +
+        $memorySelector =
+            'awk -v ui=''' + $deviceUiImage + ''' -v web=''' +
+            $deviceWebImage + ''' -v network=''' + $deviceNetworkImage +
+            ''' ''$2 == ui { print "ui " $1 } ' +
+            '$2 == web { print "web " $1 } ' +
+            '$2 == network { print "network " $1 }'' '
+        $remoteMemoryWait =
+            'test ! -e ' + $remoteMemoryProcessSample +
+            '; start=$SECONDS; i=0; ' +
+            'while [ $(expr $SECONDS - $start) -lt ' + $WaitSeconds +
+            ' ]; do ' +
             'echo MEMORY_SAMPLE_BEGIN index=$i; ' +
             'grep -E ''^(MemTotal|MemFree):'' /proc/meminfo 2>/dev/null; ' +
-            'pidin ar 2>/dev/null > {3}; ' +
-            'u=$(grep '' {2}$'' {3} | awk ''{{ print $1; exit }}''); ' +
-            'w=$(grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPEWebProcess[.]bin'' {3} | awk ''{{ print $1; exit }}''); ' +
-            'n=$(grep ''/apps/{2}/native/libexec/wpe-webkit-2.0/WPENetworkProcess[.]bin'' {3} | awk ''{{ print $1; exit }}''); ' +
-            'echo MEMORY_ROLE role=ui pid=${{u:-0}}; ' +
-            'if [ -n "$u" ]; then pidin -p $u -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
-            'echo MEMORY_ROLE role=web pid=${{w:-0}}; ' +
-            'if [ -n "$w" ]; then pidin -p $w -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
-            'echo MEMORY_ROLE role=network pid=${{n:-0}}; ' +
-            'if [ -n "$n" ]; then pidin -p $n -F %a,%c,%d,%m,%n 2>/dev/null | sed -n ''2p''; fi; ' +
-            'if [ -z "$u" ] || [ -z "$w" ] || [ -z "$n" ]; then ' +
+            'pidin ar 2>/dev/null > ' + $remoteMemoryProcessSample + '; ' +
+            $memorySelector + $remoteMemoryProcessSample +
+            ' | while read role pid; do ' +
+            'echo MEMORY_ROLE role=$role pid=$pid; ' +
+            'pidin -p "$pid" -F %a,%c,%d,%m,%n 2>/dev/null | ' +
+            'sed -n ''2p''; done; ' +
+            'ui_count=$(' + $memorySelector + $remoteMemoryProcessSample +
+            ' | awk ''$1 == "ui" { count++ } END { print count + 0 }''); ' +
+            'web_count=$(' + $memorySelector + $remoteMemoryProcessSample +
+            ' | awk ''$1 == "web" { count++ } END { print count + 0 }''); ' +
+            'network_count=$(' + $memorySelector +
+            $remoteMemoryProcessSample +
+            ' | awk ''$1 == "network" { count++ } END { print count + 0 }''); ' +
+            'if [ "$ui_count" -ne 1 ] || [ "$web_count" -lt 1 ] || ' +
+            '[ "$network_count" -ne 1 ]; then ' +
             'echo MEMORY_CORE_EXITED index=$i; echo MEMORY_SAMPLE_END; ' +
-            '{4}; exit 0; fi; ' +
-            'echo MEMORY_SAMPLE_END; sleep {1}; ' +
-            'i=$(expr "$i" + 1); done; {4}; ' +
+            $memorySampleCleanup + '; exit 0; fi; ' +
+            'echo MEMORY_SAMPLE_END; sleep ' + $MemoryPollSeconds + '; ' +
+            'i=$(expr "$i" + 1); done; ' + $memorySampleCleanup + '; ' +
             'echo MEMORY_WAIT_LIMIT elapsed=$(expr $SECONDS - $start); exit 0'
-        ) -f $WaitSeconds, $MemoryPollSeconds, $DName,
-            $remoteMemoryProcessSample, $memorySampleCleanup
         $memoryTimeline = Invoke-Device $remoteMemoryWait -AllowFailure
         if (@($memoryTimeline | Where-Object {
                     "$($_)" -match '^MEMORY_CORE_EXITED\b'
@@ -996,23 +2120,36 @@ try {
             'cat /dev/shmem/wpe-child-*.stderr.log 2>/dev/null' `
             -AllowFailure
     }
-    $processes = Invoke-Device 'pidin ar 2>/dev/null | grep BB10Browser44' -AllowFailure
-    # b166 harness: cumulative user/system CPU seconds per core process. All
-    # three processes started fresh at launch, so collection-time totals are
-    # this run's CPU cost without needing a start sample. Network-noise
-    # resistant companion to wall-clock load times.
-    $cpuSampleCleanup = if ($NoDeviceDeletion) { ':' } else {
-        "rm -f $remoteCpuProcessSample"
+    # Enumerate only exact executables belonging to this DName, then query
+    # every final PID. A missing UI row, an unattributed PID, or any missing
+    # cached/site WebProcess row is rejected by the attribution gate below.
+    $allProcessLines = @(Invoke-Device 'pidin ar 2>/dev/null')
+    $finalSiblingProcesses = @(Get-SiblingBrowserProcesses `
+        -Lines $allProcessLines -TargetDName $DName)
+    if ($finalSiblingProcesses.Count -gt 0) {
+        $siblingContaminationDetected = $true
+        throw "Sibling BB10Browser44 package appeared during run target=$DName siblings=$($finalSiblingProcesses.Line -join ' | ')"
     }
-    $cpuUsage = @(Invoke-Device (
-        'pidin ar 2>/dev/null > {1}; ' +
-        'u=$(grep '' {0}$'' {1} | awk ''{{ print $1; exit }}''); ' +
-        'w=$(grep ''WPEWebProcess[.]bin'' {1} | awk ''{{ print $1; exit }}''); ' +
-        'n=$(grep ''WPENetworkProcess[.]bin'' {1} | awk ''{{ print $1; exit }}''); ' +
-        'for p in "$u" "$w" "$n"; do ' +
-        'if [ -n "$p" ]; then pidin -p "$p" -F %a,%n,%u,%v 2>/dev/null | sed -n ''2p''; fi; ' +
-        'done; {2}' -f $DName, $remoteCpuProcessSample,
-            $cpuSampleCleanup) -AllowFailure)
+    $finalProcessInventory = @(Get-ExactCoreProcesses `
+        -Lines $allProcessLines -ProcessDName $DName)
+    $processes = @($finalProcessInventory | ForEach-Object { $_.Line })
+    $cpuCommands = @($finalProcessInventory | ForEach-Object {
+            "pidin -p $($_.Pid) -F %a,%n,%u,%v 2>/dev/null | " +
+            "sed -n '2p'"
+        })
+    $cpuUsage = if ($cpuCommands.Count -gt 0) {
+        @(Invoke-Device ($cpuCommands -join '; ') -AllowFailure)
+    }
+    else {
+        @()
+    }
+    $cpuEvidence = Convert-CpuUsageEvidence `
+        -Lines $cpuUsage -Inventory $finalProcessInventory
+
+    # Stop the watcher only after the exact final inventory and CPU queries.
+    # It emits one last state-aware snapshot before the terminal marker.
+    $processLifecycle = @(
+        Stop-ProcessLifecycleWatcher -ReadLog)
     if (-not $requiredTextFoundInRawEvidence -and
             -not [string]::IsNullOrWhiteSpace($RequiredDomText)) {
         $requiredTextFoundInRawEvidence =
@@ -1023,6 +2160,7 @@ try {
     $timing = Protect-SensitiveLines -Lines $timing
     $children = Protect-SensitiveLines -Lines $children
     $processes = Protect-SensitiveLines -Lines $processes
+    $processLifecycle = Protect-SensitiveLines -Lines $processLifecycle
     $memoryTimeline = Protect-SensitiveLines -Lines $memoryTimeline
     $systemLines = Protect-SensitiveLines -Lines $systemLines
     Write-Lines $debugLog $debug
@@ -1031,6 +2169,7 @@ try {
     Write-Lines $childLog $children
     Write-Lines $processLog $processes
     Write-Lines $cpuUsageLog $cpuUsage
+    Write-Lines $processLifecycleLog $processLifecycle
     if ($CollectMemoryTimeline) {
         Write-Lines $memoryTimelineLog $memoryTimeline
         Write-Lines $systemLog $systemLines
@@ -1059,6 +2198,31 @@ catch {
     $testError = Protect-SensitiveText -Text $_.Exception.Message
 }
 finally {
+    if ($processLifecycleWatcherStarted -and
+            -not $processLifecycleWatcherStopped) {
+        try {
+            $emergencyLifecycle = @(
+                Stop-ProcessLifecycleWatcher -ReadLog)
+            if ($emergencyLifecycle.Count -gt 0) {
+                $processLifecycle = Protect-SensitiveLines `
+                    -Lines $emergencyLifecycle
+                Write-Lines $processLifecycleLog $processLifecycle
+            }
+            if (-not $processLifecycleWatcherStopped) {
+                throw 'Lifecycle watcher did not emit its terminal record after bounded stop wait'
+            }
+        }
+        catch {
+            $watcherStopFailure = Protect-SensitiveText `
+                -Text $_.Exception.Message
+            $testError = if ($testError) {
+                "$testError | watcher-stop=$watcherStopFailure"
+            }
+            else {
+                "watcher-stop=$watcherStopFailure"
+            }
+        }
+    }
     if ($backupCreated) {
         $restoreFailure = ''
         $relaunchFailure = ''
@@ -1112,7 +2276,21 @@ finally {
                 $leaveRequestedSessionAlive = $false
             }
         }
-        if (($WaitForCaptchaResponse -and
+        if ($siblingContaminationDetected) {
+            # Never launch the target beside a sibling after a contamination
+            # abort. If this run started the target, stop only that exact DName.
+            if ($testStarted) {
+                try {
+                    Stop-DNameProcesses
+                }
+                catch {
+                    $relaunchFailure =
+                        "contamination-cleanup=$((Protect-SensitiveText -Text $_.Exception.Message))"
+                }
+            }
+            "SITE_TEST_RELAUNCH_SKIPPED name=$safeOutputName reason=sibling-contamination"
+        }
+        elseif (($WaitForCaptchaResponse -and
                 $waitOutcome -eq 'captcha-response') -or
                 $leaveRequestedSessionAlive) {
             # The settings file is already restored byte-for-byte above. Keep
@@ -1144,7 +2322,21 @@ finally {
             }
         }
         if (-not $preserveDeviceArtifactsEffective) {
-            Invoke-Device "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap" -AllowFailure | Out-Null
+            $watcherArtifactCleanup = if (
+                    -not $processLifecycleWatcherStarted -or
+                    $processLifecycleWatcherStopped) {
+                "$remoteProcessLifecycle $remoteProcessLifecycleStop " +
+                "$remoteProcessLifecycleSample " +
+                "$remoteProcessLifecycleState"
+            }
+            else {
+                # Keep the stop marker present if terminal state could not be
+                # confirmed. The finite watcher deadline remains the fallback.
+                ''
+            }
+            Invoke-Device (
+                "rm -f $remoteRestoreTemp $remoteLaunch $remoteProcessMap " +
+                $watcherArtifactCleanup) -AllowFailure | Out-Null
         }
         if (-not $NoDeviceDeletion) {
             Invoke-Device "rm -f $remoteMemoryProcessSample $remoteCpuProcessSample" `
@@ -1174,6 +2366,7 @@ foreach ($artifactPath in @(
         $childLog,
         $processLog,
         $processMapLog,
+        $processLifecycleLog,
         $memoryTimelineLog,
         $systemLog,
         $domDump,
@@ -1228,6 +2421,14 @@ $navStartEvents =
 $lastStartEvent = $navStartEvents | Select-Object -Last 1
 $lastCommitEvent = $navCommitEvents | Select-Object -Last 1
 $lastLoadEvent = $navLoadEvents | Select-Object -Last 1
+$navigationGeneration = -1
+if ($lastStartEvent -and $lastCommitEvent -and $lastLoadEvent -and
+        $lastStartEvent.Generation -eq $lastCommitEvent.Generation -and
+        $lastCommitEvent.Generation -eq $lastLoadEvent.Generation -and
+        $lastStartEvent.Index -lt $lastCommitEvent.Index -and
+        $lastCommitEvent.Index -lt $lastLoadEvent.Index) {
+    $navigationGeneration = [int64]$lastLoadEvent.Generation
+}
 $finalHttpsHost = ''
 $finalHttpsGeneration = -1
 $finalHttpsNavigationReady = $false
@@ -1406,12 +2607,29 @@ foreach ($overrideKey in @($SettingOverrides.Keys | Sort-Object)) {
     $recordedSettingOverrides["$overrideKey"] =
         "$($SettingOverrides[$overrideKey])"
 }
+$lifecycleEvidence = Convert-ProcessLifecycleEvidence `
+    -Lines $processLifecycle -ExpectedRunToken $runToken `
+    -ProcessDName $DName
+$processAttribution = Get-ProcessAttributionSummary `
+    -LifecycleEvidence $lifecycleEvidence -CpuEvidence $cpuEvidence `
+    -FinalInventory $finalProcessInventory `
+    -NavigationGeneration $navigationGeneration `
+    -ExpectedRunToken $runToken
+$processAttributionReady = [bool]$processAttribution.complete
 $success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
     $captchaEvidenceSatisfied -and $cleanTimingReady -and
-    $processAlive -and -not $fatal
+    $processAlive -and $processAttributionReady -and -not $fatal
 
 $result = [ordered]@{
+    schema = 'wpe2444-site-test-result-v2'
+    run_token = $runToken
+    navigation_generation = $navigationGeneration
+    harness_source_sha256 = $harnessSourceSha256
+    harness_source = [ordered]@{
+        path = 'tools/windows/Run-WPE2444SiteTest.ps1'
+        sha256 = $harnessSourceSha256
+    }
     name = $safeName
     url = $safeStartUrl
     expected_host = $ExpectedHost
@@ -1519,6 +2737,16 @@ $result = [ordered]@{
     web_process_alive = $webProcessAlive
     network_process_alive = $networkProcessAlive
     process_alive = $processAlive
+    process_attribution_ready = $processAttributionReady
+    process_attribution = $processAttribution
+    phase_pid_map = @($processAttribution.phase_pid_map)
+    ui_cpu_s = [double]$processAttribution.cpu_seconds.ui
+    site_web_cpu_s = [double]$processAttribution.cpu_seconds.web_site
+    web_auxiliary_cpu_s =
+        [double]$processAttribution.cpu_seconds.web_auxiliary
+    web_cpu_s = [double]$processAttribution.cpu_seconds.web_total
+    network_cpu_s = [double]$processAttribution.cpu_seconds.network
+    browser_cpu_s = [double]$processAttribution.cpu_seconds.browser_total
     fatal_marker = $fatal
     success = $success
     settings_before_sha256 = $settingsBeforeSha256
@@ -1528,9 +2756,9 @@ $result = [ordered]@{
     result_dir = "$work"
 }
 $prettyResultJson = Protect-SensitiveText -Text (
-    $result | ConvertTo-Json -Depth 8)
+    $result | ConvertTo-Json -Depth 12)
 $compactResultJson = Protect-SensitiveText -Text (
-    $result | ConvertTo-Json -Depth 8 -Compress)
+    $result | ConvertTo-Json -Depth 12 -Compress)
 $prettyResultJson | Set-Content -Encoding ASCII $resultJson
 $compactResultJson | Write-Output
 if (-not $success) { exit 2 }

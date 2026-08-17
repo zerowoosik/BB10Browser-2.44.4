@@ -605,6 +605,27 @@
     function isSlackHost(value) {
         return value === 'slack.com' || /(^|\.)slack\.com$/.test(value);
     }
+
+    /* Slack is a pointer-heavy application. manipulation removes the legacy
+     * synthetic-click wait without changing pan or pinch behaviour. */
+    function installSlackInteractionPolicy() {
+        if (window.top !== window || !isSlackHost(hostName) ||
+                documentRef.getElementById('__bb10_slack_touch'))
+            return;
+        var style = documentRef.createElement('style');
+        style.id = '__bb10_slack_touch';
+        style.textContent =
+            'a,button,input,select,textarea,[role="button"],[role="link"]{' +
+            'touch-action:manipulation!important;}';
+        if (!appendEarly(style))
+            setTimeout(function () { appendEarly(style); }, 0);
+    }
+
+    installSlackInteractionPolicy();
+
+    /* CAPTCHA instrumentation is observation-only. It never reads response
+     * contents, form values, request bodies, email addresses or tokens; only
+     * presence/count/timing and sanitized origin+path resource names leave JS. */
     function captchaProviderKind() {
         var lowerPath = pathName.toLowerCase();
         if (((/(^|\.)google\.[a-z.]+$/.test(hostName) ||
@@ -637,26 +658,6 @@
         return window.__bb10SlackCaptchaProbeEnabled === true;
     }
 
-    /* Slack is a pointer-heavy application. manipulation removes the legacy
-     * synthetic-click wait without changing pan or pinch behaviour. */
-    function installSlackInteractionPolicy() {
-        if (window.top !== window || !isSlackHost(hostName) ||
-                documentRef.getElementById('__bb10_slack_touch'))
-            return;
-        var style = documentRef.createElement('style');
-        style.id = '__bb10_slack_touch';
-        style.textContent =
-            'a,button,input,select,textarea,[role="button"],[role="link"]{' +
-            'touch-action:manipulation!important;}';
-        if (!appendEarly(style))
-            setTimeout(function () { appendEarly(style); }, 0);
-    }
-
-    installSlackInteractionPolicy();
-
-    /* CAPTCHA instrumentation is observation-only. It never reads response
-     * contents, form values, request bodies, email addresses or tokens; only
-     * presence/count/timing and sanitized origin+path resource names leave JS. */
     function installSlackTopProbe() {
         if (!slackCaptchaProbeEnabled() || window.top !== window ||
                 !isSlackHost(hostName) ||
@@ -1635,7 +1636,17 @@
      * playback methods, DOM geometry and controls. QNX mm-renderer owns only
      * H.264/AAC decoding and the Screen video surface below the RGBA page. */
     function installNativeMediaBridge() {
-        var isYouTubeHost = /(^|\.)(youtube\.com|youtu\.be)$/.test(hostName);
+        /* This bundle is TOP_FRAME. Privacy-enhanced embed URLs therefore
+         * mean direct top-document /embed/ navigation, not a third-party
+         * iframe. Keep this exact set aligned with the native allowlist and
+         * browser_url_is_youtube_media_document(). */
+        var isYouTubeHost = hostName === 'youtube.com' ||
+            hostName === 'www.youtube.com' ||
+            hostName === 'm.youtube.com' ||
+            hostName === 'music.youtube.com' || hostName === 'youtu.be' ||
+            (hostName === 'youtube-nocookie.com' ||
+             hostName === 'www.youtube-nocookie.com') &&
+                pathName.indexOf('/embed/') === 0;
         var youtubeMseDisabled = 0;
 
         /* BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R2: this gate must run
@@ -1796,7 +1807,9 @@
          * or add controls: the page and WebCore retain full ownership. */
         if (window.__bb10GStreamerDOMMedia === true)
             return;
-        if (window.top !== window || window.__bb10NativeMediaBridge)
+        if (window.top !== window || window.__bb10NativeMediaBridge &&
+                window.__bb10NativeMediaBridge.javascriptPlaybackBridge !==
+                    false)
             return;
         var messageHandler = window.webkit && window.webkit.messageHandlers &&
             window.webkit.messageHandlers.bb10Media;
@@ -1827,12 +1840,13 @@
                 observer: 'pending',
                 youtubeInteractiveCount: 0,
                 youtubeSeekCount: 0,
-                youtubeInteractiveInPlayer: 0,
-                youtubeSeekInPlayer: 0,
                 youtubeLargePlayVisible: false,
                 youtubeControlHostState: 'pending'
             };
             var controlsObserver = null;
+            var controlsDiscoveryObserver = null;
+            var controlsObservationRoot = null;
+            var controlsMutationObserverConstructor = null;
             var controlsFallbackTimer = 0;
             var evaluationTimer = 0;
             window.__bb10YouTubeAdaptiveVideoControls = controlsState;
@@ -1855,7 +1869,7 @@
                 return false;
             }
 
-            function overlapsPlayer(node, playerRect, seekSurface) {
+            function overlapsPlayer(node, playerRect) {
                 if (!playerRect || playerRect.width <= 0 ||
                         playerRect.height <= 0)
                     return false;
@@ -1868,16 +1882,10 @@
                         rect.bottom <= playerRect.top ||
                         rect.top >= playerRect.bottom)
                     return false;
-                /* A usable timeline belongs in the lower half of the player.
-                 * This rejects the broken WPE layout that parked YouTube's
-                 * progress strip behind the page header. */
-                if (seekSurface && rect.top + rect.height / 2 <
-                        playerRect.top + playerRect.height / 2)
-                    return false;
                 return true;
             }
 
-            function inspectControlTree(root, result, visited, playerRect) {
+            function inspectControlTree(root, result, visited) {
                 if (!root || visited.indexOf(root) >= 0)
                     return;
                 visited.push(root);
@@ -1897,20 +1905,13 @@
                         String(node.type || '').toLowerCase() === 'range' ||
                         / (?:ytp-progress-bar|ytp-scrubber-container|player-progress|scrubber|timeline) /.test(
                             className);
-                    if (interactive) {
+                    if (interactive)
                         result.interactive++;
-                        if (overlapsPlayer(node, playerRect, false))
-                            result.interactiveInPlayer++;
-                    }
-                    if (seek) {
+                    if (seek)
                         result.seek++;
-                        if (overlapsPlayer(node, playerRect, true))
-                            result.seekInPlayer++;
-                    }
                     try {
                         if (node.shadowRoot)
-                            inspectControlTree(node.shadowRoot, result, visited,
-                                playerRect);
+                            inspectControlTree(node.shadowRoot, result, visited);
                     } catch (ignoreShadowRoot) {}
                 }
             }
@@ -1921,7 +1922,7 @@
                     button = documentRef.querySelector(
                         '#movie_player .ytp-large-play-button');
                 } catch (ignoreLargePlayQuery) {}
-                if (!button || !overlapsPlayer(button, playerRect, false))
+                if (!button || !overlapsPlayer(button, playerRect))
                     return false;
                 try {
                     if (button.hasAttribute('hidden') ||
@@ -1940,9 +1941,7 @@
             function youtubeOwnControlsReady() {
                 var result = {
                     interactive: 0,
-                    seek: 0,
-                    interactiveInPlayer: 0,
-                    seekInPlayer: 0
+                    seek: 0
                 };
                 var roots = [];
                 var playerRect = null;
@@ -1968,12 +1967,9 @@
                         roots.push(mobileControls);
                 } catch (ignoreMobileControls) {}
                 for (var index = 0; index < roots.length; index++)
-                    inspectControlTree(roots[index], result, [], playerRect);
+                    inspectControlTree(roots[index], result, []);
                 controlsState.youtubeInteractiveCount = result.interactive;
                 controlsState.youtubeSeekCount = result.seek;
-                controlsState.youtubeInteractiveInPlayer =
-                    result.interactiveInPlayer;
-                controlsState.youtubeSeekInPlayer = result.seekInPlayer;
                 controlsState.youtubeLargePlayVisible =
                     youtubeLargePlayVisible;
                 /* A full YouTube controller has a seek surface plus a
@@ -2014,6 +2010,7 @@
 
             function evaluateControlOwner() {
                 evaluationTimer = 0;
+                bindControlObservationRoot();
                 var youtubeOwnsControls = youtubeOwnControlsReady();
                 var owner = youtubeOwnsControls ? 'youtube' : 'html-video';
                 var controlHostState =
@@ -2044,32 +2041,79 @@
             function scheduleEvaluation() {
                 if (evaluationTimer)
                     return;
-                evaluationTimer = setTimeout(evaluateControlOwner, 0);
+                evaluationTimer = setTimeout(evaluateControlOwner, 50);
+            }
+
+            function findControlObservationRoot() {
+                try {
+                    return documentRef.querySelector('#player-container-id') ||
+                        documentRef.querySelector('#movie_player') ||
+                        documentRef.querySelector('#player-container') ||
+                        documentRef.querySelector('#player-control-container');
+                } catch (ignoreObservationRoot) {}
+                return null;
+            }
+
+            function bindControlObservationRoot() {
+                if (!controlsMutationObserverConstructor)
+                    return;
+                var nextRoot = findControlObservationRoot();
+                if (nextRoot === controlsObservationRoot) {
+                    if (!nextRoot)
+                        controlsState.observer = 'player-root-discovery';
+                    return;
+                }
+                if (controlsObserver) {
+                    try { controlsObserver.disconnect(); }
+                    catch (ignoreDisconnect) {}
+                    controlsObserver = null;
+                }
+                controlsObservationRoot = nextRoot;
+                if (!nextRoot) {
+                    controlsState.observer = 'player-root-discovery';
+                    return;
+                }
+                controlsObserver = new controlsMutationObserverConstructor(
+                    scheduleEvaluation);
+                controlsObserver.observe(nextRoot, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['controls', 'class', 'hidden',
+                        'aria-hidden']
+                });
+                controlsState.observer =
+                    'player-root-local-plus-child-discovery';
             }
 
             function startAdaptiveControls() {
-                evaluateControlOwner();
                 if (controlsState.observer !== 'pending' ||
                         !documentRef.documentElement)
                     return;
                 var MutationObserverConstructor = window.MutationObserver ||
                     window.WebKitMutationObserver;
                 if (MutationObserverConstructor) {
-                    controlsObserver = new MutationObserverConstructor(
+                    controlsMutationObserverConstructor =
+                        MutationObserverConstructor;
+                    /* The document observer discovers SPA player-root
+                     * replacement using structural mutations only. Attribute
+                     * churn is observed inside the current player/control
+                     * root, and all callbacks coalesce into one 50ms pass. */
+                    controlsDiscoveryObserver =
+                        new MutationObserverConstructor(
                         scheduleEvaluation);
-                    controlsObserver.observe(documentRef.documentElement, {
+                    controlsDiscoveryObserver.observe(
+                        documentRef.documentElement, {
                         childList: true,
-                        subtree: true,
-                        attributes: true,
-                        attributeFilter: ['controls', 'class', 'hidden',
-                            'aria-hidden']
+                        subtree: true
                     });
-                    controlsState.observer = 'mutation-observer';
+                    bindControlObservationRoot();
                 } else {
                     controlsFallbackTimer = setInterval(
                         evaluateControlOwner, 1000);
                     controlsState.observer = 'one-second-fallback';
                 }
+                evaluateControlOwner();
             }
 
             var mediaEvents = ['loadstart', 'loadedmetadata', 'emptied'];

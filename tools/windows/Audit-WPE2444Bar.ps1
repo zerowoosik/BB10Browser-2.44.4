@@ -807,6 +807,15 @@ foreach ($requiredArchiveAsset in @(
     Assert-BarArchiveAssetExact -Asset $requiredArchiveAsset `
         -Label 'Required BAR asset'
 }
+if ($ExpectedBuildId -ge 262) {
+    foreach ($splitArchiveAsset in @(
+        'native/assets/browser-common.js',
+        'native/assets/browser-site-compat.js'
+    )) {
+        Assert-BarArchiveAssetExact -Asset $splitArchiveAsset `
+            -Label 'B262 split document-start asset'
+    }
+}
 if ($ExpectedBuildId -ge 193) {
     Assert-BarArchiveAssetExact `
         -Asset 'native/assets/naver-telemetry-blocker.json' `
@@ -1299,6 +1308,84 @@ if ($ExpectedBuildId -ge 261) {
         throw 'B261 packaged browser integration must use LF-only line endings'
     }
 }
+$browserCommonText = ''
+$browserCommonByteCount = [long]0
+$browserSiteCompatText = ''
+$browserSiteCompatByteCount = [long]0
+if ($ExpectedBuildId -ge 262) {
+    $b262DocumentStartAssets = @(
+        [pscustomobject]@{
+            Name = 'browser-common.js'
+            Archive = 'native/assets/browser-common.js'
+            MaxBytes = [long]8192
+        },
+        [pscustomobject]@{
+            Name = 'browser-site-compat.js'
+            Archive = 'native/assets/browser-site-compat.js'
+            MaxBytes = [long]4096
+        }
+    )
+    foreach ($b262DocumentStartAsset in $b262DocumentStartAssets) {
+        $b262AssetPath = Join-Path $staging (
+            'assets\' + $b262DocumentStartAsset.Name)
+        if (-not (Test-Path -LiteralPath $b262AssetPath -PathType Leaf)) {
+            throw (
+                'B262 staging is missing a split document-start asset: ' +
+                $b262DocumentStartAsset.Name
+            )
+        }
+        $b262AssetBytes = [IO.File]::ReadAllBytes($b262AssetPath)
+        if ($b262AssetBytes.LongLength -le 0 -or
+                $b262AssetBytes.LongLength -gt
+                    $b262DocumentStartAsset.MaxBytes) {
+            throw (
+                'B262 split document-start asset byte budget mismatch: ' +
+                "asset=$($b262DocumentStartAsset.Name) " +
+                "bytes=$($b262AssetBytes.LongLength) " +
+                "max=$($b262DocumentStartAsset.MaxBytes)"
+            )
+        }
+        try {
+            $b262AssetText = [Text.UTF8Encoding]::new(
+                $false, $true).GetString($b262AssetBytes)
+        } catch {
+            throw (
+                'B262 split document-start asset must be valid UTF-8: ' +
+                $b262DocumentStartAsset.Name
+            )
+        }
+        if (($b262AssetText.Length -gt 0 -and
+                    [int]$b262AssetText[0] -eq 0xfeff) -or
+                $b262AssetText.IndexOf(
+                    "`r", [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B262 split document-start asset must be BOM-free and ' +
+                "LF-only: $($b262DocumentStartAsset.Name)"
+            )
+        }
+        $b262ArchiveEvidence = Get-BarArchiveAssetEvidence `
+            -BarPath $bar `
+            -ExpectedEntryPath $b262DocumentStartAsset.Archive `
+            -ExpectedByteLength $b262AssetBytes.LongLength
+        $b262StagedSha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $b262AssetPath).Hash.ToLowerInvariant()
+        if ($b262ArchiveEvidence.sha256 -cne $b262StagedSha256) {
+            throw (
+                'B262 BAR/staging split-asset identity mismatch: ' +
+                $b262DocumentStartAsset.Name
+            )
+        }
+        if ($b262DocumentStartAsset.Name -ceq 'browser-common.js') {
+            $browserCommonText = $b262AssetText
+            $browserCommonByteCount =
+                [long]$b262AssetBytes.LongLength
+        } else {
+            $browserSiteCompatText = $b262AssetText
+            $browserSiteCompatByteCount =
+                [long]$b262AssetBytes.LongLength
+        }
+    }
+}
 $slackProbeStripBeginMarker =
     '    /* CAPTCHA instrumentation is observation-only.'
 $slackProbeStripEndMarker = '    /* Q20 media integration.'
@@ -1509,6 +1596,18 @@ if ($ExpectedBuildId -ge 202) {
                 "'width:100%!important;height:100%!important;' +"
             )
             if ($ExpectedBuildId -ge 259) {
+                $expectedAdaptiveInspectSignature =
+                    if ($ExpectedBuildId -ge 262) {
+                        'function inspectControlTree(root, result, visited) {'
+                    } else {
+                        'function inspectControlTree(root, result, visited, playerRect) {'
+                    }
+                $expectedAdaptiveOverlapSignature =
+                    if ($ExpectedBuildId -ge 262) {
+                        'function overlapsPlayer(node, playerRect) {'
+                    } else {
+                        'function overlapsPlayer(node, playerRect, seekSurface) {'
+                    }
                 $expectedB202YouTubeGeometryTokens += @(
                     "'padding-bottom:0!important;transform:none!important;' +",
                     "'z-index:0!important;}' +",
@@ -1516,8 +1615,8 @@ if ($ExpectedBuildId -ge 202) {
                     'function installYouTubeAdaptiveVideoControls() {',
                     "policy: 'youtube-ui-or-html-video-controls-b259'",
                     'function youtubeOwnControlsReady() {',
-                    'function inspectControlTree(root, result, visited, playerRect) {',
-                    'function overlapsPlayer(node, playerRect, seekSurface) {',
+                    $expectedAdaptiveInspectSignature,
+                    $expectedAdaptiveOverlapSignature,
                     'function youtubeLargePlayButtonVisible(playerRect) {',
                     "'#movie_player .ytp-large-play-button');",
                     'youtubeLargePlayVisible: false',
@@ -1549,6 +1648,54 @@ if ($ExpectedBuildId -ge 202) {
                     "'youtube-ui-or-html-video-controls-b259';",
                     'installYouTubeAdaptiveVideoControls();'
                 )
+                if ($ExpectedBuildId -ge 262) {
+                    $expectedB202YouTubeGeometryTokens += @(
+                        'var controlsDiscoveryObserver = null;',
+                        'var controlsObservationRoot = null;',
+                        'var controlsMutationObserverConstructor = null;',
+                        'function findControlObservationRoot() {',
+                        'function bindControlObservationRoot() {',
+                        'evaluationTimer = setTimeout(evaluateControlOwner, 50);',
+                        "'player-root-local-plus-child-discovery';"
+                    )
+                    foreach ($forbiddenB262AdaptiveControlsToken in @(
+                        'youtubeInteractiveInPlayer',
+                        'youtubeSeekInPlayer',
+                        'function overlapsPlayer(node, playerRect, seekSurface)',
+                        'function inspectControlTree(root, result, visited, playerRect)'
+                    )) {
+                        if ($integrationText.IndexOf(
+                                $forbiddenB262AdaptiveControlsToken,
+                                [StringComparison]::Ordinal) -ge 0) {
+                            throw (
+                                'B262 YouTube controls retain a dead global ' +
+                                'geometry token: ' +
+                                $forbiddenB262AdaptiveControlsToken
+                            )
+                        }
+                    }
+                    $b262DiscoveryObserverPattern =
+                        '(?s)controlsDiscoveryObserver\.observe\(\s*' +
+                        'documentRef\.documentElement\s*,\s*\{\s*' +
+                        'childList\s*:\s*true\s*,\s*' +
+                        'subtree\s*:\s*true\s*\}\s*\)\s*;'
+                    $b262PlayerObserverPattern =
+                        '(?s)controlsObserver\.observe\(\s*nextRoot\s*,\s*' +
+                        '\{\s*childList\s*:\s*true\s*,\s*' +
+                        'subtree\s*:\s*true\s*,\s*attributes\s*:\s*true\s*,'
+                    if ([Regex]::Matches(
+                            $integrationText,
+                            $b262DiscoveryObserverPattern).Count -ne 1 -or
+                            [Regex]::Matches(
+                                $integrationText,
+                                $b262PlayerObserverPattern).Count -ne 1) {
+                        throw (
+                            'B262 YouTube controls must use one structural ' +
+                            'document discovery observer and one local ' +
+                            'attribute observer'
+                        )
+                    }
+                }
                 if ($ExpectedBuildId -ge 260) {
                     $expectedB202YouTubeGeometryTokens += @(
                         'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
@@ -6962,7 +7109,7 @@ foreach ($e1DefaultSetting in @(
     }
 }
 $mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
-if ($ExpectedBuildId -ge 261) {
+if ($ExpectedBuildId -eq 261) {
     if ($slackProbeStripBeginMatches.Count -ne 1 -or
             $slackProbeStripEndMatches.Count -ne 1 -or
             $slackProbeStripEndIndex -le $slackProbeStripBeginIndex -or
@@ -7367,6 +7514,640 @@ if ($ExpectedBuildId -ge 261) {
         -Patterns @(
             $b261IntegrationGateLog,
             $nativeMediaHandlerOffLog
+        )
+}
+if ($ExpectedBuildId -ge 262) {
+    $b262ExpectedAssetIdentities = @(
+        [pscustomobject]@{
+            Name = 'browser-common.js'
+            Path = Join-Path $staging 'assets\browser-common.js'
+            Bytes = [long]7722
+            Sha256 =
+                '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
+        },
+        [pscustomobject]@{
+            Name = 'browser-site-compat.js'
+            Path = Join-Path $staging 'assets\browser-site-compat.js'
+            Bytes = [long]2289
+            Sha256 =
+                'a260241b0fb2b0b99ec40dcd0ed1b979d4238163ebd88b0c684312bac1c36b49'
+        },
+        [pscustomobject]@{
+            Name = 'browser-integration.js'
+            Path = $integrationPath
+            Bytes = [long]164561
+            Sha256 =
+                'bf63518ab825aa31c6da1d9cf2695d5bc2bf568254bf5a3e3facd59ed8d98c97'
+        }
+    )
+    foreach ($b262ExpectedAssetIdentity in
+            $b262ExpectedAssetIdentities) {
+        $b262IdentityBytes = [IO.File]::ReadAllBytes(
+            $b262ExpectedAssetIdentity.Path)
+        $b262IdentitySha256 = (Get-FileHash -Algorithm SHA256 `
+            -LiteralPath $b262ExpectedAssetIdentity.Path
+        ).Hash.ToLowerInvariant()
+        if ($b262IdentityBytes.LongLength -ne
+                $b262ExpectedAssetIdentity.Bytes -or
+                $b262IdentitySha256 -cne
+                    $b262ExpectedAssetIdentity.Sha256) {
+            throw (
+                'B262 document-start asset identity mismatch: ' +
+                "asset=$($b262ExpectedAssetIdentity.Name) " +
+                "bytes=$($b262IdentityBytes.LongLength) " +
+                "sha256=$b262IdentitySha256"
+            )
+        }
+    }
+    if ($browserCommonByteCount -ne 7722 -or
+            $browserSiteCompatByteCount -ne 2289) {
+        throw (
+            'B262 split document-start decoded byte counts mismatch: ' +
+            "common=$browserCommonByteCount " +
+            "site_compat=$browserSiteCompatByteCount"
+        )
+    }
+    $b262IntegrationArchiveEvidence = Get-BarArchiveAssetEvidence `
+        -BarPath $bar `
+        -ExpectedEntryPath 'native/assets/browser-integration.js' `
+        -ExpectedByteLength $integrationBytes.LongLength
+    if ($b262IntegrationArchiveEvidence.sha256 -cne
+            $b262ExpectedAssetIdentities[2].Sha256) {
+        throw 'B262 BAR/staging browser integration identity mismatch'
+    }
+
+    $b262CommonRequiredTokens = @(
+        'BB10_BROWSER_COMMON_PROGRESSIVE_WHITE_B262_R1',
+        'bb10LoadingReady',
+        'bb10-loading-ready-v1',
+        'window.__bb10BindLoadingReady = function (',
+        'BB10_BROWSER_COMMON_NATIVE_STATE_B262_R1',
+        'javascriptPlaybackBridge: false',
+        'new MutationObserver(observeAdded)',
+        'window.__bb10WebCoreNativeMedia = nativeState;',
+        'window.__bb10NativeMediaBridge = nativeState;'
+    )
+    foreach ($b262CommonRequiredToken in $b262CommonRequiredTokens) {
+        $b262CommonRequiredTokenCount = [regex]::Matches(
+            $browserCommonText,
+            [regex]::Escape($b262CommonRequiredToken)).Count
+        if ($b262CommonRequiredTokenCount -ne 1) {
+            throw (
+                'B262 common script token must occur exactly once: ' +
+                "count=$b262CommonRequiredTokenCount " +
+                "token=$b262CommonRequiredToken"
+            )
+        }
+    }
+    $b262SiteRequiredTokens = @(
+        'BB10_BROWSER_SITE_COMPAT_B262_R1',
+        'function installInternalScrollAppPolicy() {',
+        "hostName !== 'web.telegram.org'",
+        'function isSlackHost(value) {',
+        "value === 'slack.com' || /(^|\.)slack\.com$/.test(value)",
+        'function installSlackInteractionPolicy() {',
+        'installSlackInteractionPolicy();'
+    )
+    foreach ($b262SiteRequiredToken in $b262SiteRequiredTokens) {
+        $b262SiteRequiredTokenCount = [regex]::Matches(
+            $browserSiteCompatText,
+            [regex]::Escape($b262SiteRequiredToken)).Count
+        if ($b262SiteRequiredTokenCount -ne 1) {
+            throw (
+                'B262 site-compat token must occur exactly once: ' +
+                "count=$b262SiteRequiredTokenCount " +
+                "token=$b262SiteRequiredToken"
+            )
+        }
+    }
+    foreach ($b262SplitForbiddenToken in @(
+        'captchaProviderKind',
+        'captchaResponseSelector',
+        'slackCaptchaProbeEnabled',
+        'youtubeInteractiveInPlayer',
+        'youtubeSeekInPlayer',
+        'console.',
+        'debugger;',
+        'new Function(',
+        'eval('
+    )) {
+        if ($browserCommonText.IndexOf(
+                $b262SplitForbiddenToken,
+                [StringComparison]::Ordinal) -ge 0 -or
+                $browserSiteCompatText.IndexOf(
+                    $b262SplitForbiddenToken,
+                    [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B262 split document-start asset retained a forbidden ' +
+                "debug/dynamic token: $b262SplitForbiddenToken"
+            )
+        }
+    }
+    foreach ($b262CommonPartitionToken in @(
+        'BB10_BROWSER_SITE_COMPAT_B262_R1',
+        'installInternalScrollAppPolicy',
+        'installSlackInteractionPolicy',
+        'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5'
+    )) {
+        if ($browserCommonText.IndexOf(
+                $b262CommonPartitionToken,
+                [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B262 common script retained site/YouTube policy: ' +
+                $b262CommonPartitionToken
+            )
+        }
+    }
+    foreach ($b262SitePartitionToken in @(
+        'BB10_BROWSER_COMMON_PROGRESSIVE_WHITE_B262_R1',
+        'BB10_BROWSER_COMMON_NATIVE_STATE_B262_R1',
+        'bb10LoadingReady',
+        'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5'
+    )) {
+        if ($browserSiteCompatText.IndexOf(
+                $b262SitePartitionToken,
+                [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B262 site-compat script retained common/YouTube policy: ' +
+                $b262SitePartitionToken
+            )
+        }
+    }
+
+    function Remove-B262RequiredScriptSection {
+        param(
+            [Parameter(Mandatory = $true)][string]$Text,
+            [Parameter(Mandatory = $true)][string]$BeginMarker,
+            [Parameter(Mandatory = $true)][string]$EndMarker,
+            [Parameter(Mandatory = $true)][long]$ExpectedRemovedBytes,
+            [Parameter(Mandatory = $true)][string]$Label
+        )
+
+        $beginMatches = [regex]::Matches(
+            $Text, [regex]::Escape($BeginMarker))
+        $endMatches = [regex]::Matches(
+            $Text, [regex]::Escape($EndMarker))
+        $beginIndex = $Text.IndexOf(
+            $BeginMarker, [StringComparison]::Ordinal)
+        $endIndex = if ($beginIndex -ge 0) {
+            $Text.IndexOf(
+                $EndMarker,
+                $beginIndex,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        $removedBytes = [long]0
+        if ($beginIndex -ge 0 -and $endIndex -gt $beginIndex) {
+            $removedBytes = [long][Text.Encoding]::UTF8.GetByteCount(
+                $Text.Substring($beginIndex, $endIndex - $beginIndex))
+        }
+        if ($beginMatches.Count -ne 1 -or
+                $endMatches.Count -ne 1 -or
+                $endIndex -le $beginIndex -or
+                $removedBytes -ne $ExpectedRemovedBytes) {
+            throw (
+                "B262 $Label strip contract mismatch: " +
+                "begin=$($beginMatches.Count) end=$($endMatches.Count) " +
+                "removed=$removedBytes expected=$ExpectedRemovedBytes"
+            )
+        }
+        return [pscustomobject]@{
+            Text = $Text.Remove(
+                $beginIndex, $endIndex - $beginIndex)
+            RemovedBytes = $removedBytes
+        }
+    }
+
+    $b262ProgressiveStrip = Remove-B262RequiredScriptSection `
+        -Text $integrationText `
+        -BeginMarker (
+            '    /* A committed WPE frame can still be the ' +
+            "compositor's uninitialised black") `
+        -EndMarker (
+            '    /* This is deliberately inside the already-visible ' +
+            'Site View.') `
+        -ExpectedRemovedBytes 6215 `
+        -Label 'progressive-white'
+    $b262AddressStrip = Remove-B262RequiredScriptSection `
+        -Text $b262ProgressiveStrip.Text `
+        -BeginMarker (
+            '    /* This is deliberately inside the already-visible ' +
+            'Site View.') `
+        -EndMarker (
+            '    /* Telegram Web K scrolls chat lists and conversations ' +
+            'inside nested,') `
+        -ExpectedRemovedBytes 21316 `
+        -Label 'native-address'
+    $b262SiteCompatStrip = Remove-B262RequiredScriptSection `
+        -Text $b262AddressStrip.Text `
+        -BeginMarker (
+            '    /* Telegram Web K scrolls chat lists and conversations ' +
+            'inside nested,') `
+        -EndMarker '    /* Q20 media integration.' `
+        -ExpectedRemovedBytes 50591 `
+        -Label 'site-compat'
+    $b262LegacyMediaStrip = Remove-B262RequiredScriptSection `
+        -Text $b262SiteCompatStrip.Text `
+        -BeginMarker (
+            '        var originalCreateElement = ' +
+            'documentRef.createElement;') `
+        -EndMarker (
+            '        /* BB10_BROWSER_INTEGRATION_' +
+            'LEGACY_BB10MEDIA_END_B261_R1 */') `
+        -ExpectedRemovedBytes 51389 `
+        -Label 'legacy-bb10Media'
+    $b262ProgressiveRemovedBytes =
+        [long]$b262ProgressiveStrip.RemovedBytes
+    $b262AddressRemovedBytes = [long]$b262AddressStrip.RemovedBytes
+    $b262SiteCompatRemovedBytes =
+        [long]$b262SiteCompatStrip.RemovedBytes
+    $b262LegacyMediaRemovedBytes =
+        [long]$b262LegacyMediaStrip.RemovedBytes
+    $b262YouTubeOnlyText = [string]$b262LegacyMediaStrip.Text
+    $b262YouTubeOnlyBytes = [Text.Encoding]::UTF8.GetBytes(
+        $b262YouTubeOnlyText)
+    $b262YouTubeOnlyByteCount =
+        [long]$b262YouTubeOnlyBytes.LongLength
+    $b262YouTubeOnlyAlgorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        $b262YouTubeOnlySha256 =
+            ([BitConverter]::ToString(
+                $b262YouTubeOnlyAlgorithm.ComputeHash(
+                    $b262YouTubeOnlyBytes))).Replace(
+                '-', '').ToLowerInvariant()
+    }
+    finally {
+        $b262YouTubeOnlyAlgorithm.Dispose()
+    }
+    if ($b262YouTubeOnlyByteCount -ne 35050 -or
+            $b262YouTubeOnlySha256 -cne
+                'db0e795060c958d036b2f6b800b5ee4683bdd3d8af95935e4b421da1df5461b9') {
+        throw (
+            'B262 YouTube-only production integration identity mismatch: ' +
+            "bytes=$b262YouTubeOnlyByteCount " +
+            "sha256=$b262YouTubeOnlySha256"
+        )
+    }
+    foreach ($b262YouTubeRequiredToken in @(
+        'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5',
+        'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
+        'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
+        'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
+        'function installYouTubeAdaptiveVideoControls() {',
+        'function installYouTubeFullscreenStateSync() {',
+        "hostName === 'youtube-nocookie.com'",
+        "hostName === 'www.youtube-nocookie.com'",
+        "pathName.indexOf('/embed/') === 0",
+        "controlsState.observer = 'player-root-discovery';",
+        'installNativeMediaBridge();',
+        'javascriptPlaybackBridge: false'
+    )) {
+        if ($b262YouTubeOnlyText.IndexOf(
+                $b262YouTubeRequiredToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw (
+                'B262 YouTube-only production payload lost a required ' +
+                "lineage token: $b262YouTubeRequiredToken"
+            )
+        }
+    }
+    foreach ($b262YouTubeForbiddenToken in @(
+        'captchaProviderKind',
+        'captchaResponseSelector',
+        'slackCaptchaProbeEnabled',
+        'youtubeInteractiveInPlayer',
+        'youtubeSeekInPlayer',
+        'installInternalScrollAppPolicy',
+        'installSlackInteractionPolicy',
+        'BB10_BROWSER_COMMON_PROGRESSIVE_WHITE_B262_R1',
+        'BB10_BROWSER_COMMON_NATIVE_STATE_B262_R1',
+        'BB10_BROWSER_SITE_COMPAT_B262_R1'
+    )) {
+        if ($b262YouTubeOnlyText.IndexOf(
+                $b262YouTubeForbiddenToken,
+                [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B262 YouTube-only production payload retained a removed ' +
+                "debug/site/common token: $b262YouTubeForbiddenToken"
+            )
+        }
+    }
+
+    $b262GeneralInjectedBytes = $browserCommonByteCount
+    $b262SiteInjectedBytes =
+        $browserCommonByteCount + $browserSiteCompatByteCount
+    $b262YouTubeInjectedBytes =
+        $browserCommonByteCount + $b262YouTubeOnlyByteCount
+    $b261NativeChromeInjectedBytes = [long]43032
+    if ($b262GeneralInjectedBytes -ne 7722 -or
+            $b262SiteInjectedBytes -ne 10011 -or
+            $b262YouTubeInjectedBytes -ne 42772 -or
+            $b262GeneralInjectedBytes -ge $b261NativeChromeInjectedBytes -or
+            $b262SiteInjectedBytes -ge $b261NativeChromeInjectedBytes -or
+            $b262YouTubeInjectedBytes -ge $b261NativeChromeInjectedBytes) {
+        throw (
+            'B262 production injection budget/regression mismatch: ' +
+            "general=$b262GeneralInjectedBytes " +
+            "site=$b262SiteInjectedBytes " +
+            "youtube=$b262YouTubeInjectedBytes " +
+            "b261=$b261NativeChromeInjectedBytes"
+        )
+    }
+
+    function Assert-B262UrlAllowListExact {
+        param(
+            [Parameter(Mandatory = $true)][string]$Text,
+            [Parameter(Mandatory = $true)][string]$Name,
+            [Parameter(Mandatory = $true)][string[]]$ExpectedUrls
+        )
+
+        $declarationPattern =
+            '(?s)static\s+const\s+char\s+\*const\s+' +
+            [regex]::Escape($Name) +
+            '\[\]\s*=\s*\{(?<body>.*?)\};'
+        $declarationMatches = [regex]::Matches(
+            $Text, $declarationPattern)
+        if ($declarationMatches.Count -ne 1) {
+            throw (
+                'B262 URL allowlist declaration count mismatch: ' +
+                "name=$Name count=$($declarationMatches.Count)"
+            )
+        }
+        $expectedEntryPatterns = @()
+        foreach ($expectedUrl in $ExpectedUrls) {
+            $expectedEntryPatterns += [regex]::Escape(
+                '"' + $expectedUrl + '"')
+        }
+        $bodyPattern = '^\s*' +
+            ($expectedEntryPatterns -join '\s*,\s*') +
+            '\s*,\s*NULL\s*$'
+        if (-not [regex]::IsMatch(
+                $declarationMatches[0].Groups['body'].Value,
+                $bodyPattern,
+                [Text.RegularExpressions.RegexOptions]::Singleline)) {
+            throw "B262 URL allowlist entries/order mismatch: $Name"
+        }
+    }
+    Assert-B262UrlAllowListExact `
+        -Text $mainSourceText `
+        -Name 'telegram_url_allow_list' `
+        -ExpectedUrls @('https://web.telegram.org/*')
+    Assert-B262UrlAllowListExact `
+        -Text $mainSourceText `
+        -Name 'site_compat_url_allow_list' `
+        -ExpectedUrls @(
+            'https://web.telegram.org/*',
+            'https://slack.com/*',
+            'https://*.slack.com/*'
+        )
+    Assert-B262UrlAllowListExact `
+        -Text $mainSourceText `
+        -Name 'youtube_url_allow_list' `
+        -ExpectedUrls @(
+            'https://youtube.com/*',
+            'https://www.youtube.com/*',
+            'https://m.youtube.com/*',
+            'https://music.youtube.com/*',
+            'https://youtu.be/*',
+            'https://youtube-nocookie.com/embed/*',
+            'https://www.youtube-nocookie.com/embed/*'
+        )
+
+    $b262MainRequiredTokens = @(
+        '#define BROWSER_COMMON_SCRIPT_FILE "assets/browser-common.js"',
+        '#define BROWSER_COMMON_SCRIPT_MAX_BYTES 32768',
+        '#define BROWSER_SITE_COMPAT_SCRIPT_FILE "assets/browser-site-compat.js"',
+        '#define BROWSER_SITE_COMPAT_SCRIPT_MAX_BYTES 16384',
+        'BB10_BROWSER_SCRIPT_SPLIT_B262_R1',
+        'BB10_BROWSER_INTEGRATION_YOUTUBE_ALLOWLIST_B262_R1',
+        'youtube-top-document-native-url-plus-host-path',
+        'youtube-top-document-start',
+        'rejected=non-youtube-media-document',
+        'BB10_LOADING_READY_PUSH_B262_R1',
+        'BB10_NATIVE_OVERLAY_DAMAGE_SPLIT_B262_R1',
+        '#define LOADING_READY_MESSAGE_HANDLER "bb10LoadingReady"',
+        '#define LOADING_READY_FALLBACK_POLL_MS 2000',
+        '#define LOADING_READY_FALLBACK_GRACE_MS 2000',
+        'static unsigned long long browser_next_loading_ready_token(void)',
+        'static void browser_bind_loading_ready_push(app_state_t *state)',
+        'static bool browser_parse_loading_ready_payload(const char *text,',
+        'static void webkit_loading_ready_message_cb(void *manager,',
+        '"{\"schema\":\"bb10-loading-ready-v1\","',
+        'strcmp(text, canonical) != 0',
+        'g_loading_ready_push_received = true;',
+        'navigation_generation == g_browser_navigation_generation',
+        'g_loading_ready_navigation_generation',
+        'cover_generation == g_loading_cover_generation',
+        'g_loading_ready_cover_generation',
+        'token == g_loading_ready_token',
+        '"document-visual-ready-push", 1);',
+        'if (fallback_interval_ms < LOADING_READY_FALLBACK_POLL_MS)',
+        'browser_bind_loading_ready_push(&g_state);',
+        'g_native_parent_surface_dirty',
+        'g_native_chrome_dirty',
+        'static void browser_mark_native_parent_surface_dirty(void)',
+        'static void browser_mark_native_chrome_dirty(void)',
+        '#define NATIVE_CHROME_RENDER_MAX_BACKOFF_MS 2000',
+        'static bool render_native_chrome_overlay_or_rearm(',
+        'g_native_chrome_render_retry_due_ms = now_ms() + retry_delay_ms;',
+        'retry_delay_ms = 50;',
+        'retry_delay_ms = 200;',
+        'retry_delay_ms = 750;',
+        'retry_delay_ms = NATIVE_CHROME_RENDER_MAX_BACKOFF_MS;',
+        'static bool present_native_overlay(app_state_t *state, bool force)',
+        'bool parent_dirty = force || g_native_parent_surface_dirty;',
+        'bool chrome_dirty = force || g_native_chrome_dirty;',
+        'bool chrome_deferred = !force && sibling_available && chrome_dirty &&',
+        'if (!parent_dirty && (!chrome_dirty || chrome_deferred)) {',
+        'g_native_parent_surface_dirty = false;',
+        'g_native_chrome_dirty = chrome_deferred;'
+    )
+    foreach ($b262MainRequiredToken in $b262MainRequiredTokens) {
+        if ($mainSourceText.IndexOf(
+                $b262MainRequiredToken,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "B262 main source is missing: $b262MainRequiredToken"
+        }
+    }
+    if ([regex]::Matches(
+            $mainSourceText,
+            '\bg_native_overlay_dirty\b').Count -ne 0) {
+        throw 'B262 main source retained the monolithic overlay dirty flag'
+    }
+
+    $b262CommonInstallPattern =
+        '(?s)g_webkit_user_script_new_fn\(\s*common_script\s*,\s*' +
+        '1\s*,\s*0\s*,\s*NULL\s*,\s*NULL\s*\)'
+    $b262SiteInstallPattern =
+        '(?s)g_webkit_user_script_new_fn\(\s*site_compat_script\s*,\s*' +
+        '1\s*,\s*0\s*,\s*site_compat_url_allow_list\s*,\s*NULL\s*\)'
+    $b262TelegramStartupInstallPattern =
+        '(?s)g_webkit_user_script_new_fn\(\s*' +
+        'telegram_startup_raf_script\s*,\s*1\s*,\s*0\s*,\s*' +
+        'telegram_url_allow_list\s*,\s*NULL\s*\)'
+    $b262TelegramMediaInstallPattern =
+        '(?s)g_webkit_user_script_new_fn\(\s*' +
+        'telegram_media_compat_script\s*,\s*1\s*,\s*0\s*,\s*' +
+        'telegram_url_allow_list\s*,\s*NULL\s*\)'
+    $b262SplitProductionPattern =
+        '(?s)bool\s+split_production\s*=\s*' +
+        'common_script_installed\s*&&\s*site_compat_script_installed\s*' +
+        '&&\s*!g_web_address_bar_enabled\s*&&\s*' +
+        '!g_slack_captcha_probe_enabled\s*;'
+    $b262IntegrationAllowListPattern =
+        '(?s)const\s+char\s+\*const\s+\*integration_allow_list\s*=\s*' +
+        'split_production\s*\?\s*youtube_url_allow_list\s*:\s*NULL\s*;'
+    $b262IntegrationInstallPattern =
+        '(?s)g_webkit_user_script_new_fn\(\s*integration_script\s*,\s*' +
+        'injected_frames\s*,\s*0\s*,\s*integration_allow_list\s*,\s*' +
+        'NULL\s*\)'
+    foreach ($b262InstallPattern in @(
+        $b262CommonInstallPattern,
+        $b262SiteInstallPattern,
+        $b262TelegramStartupInstallPattern,
+        $b262TelegramMediaInstallPattern,
+        $b262SplitProductionPattern,
+        $b262IntegrationAllowListPattern,
+        $b262IntegrationInstallPattern
+    )) {
+        if ([regex]::Matches(
+                $mainSourceText, $b262InstallPattern).Count -ne 1) {
+            throw 'B262 split installation/allowlist wiring mismatch'
+        }
+    }
+
+    $b262ProgressiveStripPattern =
+        '(?s)if\s*\(split_production\)\s*\{\s*' +
+        'progressive_removed\s*=\s*strip_script_section\(\s*' +
+        'integration_script\s*,\s*' +
+        [regex]::Escape(
+            '"' +
+            ('    /* A committed WPE frame can still be the ' +
+                "compositor's uninitialised black") +
+            '"') + '\s*,\s*' +
+        [regex]::Escape(
+            '"    /* This is deliberately inside the already-visible ' +
+            'Site View."') + '\s*\)\s*;\s*\}'
+    $b262AddressStripPattern =
+        '(?s)if\s*\(!g_web_address_bar_enabled\)\s*\{\s*' +
+        'address_removed\s*=\s*strip_script_section\(\s*' +
+        'integration_script\s*,\s*' +
+        [regex]::Escape(
+            '"    /* This is deliberately inside the already-visible ' +
+            'Site View."') + '\s*,\s*' +
+        [regex]::Escape(
+            '"    /* Telegram Web K scrolls chat lists and ' +
+            'conversations inside nested,"') + '\s*\)\s*;\s*\}'
+    $b262SiteStripPattern =
+        '(?s)if\s*\(split_production\)\s*\{\s*' +
+        'site_compat_removed\s*=\s*strip_script_section\(\s*' +
+        'integration_script\s*,\s*' +
+        [regex]::Escape(
+            '"    /* Telegram Web K scrolls chat lists and ' +
+            'conversations inside nested,"') + '\s*,\s*' +
+        [regex]::Escape('"    /* Q20 media integration."') +
+        '\s*\)\s*;\s*\}\s*else\s+if\s*' +
+        '\(!g_slack_captcha_probe_enabled\)'
+    $b262LegacyStripPattern =
+        '(?s)legacy_media_removed\s*=\s*strip_script_section\(\s*' +
+        'integration_script\s*,\s*' +
+        [regex]::Escape(
+            '"        var originalCreateElement = ' +
+            'documentRef.createElement;"') + '\s*,\s*' +
+        [regex]::Escape(
+            '"        /* BB10_BROWSER_INTEGRATION_' +
+            'LEGACY_BB10MEDIA_END_B261_R1 */"') + '\s*\)\s*;'
+    foreach ($b262StripPattern in @(
+        $b262ProgressiveStripPattern,
+        $b262AddressStripPattern,
+        $b262SiteStripPattern,
+        $b262LegacyStripPattern
+    )) {
+        if ([regex]::Matches(
+                $mainSourceText, $b262StripPattern).Count -ne 1) {
+            throw 'B262 native production strip wiring mismatch'
+        }
+    }
+
+    $mediaMessageHandlerRegistrationPattern =
+        'register_script_message_handler_fn\s*\(\s*manager\s*,\s*' +
+        'MEDIA_MESSAGE_HANDLER'
+    $mediaMessageHandlerSignalPattern =
+        '"script-message-received::"\s*MEDIA_MESSAGE_HANDLER'
+    $loadingReadyRegistrationPattern =
+        'register_script_message_handler_fn\s*\(\s*manager\s*,\s*' +
+        'LOADING_READY_MESSAGE_HANDLER'
+    $loadingReadySignalPattern =
+        '"script-message-received::"\s*' +
+        'LOADING_READY_MESSAGE_HANDLER'
+    $registerScriptMessageHandlerCallCount = [regex]::Matches(
+        $mainSourceText,
+        '\bg_webkit_user_content_manager_' +
+        'register_script_message_handler_fn\s*\(').Count
+    if ($registerScriptMessageHandlerCallCount -ne 5 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $mediaMessageHandlerRegistrationPattern).Count -ne 0 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $mediaMessageHandlerSignalPattern).Count -ne 0 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $loadingReadyRegistrationPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $loadingReadySignalPattern).Count -ne 1) {
+        throw (
+            'B262 message-handler contract mismatch: ' +
+            "registrations=$registerScriptMessageHandlerCallCount"
+        )
+    }
+
+    $b262CommonGateLog =
+        'GATE5_BROWSER_COMMON installed=%d frames=top time=document-start bytes=%u max_bytes=%u path=%s features=progressive-white,loading-ready-push,qnx-native-state'
+    $b262SiteGateLog =
+        'GATE5_BROWSER_SITE_COMPAT installed=%d frames=top time=document-start bytes=%u max_bytes=%u path=%s allowlist=telegram,slack runtime_hostname_guard=1'
+    $b262IntegrationGateLog =
+        'GATE5_BROWSER_INTEGRATION installed=%d frames=%s bytes=%u raw_bytes=%u max_bytes=%u split_production=%d allowlist=%s stripped_progressive=%u stripped_address=%u stripped_probe=%u stripped_site_compat=%u stripped_legacy_media=%u path=%s features=%s,%s,%s,qnx-native-media'
+    $b262LoadingBridgeLog =
+        'GATE0_LOADING_READY_BRIDGE registered=%d connected=%d signal_id=%lu payload=bb10-loading-ready-v1'
+    $b262LoadingBindLog =
+        'GATE0_LOADING_READY_BIND navigation_generation=%u cover_generation=%u token=%llu fallback_ms=%d marker=BB10_LOADING_READY_PUSH_B262_R1'
+    $b262LoadingPushLog =
+        'GATE0_LOADING_READY_PUSH accepted=1 navigation_generation=%u cover_generation=%u token=%llu'
+    $b262OverlayLog =
+        'GATE9_NATIVE_OVERLAY loops=%llu swaps=%llu skipped=%llu parent_dirty=%d chrome_dirty=%d marker=BB10_NATIVE_OVERLAY_DAMAGE_SPLIT_B262_R1'
+    foreach ($b262SourceLog in @(
+        $b262CommonGateLog,
+        $b262SiteGateLog,
+        $b262IntegrationGateLog,
+        $b262LoadingBridgeLog,
+        $b262LoadingBindLog,
+        $b262LoadingPushLog,
+        $b262OverlayLog
+    )) {
+        if ($mainSourceText.IndexOf(
+                $b262SourceLog,
+                [StringComparison]::Ordinal) -lt 0) {
+            throw "B262 main source is missing a gate log: $b262SourceLog"
+        }
+    }
+    if ([regex]::Matches(
+            $settingsText,
+            '(?m)^slack-captcha-probe=off\r?$').Count -ne 1) {
+        throw 'B262 production settings must disable the Slack probe'
+    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            $b262CommonGateLog,
+            $b262SiteGateLog,
+            $b262IntegrationGateLog,
+            $b262LoadingBridgeLog,
+            $b262LoadingBindLog,
+            $b262LoadingPushLog,
+            $b262OverlayLog
         )
 }
 foreach ($noTouchSourceContract in @(
@@ -8076,10 +8857,26 @@ if ($settingsText -notmatch '(?m)^chrome-view-smoke=off\s*$') {
 "ENGINE_SHA256=$engineHash"
 "SETTINGS_SHA256=$settingsHash"
 "ENTRY_SHA256=$entryHash"
-if ($ExpectedBuildId -ge 261) {
+if ($ExpectedBuildId -eq 261) {
     "INTEGRATION_STRIPPED_PROBE_BYTES=$slackProbeRemovedBytes"
     "INTEGRATION_STRIPPED_LEGACY_MEDIA_BYTES=$legacyMediaRemovedBytes"
     "INTEGRATION_STRIPPED_ADDRESS_BYTES=$simulatedAddressRemovedBytes"
     "INTEGRATION_FINAL_NATIVE_CHROME_BYTES=$simulatedNativeChromeIntegrationByteCount"
     "INTEGRATION_FINAL_NATIVE_CHROME_SHA256=$simulatedNativeChromeIntegrationSha256"
+} elseif ($ExpectedBuildId -ge 262) {
+    "B262_COMMON_BYTES=$browserCommonByteCount"
+    "B262_SITE_COMPAT_BYTES=$browserSiteCompatByteCount"
+    "B262_INTEGRATION_RAW_BYTES=$($integrationBytes.LongLength)"
+    "B262_STRIPPED_PROGRESSIVE_BYTES=$b262ProgressiveRemovedBytes"
+    "B262_STRIPPED_ADDRESS_BYTES=$b262AddressRemovedBytes"
+    "B262_STRIPPED_SITE_COMPAT_BYTES=$b262SiteCompatRemovedBytes"
+    "B262_STRIPPED_LEGACY_MEDIA_BYTES=$b262LegacyMediaRemovedBytes"
+    "B262_YOUTUBE_ONLY_BYTES=$b262YouTubeOnlyByteCount"
+    "B262_YOUTUBE_ONLY_SHA256=$b262YouTubeOnlySha256"
+    "B262_GENERAL_INJECTED_BYTES=$b262GeneralInjectedBytes"
+    "B262_SITE_INJECTED_BYTES=$b262SiteInjectedBytes"
+    "B262_YOUTUBE_INJECTED_BYTES=$b262YouTubeInjectedBytes"
+    "B262_GENERAL_BYTES_SAVED=$($b261NativeChromeInjectedBytes - $b262GeneralInjectedBytes)"
+    "B262_SITE_BYTES_SAVED=$($b261NativeChromeInjectedBytes - $b262SiteInjectedBytes)"
+    "B262_YOUTUBE_BYTES_SAVED=$($b261NativeChromeInjectedBytes - $b262YouTubeInjectedBytes)"
 }
