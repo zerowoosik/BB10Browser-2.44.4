@@ -980,6 +980,11 @@ if ($ExpectedBuildId -ge 199) {
         )
 }
 if ($ExpectedBuildId -ge 200) {
+    $expectedNativeMediaWindowRegister = if ($ExpectedBuildId -ge 263) {
+        'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=0 fail_closed=b263'
+    } else {
+        'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d selected=%d'
+    }
     $expectedNativeMediaHostContract = if ($ExpectedBuildId -ge 235) {
         'BB10_WEBCORE_NATIVE_MEDIA_HOST_E26_R1|playback=webcore-mmrenderer|geometry=texturemapper-shmem|geometry-record=140-v1|composition=below-rgba-source-over|mse=webkit-setting-disabled|youtube-hidden-geometry-fallback=off|initial-square=defer-1s|javascript-playback-bridge=off'
     } elseif (
@@ -1001,7 +1006,7 @@ if ($ExpectedBuildId -ge 200) {
         -Patterns @(
             $expectedNativeMediaHostContract,
             'GATE10_WEBCORE_MEDIA_GEOMETRY ready=%d path=%s bytes=%u contract=%s',
-            'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d selected=%d',
+            $expectedNativeMediaWindowRegister,
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off formats=h264-aac-mp4-hls'
         )
     if ($BarRel -match 'B202-.*R[23]-') {
