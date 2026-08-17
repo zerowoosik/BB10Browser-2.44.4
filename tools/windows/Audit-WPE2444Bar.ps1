@@ -1573,6 +1573,146 @@ if ($ExpectedBuildId -ge 260) {
         )
 }
 if ($ExpectedBuildId -ge 202) {
+    if ($ExpectedBuildId -ge 263) {
+        if ($ExpectedBuildId -ne 263) {
+            throw (
+                'YouTube playback-surface audit is fail-closed for an ' +
+                "unknown build: B$ExpectedBuildId"
+            )
+        }
+        $expectedB263YouTubeSurfaceTokens = @(
+            '__bb10_youtube_native_media_geometry',
+            'BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1',
+            'function youtubeDocumentHostName(value) {',
+            "return String(value || '').toLowerCase().replace(/\.+$/, '');",
+            'BB10_YOUTUBE_PLAYBACK_IDENTITY_B263_R1',
+            'function youtubePlaybackVideoId(value) {',
+            'return /^[A-Za-z0-9_-]{3,128}$/.test(value)',
+            'function youtubePlaybackQueryValue(name) {',
+            'function youtubePlaybackIdentity() {',
+            "if (currentProtocol !== 'https:')",
+            "currentPath === '/watch'",
+            "currentPath.match(/^\/shorts\/([^/]+)\/?$/)",
+            "currentPath.match(/^\/live\/([^/]+)\/?$/)",
+            "currentPath.match(/^\/embed\/([^/]+)\/?$/)",
+            "currentHost === 'youtu.be'",
+            "currentHost === 'youtube-nocookie.com'",
+            "currentHost === 'www.youtube-nocookie.com'",
+            'BB10_YOUTUBE_PLAYBACK_SURFACE_B263_R1',
+            'exact-playback-route-root-viewport-b263',
+            'BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1',
+            'navigationAwaitingFreshMedia',
+            'BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1',
+            'data-bb10-youtube-playback-route',
+            'data-bb10-youtube-playback-kind',
+            'data-bb10-youtube-playback-id',
+            'data-bb10-youtube-player-viewport',
+            'data-bb10-youtube-player-fullscreen',
+            'data-bb10-youtube-player-surface-b263',
+            'data-bb10-youtube-native-video-b263',
+            'data-bb10-youtube-flow-surface-b263',
+            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
+            'fallbackGraceMs: 250',
+            'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1',
+            'selected-playback-route-root-viewport-native-underlay-b263',
+            'active-route-youtube-ui-or-html-video-controls-b263',
+            'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
+            'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
+            'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1'
+        )
+        foreach ($expectedB263YouTubeSurfaceToken in
+                $expectedB263YouTubeSurfaceTokens) {
+            if ($integrationText.IndexOf(
+                    $expectedB263YouTubeSurfaceToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw (
+                    'B263 integration is missing a playback-route/surface ' +
+                    "token: $expectedB263YouTubeSurfaceToken"
+                )
+            }
+        }
+
+        foreach ($forbiddenB263YouTubeSurfaceToken in @(
+            'identity-settle-50ms',
+            "querySelectorAll('*')",
+            'visibility:visible!important',
+            'opacity:1!important',
+            'body[faux-fullscreen=true]{',
+            'video{display:block!important',
+            'video.html5-main-video{',
+            'HTMLMediaElement.prototype.play =',
+            'HTMLMediaElement.prototype.pause =',
+            'HTMLMediaElement.prototype.currentTime =',
+            'player.playVideo();',
+            'player.pauseVideo();',
+            'player.seekTo(',
+            'video.play()',
+            'video.pause()',
+            'video.currentTime ='
+        )) {
+            if ($integrationText.IndexOf(
+                    $forbiddenB263YouTubeSurfaceToken,
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw (
+                    'B263 integration retains an unscoped video override, ' +
+                    'settle timeout, or playback API call: ' +
+                    $forbiddenB263YouTubeSurfaceToken
+                )
+            }
+        }
+
+        $b263NativeGeometryStart = $integrationText.IndexOf(
+            'var activeSurfaceScope =',
+            [StringComparison]::Ordinal)
+        $b263NativeGeometryStyleIndex = if (
+                $b263NativeGeometryStart -ge 0) {
+            $integrationText.IndexOf(
+                'nativeGeometryStyle.textContent =',
+                $b263NativeGeometryStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        $b263NativeGeometryEnd = if ($b263NativeGeometryStart -ge 0) {
+            $integrationText.IndexOf(
+                'if (!appendEarly(nativeGeometryStyle))',
+                $b263NativeGeometryStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b263NativeGeometryStart -lt 0 -or
+                $b263NativeGeometryStyleIndex -le
+                    $b263NativeGeometryStart -or
+                $b263NativeGeometryEnd -le $b263NativeGeometryStart) {
+            throw (
+                'B263 native YouTube geometry scope declarations/style ' +
+                'block are missing or unordered'
+            )
+        }
+        $b263NativeGeometryText = $integrationText.Substring(
+            $b263NativeGeometryStart,
+            $b263NativeGeometryEnd - $b263NativeGeometryStart)
+        foreach ($b263ScopedStyleToken in @(
+            'nativeGeometryStyle.textContent =',
+            "'html[data-bb10-youtube-playback-route=`"active`"]' +",
+            "'[data-bb10-youtube-player-viewport=`"visible`"] '",
+            "'[data-bb10-youtube-player-surface-b263=`"active`"]'",
+            "'video[data-bb10-youtube-native-video-b263=`"active`"]'",
+            "'[data-bb10-youtube-player-viewport=`"hidden`"]' +",
+            "'[data-bb10-youtube-player-fullscreen=`"false`"]' +",
+            "'[data-bb10-youtube-flow-surface-b263=`"parked`"]{'"
+        )) {
+            if ($b263NativeGeometryText.IndexOf(
+                    $b263ScopedStyleToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw (
+                    'B263 native YouTube geometry style lost an exact ' +
+                    "route/viewport/selected-surface scope: $b263ScopedStyleToken"
+                )
+            }
+        }
+    } else {
     $expectedB202YouTubeGeometryTokens = @(
         '__bb10_youtube_native_media_geometry',
         'video.html5-main-video{',
@@ -1973,6 +2113,7 @@ if ($ExpectedBuildId -ge 202) {
                 [StringComparison]::Ordinal) -lt 0) {
             throw "Packaged B202 integration is missing the YouTube native-media geometry token: $expectedB202YouTubeGeometryToken"
         }
+    }
     }
 }
 if ($ExpectedBuildId -ge 203) {
@@ -6332,6 +6473,51 @@ $claimedAppCommitSpec = $claimedAppCommit + '^{commit}'
 if ($LASTEXITCODE -ne 0) {
     throw "Packaged pinned app commit is not present in the app repository: $claimedAppCommit"
 }
+function Get-PinnedAppSourceBytes {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^[A-Za-z0-9._/-]+$')]
+        [string]$GitPath
+    )
+
+    # Native-command stdout is decoded through the Windows PowerShell 5.1
+    # console code page. That path is unsuitable for a cryptographic blob
+    # identity because a UTF-8 comment can be replaced before hashing. Read
+    # git cat-file's stdout stream directly so every committed byte survives.
+    $blobSpec = "${claimedAppCommit}:$GitPath"
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = 'git.exe'
+    $startInfo.Arguments = "cat-file blob $blobSpec"
+    $startInfo.WorkingDirectory = $root
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    $memoryStream = [IO.MemoryStream]::new()
+    try {
+        if (-not $process.Start()) {
+            throw "Could not start git cat-file for pinned blob: $blobSpec"
+        }
+        $standardErrorTask = $process.StandardError.ReadToEndAsync()
+        $process.StandardOutput.BaseStream.CopyTo($memoryStream)
+        $process.WaitForExit()
+        $standardError = $standardErrorTask.Result
+        if ($process.ExitCode -ne 0) {
+            throw (
+                "Could not read raw pinned app source blob: $blobSpec " +
+                "exit=$($process.ExitCode) stderr=$($standardError.Trim())"
+            )
+        }
+        $blobBytes = $memoryStream.ToArray()
+    }
+    finally {
+        $memoryStream.Dispose()
+        $process.Dispose()
+    }
+    return ,$blobBytes
+}
 function Get-PinnedAppSourceText {
     param(
         [Parameter(Mandatory = $true)]
@@ -7108,7 +7294,20 @@ foreach ($e1DefaultSetting in @(
         throw "Packaged E1 baseline setting is missing: $e1DefaultSetting"
     }
 }
-$mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
+$b263MainSourceBytes = $null
+if ($ExpectedBuildId -eq 263) {
+    $b263MainSourceBytes = Get-PinnedAppSourceBytes -GitPath 'main.c'
+    try {
+        $mainSourceText = [Text.UTF8Encoding]::new(
+            $false, $true).GetString($b263MainSourceBytes)
+    }
+    catch {
+        throw 'B263 pinned main.c blob must be valid UTF-8'
+    }
+}
+else {
+    $mainSourceText = Get-PinnedAppSourceText -GitPath 'main.c'
+}
 if ($ExpectedBuildId -eq 261) {
     if ($slackProbeStripBeginMatches.Count -ne 1 -or
             $slackProbeStripEndMatches.Count -ne 1 -or
@@ -7517,6 +7716,31 @@ if ($ExpectedBuildId -eq 261) {
         )
 }
 if ($ExpectedBuildId -ge 262) {
+    $splitBuildLabel = "B$ExpectedBuildId"
+    if ($ExpectedBuildId -eq 262) {
+        $splitIntegrationExpectedBytes = [long]164561
+        $splitIntegrationExpectedSha256 =
+            'bf63518ab825aa31c6da1d9cf2695d5bc2bf568254bf5a3e3facd59ed8d98c97'
+        $splitLegacyMediaExpectedRemovedBytes = [long]51389
+        $splitYouTubeOnlyExpectedBytes = [long]35050
+        $splitYouTubeOnlyExpectedSha256 =
+            'db0e795060c958d036b2f6b800b5ee4683bdd3d8af95935e4b421da1df5461b9'
+        $splitYouTubeInjectedExpectedBytes = [long]42772
+    } elseif ($ExpectedBuildId -eq 263) {
+        $splitIntegrationExpectedBytes = [long]213358
+        $splitIntegrationExpectedSha256 =
+            'b2d7e29bdb6c4ae30a3265fdf2c568c725b21fc528025ed239ae3da7e6c1c825'
+        $splitLegacyMediaExpectedRemovedBytes = [long]50542
+        $splitYouTubeOnlyExpectedBytes = [long]84694
+        $splitYouTubeOnlyExpectedSha256 =
+            '2ce04d1768928c97203f6106227e69533e00555cf8d78d7daf631a18d6b137bd'
+        $splitYouTubeInjectedExpectedBytes = [long]92416
+    } else {
+        throw (
+            'Split production audit is fail-closed for an unknown build: ' +
+            $splitBuildLabel
+        )
+    }
     $b262ExpectedAssetIdentities = @(
         [pscustomobject]@{
             Name = 'browser-common.js'
@@ -7535,9 +7759,8 @@ if ($ExpectedBuildId -ge 262) {
         [pscustomobject]@{
             Name = 'browser-integration.js'
             Path = $integrationPath
-            Bytes = [long]164561
-            Sha256 =
-                'bf63518ab825aa31c6da1d9cf2695d5bc2bf568254bf5a3e3facd59ed8d98c97'
+            Bytes = $splitIntegrationExpectedBytes
+            Sha256 = $splitIntegrationExpectedSha256
         }
     )
     foreach ($b262ExpectedAssetIdentity in
@@ -7552,7 +7775,7 @@ if ($ExpectedBuildId -ge 262) {
                 $b262IdentitySha256 -cne
                     $b262ExpectedAssetIdentity.Sha256) {
             throw (
-                'B262 document-start asset identity mismatch: ' +
+                "$splitBuildLabel document-start asset identity mismatch: " +
                 "asset=$($b262ExpectedAssetIdentity.Name) " +
                 "bytes=$($b262IdentityBytes.LongLength) " +
                 "sha256=$b262IdentitySha256"
@@ -7562,7 +7785,7 @@ if ($ExpectedBuildId -ge 262) {
     if ($browserCommonByteCount -ne 7722 -or
             $browserSiteCompatByteCount -ne 2289) {
         throw (
-            'B262 split document-start decoded byte counts mismatch: ' +
+            "$splitBuildLabel split document-start decoded byte counts mismatch: " +
             "common=$browserCommonByteCount " +
             "site_compat=$browserSiteCompatByteCount"
         )
@@ -7573,7 +7796,7 @@ if ($ExpectedBuildId -ge 262) {
         -ExpectedByteLength $integrationBytes.LongLength
     if ($b262IntegrationArchiveEvidence.sha256 -cne
             $b262ExpectedAssetIdentities[2].Sha256) {
-        throw 'B262 BAR/staging browser integration identity mismatch'
+        throw "$splitBuildLabel BAR/staging browser integration identity mismatch"
     }
 
     $b262CommonRequiredTokens = @(
@@ -7755,7 +7978,7 @@ if ($ExpectedBuildId -ge 262) {
         -EndMarker (
             '        /* BB10_BROWSER_INTEGRATION_' +
             'LEGACY_BB10MEDIA_END_B261_R1 */') `
-        -ExpectedRemovedBytes 51389 `
+        -ExpectedRemovedBytes $splitLegacyMediaExpectedRemovedBytes `
         -Label 'legacy-bb10Media'
     $b262ProgressiveRemovedBytes =
         [long]$b262ProgressiveStrip.RemovedBytes
@@ -7780,39 +8003,76 @@ if ($ExpectedBuildId -ge 262) {
     finally {
         $b262YouTubeOnlyAlgorithm.Dispose()
     }
-    if ($b262YouTubeOnlyByteCount -ne 35050 -or
+    if ($b262YouTubeOnlyByteCount -ne
+            $splitYouTubeOnlyExpectedBytes -or
             $b262YouTubeOnlySha256 -cne
-                'db0e795060c958d036b2f6b800b5ee4683bdd3d8af95935e4b421da1df5461b9') {
+                $splitYouTubeOnlyExpectedSha256) {
         throw (
-            'B262 YouTube-only production integration identity mismatch: ' +
+            "$splitBuildLabel YouTube-only production integration " +
+            'identity mismatch: ' +
             "bytes=$b262YouTubeOnlyByteCount " +
             "sha256=$b262YouTubeOnlySha256"
         )
     }
-    foreach ($b262YouTubeRequiredToken in @(
-        'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5',
-        'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
-        'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
-        'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
-        'function installYouTubeAdaptiveVideoControls() {',
-        'function installYouTubeFullscreenStateSync() {',
-        "hostName === 'youtube-nocookie.com'",
-        "hostName === 'www.youtube-nocookie.com'",
-        "pathName.indexOf('/embed/') === 0",
-        "controlsState.observer = 'player-root-discovery';",
-        'installNativeMediaBridge();',
-        'javascriptPlaybackBridge: false'
-    )) {
+    $splitYouTubeRequiredTokens = if ($ExpectedBuildId -eq 262) {
+        @(
+            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5',
+            'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
+            'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
+            'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
+            'function installYouTubeAdaptiveVideoControls() {',
+            'function installYouTubeFullscreenStateSync() {',
+            "hostName === 'youtube-nocookie.com'",
+            "hostName === 'www.youtube-nocookie.com'",
+            "pathName.indexOf('/embed/') === 0",
+            "controlsState.observer = 'player-root-discovery';",
+            'installNativeMediaBridge();',
+            'javascriptPlaybackBridge: false'
+        )
+    } else {
+        @(
+            'BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1',
+            'BB10_YOUTUBE_PLAYBACK_IDENTITY_B263_R1',
+            'BB10_YOUTUBE_PLAYBACK_SURFACE_B263_R1',
+            'BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1',
+            'BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1',
+            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
+            'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1',
+            'data-bb10-youtube-playback-route',
+            'data-bb10-youtube-playback-kind',
+            'data-bb10-youtube-playback-id',
+            'data-bb10-youtube-player-viewport',
+            'data-bb10-youtube-player-fullscreen',
+            'data-bb10-youtube-player-surface-b263',
+            'data-bb10-youtube-native-video-b263',
+            'data-bb10-youtube-flow-surface-b263',
+            'navigationAwaitingFreshMedia',
+            'fallbackGraceMs: 250',
+            'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
+            'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
+            'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1',
+            'function installYouTubeAdaptiveVideoControls() {',
+            'function installYouTubeFullscreenStateSync() {',
+            "youtubeHostName === 'youtube-nocookie.com'",
+            "youtubeHostName === 'www.youtube-nocookie.com'",
+            "pathName.indexOf('/embed/') === 0",
+            'installNativeMediaBridge();',
+            'javascriptPlaybackBridge: false'
+        )
+    }
+    foreach ($b262YouTubeRequiredToken in
+            $splitYouTubeRequiredTokens) {
         if ($b262YouTubeOnlyText.IndexOf(
                 $b262YouTubeRequiredToken,
                 [StringComparison]::Ordinal) -lt 0) {
             throw (
-                'B262 YouTube-only production payload lost a required ' +
+                "$splitBuildLabel YouTube-only production payload lost a " +
+                'required ' +
                 "lineage token: $b262YouTubeRequiredToken"
             )
         }
     }
-    foreach ($b262YouTubeForbiddenToken in @(
+    $splitYouTubeForbiddenTokens = @(
         'captchaProviderKind',
         'captchaResponseSelector',
         'slackCaptchaProbeEnabled',
@@ -7823,12 +8083,26 @@ if ($ExpectedBuildId -ge 262) {
         'BB10_BROWSER_COMMON_PROGRESSIVE_WHITE_B262_R1',
         'BB10_BROWSER_COMMON_NATIVE_STATE_B262_R1',
         'BB10_BROWSER_SITE_COMPAT_B262_R1'
-    )) {
+    )
+    if ($ExpectedBuildId -eq 263) {
+        $splitYouTubeForbiddenTokens += @(
+            'identity-settle-50ms',
+            "querySelectorAll('*')",
+            'visibility:visible!important',
+            'opacity:1!important',
+            'body[faux-fullscreen=true]{',
+            'video{display:block!important',
+            'video.html5-main-video{'
+        )
+    }
+    foreach ($b262YouTubeForbiddenToken in
+            $splitYouTubeForbiddenTokens) {
         if ($b262YouTubeOnlyText.IndexOf(
                 $b262YouTubeForbiddenToken,
                 [StringComparison]::Ordinal) -ge 0) {
             throw (
-                'B262 YouTube-only production payload retained a removed ' +
+                "$splitBuildLabel YouTube-only production payload retained " +
+                'a removed ' +
                 "debug/site/common token: $b262YouTubeForbiddenToken"
             )
         }
@@ -7842,12 +8116,19 @@ if ($ExpectedBuildId -ge 262) {
     $b261NativeChromeInjectedBytes = [long]43032
     if ($b262GeneralInjectedBytes -ne 7722 -or
             $b262SiteInjectedBytes -ne 10011 -or
-            $b262YouTubeInjectedBytes -ne 42772 -or
+            $b262YouTubeInjectedBytes -ne
+                $splitYouTubeInjectedExpectedBytes -or
             $b262GeneralInjectedBytes -ge $b261NativeChromeInjectedBytes -or
             $b262SiteInjectedBytes -ge $b261NativeChromeInjectedBytes -or
-            $b262YouTubeInjectedBytes -ge $b261NativeChromeInjectedBytes) {
+            ($ExpectedBuildId -eq 262 -and
+             $b262YouTubeInjectedBytes -ge
+                $b261NativeChromeInjectedBytes) -or
+            ($ExpectedBuildId -eq 263 -and
+             $b262YouTubeOnlyByteCount -ge
+                $splitIntegrationExpectedBytes)) {
         throw (
-            'B262 production injection budget/regression mismatch: ' +
+            "$splitBuildLabel production injection budget/regression " +
+            'mismatch: ' +
             "general=$b262GeneralInjectedBytes " +
             "site=$b262SiteInjectedBytes " +
             "youtube=$b262YouTubeInjectedBytes " +
@@ -7974,6 +8255,304 @@ if ($ExpectedBuildId -ge 262) {
             $mainSourceText,
             '\bg_native_overlay_dirty\b').Count -ne 0) {
         throw 'B262 main source retained the monolithic overlay dirty flag'
+    }
+
+    if ($ExpectedBuildId -eq 263) {
+        # Hash the exact committed blob captured from BaseStream above. Never
+        # derive an identity from PowerShell's decoded native-command text.
+        $b263MainSourceAlgorithm =
+            [Security.Cryptography.SHA256]::Create()
+        try {
+            $b263MainSourceSha256 =
+                ([BitConverter]::ToString(
+                    $b263MainSourceAlgorithm.ComputeHash(
+                        $b263MainSourceBytes))).Replace(
+                    '-', '').ToLowerInvariant()
+        }
+        finally {
+            $b263MainSourceAlgorithm.Dispose()
+        }
+        if ($b263MainSourceBytes.LongLength -ne 1252832 -or
+                $b263MainSourceSha256 -cne
+                    '9f74b0f58518b4bb71a122edcb5da9209e5b7e5d6c7ddb7bfb0afbc6ed954bf1') {
+            throw (
+                'B263 pinned main.c identity mismatch: ' +
+                "bytes=$($b263MainSourceBytes.LongLength) " +
+                "sha256=$b263MainSourceSha256"
+            )
+        }
+
+        $b263MainRequiredTokens = @(
+            'BB10_WEBCORE_MEDIA_FAIL_CLOSED_B263_R1',
+            'youtube-route=watch-v,shorts,embed,live,youtu.be-video|',
+            'video-id=[A-Za-z0-9_-]{3,128}|identity=kind+video-id|',
+            'id-route-trailing-slash=single-optional|',
+            'scroll=physical+compositor-v8-offset+post-epoch-publication|',
+            'resume=slot-generation+window-sequence+monotonic-order|',
+            'non-youtube-transition=fresh-replay-fence|first-post=required|',
+            'fullscreen=element+geometry',
+            "while (host_end > host_start && host_end[-1] == '.')",
+            'static bool browser_youtube_video_id_copy(',
+            'if (!start || length < 3 || length > 128 || !output ||',
+            'static bool browser_youtube_path_video_id(',
+            "if (end > identifier && end[-1] == '/')",
+            'static bool browser_youtube_watch_query_video_id(',
+            'static bool browser_url_youtube_playback_identity(',
+            '!browser_uri_scheme_is(url, "https")',
+            'path_length == 6 && strncmp(path, "/watch", 6) == 0',
+            'browser_youtube_path_video_id(path, "/shorts/",',
+            'browser_youtube_path_video_id(path, "/embed/",',
+            'browser_youtube_path_video_id(path, "/live/",',
+            'browser_url_host_matches_domain(url, "youtu.be", false)',
+            'browser_url_host_matches_domain(',
+            'url, "youtube-nocookie.com", false)',
+            'url, "www.youtube-nocookie.com", false)',
+            '#define MEDIA_SCROLLBAR_TOKEN_COUNT 15',
+            '#define MEDIA_SCROLLBAR_RECORD_MAX 320',
+            'static bool browser_media_parse_decimal_unsigned_token(',
+            'value > (limit - digit) / 10ULL',
+            'static bool browser_media_parse_decimal_float_token(',
+            'errno == ERANGE || !end || *end || !isfinite(value)',
+            'static bool browser_media_tokenize_scrollbar_record(',
+            'length = strnlen(buffer, MEDIA_SCROLLBAR_RECORD_MAX);',
+            'return count == MEDIA_SCROLLBAR_TOKEN_COUNT;',
+            'char buffer[MEDIA_SCROLLBAR_RECORD_MAX + 1] = { 0 };',
+            'char verify[MEDIA_SCROLLBAR_RECORD_MAX + 1] = { 0 };',
+            'MEDIA_SCROLLBAR_RECORD_MAX, 0);',
+            'count <= 0 || count >= MEDIA_SCROLLBAR_RECORD_MAX ||',
+            'memcmp(buffer, verify, (size_t)count) != 0',
+            "memchr(buffer, '\0', (size_t)count) != NULL",
+            'g_media_geometry_slot_generation',
+            'g_media_native_geometry_slot_generation_floor',
+            'g_media_geometry_observed_sequence',
+            'g_media_geometry_observed_window_id',
+            'g_media_geometry_observed_monotonic_ns',
+            'g_media_native_non_youtube_wait_fresh_geometry',
+            'static uint64_t browser_media_webcore_window_slot_generation(',
+            'static bool browser_media_native_geometry_record_fresh(',
+            'selected_generation !=',
+            'record->monotonicNanoseconds > g_media_native_fresh_after_ns',
+            'g_media_native_last_accepted_geometry_ns',
+            'static void browser_media_native_route_transition(',
+            'static void browser_media_native_require_fresh_scrollbar(',
+            'static void browser_media_screen_post_observe(',
+            'g_webcore_media_windows[index].first_post_seen = true;',
+            'browser_media_screen_post_observe(event_window);',
+            'if (g_element_fullscreen_active != mapped_fullscreen)',
+            'if (youtube_document && !youtube_playback) {',
+            '"youtube-non-player-geometry"',
+            'if (new_youtube_document && !new_valid)',
+            '"youtube-non-player-route"',
+            '"scrollbar-v8-regressive-order"',
+            '"scrollbar-v8-ambiguous-order"',
+            'state=regressive-hidden',
+            'state=ambiguous-hidden',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_NON_YOUTUBE_FRESH',
+            'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=0 fail_closed=b263',
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
+        )
+        foreach ($b263MainRequiredToken in $b263MainRequiredTokens) {
+            if ($mainSourceText.IndexOf(
+                    $b263MainRequiredToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B263 main source is missing: $b263MainRequiredToken"
+            }
+        }
+        if ([regex]::Matches(
+                $mainSourceText,
+                [regex]::Escape(
+                    'BB10_WEBCORE_MEDIA_FAIL_CLOSED_B263_R1')).Count -ne 2) {
+            throw 'B263 main source fail-closed marker count mismatch'
+        }
+
+        $b263ScrollbarParserStart = $mainSourceText.IndexOf(
+            'static bool browser_media_parse_scrollbar_sample(',
+            [StringComparison]::Ordinal)
+        $b263ScrollbarParserEnd = if ($b263ScrollbarParserStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static void browser_media_poll_scrollbar_gate(void)',
+                $b263ScrollbarParserStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b263ScrollbarParserStart -lt 0 -or
+                $b263ScrollbarParserEnd -le $b263ScrollbarParserStart) {
+            throw 'B263 bounded V8 scrollbar parser/read block is missing'
+        }
+        $b263ScrollbarParserText = $mainSourceText.Substring(
+            $b263ScrollbarParserStart,
+            $b263ScrollbarParserEnd - $b263ScrollbarParserStart)
+        if ($b263ScrollbarParserText.IndexOf(
+                'sscanf', [StringComparison]::Ordinal) -ge 0) {
+            throw 'B263 V8 scrollbar parser/read path retains sscanf'
+        }
+
+        $b263PhysicalScrollBeginPattern =
+            'browser_media_native_scroll_begin\(\s*"'
+        if ([regex]::Matches(
+                $mainSourceText,
+                $b263PhysicalScrollBeginPattern).Count -ne 3) {
+            throw 'B263 physical scroll suppression must have exactly three publishers'
+        }
+        foreach ($b263PhysicalScrollReason in @(
+            'browser_media_native_scroll_begin("vertical-axis-dispatch")',
+            'browser_media_native_scroll_begin("kinetic-vertical-dispatch")',
+            'browser_media_native_scroll_begin("trackpad-scroll-packet")'
+        )) {
+            if ([regex]::Matches(
+                    $mainSourceText,
+                    [regex]::Escape($b263PhysicalScrollReason)).Count -ne 1) {
+                throw (
+                    'B263 physical scroll suppression publisher mismatch: ' +
+                    $b263PhysicalScrollReason
+                )
+            }
+        }
+
+        $b263GeometryPollStart = $mainSourceText.IndexOf(
+            'static void browser_media_poll_webcore_geometry(void)',
+            [StringComparison]::Ordinal)
+        $b263SelectedIndex = $mainSourceText.IndexOf(
+            'selected = browser_media_find_webcore_window(record.windowId);',
+            $b263GeometryPollStart,
+            [StringComparison]::Ordinal)
+        $b263UnknownSelectedIndex = $mainSourceText.IndexOf(
+            'if ((youtube_playback ||',
+            $b263SelectedIndex,
+            [StringComparison]::Ordinal)
+        $b263ObservedDedupIndex = $mainSourceText.IndexOf(
+            'if (record.sequence == g_media_geometry_observed_sequence &&',
+            $b263UnknownSelectedIndex,
+            [StringComparison]::Ordinal)
+        $b263NonPlayerHideIndex = $mainSourceText.IndexOf(
+            'if (youtube_document && !youtube_playback) {',
+            $b263ObservedDedupIndex,
+            [StringComparison]::Ordinal)
+        if ($b263GeometryPollStart -lt 0 -or
+                $b263SelectedIndex -le $b263GeometryPollStart -or
+                $b263UnknownSelectedIndex -le $b263SelectedIndex -or
+                $b263ObservedDedupIndex -le $b263UnknownSelectedIndex -or
+                $b263NonPlayerHideIndex -le $b263ObservedDedupIndex) {
+            throw (
+                'B263 geometry poll must reject an unknown selected window ' +
+                'before observed dedup and hide denied YouTube routes'
+            )
+        }
+        $b263YouTubePlaybackBranchIndex = $mainSourceText.IndexOf(
+            'if (youtube_playback) {',
+            $b263NonPlayerHideIndex,
+            [StringComparison]::Ordinal)
+        $b263HiddenCurrentStart = $mainSourceText.IndexOf(
+            'if (!mapped_visible) {',
+            $b263YouTubePlaybackBranchIndex,
+            [StringComparison]::Ordinal)
+        $b263VisibleParityStart = if ($b263HiddenCurrentStart -ge 0) {
+            $mainSourceText.IndexOf(
+                '} else if (!browser_media_native_geometry_allowed(&record,',
+                $b263HiddenCurrentStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b263YouTubePlaybackBranchIndex -le $b263NonPlayerHideIndex -or
+                $b263HiddenCurrentStart -le $b263YouTubePlaybackBranchIndex -or
+                $b263VisibleParityStart -le $b263HiddenCurrentStart) {
+            throw 'B263 current-owner hidden tombstone branch is missing'
+        }
+        $b263HiddenCurrentText = $mainSourceText.Substring(
+            $b263HiddenCurrentStart,
+            $b263VisibleParityStart - $b263HiddenCurrentStart)
+        foreach ($b263HiddenCurrentRequiredToken in @(
+            'if (selected != g_media_screen_window)',
+            'browser_media_native_geometry_record_fresh(&record,',
+            'browser_media_native_accept_geometry_record(&record, false,'
+        )) {
+            if ($b263HiddenCurrentText.IndexOf(
+                    $b263HiddenCurrentRequiredToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw (
+                    'B263 current-owner hidden tombstone lost its fresh ' +
+                    "owner gate: $b263HiddenCurrentRequiredToken"
+                )
+            }
+        }
+        if ($b263HiddenCurrentText.IndexOf(
+                'g_element_fullscreen_active',
+                [StringComparison]::Ordinal) -ge 0) {
+            throw 'B263 hidden current-owner tombstone incorrectly requires fullscreen parity'
+        }
+
+        $b263PostObserverStart = $mainSourceText.IndexOf(
+            'static void browser_media_screen_post_observe(',
+            $b263GeometryPollStart,
+            [StringComparison]::Ordinal)
+        $b263PostStateIndex = $mainSourceText.IndexOf(
+            'g_webcore_media_windows[index].first_post_seen = true;',
+            $b263PostObserverStart,
+            [StringComparison]::Ordinal)
+        $b263PostDiagnosticsIndex = $mainSourceText.IndexOf(
+            '#if BB10_BUILD_DIAGNOSTICS',
+            $b263PostObserverStart,
+            [StringComparison]::Ordinal)
+        $b263PostDiagnosticsEnd = $mainSourceText.IndexOf(
+            '#endif',
+            $b263PostDiagnosticsIndex,
+            [StringComparison]::Ordinal)
+        $b263FirstPostLogIndex = $mainSourceText.IndexOf(
+            'GATE10_MEDIA_FAIL_CLOSED_B263_FIRST_POST',
+            $b263PostObserverStart,
+            [StringComparison]::Ordinal)
+        if ($b263PostObserverStart -lt 0 -or
+                $b263PostStateIndex -le $b263PostObserverStart -or
+                $b263PostDiagnosticsIndex -le $b263PostStateIndex -or
+                $b263PostDiagnosticsEnd -le $b263PostDiagnosticsIndex -or
+                $b263FirstPostLogIndex -le $b263PostDiagnosticsIndex -or
+                $b263FirstPostLogIndex -ge $b263PostDiagnosticsEnd) {
+            throw (
+                'B263 first-POST state must update in Release while its ' +
+                'verbose observation log remains diagnostics-only'
+            )
+        }
+
+        foreach ($b263MainForbiddenToken in @(
+            'resume=window-sequence+monotonic-order|',
+            'register_script_message_handler_fn(manager, MEDIA_MESSAGE_HANDLER'
+        )) {
+            if ($mainSourceText.IndexOf(
+                    $b263MainForbiddenToken,
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw "B263 main source retains a forbidden media gate token: $b263MainForbiddenToken"
+            }
+        }
+
+        $b263ReleaseGateLogs = @(
+            'GATE10_MEDIA_FAIL_CLOSED_B263 enabled=%d contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u first_posts_reset=%d contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_HIDE reason=%s contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLL state=hidden reason=%s sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLL state=await-fresh reason=%s sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=invalid-hidden sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=regressive-hidden publication=%u published_ms=%lld previous_ms=%lld sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=ambiguous-hidden publication=%u published_ms=%lld sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=hidden publication=%u offset_y=%.3f sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=await-fresh publication=%u offset_y=%.3f sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_FRESH accepted=1 sequence=%u floor=%u timestamp_ns=%llu fullscreen=%d',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_NON_YOUTUBE_FRESH accepted=1 sequence=%u timestamp_ns=%llu',
+            'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=0 fail_closed=b263',
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
+        )
+        foreach ($b263ReleaseGateLog in $b263ReleaseGateLogs) {
+            if ($mainSourceText.IndexOf(
+                    $b263ReleaseGateLog,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B263 main source is missing a Release gate log: $b263ReleaseGateLog"
+            }
+        }
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns $b263ReleaseGateLogs
     }
 
     $b262CommonInstallPattern =
@@ -8863,7 +9442,7 @@ if ($ExpectedBuildId -eq 261) {
     "INTEGRATION_STRIPPED_ADDRESS_BYTES=$simulatedAddressRemovedBytes"
     "INTEGRATION_FINAL_NATIVE_CHROME_BYTES=$simulatedNativeChromeIntegrationByteCount"
     "INTEGRATION_FINAL_NATIVE_CHROME_SHA256=$simulatedNativeChromeIntegrationSha256"
-} elseif ($ExpectedBuildId -ge 262) {
+} elseif ($ExpectedBuildId -eq 262) {
     "B262_COMMON_BYTES=$browserCommonByteCount"
     "B262_SITE_COMPAT_BYTES=$browserSiteCompatByteCount"
     "B262_INTEGRATION_RAW_BYTES=$($integrationBytes.LongLength)"
@@ -8879,4 +9458,22 @@ if ($ExpectedBuildId -eq 261) {
     "B262_GENERAL_BYTES_SAVED=$($b261NativeChromeInjectedBytes - $b262GeneralInjectedBytes)"
     "B262_SITE_BYTES_SAVED=$($b261NativeChromeInjectedBytes - $b262SiteInjectedBytes)"
     "B262_YOUTUBE_BYTES_SAVED=$($b261NativeChromeInjectedBytes - $b262YouTubeInjectedBytes)"
+} elseif ($ExpectedBuildId -eq 263) {
+    "B263_MAIN_SOURCE_BYTES=$($b263MainSourceBytes.LongLength)"
+    "B263_MAIN_SOURCE_SHA256=$b263MainSourceSha256"
+    "B263_COMMON_BYTES=$browserCommonByteCount"
+    "B263_SITE_COMPAT_BYTES=$browserSiteCompatByteCount"
+    "B263_INTEGRATION_RAW_BYTES=$($integrationBytes.LongLength)"
+    "B263_STRIPPED_PROGRESSIVE_BYTES=$b262ProgressiveRemovedBytes"
+    "B263_STRIPPED_ADDRESS_BYTES=$b262AddressRemovedBytes"
+    "B263_STRIPPED_SITE_COMPAT_BYTES=$b262SiteCompatRemovedBytes"
+    "B263_STRIPPED_LEGACY_MEDIA_BYTES=$b262LegacyMediaRemovedBytes"
+    "B263_YOUTUBE_ONLY_BYTES=$b262YouTubeOnlyByteCount"
+    "B263_YOUTUBE_ONLY_SHA256=$b262YouTubeOnlySha256"
+    "B263_GENERAL_INJECTED_BYTES=$b262GeneralInjectedBytes"
+    "B263_SITE_INJECTED_BYTES=$b262SiteInjectedBytes"
+    "B263_YOUTUBE_INJECTED_BYTES=$b262YouTubeInjectedBytes"
+    "B263_GENERAL_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262GeneralInjectedBytes)"
+    "B263_SITE_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262SiteInjectedBytes)"
+    "B263_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
 }

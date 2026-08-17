@@ -1640,14 +1640,123 @@
          * mean direct top-document /embed/ navigation, not a third-party
          * iframe. Keep this exact set aligned with the native allowlist and
          * browser_url_is_youtube_media_document(). */
-        var isYouTubeHost = hostName === 'youtube.com' ||
-            hostName === 'www.youtube.com' ||
-            hostName === 'm.youtube.com' ||
-            hostName === 'music.youtube.com' || hostName === 'youtu.be' ||
-            (hostName === 'youtube-nocookie.com' ||
-             hostName === 'www.youtube-nocookie.com') &&
+        /* BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1: the native exact-host
+         * parser ignores every trailing DNS root dot. Normalize only that
+         * suffix here; leading labels and embedded dots remain significant. */
+        function youtubeDocumentHostName(value) {
+            return String(value || '').toLowerCase().replace(/\.+$/, '');
+        }
+        var youtubeHostName = youtubeDocumentHostName(location.hostname);
+        var isYouTubeHost = youtubeHostName === 'youtube.com' ||
+            youtubeHostName === 'www.youtube.com' ||
+            youtubeHostName === 'm.youtube.com' ||
+            youtubeHostName === 'music.youtube.com' ||
+            youtubeHostName === 'youtu.be' ||
+            (youtubeHostName === 'youtube-nocookie.com' ||
+             youtubeHostName === 'www.youtube-nocookie.com') &&
                 pathName.indexOf('/embed/') === 0;
         var youtubeMseDisabled = 0;
+        var youtubePlaybackSurfacePolicy = null;
+        var refreshYouTubePlaybackSurfacePolicy = null;
+        var refreshYouTubeFullscreenState = null;
+        var scheduleYouTubeAdaptiveControls = null;
+        var restoreYouTubeAdaptiveControls = null;
+
+        function youtubeRealFullscreenElement() {
+            return documentRef.fullscreenElement ||
+                documentRef.webkitFullscreenElement ||
+                documentRef.webkitCurrentFullScreenElement || null;
+        }
+
+        function youtubeFauxFullscreenActive() {
+            var body = documentRef.body;
+            return !!(body &&
+                body.getAttribute('faux-fullscreen') === 'true');
+        }
+
+        function youtubeFullscreenActive() {
+            return !!(youtubeRealFullscreenElement() ||
+                youtubeFauxFullscreenActive());
+        }
+
+        /* BB10_YOUTUBE_PLAYBACK_IDENTITY_B263_R1: keep this exact parser in
+         * lockstep with browser_url_youtube_playback_identity(). Only raw
+         * HTTPS top-document routes with one validated video ID are active;
+         * ID routes may have one trailing slash, while /watch/ remains denied.
+         * Query time/hash changes intentionally retain the same kind+ID key. */
+        function youtubePlaybackVideoId(value) {
+            value = String(value || '');
+            return /^[A-Za-z0-9_-]{3,128}$/.test(value) ? value : '';
+        }
+
+        function youtubePlaybackQueryValue(name) {
+            var query = String(location.search || '').replace(/^\?/, '');
+            var fields = query ? query.split('&') : [];
+            for (var index = 0; index < fields.length; index++) {
+                var separator = fields[index].indexOf('=');
+                var key = separator >= 0 ?
+                    fields[index].slice(0, separator) : fields[index];
+                var value = separator >= 0 ?
+                    fields[index].slice(separator + 1) : '';
+                if (key === name && youtubePlaybackVideoId(value))
+                    return value;
+            }
+            return '';
+        }
+
+        function youtubePlaybackIdentity() {
+            var currentHost = youtubeDocumentHostName(location.hostname);
+            var currentPath = String(location.pathname || '/');
+            var currentProtocol = String(location.protocol || '').toLowerCase();
+            var match;
+            var videoId = '';
+            var kind = 'inactive';
+            if (currentProtocol !== 'https:')
+                return { kind: kind, videoId: '', key: 'inactive' };
+            if (currentHost === 'youtu.be') {
+                match = currentPath.match(/^\/([^/]+)\/?$/);
+                videoId = youtubePlaybackVideoId(match && match[1]);
+                if (videoId)
+                    kind = 'short-link';
+                return { kind: kind, videoId: videoId,
+                    key: videoId ? kind + ':' + videoId : 'inactive' };
+            }
+            var regularHost = currentHost === 'youtube.com' ||
+                currentHost === 'www.youtube.com' ||
+                currentHost === 'm.youtube.com' ||
+                currentHost === 'music.youtube.com';
+            var noCookieHost = currentHost === 'youtube-nocookie.com' ||
+                currentHost === 'www.youtube-nocookie.com';
+            if (!regularHost && !noCookieHost)
+                return { kind: kind, videoId: '', key: 'inactive' };
+            if (regularHost && currentPath === '/watch') {
+                videoId = youtubePlaybackVideoId(
+                    youtubePlaybackQueryValue('v'));
+                if (videoId)
+                    kind = 'watch';
+            } else if (regularHost &&
+                    (match = currentPath.match(/^\/shorts\/([^/]+)\/?$/))) {
+                videoId = youtubePlaybackVideoId(match[1]);
+                if (videoId)
+                    kind = 'shorts';
+            } else if (regularHost &&
+                    (match = currentPath.match(/^\/live\/([^/]+)\/?$/))) {
+                videoId = youtubePlaybackVideoId(match[1]);
+                if (videoId)
+                    kind = 'live';
+            } else if ((regularHost || noCookieHost) &&
+                    (match = currentPath.match(/^\/embed\/([^/]+)\/?$/))) {
+                videoId = youtubePlaybackVideoId(match[1]);
+                if (videoId)
+                    kind = 'embed';
+            }
+            return { kind: kind, videoId: videoId,
+                key: videoId ? kind + ':' + videoId : 'inactive' };
+        }
+
+        function youtubePlaybackRouteKind() {
+            return youtubePlaybackIdentity().kind;
+        }
 
         /* BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R2: this gate must run
          * before the GStreamer/WebCore fast return below. B245 placed the
@@ -1718,21 +1827,21 @@
             var fullscreenTransitionGeneration = 0;
             window.__bb10YouTubeFullscreenState = state;
 
-            function realFullscreenElement() {
-                return documentRef.fullscreenElement ||
-                    documentRef.webkitFullscreenElement ||
-                    documentRef.webkitCurrentFullScreenElement || null;
-            }
-
             function currentState() {
-                var body = documentRef.body;
-                return !!(realFullscreenElement() ||
-                    body && body.getAttribute('faux-fullscreen') === 'true');
+                var playbackState =
+                    window.__bb10YouTubePlaybackSurfacePolicy;
+                if (youtubePlaybackRouteKind() === 'inactive' ||
+                        playbackState && playbackState.navigationPending)
+                    return false;
+                return youtubeFullscreenActive();
             }
 
             function publish() {
                 var active = currentState() ? 1 : 0;
                 state.active = active === 1;
+                if (refreshYouTubePlaybackSurfacePolicy)
+                    refreshYouTubePlaybackSurfacePolicy(
+                        'fullscreen-state');
                 if (active === lastPublished)
                     return;
                 lastPublished = active;
@@ -1749,7 +1858,7 @@
              * let the page finish its own exit handler, then recheck the exit
              * generation and remove only the stale true value. */
             function handleFullscreenChange() {
-                var fullscreenElement = realFullscreenElement();
+                var fullscreenElement = youtubeRealFullscreenElement();
                 if (fullscreenElement) {
                     fullscreenTransitionGeneration += 1;
                     realFullscreenWasActive = true;
@@ -1761,7 +1870,7 @@
                     var exitGeneration = ++fullscreenTransitionGeneration;
                     window.setTimeout(function () {
                         if (fullscreenTransitionGeneration !== exitGeneration ||
-                                realFullscreenElement()) {
+                                youtubeRealFullscreenElement()) {
                             publish();
                             return;
                         }
@@ -1788,7 +1897,8 @@
                 publish();
             }
 
-            realFullscreenWasActive = !!realFullscreenElement();
+            realFullscreenWasActive = !!youtubeRealFullscreenElement();
+            refreshYouTubeFullscreenState = publish;
             documentRef.addEventListener('fullscreenchange',
                 handleFullscreenChange, false);
             documentRef.addEventListener('webkitfullscreenchange',
@@ -1798,6 +1908,698 @@
             else
                 documentRef.addEventListener('DOMContentLoaded', observeBody,
                     false);
+        }
+
+        /* BB10_YOUTUBE_PLAYBACK_SURFACE_B263_R1: a YouTube document is also
+         * the lifetime of many SPA routes. Keep the native-video hole and the
+         * HTMLVideoElement fallback dormant on home, feed and search routes,
+         * and while a watch page is scrolled. BB10 deliberately does not use
+         * YouTube's sticky/miniplayer surface: only an exact playback route at
+         * the root scroll position, or fullscreen, may expose native geometry.
+         * This state changes CSS markers only; it never calls a media method. */
+        function installYouTubePlaybackSurfacePolicy() {
+            if (!isYouTubeHost || window.top !== window)
+                return null;
+            if (window.__bb10YouTubePlaybackSurfacePolicy)
+                return window.__bb10YouTubePlaybackSurfacePolicy;
+
+            var state = {
+                version: 2,
+                marker: 'BB10_YOUTUBE_PLAYBACK_SURFACE_B263_R1',
+                policy: 'exact-playback-route-root-viewport-b263',
+                route: 'inactive',
+                videoId: '',
+                routeKey: '',
+                routeActive: false,
+                viewport: 'hidden',
+                fullscreen: false,
+                navigationPending: false,
+                navigationAwaitingFreshMedia: false,
+                playbackMediaEpoch: 0,
+                freshMediaRetryPass: 0,
+                scrolling: false,
+                scrollOffset: 0,
+                playerSlot: 'missing',
+                selectedVideo: 'missing',
+                selectionGeneration: 0,
+                playerRect: '',
+                transitions: 0,
+                routeTransitions: 0,
+                scrollHides: 0,
+                nestedShortsScrollHides: 0,
+                flowSurfaceParked: false,
+                staleFauxFullscreenClears: 0,
+                lastReason: 'install'
+            };
+            var scrollSettleTimer = 0;
+            var deferredRefreshTimer = 0;
+            var freshMediaRetryTimer = 0;
+            var lastRouteKey = '';
+            var lastMarkerSignature = '';
+            var lastMarkerRoot = null;
+            var selectedSurface = null;
+            var selectedVideo = null;
+            var lastPlaybackVideo = null;
+            var parkedFlowSurface = null;
+            var navigationEventPending = false;
+            var awaitingFreshMedia = false;
+            var navigationStartRouteKey = '';
+            var navigationStartVideo = null;
+            var navigationStartVideoEpoch = 0;
+            var playbackMediaEpoch = 0;
+            var playbackMediaRecords = [];
+            window.__bb10YouTubePlaybackSurfacePolicy = state;
+
+            function pageScrollOffset() {
+                var scrollingElement = documentRef.scrollingElement ||
+                    documentRef.documentElement || documentRef.body;
+                var offset = Number(window.pageYOffset || 0);
+                var elementOffset = Number(scrollingElement &&
+                    scrollingElement.scrollTop || 0);
+                if (!isFinite(offset) || offset < 0)
+                    offset = 0;
+                if (isFinite(elementOffset) && elementOffset > offset)
+                    offset = elementOffset;
+                return offset;
+            }
+
+            function playerFlowSurface(slot) {
+                var node = slot;
+                var depth = 0;
+                while (node && node !== documentRef && depth++ < 8) {
+                    if (String(node.nodeName || '').toLowerCase() ===
+                            'ytm-player')
+                        return node;
+                    node = node.parentNode;
+                }
+                return slot;
+            }
+
+            function clearParkedFlowSurface() {
+                if (parkedFlowSurface) {
+                    try {
+                        parkedFlowSurface.removeAttribute(
+                            'data-bb10-youtube-flow-surface-b263');
+                    } catch (ignoreFlowMarkerRemoval) {}
+                }
+                parkedFlowSurface = null;
+                state.flowSurfaceParked = false;
+            }
+
+            function clearSelectedSurface(parkForFlow) {
+                var hadSelection = !!(selectedSurface || selectedVideo);
+                var nextFlowSurface = parkForFlow ?
+                    (selectedSurface ? playerFlowSurface(selectedSurface) :
+                        parkedFlowSurface) : null;
+                if (parkedFlowSurface !== nextFlowSurface)
+                    clearParkedFlowSurface();
+                if (nextFlowSurface) {
+                    parkedFlowSurface = nextFlowSurface;
+                    try {
+                        parkedFlowSurface.setAttribute(
+                            'data-bb10-youtube-flow-surface-b263', 'parked');
+                        state.flowSurfaceParked = true;
+                    } catch (ignoreFlowMarker) {
+                        clearParkedFlowSurface();
+                    }
+                }
+                if (selectedVideo) {
+                    if (restoreYouTubeAdaptiveControls)
+                        restoreYouTubeAdaptiveControls(selectedVideo);
+                    try {
+                        selectedVideo.removeAttribute(
+                            'data-bb10-youtube-native-video-b263');
+                    } catch (ignoreVideoMarkerRemoval) {}
+                    selectedVideo = null;
+                }
+                if (selectedSurface) {
+                    try {
+                        selectedSurface.removeAttribute(
+                            'data-bb10-youtube-player-surface-b263');
+                    } catch (ignoreSurfaceMarkerRemoval) {}
+                    selectedSurface = null;
+                }
+                state.selectedVideo = 'missing';
+                if (hadSelection)
+                    state.selectionGeneration++;
+            }
+
+            function nodeConnected(node) {
+                try {
+                    return !!(node && documentRef.documentElement &&
+                        documentRef.documentElement.contains(node));
+                } catch (ignoreNodeConnection) {}
+                return false;
+            }
+
+            function playerVideoMediaEpoch(video) {
+                for (var index = playbackMediaRecords.length - 1;
+                        index >= 0; index--) {
+                    if (playbackMediaRecords[index].video === video)
+                        return playbackMediaRecords[index].epoch;
+                }
+                return 0;
+            }
+
+            function isPlaybackPlayerVideo(video) {
+                if (!video || String(video.nodeName || '').toLowerCase() !==
+                        'video')
+                    return false;
+                if (selectedSurface) {
+                    try {
+                        if (selectedSurface.contains(video))
+                            return true;
+                    } catch (ignoreSelectedContainment) {}
+                }
+                var ancestor = video.parentNode;
+                var depth = 0;
+                while (ancestor && ancestor !== documentRef && depth++ < 16) {
+                    if (ancestor.id === 'movie_player' ||
+                            ancestor.id === 'player-container-id' ||
+                            ancestor.id === 'player-container' ||
+                            String(ancestor.nodeName || '').toLowerCase() ===
+                                'ytm-player')
+                        return true;
+                    ancestor = ancestor.parentNode;
+                }
+                return false;
+            }
+
+            /* BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1: active-to-active
+             * navigation may reuse the old DOM/video after yt-navigate-finish.
+             * A timeout is never a positive signal. Re-open only after the
+             * kind+ID changes and either a new video element is selected or
+             * the old element emits a post-start loadstart/emptied epoch. */
+            function syncNavigationPendingState() {
+                state.navigationAwaitingFreshMedia = awaitingFreshMedia;
+                state.navigationPending = !!(navigationEventPending ||
+                    awaitingFreshMedia);
+            }
+
+            function cancelFreshMediaRetry() {
+                if (freshMediaRetryTimer) {
+                    clearTimeout(freshMediaRetryTimer);
+                    freshMediaRetryTimer = 0;
+                }
+            }
+
+            function clearFreshMediaGate() {
+                cancelFreshMediaRetry();
+                awaitingFreshMedia = false;
+                navigationStartRouteKey = '';
+                navigationStartVideo = null;
+                navigationStartVideoEpoch = 0;
+                state.freshMediaRetryPass = 0;
+                syncNavigationPendingState();
+            }
+
+            function armFreshMediaGate(startRouteKey) {
+                if (awaitingFreshMedia)
+                    return;
+                navigationStartRouteKey = String(startRouteKey ||
+                    state.routeKey || lastRouteKey || 'inactive');
+                navigationStartVideo = selectedVideo || lastPlaybackVideo;
+                navigationStartVideoEpoch =
+                    playerVideoMediaEpoch(navigationStartVideo);
+                awaitingFreshMedia = true;
+                state.freshMediaRetryPass = 0;
+                syncNavigationPendingState();
+            }
+
+            function freshMediaCandidateReady(routeKey, video) {
+                return !!(!navigationEventPending &&
+                    routeKey !== navigationStartRouteKey && video &&
+                    (video !== navigationStartVideo ||
+                    playerVideoMediaEpoch(video) >
+                        navigationStartVideoEpoch));
+            }
+
+            function scheduleFreshMediaRetry() {
+                if (!awaitingFreshMedia || navigationEventPending ||
+                        freshMediaRetryTimer ||
+                        state.freshMediaRetryPass >= 8)
+                    return;
+                var retryDelay = Math.min(500,
+                    50 * Math.pow(2, Math.min(3,
+                        state.freshMediaRetryPass)));
+                state.freshMediaRetryPass++;
+                freshMediaRetryTimer = setTimeout(function () {
+                    freshMediaRetryTimer = 0;
+                    refresh('fresh-media-retry-' +
+                        state.freshMediaRetryPass);
+                }, retryDelay);
+            }
+
+            function handlePlaybackMediaEpoch(event) {
+                var video = event && event.target;
+                if (!isPlaybackPlayerVideo(video))
+                    return;
+                playbackMediaEpoch++;
+                state.playbackMediaEpoch = playbackMediaEpoch;
+                var existing = -1;
+                for (var index = 0; index < playbackMediaRecords.length;
+                        index++) {
+                    if (playbackMediaRecords[index].video === video) {
+                        existing = index;
+                        break;
+                    }
+                }
+                if (existing >= 0)
+                    playbackMediaRecords.splice(existing, 1);
+                playbackMediaRecords.push({
+                    video: video,
+                    epoch: playbackMediaEpoch
+                });
+                while (playbackMediaRecords.length > 16)
+                    playbackMediaRecords.shift();
+                if (awaitingFreshMedia)
+                    deferRefresh('fresh-media-event', 0);
+            }
+
+            function fullscreenContainsNode(node) {
+                var fullscreenElement = youtubeRealFullscreenElement();
+                if (!fullscreenElement || !node)
+                    return false;
+                try {
+                    return fullscreenElement === node ||
+                        fullscreenElement.contains &&
+                            fullscreenElement.contains(node) ||
+                        node.contains && node.contains(fullscreenElement);
+                } catch (ignoreFullscreenContainment) {}
+                return false;
+            }
+
+            function videoSelectionScore(video, slot) {
+                var score = 0;
+                var className;
+                var style = null;
+                if (!video || !slot || !nodeConnected(video) ||
+                        String(video.nodeName || '').toLowerCase() !== 'video')
+                    return -1;
+                try {
+                    if (!slot.contains(video) || video.hasAttribute('hidden') ||
+                            video.getAttribute('aria-hidden') === 'true')
+                        return -1;
+                    if (window.getComputedStyle)
+                        style = window.getComputedStyle(video);
+                } catch (ignoreVideoEligibility) {
+                    return -1;
+                }
+                if (style && style.display === 'none')
+                    return -1;
+                if (style && (style.visibility === 'hidden' ||
+                        parseFloat(style.opacity) === 0))
+                    score -= 50;
+                className = ' ' + String(video.className || '') + ' ';
+                if (className.indexOf(' html5-main-video ') >= 0)
+                    score += 80;
+                if (video.currentSrc || video.src)
+                    score += 20;
+                if (Number(video.readyState || 0) > 0)
+                    score += 10;
+                if (video.paused === false)
+                    score += 30;
+                if (video.ended === false)
+                    score += 2;
+                if (fullscreenContainsNode(video))
+                    score += 300;
+                if (selectedVideo === video)
+                    score += 15;
+                try {
+                    className += ' ' + String(slot.className || '') + ' ';
+                    if (className.indexOf(' ad-showing ') >= 0 ||
+                            className.indexOf(' ad-interrupting ') >= 0)
+                        score -= 40;
+                } catch (ignoreAdState) {}
+                return score;
+            }
+
+            function bestVideoInSlot(slot) {
+                var videos = [];
+                var bestVideo = null;
+                var bestScore = -1;
+                try {
+                    videos = slot.querySelectorAll(
+                        'video.html5-main-video,video');
+                } catch (ignoreVideoCandidates) {}
+                for (var index = 0; index < videos.length; index++) {
+                    var score = videoSelectionScore(videos[index], slot);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestVideo = videos[index];
+                    }
+                }
+                return bestVideo;
+            }
+
+            function playerSlotScore(slot, requireTopViewport) {
+                var rect;
+                var score = 0;
+                if (!nodeConnected(slot) || !bestVideoInSlot(slot) ||
+                        requireTopViewport && !playerSlotAtTopViewport(slot))
+                    return -1;
+                if (fullscreenContainsNode(slot))
+                    score += 1000;
+                if (selectedSurface === slot)
+                    score += 25;
+                try {
+                    rect = slot.getBoundingClientRect();
+                    if (rect && rect.width > 0 && rect.height > 0) {
+                        score += Math.min(300,
+                            Math.round(rect.width * rect.height / 1000));
+                        score += Math.max(0, 100 - Math.abs(
+                            Math.round(rect.top)));
+                    }
+                } catch (ignoreSlotScoreGeometry) {}
+                return score;
+            }
+
+            function findPlayerSlot(requireTopViewport) {
+                var selectors = ['#player-container-id',
+                    'ytm-player #player-container', '#movie_player'];
+                var bestSlot = null;
+                var bestScore = -1;
+                try {
+                    for (var selectorIndex = 0;
+                            selectorIndex < selectors.length;
+                            selectorIndex++) {
+                        var candidates = documentRef.querySelectorAll(
+                            selectors[selectorIndex]);
+                        for (var candidateIndex = 0;
+                                candidateIndex < candidates.length;
+                                candidateIndex++) {
+                            var score = playerSlotScore(
+                                candidates[candidateIndex],
+                                requireTopViewport);
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestSlot = candidates[candidateIndex];
+                            }
+                        }
+                    }
+                } catch (ignorePlayerSlot) {}
+                return bestSlot;
+            }
+
+            function selectPlayerSurface(slot) {
+                var video = null;
+                if (!slot)
+                    return false;
+                video = bestVideoInSlot(slot);
+                if (!video)
+                    return false;
+                if (selectedSurface !== slot || selectedVideo !== video) {
+                    clearSelectedSurface();
+                    state.selectionGeneration++;
+                }
+                selectedSurface = slot;
+                selectedVideo = video;
+                lastPlaybackVideo = video;
+                try {
+                    if (selectedSurface.getAttribute(
+                            'data-bb10-youtube-player-surface-b263') !==
+                            'active') {
+                        selectedSurface.setAttribute(
+                            'data-bb10-youtube-player-surface-b263', 'active');
+                    }
+                    if (selectedVideo.getAttribute(
+                            'data-bb10-youtube-native-video-b263') !==
+                            'active') {
+                        selectedVideo.setAttribute(
+                            'data-bb10-youtube-native-video-b263', 'active');
+                    }
+                } catch (ignoreSurfaceMarker) {
+                    clearSelectedSurface();
+                    return false;
+                }
+                state.selectedVideo = String(video.className ||
+                    video.nodeName || 'video').slice(0, 96);
+                return true;
+            }
+
+            function playerSlotAtTopViewport(slot) {
+                var rect;
+                var style = null;
+                var viewportWidth = Number(window.innerWidth ||
+                    documentRef.documentElement &&
+                    documentRef.documentElement.clientWidth || 0);
+                var viewportHeight = Number(window.innerHeight ||
+                    documentRef.documentElement &&
+                    documentRef.documentElement.clientHeight || 0);
+                if (!slot || pageScrollOffset() > 2)
+                    return false;
+                try {
+                    rect = slot.getBoundingClientRect();
+                    if (window.getComputedStyle)
+                        style = window.getComputedStyle(slot);
+                } catch (ignoreSlotGeometry) {
+                    return false;
+                }
+                if (!rect || rect.width < 2 || rect.height < 2 ||
+                        rect.right <= 0 || rect.bottom <= 0 ||
+                        viewportWidth > 0 && rect.left >= viewportWidth ||
+                        viewportHeight > 0 && rect.top >=
+                            Math.min(160, Math.max(64,
+                                Math.round(viewportHeight / 3)))) {
+                    return false;
+                }
+                if (slot.hasAttribute && (slot.hasAttribute('hidden') ||
+                        slot.getAttribute('aria-hidden') === 'true'))
+                    return false;
+                if (style && (style.display === 'none' ||
+                        style.visibility === 'hidden' ||
+                        parseFloat(style.opacity) === 0))
+                    return false;
+                state.playerRect = Math.round(rect.left) + ',' +
+                    Math.round(rect.top) + ',' + Math.round(rect.width) + ',' +
+                    Math.round(rect.height);
+                return true;
+            }
+
+            function writeRootMarkers(identity, viewport, fullscreen,
+                    reason) {
+                var root = documentRef.documentElement;
+                var routeKind = identity.kind;
+                var routeActive = routeKind !== 'inactive';
+                var markerChanged = false;
+                var signature = (routeActive ? 'active' : 'inactive') + '|' +
+                    routeKind + '|' + identity.videoId + '|' + viewport + '|' +
+                    (fullscreen ? 'true' : 'false');
+                if (signature !== lastMarkerSignature) {
+                    lastMarkerSignature = signature;
+                    state.transitions++;
+                    markerChanged = true;
+                }
+                state.route = routeKind;
+                state.videoId = identity.videoId;
+                state.routeActive = routeActive;
+                state.viewport = viewport;
+                state.fullscreen = !!fullscreen;
+                state.lastReason = String(reason || 'refresh');
+                if (!routeActive)
+                    clearSelectedSurface(false);
+                else if (viewport !== 'visible')
+                    clearSelectedSurface(routeKind !== 'shorts');
+                if (!root)
+                    return;
+                if (!markerChanged && lastMarkerRoot === root)
+                    return;
+                lastMarkerRoot = root;
+                try {
+                    root.setAttribute('data-bb10-youtube-playback-route',
+                        routeActive ? 'active' : 'inactive');
+                    root.setAttribute('data-bb10-youtube-playback-kind',
+                        routeKind);
+                    root.setAttribute('data-bb10-youtube-playback-id',
+                        identity.videoId || 'none');
+                    root.setAttribute('data-bb10-youtube-player-viewport',
+                        viewport);
+                    root.setAttribute('data-bb10-youtube-player-fullscreen',
+                        fullscreen ? 'true' : 'false');
+                } catch (ignoreRootMarker) {}
+                if (markerChanged && scheduleYouTubeAdaptiveControls)
+                    scheduleYouTubeAdaptiveControls(0);
+            }
+
+            function refresh(reason) {
+                var identity = youtubePlaybackIdentity();
+                var routeKind = identity.kind;
+                var routeKey = identity.key;
+                var routeActive = routeKind !== 'inactive';
+                var realFullscreen = !!youtubeRealFullscreenElement();
+                var fauxFullscreen = youtubeFauxFullscreenActive();
+                var slot = null;
+                var viewport = 'hidden';
+                var fullscreen = false;
+
+                if (routeKey !== lastRouteKey) {
+                    if (lastRouteKey && lastRouteKey !== 'inactive' &&
+                            routeKey !== 'inactive')
+                        armFreshMediaGate(lastRouteKey);
+                    lastRouteKey = routeKey;
+                    state.routeKey = routeKey;
+                    state.routeTransitions++;
+                }
+                state.scrollOffset = pageScrollOffset();
+                state.playerRect = '';
+                if (!routeActive) {
+                    clearFreshMediaGate();
+                    lastPlaybackVideo = null;
+                } else if (awaitingFreshMedia && !state.scrolling &&
+                        (realFullscreen || state.scrollOffset <= 2)) {
+                    slot = findPlayerSlot(!realFullscreen);
+                    if (freshMediaCandidateReady(routeKey,
+                            bestVideoInSlot(slot)))
+                        clearFreshMediaGate();
+                    else
+                        scheduleFreshMediaRetry();
+                }
+                syncNavigationPendingState();
+                /* BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1: a pure faux
+                 * fullscreen bit belongs to the playback route that set it.
+                 * Never carry it onto home/search/feed. A real Fullscreen API
+                 * element remains page-owned until its normal exit event. */
+                if ((!routeActive || state.navigationPending) &&
+                        !realFullscreen && fauxFullscreen) {
+                    try {
+                        if (documentRef.body)
+                            documentRef.body.removeAttribute(
+                                'faux-fullscreen');
+                    } catch (ignoreStaleFauxRemoval) {}
+                    fauxFullscreen = false;
+                    state.staleFauxFullscreenClears++;
+                }
+
+                fullscreen = routeActive && !state.navigationPending &&
+                    (realFullscreen || fauxFullscreen);
+                if (fullscreen) {
+                    slot = findPlayerSlot(false);
+                    if (selectPlayerSurface(slot))
+                        viewport = 'visible';
+                } else if (routeActive && !state.navigationPending &&
+                        !state.scrolling && state.scrollOffset <= 2) {
+                    slot = findPlayerSlot(true);
+                    if (selectPlayerSurface(slot))
+                        viewport = 'visible';
+                }
+                state.playerSlot = slot ?
+                    String(slot.id || slot.nodeName || 'present').toLowerCase() :
+                    'missing';
+                writeRootMarkers(identity, viewport, fullscreen, reason);
+                return state;
+            }
+
+            function deferRefresh(reason, delay) {
+                if (deferredRefreshTimer)
+                    clearTimeout(deferredRefreshTimer);
+                deferredRefreshTimer = setTimeout(function () {
+                    deferredRefreshTimer = 0;
+                    refresh(reason);
+                }, delay || 0);
+            }
+
+            function beginSpaNavigation() {
+                var nextIdentity = youtubePlaybackIdentity();
+                /* yt-navigate-start can precede History/URL mutation. Treat
+                 * that event as a fail-closed negative edge even when the
+                 * still-visible URL has the old identity. Plain t/hash
+                 * changes use hashchange below and keep their stable key. */
+                navigationEventPending = true;
+                if (awaitingFreshMedia)
+                    clearFreshMediaGate();
+                armFreshMediaGate(state.routeKey || nextIdentity.key);
+                syncNavigationPendingState();
+                state.scrolling = false;
+                if (scrollSettleTimer) {
+                    clearTimeout(scrollSettleTimer);
+                    scrollSettleTimer = 0;
+                }
+                if (!youtubeRealFullscreenElement() &&
+                        youtubeFauxFullscreenActive()) {
+                    try {
+                        if (documentRef.body)
+                            documentRef.body.removeAttribute(
+                                'faux-fullscreen');
+                    } catch (ignoreNavigationFauxRemoval) {}
+                    state.staleFauxFullscreenClears++;
+                }
+                writeRootMarkers(nextIdentity, 'hidden', false,
+                    'spa-start');
+                if (refreshYouTubeFullscreenState)
+                    refreshYouTubeFullscreenState();
+            }
+
+            function finishSpaNavigation(reason) {
+                navigationEventPending = false;
+                syncNavigationPendingState();
+                state.scrolling = false;
+                refresh(reason);
+                if (refreshYouTubeFullscreenState)
+                    refreshYouTubeFullscreenState();
+            }
+
+            function handleScroll() {
+                if (youtubeFullscreenActive()) {
+                    state.scrolling = false;
+                    refresh('scroll-fullscreen');
+                    return;
+                }
+                state.scrolling = true;
+                state.scrollOffset = pageScrollOffset();
+                state.scrollHides++;
+                writeRootMarkers(youtubePlaybackIdentity(), 'hidden', false,
+                    'scroll-start');
+                if (scrollSettleTimer)
+                    clearTimeout(scrollSettleTimer);
+                scrollSettleTimer = setTimeout(function () {
+                    scrollSettleTimer = 0;
+                    state.scrolling = false;
+                    refresh('scroll-settle-100ms');
+                }, 100);
+            }
+
+            function handleNestedShortsScroll(event) {
+                var target = event && event.target;
+                if (youtubePlaybackRouteKind() !== 'shorts' ||
+                        !target || target === documentRef ||
+                        target === documentRef.documentElement ||
+                        target === documentRef.body)
+                    return;
+                state.nestedShortsScrollHides++;
+                handleScroll();
+            }
+
+            refreshYouTubePlaybackSurfacePolicy = refresh;
+            documentRef.addEventListener('loadstart',
+                handlePlaybackMediaEpoch, true);
+            documentRef.addEventListener('emptied',
+                handlePlaybackMediaEpoch, true);
+            documentRef.addEventListener('yt-navigate-start',
+                beginSpaNavigation, true);
+            documentRef.addEventListener('yt-navigate-finish', function () {
+                finishSpaNavigation('yt-navigate-finish');
+            }, true);
+            window.addEventListener('popstate', function () {
+                finishSpaNavigation('popstate');
+            }, false);
+            window.addEventListener('hashchange', function () {
+                finishSpaNavigation('hashchange');
+            }, false);
+            window.addEventListener('scroll', handleScroll, false);
+            documentRef.addEventListener('scroll',
+                handleNestedShortsScroll, true);
+            window.addEventListener('resize', function () {
+                deferRefresh('resize', 0);
+            }, false);
+            window.addEventListener('orientationchange', function () {
+                deferRefresh('orientationchange', 0);
+            }, false);
+            if (documentRef.readyState === 'loading')
+                documentRef.addEventListener('DOMContentLoaded', function () {
+                    refresh('dom-content-loaded');
+                }, false);
+            refresh('install');
+            return state;
         }
 
         installYouTubeFullscreenStateSync();
@@ -1819,7 +2621,7 @@
          * play/pause/geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B259_R5: YouTube's mobile
+        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1: YouTube's mobile
          * shell always creates a custom-control host, but on WPE 2.44.4 that
          * host can remain an empty pair of custom elements. Do not mistake
          * the empty shell for a usable controller. Prefer YouTube's own
@@ -1831,25 +2633,78 @@
             if (window.__bb10YouTubeAdaptiveVideoControls)
                 return;
             var controlsState = {
-                version: 1,
-                policy: 'youtube-ui-or-html-video-controls-b259',
+                version: 2,
+                marker: 'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
+                policy: 'active-route-youtube-ui-or-html-video-controls-b263',
                 installed: true,
                 owner: 'pending',
+                routeActive: false,
+                routeKey: '',
                 matchedVideos: 0,
                 ownerSwitches: 0,
                 observer: 'pending',
                 youtubeInteractiveCount: 0,
                 youtubeSeekCount: 0,
                 youtubeLargePlayVisible: false,
-                youtubeControlHostState: 'pending'
+                youtubeControlHostState: 'pending',
+                fallbackGraceMs: 250,
+                fallbackGraceUntilMs: 0,
+                fallbackGraceRemainingMs: 0,
+                fallbackDeferred: false,
+                mediaGeneration: 0,
+                restoredVideos: 0
             };
             var controlsObserver = null;
             var controlsDiscoveryObserver = null;
+            var controlsDiscoveryTarget = null;
+            var controlsDiscoverySurface = null;
             var controlsObservationRoot = null;
             var controlsMutationObserverConstructor = null;
             var controlsFallbackTimer = 0;
             var evaluationTimer = 0;
+            var evaluationDueAt = 0;
+            var controlsGraceRouteKey = '';
+            var controlsGraceVideo = null;
+            var controlsGraceSelectionGeneration = -1;
+            var controlsMediaGeneration = 0;
+            var controlsGraceMediaGeneration = -1;
+            var controlsOwnedVideo = null;
+            var controlsOriginalState = null;
             window.__bb10YouTubeAdaptiveVideoControls = controlsState;
+
+            function restoreB263VideoControls(expectedVideo) {
+                var video = controlsOwnedVideo;
+                var original = controlsOriginalState;
+                if (expectedVideo && video !== expectedVideo)
+                    return;
+                controlsOwnedVideo = null;
+                controlsOriginalState = null;
+                if (!video || !original)
+                    return;
+                try {
+                    video.controls = !!original.controls;
+                    if (original.hadAttribute) {
+                        if (!video.hasAttribute('controls'))
+                            video.setAttribute('controls', '');
+                    } else if (video.hasAttribute('controls')) {
+                        video.removeAttribute('controls');
+                    }
+                    controlsState.restoredVideos++;
+                } catch (ignoreControlsRestore) {}
+            }
+
+            restoreYouTubeAdaptiveControls = restoreB263VideoControls;
+
+            function rememberB263VideoControls(video) {
+                if (controlsOwnedVideo === video)
+                    return;
+                restoreB263VideoControls();
+                controlsOwnedVideo = video;
+                controlsOriginalState = {
+                    controls: !!video.controls,
+                    hadAttribute: !!video.hasAttribute('controls')
+                };
+            }
 
             function isYouTubePlayerVideo(video) {
                 if (!video || String(video.nodeName).toLowerCase() !== 'video')
@@ -1891,7 +2746,16 @@
                 visited.push(root);
                 var nodes = [];
                 try {
-                    nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                    /* Do not scan every player descendant. Progress and
+                     * thumbnail trees are large on old WebKit and are not
+                     * control evidence. Include the known custom hosts only
+                     * so their open shadow roots can still be inspected. */
+                    nodes = root.querySelectorAll ? root.querySelectorAll(
+                        'button,input,[role="button"],[role="slider"],' +
+                        '.ytp-progress-bar,.ytp-scrubber-container,' +
+                        '.player-progress,.scrubber,.timeline,' +
+                        'ytm-custom-control,ytm-watch-player-controls,' +
+                        'ytm-player-controls') : [];
                 } catch (ignoreQuery) {}
                 for (var index = 0; index < nodes.length; index++) {
                     var node = nodes[index];
@@ -1916,11 +2780,11 @@
                 }
             }
 
-            function youtubeLargePlayButtonVisible(playerRect) {
+            function youtubeLargePlayButtonVisible(playerRect, playerRoot) {
                 var button = null;
                 try {
-                    button = documentRef.querySelector(
-                        '#movie_player .ytp-large-play-button');
+                    button = playerRoot && playerRoot.querySelector(
+                        '.ytp-large-play-button');
                 } catch (ignoreLargePlayQuery) {}
                 if (!button || !overlapsPlayer(button, playerRect))
                     return false;
@@ -1945,24 +2809,25 @@
                 };
                 var roots = [];
                 var playerRect = null;
+                var playerRoot = null;
                 try {
-                    var playerSlot = documentRef.querySelector(
-                        '#player-container-id,#movie_player');
-                    if (playerSlot)
-                        playerRect = playerSlot.getBoundingClientRect();
+                    playerRoot = documentRef.querySelector(
+                        '[data-bb10-youtube-player-surface-b263="active"]');
+                    if (playerRoot)
+                        playerRect = playerRoot.getBoundingClientRect();
                 } catch (ignorePlayerRect) {}
                 var youtubeLargePlayVisible =
-                    youtubeLargePlayButtonVisible(playerRect);
+                    youtubeLargePlayButtonVisible(playerRect, playerRoot);
                 try {
-                    var desktopChrome = documentRef.querySelector(
-                        '#movie_player .ytp-chrome-bottom,' +
-                        '#movie_player .ytp-chrome-controls');
+                    var desktopChrome = playerRoot &&
+                        playerRoot.querySelector(
+                            '.ytp-chrome-bottom,.ytp-chrome-controls');
                     if (desktopChrome)
                         roots.push(desktopChrome);
                 } catch (ignoreDesktopChrome) {}
                 try {
-                    var mobileControls = documentRef.querySelector(
-                        '#player-control-container');
+                    var mobileControls = playerRoot &&
+                        playerRoot.querySelector('#player-control-container');
                     if (mobileControls)
                         roots.push(mobileControls);
                 } catch (ignoreMobileControls) {}
@@ -1990,10 +2855,12 @@
             }
 
             function applyOwner(video, youtubeOwnsControls) {
-                if (!isYouTubePlayerVideo(video))
+                if (!isYouTubePlayerVideo(video) ||
+                        !video.hasAttribute(
+                            'data-bb10-youtube-native-video-b263'))
                     return;
-                controlsState.matchedVideos++;
                 try {
+                    rememberB263VideoControls(video);
                     if (youtubeOwnsControls) {
                         if (video.controls)
                             video.controls = false;
@@ -2010,10 +2877,96 @@
 
             function evaluateControlOwner() {
                 evaluationTimer = 0;
+                evaluationDueAt = 0;
+                if (refreshYouTubePlaybackSurfacePolicy)
+                    refreshYouTubePlaybackSurfacePolicy(
+                        'adaptive-controls-evaluation');
                 bindControlObservationRoot();
-                var youtubeOwnsControls = youtubeOwnControlsReady();
-                var owner = youtubeOwnsControls ? 'youtube' : 'html-video';
+                var playbackState = youtubePlaybackSurfacePolicy ||
+                    window.__bb10YouTubePlaybackSurfacePolicy;
+                var navigationPending = !!(playbackState &&
+                    playbackState.navigationPending);
+                var policyRouteActive = !!(playbackState &&
+                    playbackState.routeActive &&
+                    !navigationPending);
+                var discoveryRouteActive = !!(playbackState &&
+                    playbackState.routeActive &&
+                    (!navigationPending ||
+                     playbackState.navigationAwaitingFreshMedia));
+                var routeActive = !!(policyRouteActive &&
+                    playbackState.viewport === 'visible');
+                var routeKey = playbackState ?
+                    String(playbackState.routeKey || '') : '';
+                var selectionGeneration = playbackState ?
+                    Number(playbackState.selectionGeneration || 0) : 0;
+                var video = null;
+                var youtubeOwnsControls = false;
+                var owner = 'pending';
+                var now = Date.now();
+                var remainingGrace = 0;
+                var newControlEpoch = false;
+                try {
+                    video = documentRef.querySelector(
+                        'video[data-bb10-youtube-native-video-b263="active"]');
+                } catch (ignoreSelectedVideo) {}
+                routeActive = routeActive && !!video;
+                newControlEpoch = !!(routeActive &&
+                    (controlsGraceRouteKey !== routeKey ||
+                     controlsGraceVideo !== video ||
+                     controlsGraceSelectionGeneration !==
+                        selectionGeneration ||
+                     controlsGraceMediaGeneration !==
+                        controlsMediaGeneration));
+                bindDiscoveryObservation(!!(discoveryRouteActive &&
+                    (playbackState.fullscreen ||
+                     !playbackState.scrolling &&
+                        Number(playbackState.scrollOffset || 0) <= 2)));
+                if (!routeActive || controlsOwnedVideo &&
+                        (controlsOwnedVideo !== video ||
+                         controlsGraceRouteKey !== routeKey ||
+                         newControlEpoch))
+                    restoreB263VideoControls();
+                controlsState.routeActive = routeActive;
+                controlsState.routeKey = routeKey;
+                controlsState.matchedVideos = video ? 1 : 0;
+
+                if (!routeActive) {
+                    controlsGraceRouteKey = '';
+                    controlsGraceVideo = null;
+                    controlsGraceSelectionGeneration = -1;
+                    controlsGraceMediaGeneration = -1;
+                    controlsState.fallbackGraceUntilMs = 0;
+                    controlsState.fallbackGraceRemainingMs = 0;
+                    controlsState.fallbackDeferred = false;
+                    controlsState.youtubeInteractiveCount = 0;
+                    controlsState.youtubeSeekCount = 0;
+                    controlsState.youtubeLargePlayVisible = false;
+                } else {
+                    if (newControlEpoch) {
+                        controlsGraceRouteKey = routeKey;
+                        controlsGraceVideo = video;
+                        controlsGraceSelectionGeneration =
+                            selectionGeneration;
+                        controlsGraceMediaGeneration =
+                            controlsMediaGeneration;
+                        controlsState.fallbackGraceUntilMs =
+                            now + controlsState.fallbackGraceMs;
+                    }
+                    youtubeOwnsControls = youtubeOwnControlsReady();
+                    remainingGrace = Math.max(0,
+                        controlsState.fallbackGraceUntilMs - now);
+                    controlsState.fallbackGraceRemainingMs = remainingGrace;
+                    controlsState.fallbackDeferred =
+                        !youtubeOwnsControls && remainingGrace > 0;
+                    if (youtubeOwnsControls)
+                        owner = 'youtube';
+                    else if (!remainingGrace)
+                        owner = 'html-video';
+                }
                 var controlHostState =
+                    navigationPending ? 'pending-navigation' :
+                    !routeActive ? 'inactive' :
+                    owner === 'pending' ? 'pending' :
                     controlsState.youtubeInteractiveCount > 0 ||
                     controlsState.youtubeSeekCount > 0 ?
                         'interactive' : 'empty';
@@ -2028,30 +2981,79 @@
                     documentRef.documentElement.setAttribute(
                         'data-bb10-youtube-control-host', controlHostState);
                 } catch (ignoreOwnerMarker) {}
-                var videos = [];
-                try {
-                    videos = documentRef.querySelectorAll(
-                        'video.html5-main-video,#movie_player video,' +
-                        '#player-container-id video,#player-container video');
-                } catch (ignoreVideos) {}
-                for (var index = 0; index < videos.length; index++)
-                    applyOwner(videos[index], youtubeOwnsControls);
+                if (routeActive && owner !== 'pending')
+                    applyOwner(video, youtubeOwnsControls);
+                if (routeActive && owner === 'pending')
+                    scheduleEvaluation(Math.max(50, remainingGrace));
             }
 
-            function scheduleEvaluation() {
-                if (evaluationTimer)
+            function scheduleEvaluation(delay) {
+                var actualDelay = typeof delay === 'number' &&
+                    isFinite(delay) ? Math.max(0, Math.round(delay)) : 50;
+                var dueAt = Date.now() + actualDelay;
+                if (evaluationTimer && evaluationDueAt <= dueAt)
                     return;
-                evaluationTimer = setTimeout(evaluateControlOwner, 50);
+                if (evaluationTimer)
+                    clearTimeout(evaluationTimer);
+                evaluationDueAt = dueAt;
+                evaluationTimer = setTimeout(evaluateControlOwner,
+                    actualDelay);
             }
 
             function findControlObservationRoot() {
                 try {
-                    return documentRef.querySelector('#player-container-id') ||
-                        documentRef.querySelector('#movie_player') ||
-                        documentRef.querySelector('#player-container') ||
-                        documentRef.querySelector('#player-control-container');
+                    var surface = documentRef.querySelector(
+                        '[data-bb10-youtube-player-surface-b263="active"]');
+                    return surface && (surface.querySelector(
+                        '#player-control-container,.ytp-chrome-bottom,' +
+                        '.ytp-chrome-controls') || surface);
                 } catch (ignoreObservationRoot) {}
                 return null;
+            }
+
+            function bindDiscoveryObservation(active) {
+                if (!controlsDiscoveryObserver)
+                    return;
+                var nextTarget = null;
+                var nextSurface = null;
+                if (active) {
+                    try {
+                        nextSurface =
+                            documentRef.querySelector(
+                            '[data-bb10-youtube-player-surface-b263="active"]');
+                        nextTarget = nextSurface && nextSurface.parentNode ||
+                            documentRef.documentElement;
+                    } catch (ignoreDiscoveryTarget) {
+                        nextTarget = documentRef.documentElement;
+                    }
+                }
+                if (nextTarget === controlsDiscoveryTarget &&
+                        nextSurface === controlsDiscoverySurface)
+                    return;
+                try { controlsDiscoveryObserver.disconnect(); }
+                catch (ignoreDiscoveryDisconnect) {}
+                controlsDiscoveryTarget = nextTarget;
+                controlsDiscoverySurface = nextSurface;
+                if (!nextTarget) {
+                    controlsState.observer = 'inactive-route';
+                    return;
+                }
+                try {
+                    controlsDiscoveryObserver.observe(nextTarget, {
+                        childList: true,
+                        subtree: nextTarget === documentRef.documentElement
+                    });
+                    if (nextSurface && nextSurface !== nextTarget)
+                        controlsDiscoveryObserver.observe(nextSurface, {
+                            childList: true,
+                            subtree: false
+                        });
+                    controlsState.observer = controlsObservationRoot ?
+                        'player-root-local-plus-parent-discovery' :
+                        'active-route-player-root-discovery';
+                } catch (ignoreDiscoveryObserve) {
+                    controlsDiscoveryTarget = null;
+                }
             }
 
             function bindControlObservationRoot() {
@@ -2095,18 +3097,12 @@
                 if (MutationObserverConstructor) {
                     controlsMutationObserverConstructor =
                         MutationObserverConstructor;
-                    /* The document observer discovers SPA player-root
-                     * replacement using structural mutations only. Attribute
-                     * churn is observed inside the current player/control
-                     * root, and all callbacks coalesce into one 50ms pass. */
+                    /* Structural discovery runs only on an eligible playback
+                     * route. Once the selected surface exists, observe its
+                     * immediate parent rather than the whole YouTube document;
+                     * attribute churn remains local to the selected root. */
                     controlsDiscoveryObserver =
-                        new MutationObserverConstructor(
-                        scheduleEvaluation);
-                    controlsDiscoveryObserver.observe(
-                        documentRef.documentElement, {
-                        childList: true,
-                        subtree: true
-                    });
+                        new MutationObserverConstructor(scheduleEvaluation);
                     bindControlObservationRoot();
                 } else {
                     controlsFallbackTimer = setInterval(
@@ -2116,11 +3112,36 @@
                 evaluateControlOwner();
             }
 
-            var mediaEvents = ['loadstart', 'loadedmetadata', 'emptied'];
+            function handleMediaEpoch(event) {
+                if (isYouTubePlayerVideo(event && event.target)) {
+                    controlsMediaGeneration++;
+                    controlsState.mediaGeneration =
+                        controlsMediaGeneration;
+                }
+                scheduleEvaluation(0);
+            }
+
+            var mediaEpochEvents = ['loadstart', 'emptied'];
+            var mediaEvents = ['loadedmetadata', 'loadeddata', 'play',
+                'playing', 'pause', 'ended'];
+            scheduleYouTubeAdaptiveControls = scheduleEvaluation;
+            for (var epochIndex = 0; epochIndex < mediaEpochEvents.length;
+                    epochIndex++)
+                documentRef.addEventListener(mediaEpochEvents[epochIndex],
+                    handleMediaEpoch, true);
             for (var eventIndex = 0; eventIndex < mediaEvents.length;
                     eventIndex++)
                 documentRef.addEventListener(mediaEvents[eventIndex],
                     scheduleEvaluation, true);
+            documentRef.addEventListener('yt-navigate-start', function () {
+                scheduleEvaluation(0);
+            }, true);
+            documentRef.addEventListener('yt-navigate-finish', function () {
+                scheduleEvaluation(0);
+            }, true);
+            window.addEventListener('popstate', function () {
+                scheduleEvaluation(0);
+            }, false);
             if (documentRef.readyState === 'loading')
                 documentRef.addEventListener('DOMContentLoaded',
                     startAdaptiveControls, false);
@@ -2140,6 +3161,8 @@
                 youtubeMseDisabled: youtubeMseDisabled
             };
             if (isYouTubeHost) {
+                youtubePlaybackSurfacePolicy =
+                    installYouTubePlaybackSurfacePolicy();
                 /* YouTube's current mobile shell parks the real video one
                  * full frame above its visible player slot (for example
                  * top:-270px on a 480x270 player) while switching sources.
@@ -2153,30 +3176,48 @@
                     documentRef.createElement('style');
                 nativeGeometryStyle.id =
                     '__bb10_youtube_native_media_geometry';
+                var activeSurfaceScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-viewport="visible"] ';
+                var layoutSurfaceScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-viewport="visible"]' +
+                    ':not([data-bb10-youtube-playback-kind="shorts"]) ';
+                var normalLayoutSurfaceScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-viewport="visible"]' +
+                    '[data-bb10-youtube-player-fullscreen="false"]' +
+                    ':not([data-bb10-youtube-playback-kind="shorts"]) ';
+                var parkedFlowScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-viewport="hidden"]' +
+                    '[data-bb10-youtube-player-fullscreen="false"]' +
+                    ':not([data-bb10-youtube-playback-kind="shorts"]) ';
+                var selectedSurface =
+                    '[data-bb10-youtube-player-surface-b263="active"]';
+                var selectedVideo =
+                    'video[data-bb10-youtube-native-video-b263="active"]';
+                var emptyControlScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-viewport="visible"]' +
+                    '[data-bb10-youtube-control-host="empty"] ';
                 nativeGeometryStyle.textContent =
-                    /* Keep the page paint transparent above the native video
-                     * plane, but do not rewrite containment, isolation,
-                     * filters, opacity or visibility on YouTube's custom
-                     * element tree. B237 did that broadly and an actual
-                     * playback transition crashed WPE 2.44.4 while following
-                     * a stale renderer style pointer. Paint-only overrides do
-                     * not create or tear down renderer/layer ownership. */
-                    'ytm-player,#player-container,' +
-                    '#player-container-id,.player-container,.player-api,' +
-                    '#player-container-id #player,' +
-                    '#player-container-id #movie_player,' +
-                    '#player-container-id .html5-video-container{' +
+                    /* BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1: every rule
+                     * requires the exact playback-route/root-viewport marker
+                     * and the one selected player surface. Parked homepage,
+                     * feed and SPA sibling videos never match these selectors. */
+                    activeSurfaceScope + selectedSurface + ',' +
+                    activeSurfaceScope + selectedSurface + ' #player,' +
+                    activeSurfaceScope + selectedSurface + ' #movie_player,' +
+                    activeSurfaceScope + selectedSurface +
+                        ' .html5-video-container{' +
                     'background-color:transparent!important;' +
                     'background-image:none!important;' +
                     '}' +
-                    /* BB10_YOUTUBE_PLAYER_CONTAINER_HEIGHT_B255_R1: YouTube's
-                     * custom controls are a static sibling of its absolute
-                     * #player and position their overlay against the player
-                     * container. Preserve that ownership: give the container
-                     * the 16:9 slot, keep #player absolute, and remove its
-                     * now-duplicate aspect-ratio padding. */
-                    'body:not([faux-fullscreen=true]):not([shorts-player=true]) ' +
-                    '#player-container-id{' +
+                    /* Shorts retain YouTube's vertical size. The 16:9 slot and
+                     * parked-offset repair apply only to nonfullscreen,
+                     * non-Shorts playback surfaces at root scroll. */
+                    normalLayoutSurfaceScope + selectedSurface + '{' +
                     'height:56.25vw!important;' +
                     'max-height:calc(100vh - 48px)!important;}' +
                     /* BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1: Mobile
@@ -2188,8 +3229,8 @@
                      * size. Expand only the active fullscreen target to the
                      * viewport; the shared inset rules below then keep the
                      * page-owned video and controls in the same geometry. */
-                    'body[faux-fullscreen=true]{overflow:hidden!important;}' +
-                    'body[faux-fullscreen=true] #player-container-id{' +
+                    activeSurfaceScope + 'body[faux-fullscreen=true] ' +
+                        selectedSurface + '{' +
                     'position:fixed!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100vw!important;height:100vh!important;' +
@@ -2198,25 +3239,30 @@
                     'margin:0!important;padding:0!important;' +
                     'overflow:hidden!important;' +
                     'z-index:2147483000!important;}' +
-                    '#player-container-id:-webkit-full-screen,' +
-                    '#player-container-id #player:-webkit-full-screen,' +
-                    '#player-container-id #movie_player:-webkit-full-screen{' +
+                    activeSurfaceScope + selectedSurface +
+                        ':-webkit-full-screen,' +
+                    activeSurfaceScope + selectedSurface +
+                        ' #player:-webkit-full-screen,' +
+                    activeSurfaceScope + selectedSurface +
+                        ' #movie_player:-webkit-full-screen{' +
                     'position:fixed!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100vw!important;height:100vh!important;' +
                     'max-width:none!important;max-height:none!important;' +
                     'margin:0!important;padding:0!important;' +
                     'overflow:hidden!important;}' +
-                    '#player-container-id:fullscreen,' +
-                    '#player-container-id #player:fullscreen,' +
-                    '#player-container-id #movie_player:fullscreen{' +
+                    activeSurfaceScope + selectedSurface + ':fullscreen,' +
+                    activeSurfaceScope + selectedSurface +
+                        ' #player:fullscreen,' +
+                    activeSurfaceScope + selectedSurface +
+                        ' #movie_player:fullscreen{' +
                     'position:fixed!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100vw!important;height:100vh!important;' +
                     'max-width:none!important;max-height:none!important;' +
                     'margin:0!important;padding:0!important;' +
                     'overflow:hidden!important;}' +
-                    '#player-container-id #player{' +
+                    layoutSurfaceScope + selectedSurface + ' #player{' +
                     'position:absolute!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
@@ -2228,15 +3274,18 @@
                      * populated YouTube controller paints over the video,
                      * rather than at the document top or behind the native
                      * media plane. This does not create any controls. */
-                    '#player-container-id #player-control-container{' +
+                    layoutSurfaceScope + selectedSurface +
+                        ' #player-control-container{' +
                     'display:block!important;position:absolute!important;' +
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'margin:0!important;overflow:hidden!important;' +
                     'z-index:2!important;transform:none!important;}' +
-                    '#player-container-id #player-control-container>' +
+                    layoutSurfaceScope + selectedSurface +
+                        ' #player-control-container>' +
                     'ytm-custom-control,' +
-                    '#player-container-id #player-control-container ' +
+                    layoutSurfaceScope + selectedSurface +
+                        ' #player-control-container ' +
                     'ytm-watch-player-controls{' +
                     'display:block!important;position:absolute!important;' +
                     'inset:0!important;left:0!important;top:0!important;' +
@@ -2251,43 +3300,61 @@
                      * proven-empty host transparent to hit testing. If the
                      * host later gains controls, the observer switches this
                      * marker to interactive and normal hit testing resumes. */
-                    'html[data-bb10-youtube-control-host="empty"] ' +
-                    '#player-container-id #player-control-container,' +
-                    'html[data-bb10-youtube-control-host="empty"] ' +
-                    '#player-container-id #player-control-container>' +
+                    emptyControlScope + selectedSurface +
+                        ' #player-control-container,' +
+                    emptyControlScope + selectedSurface +
+                        ' #player-control-container>' +
                     'ytm-custom-control,' +
-                    'html[data-bb10-youtube-control-host="empty"] ' +
-                    '#player-container-id #player-control-container ' +
+                    emptyControlScope + selectedSurface +
+                        ' #player-control-container ' +
                     'ytm-watch-player-controls{' +
                     'pointer-events:none!important;}' +
-                    '#player-container-id #movie_player,' +
-                    '#player-container-id .html5-video-container{' +
+                    layoutSurfaceScope + selectedSurface + ' #movie_player,' +
+                    layoutSurfaceScope + selectedSurface +
+                        ' .html5-video-container{' +
                     'position:absolute!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'transform:none!important;}' +
-                    '#player-container-id .html5-video-container>' +
-                    'video.html5-main-video{' +
-                    'display:block!important;visibility:visible!important;' +
-                    'opacity:1!important;position:absolute!important;' +
+                    layoutSurfaceScope + selectedSurface + ' ' +
+                        selectedVideo + '{' +
+                    'position:absolute!important;' +
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'background:transparent!important;' +
                     'transform:none!important;object-fit:contain!important;}' +
-                    '#movie_player.playing-mode .ytp-cued-thumbnail-overlay,' +
-                    '#movie_player.playing-mode .ytp-cued-thumbnail-overlay-image{' +
+                    activeSurfaceScope + selectedSurface +
+                        ' #movie_player.playing-mode ' +
+                        '.ytp-cued-thumbnail-overlay,' +
+                    activeSurfaceScope + selectedSurface +
+                        ' #movie_player.playing-mode ' +
+                        '.ytp-cued-thumbnail-overlay-image,' +
+                    activeSurfaceScope + selectedSurface +
+                        '.playing-mode .ytp-cued-thumbnail-overlay,' +
+                    activeSurfaceScope + selectedSurface +
+                        '.playing-mode .ytp-cued-thumbnail-overlay-image{' +
                     'background-color:transparent!important;' +
                     'background-image:none!important;' +
-                    'pointer-events:none!important;}';
+                    'pointer-events:none!important;}' +
+                    /* When the viewport marker hides, native main.c hides the
+                     * independent video plane at once. Keep the exact former
+                     * player host in document flow as well so YouTube's
+                     * sticky/miniplayer transform cannot cover the list. */
+                    parkedFlowScope +
+                        '[data-bb10-youtube-flow-surface-b263="parked"]{' +
+                    'position:relative!important;left:auto!important;' +
+                    'right:auto!important;top:auto!important;' +
+                    'bottom:auto!important;transform:none!important;' +
+                    'z-index:auto!important;}';
                 if (!appendEarly(nativeGeometryStyle)) {
                     setTimeout(function () {
                         appendEarly(nativeGeometryStyle);
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'visible-player-slot-native-underlay-e26-r5-container-height';
+                    'selected-playback-route-root-viewport-native-underlay-b263';
                 nativeState.youtubeControlsPolicy =
-                    'youtube-ui-or-html-video-controls-b259';
+                    'active-route-youtube-ui-or-html-video-controls-b263';
                 installYouTubeAdaptiveVideoControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
@@ -2354,33 +3421,11 @@
         }
 
         function youtubeRouteIdentity() {
-            var path;
-            var match;
-            var videoId = '';
+            var identity;
             if (!isYouTubeHost)
                 return '';
-            path = String(location.pathname || '/');
-            if (/(^|\.)youtu\.be$/.test(hostName)) {
-                match = path.match(/^\/([A-Za-z0-9_-]{3,128})(?:\/|$)/);
-                return match ? 'short:' + match[1] : '';
-            }
-            if (/^\/watch(?:\/|$)/.test(path)) {
-                try {
-                    videoId = String(new URL(location.href).searchParams.get('v') || '');
-                } catch (ignore) {
-                    match = String(location.search || '').match(
-                        /(?:^|[?&])v=([^&#]+)/);
-                    if (match) {
-                        try { videoId = decodeURIComponent(match[1]); }
-                        catch (ignoreDecode) { videoId = match[1]; }
-                    }
-                }
-                return /^[A-Za-z0-9_-]{3,128}$/.test(videoId) ?
-                    'watch:' + videoId : '';
-            }
-            match = path.match(
-                /^\/(shorts|embed|live)\/([A-Za-z0-9_-]{3,128})(?:\/|$)/);
-            return match ? match[1] + ':' + match[2] : '';
+            identity = youtubePlaybackIdentity();
+            return identity.kind === 'inactive' ? '' : identity.key;
         }
 
         function nodeConnected(node) {
@@ -2598,7 +3643,11 @@
         }
 
         function beginYouTubeNavigation() {
+            var nextRoute;
             if (!isYouTubeHost)
+                return;
+            nextRoute = youtubeRouteIdentity();
+            if (nextRoute === youtubeRouteKey)
                 return;
             youtubeNavigationPending = true;
             bridge.youtubeRouteEligible = false;
