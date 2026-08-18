@@ -980,7 +980,9 @@ if ($ExpectedBuildId -ge 199) {
         )
 }
 if ($ExpectedBuildId -ge 200) {
-    $expectedNativeMediaWindowRegister = if ($ExpectedBuildId -ge 263) {
+    $expectedNativeMediaWindowRegister = if ($ExpectedBuildId -ge 264) {
+        'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264'
+    } elseif ($ExpectedBuildId -ge 263) {
         'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=0 fail_closed=b263'
     } else {
         'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d selected=%d'
@@ -1579,7 +1581,8 @@ if ($ExpectedBuildId -ge 260) {
 }
 if ($ExpectedBuildId -ge 202) {
     if ($ExpectedBuildId -ge 263) {
-        if ($ExpectedBuildId -ne 263) {
+        if ($ExpectedBuildId -ne 263 -and
+                $ExpectedBuildId -ne 264) {
             throw (
                 'YouTube playback-surface audit is fail-closed for an ' +
                 "unknown build: B$ExpectedBuildId"
@@ -1714,6 +1717,52 @@ if ($ExpectedBuildId -ge 202) {
                 throw (
                     'B263 native YouTube geometry style lost an exact ' +
                     "route/viewport/selected-surface scope: $b263ScopedStyleToken"
+                )
+            }
+        }
+        if ($ExpectedBuildId -eq 264) {
+            $b264FreshMediaStart = $integrationText.IndexOf(
+                'function freshMediaCandidateReady(routeKey, video) {',
+                [StringComparison]::Ordinal)
+            $b264FreshMediaEnd = if ($b264FreshMediaStart -ge 0) {
+                $integrationText.IndexOf(
+                    'function scheduleFreshMediaRetry() {',
+                    $b264FreshMediaStart,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b264FreshMediaStart -lt 0 -or
+                    $b264FreshMediaEnd -le $b264FreshMediaStart) {
+                throw 'B264 same-ID fresh-media predicate block is missing'
+            }
+            $b264FreshMediaText = $integrationText.Substring(
+                $b264FreshMediaStart,
+                $b264FreshMediaEnd - $b264FreshMediaStart)
+            foreach ($b264FreshMediaRequiredToken in @(
+                'return !!(!navigationEventPending && video &&',
+                '(video !== navigationStartVideo ||',
+                'playerVideoMediaEpoch(video) >',
+                'navigationStartVideoEpoch));'
+            )) {
+                if ($b264FreshMediaText.IndexOf(
+                        $b264FreshMediaRequiredToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B264 same-ID fresh-media predicate is missing: ' +
+                        $b264FreshMediaRequiredToken
+                    )
+                }
+            }
+            if ($integrationText.IndexOf(
+                    'Same-ID cold hydration follows this evidence.',
+                    [StringComparison]::Ordinal) -lt 0 -or
+                    $b264FreshMediaText.IndexOf(
+                        'routeKey !== navigationStartRouteKey &&',
+                        [StringComparison]::Ordinal) -ge 0) {
+                throw (
+                    'B264 must accept same-ID cold hydration only from ' +
+                    'post-start media-element/epoch evidence'
                 )
             }
         }
@@ -7300,14 +7349,21 @@ foreach ($e1DefaultSetting in @(
     }
 }
 $b263MainSourceBytes = $null
-if ($ExpectedBuildId -eq 263) {
-    $b263MainSourceBytes = Get-PinnedAppSourceBytes -GitPath 'main.c'
+$b264MainSourceBytes = $null
+if ($ExpectedBuildId -eq 263 -or $ExpectedBuildId -eq 264) {
+    $pinnedSplitMainSourceBytes =
+        Get-PinnedAppSourceBytes -GitPath 'main.c'
+    if ($ExpectedBuildId -eq 263) {
+        $b263MainSourceBytes = $pinnedSplitMainSourceBytes
+    } else {
+        $b264MainSourceBytes = $pinnedSplitMainSourceBytes
+    }
     try {
         $mainSourceText = [Text.UTF8Encoding]::new(
-            $false, $true).GetString($b263MainSourceBytes)
+            $false, $true).GetString($pinnedSplitMainSourceBytes)
     }
     catch {
-        throw 'B263 pinned main.c blob must be valid UTF-8'
+        throw "B$ExpectedBuildId pinned main.c blob must be valid UTF-8"
     }
 }
 else {
@@ -7740,6 +7796,15 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeOnlyExpectedSha256 =
             '2ce04d1768928c97203f6106227e69533e00555cf8d78d7daf631a18d6b137bd'
         $splitYouTubeInjectedExpectedBytes = [long]92416
+    } elseif ($ExpectedBuildId -eq 264) {
+        $splitIntegrationExpectedBytes = [long]213370
+        $splitIntegrationExpectedSha256 =
+            '4e1fcc47d6dc09932cee875998cdcd83b9af2b8a160a04fa10a197321e1ff8d4'
+        $splitLegacyMediaExpectedRemovedBytes = [long]50542
+        $splitYouTubeOnlyExpectedBytes = [long]84706
+        $splitYouTubeOnlyExpectedSha256 =
+            '0c3f4c8d0b4d3e6c70564d704b9c3e7e2bd6709073a81eda4ccbf2c87b10956b'
+        $splitYouTubeInjectedExpectedBytes = [long]92428
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8089,7 +8154,7 @@ if ($ExpectedBuildId -ge 262) {
         'BB10_BROWSER_COMMON_NATIVE_STATE_B262_R1',
         'BB10_BROWSER_SITE_COMPAT_B262_R1'
     )
-    if ($ExpectedBuildId -eq 263) {
+    if ($ExpectedBuildId -ge 263) {
         $splitYouTubeForbiddenTokens += @(
             'identity-settle-50ms',
             "querySelectorAll('*')",
@@ -8128,7 +8193,7 @@ if ($ExpectedBuildId -ge 262) {
             ($ExpectedBuildId -eq 262 -and
              $b262YouTubeInjectedBytes -ge
                 $b261NativeChromeInjectedBytes) -or
-            ($ExpectedBuildId -eq 263 -and
+            ($ExpectedBuildId -ge 263 -and
              $b262YouTubeOnlyByteCount -ge
                 $splitIntegrationExpectedBytes)) {
         throw (
@@ -8558,6 +8623,597 @@ if ($ExpectedBuildId -ge 262) {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns $b263ReleaseGateLogs
+    } elseif ($ExpectedBuildId -eq 264) {
+        # Hash the exact committed blob captured from git cat-file's raw
+        # stdout BaseStream. PowerShell's native-command text decoding is not
+        # an identity boundary on a Windows Korean locale.
+        $b264MainSourceAlgorithm =
+            [Security.Cryptography.SHA256]::Create()
+        try {
+            $b264MainSourceSha256 =
+                ([BitConverter]::ToString(
+                    $b264MainSourceAlgorithm.ComputeHash(
+                        $b264MainSourceBytes))).Replace(
+                    '-', '').ToLowerInvariant()
+        }
+        finally {
+            $b264MainSourceAlgorithm.Dispose()
+        }
+        if ($b264MainSourceBytes.LongLength -ne 1257951 -or
+                $b264MainSourceSha256 -cne
+                    'ef56bd69d05b7db92706f2486cb76d747313e86398a020d88fd5c02e73df5c17') {
+            throw (
+                'B264 pinned main.c identity mismatch: ' +
+                "bytes=$($b264MainSourceBytes.LongLength) " +
+                "sha256=$b264MainSourceSha256"
+            )
+        }
+
+        $b264MainRequiredTokens = @(
+            'BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1',
+            'BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1|lineage=B263|',
+            'youtube-route=watch-v,shorts,embed,live,youtu.be-video|',
+            'video-id=[A-Za-z0-9_-]{3,128}|identity=kind+video-id|',
+            'id-route-trailing-slash=single-optional|',
+            'scroll=v8-unseen-open,trusted,wait-fresh+',
+            'physical-hide-preserve-v8+idle-recheck-begin-epoch|',
+            'resume=slot-generation+window-sequence+monotonic-order|',
+            'non-youtube-transition=fresh-replay-fence|',
+            'first-post=diagnostic-slot-lifetime,visibility-gate=none|',
+            'fullscreen=element-active-requires-fullrect,inline-fullrect-allowed',
+            'MEDIA_NATIVE_SCROLLBAR_UNSEEN = 0,',
+            'MEDIA_NATIVE_SCROLLBAR_TRUSTED,',
+            'MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH',
+            'static void browser_media_native_begin_unseen_scrollbar(',
+            'static void browser_media_native_require_fresh_scrollbar(',
+            '#define MEDIA_SCROLLBAR_TOKEN_COUNT 15',
+            '#define MEDIA_SCROLLBAR_RECORD_MAX 320',
+            'static bool browser_media_parse_decimal_unsigned_token(',
+            'static bool browser_media_parse_decimal_float_token(',
+            'static bool browser_media_tokenize_scrollbar_record(',
+            'char buffer[MEDIA_SCROLLBAR_RECORD_MAX + 1] = { 0 };',
+            'char verify[MEDIA_SCROLLBAR_RECORD_MAX + 1] = { 0 };',
+            'count <= 0 || count >= MEDIA_SCROLLBAR_RECORD_MAX ||',
+            "memchr(buffer, '\0', (size_t)count) != NULL",
+            'g_media_native_geometry_slot_generation_floor',
+            'g_media_geometry_observed_monotonic_ns',
+            'g_media_native_non_youtube_wait_fresh_geometry',
+            'static bool browser_url_youtube_playback_identity(',
+            'static bool browser_media_native_geometry_record_fresh(',
+            'static void browser_media_native_route_transition(',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_NON_YOUTUBE_FRESH',
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
+        )
+        foreach ($b264MainRequiredToken in $b264MainRequiredTokens) {
+            if ($mainSourceText.IndexOf(
+                    $b264MainRequiredToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 main source is missing: $b264MainRequiredToken"
+            }
+        }
+        if ([regex]::Matches(
+                $mainSourceText,
+                [regex]::Escape(
+                    'BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1')).Count -ne 2) {
+            throw 'B264 main source fail-closed marker count mismatch'
+        }
+
+        $b264ScrollbarParserStart = $mainSourceText.IndexOf(
+            'static bool browser_media_parse_scrollbar_sample(',
+            [StringComparison]::Ordinal)
+        $b264ScrollbarParserEnd = if (
+                $b264ScrollbarParserStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static void browser_media_poll_scrollbar_gate(void)',
+                $b264ScrollbarParserStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264ScrollbarParserStart -lt 0 -or
+                $b264ScrollbarParserEnd -le $b264ScrollbarParserStart) {
+            throw 'B264 bounded V8 scrollbar parser/read block is missing'
+        }
+        $b264ScrollbarParserText = $mainSourceText.Substring(
+            $b264ScrollbarParserStart,
+            $b264ScrollbarParserEnd - $b264ScrollbarParserStart)
+        if ($b264ScrollbarParserText.IndexOf(
+                'sscanf', [StringComparison]::Ordinal) -ge 0) {
+            throw 'B264 V8 scrollbar parser/read path retains sscanf'
+        }
+
+        $b264ScrollStateStart = $mainSourceText.IndexOf(
+            'static void browser_media_native_require_fresh_scrollbar(',
+            [StringComparison]::Ordinal)
+        $b264ScrollStateEnd = if ($b264ScrollStateStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static void browser_media_native_gate_reset(',
+                $b264ScrollStateStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264ScrollStateStart -lt 0 -or
+                $b264ScrollStateEnd -le $b264ScrollStateStart) {
+            throw 'B264 V8 UNSEEN/TRUSTED/WAIT_FRESH transition block is missing'
+        }
+        $b264ScrollStateText = $mainSourceText.Substring(
+            $b264ScrollStateStart,
+            $b264ScrollStateEnd - $b264ScrollStateStart)
+        foreach ($b264ScrollStateToken in @(
+            'g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH;',
+            'g_media_native_scrollbar_suppressed = true;',
+            'g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_UNSEEN;',
+            'g_media_native_scrollbar_suppressed = false;'
+        )) {
+            if ($b264ScrollStateText.IndexOf(
+                    $b264ScrollStateToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 scrollbar tri-state transition is missing: $b264ScrollStateToken"
+            }
+        }
+
+        $b264PhysicalBeginStart = $mainSourceText.IndexOf(
+            "static void browser_media_native_scroll_begin(const char *reason)`n{",
+            [StringComparison]::Ordinal)
+        $b264PhysicalEndStart = if ($b264PhysicalBeginStart -ge 0) {
+            $mainSourceText.IndexOf(
+                "static void browser_media_native_scroll_end(const char *reason)`n{",
+                $b264PhysicalBeginStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        $b264PhysicalEnd = if ($b264PhysicalEndStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static bool browser_media_parse_scrollbar_sample(',
+                $b264PhysicalEndStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264PhysicalBeginStart -lt 0 -or
+                $b264PhysicalEndStart -le $b264PhysicalBeginStart -or
+                $b264PhysicalEnd -le $b264PhysicalEndStart) {
+            throw 'B264 physical scroll begin/end blocks are missing'
+        }
+        $b264PhysicalBeginText = $mainSourceText.Substring(
+            $b264PhysicalBeginStart,
+            $b264PhysicalEndStart - $b264PhysicalBeginStart)
+        $b264PhysicalEndText = $mainSourceText.Substring(
+            $b264PhysicalEndStart,
+            $b264PhysicalEnd - $b264PhysicalEndStart)
+        foreach ($b264PhysicalBeginToken in @(
+            'g_media_native_physical_scroll_suppressed = true;',
+            'g_media_native_scrollbar_poll_due_ms = 0;',
+            'browser_media_native_require_fresh_geometry(reason,',
+            'state=physical-hidden'
+        )) {
+            if ($b264PhysicalBeginText.IndexOf(
+                    $b264PhysicalBeginToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 physical begin lost preserve-V8 behavior: $b264PhysicalBeginToken"
+            }
+        }
+        if ($b264PhysicalBeginText.IndexOf(
+                'browser_media_native_require_fresh_scrollbar',
+                [StringComparison]::Ordinal) -ge 0) {
+            throw 'B264 physical begin must preserve the V8 scrollbar state'
+        }
+        foreach ($b264PhysicalEndToken in @(
+            'g_media_native_physical_scroll_suppressed = false;',
+            'g_media_geometry_observed_sequence = 0;',
+            "g_media_geometry_observed_window_id[0] = '\0';",
+            'g_media_geometry_observed_monotonic_ns = 0;',
+            'g_media_native_scrollbar_poll_due_ms = 0;',
+            'state=idle-recheck-begin-epoch'
+        )) {
+            if ($b264PhysicalEndText.IndexOf(
+                    $b264PhysicalEndToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 physical end lost begin-epoch replay: $b264PhysicalEndToken"
+            }
+        }
+        foreach ($b264PhysicalEndForbiddenToken in @(
+            'browser_media_native_require_fresh_geometry',
+            'browser_media_native_require_fresh_scrollbar'
+        )) {
+            if ($b264PhysicalEndText.IndexOf(
+                    $b264PhysicalEndForbiddenToken,
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw "B264 physical end incorrectly moves an epoch: $b264PhysicalEndForbiddenToken"
+            }
+        }
+        if ([regex]::Matches(
+                $mainSourceText,
+                'browser_media_native_scroll_begin\(\s*"').Count -ne 3) {
+            throw 'B264 physical scroll suppression must have exactly three publishers'
+        }
+
+        $b264ScrollbarPollStart = $mainSourceText.IndexOf(
+            'static void browser_media_poll_scrollbar_gate(void)',
+            [StringComparison]::Ordinal)
+        $b264ScrollbarPollEnd = if ($b264ScrollbarPollStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static bool browser_media_native_geometry_record_fresh(',
+                $b264ScrollbarPollStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264ScrollbarPollStart -lt 0 -or
+                $b264ScrollbarPollEnd -le $b264ScrollbarPollStart) {
+            throw 'B264 scrollbar fail-closed polling block is missing'
+        }
+        $b264ScrollbarPollText = $mainSourceText.Substring(
+            $b264ScrollbarPollStart,
+            $b264ScrollbarPollEnd - $b264ScrollbarPollStart)
+        foreach ($b264ScrollbarPollToken in @(
+            'MEDIA_NATIVE_SCROLLBAR_UNSEEN',
+            'g_media_native_scrollbar_suppressed = false;',
+            'MEDIA_NATIVE_SCROLLBAR_TRUSTED',
+            'browser_media_native_require_fresh_scrollbar(now);',
+            'MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH',
+            'state=invalid-after-trust-hidden',
+            'state=regressive-after-trust-hidden',
+            'state=ambiguous-after-trust-hidden',
+            'state=trusted-first-sample',
+            'state=top-await-fresh-geometry'
+        )) {
+            if ($b264ScrollbarPollText.IndexOf(
+                    $b264ScrollbarPollToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 scrollbar poll lost fail-closed tri-state behavior: $b264ScrollbarPollToken"
+            }
+        }
+
+        $b264GeometryAllowedStart = $mainSourceText.IndexOf(
+            'static bool browser_media_native_geometry_allowed(',
+            [StringComparison]::Ordinal)
+        $b264GeometryAllowedEnd = if ($b264GeometryAllowedStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static bool browser_media_geometry_record_valid(',
+                $b264GeometryAllowedStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264GeometryAllowedStart -lt 0 -or
+                $b264GeometryAllowedEnd -le $b264GeometryAllowedStart) {
+            throw 'B264 native geometry eligibility block is missing'
+        }
+        $b264GeometryAllowedText = $mainSourceText.Substring(
+            $b264GeometryAllowedStart,
+            $b264GeometryAllowedEnd - $b264GeometryAllowedStart)
+        foreach ($b264GeometryAllowedToken in @(
+            'if (g_element_fullscreen_active && !mapped_fullscreen)',
+            'fullscreen_exempt = g_element_fullscreen_active && mapped_fullscreen;',
+            'if (!fullscreen_exempt &&'
+        )) {
+            if ($b264GeometryAllowedText.IndexOf(
+                    $b264GeometryAllowedToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 active-fullscreen-only parity is missing: $b264GeometryAllowedToken"
+            }
+        }
+        if ($b264GeometryAllowedText.IndexOf(
+                'g_element_fullscreen_active != mapped_fullscreen',
+                [StringComparison]::Ordinal) -ge 0) {
+            throw 'B264 must allow a legitimate inline full-rectangle video'
+        }
+
+        $b264GateResetStart = $mainSourceText.IndexOf(
+            "static void browser_media_native_gate_reset(const char *reason)`n{",
+            [StringComparison]::Ordinal)
+        $b264GateResetEnd = if ($b264GateResetStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static void browser_media_native_route_transition(',
+                $b264GateResetStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        $b264PostObserverStart = $mainSourceText.IndexOf(
+            'static void browser_media_screen_post_observe(',
+            [StringComparison]::Ordinal)
+        $b264PostObserverEnd = if ($b264PostObserverStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'static bool browser_media_register_screen_window(',
+                $b264PostObserverStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264GateResetStart -lt 0 -or
+                $b264GateResetEnd -le $b264GateResetStart -or
+                $b264PostObserverStart -lt 0 -or
+                $b264PostObserverEnd -le $b264PostObserverStart) {
+            throw 'B264 reset/first-POST diagnostic blocks are missing'
+        }
+        $b264GateResetText = $mainSourceText.Substring(
+            $b264GateResetStart,
+            $b264GateResetEnd - $b264GateResetStart)
+        $b264PostObserverText = $mainSourceText.Substring(
+            $b264PostObserverStart,
+            $b264PostObserverEnd - $b264PostObserverStart)
+        $b264PostStateIndex = $b264PostObserverText.IndexOf(
+            'g_webcore_media_windows[index].first_post_seen = true;',
+            [StringComparison]::Ordinal)
+        $b264PostDiagnosticsIndex = $b264PostObserverText.IndexOf(
+            '#if BB10_BUILD_DIAGNOSTICS',
+            [StringComparison]::Ordinal)
+        $b264PostLogIndex = $b264PostObserverText.IndexOf(
+            'GATE10_MEDIA_FIRST_POST_B264',
+            [StringComparison]::Ordinal)
+        $b264PostDiagnosticsEnd = $b264PostObserverText.IndexOf(
+            '#endif',
+            [StringComparison]::Ordinal)
+        if ($b264PostStateIndex -lt 0 -or
+                $b264PostDiagnosticsIndex -le $b264PostStateIndex -or
+                $b264PostLogIndex -le $b264PostDiagnosticsIndex -or
+                $b264PostDiagnosticsEnd -le $b264PostLogIndex -or
+                $b264GateResetText.IndexOf(
+                    'first_post_seen',
+                    [StringComparison]::Ordinal) -ge 0 -or
+                $b264PostObserverText.IndexOf(
+                    'g_media_screen_visible',
+                    [StringComparison]::Ordinal) -ge 0 -or
+                $b264PostObserverText.IndexOf(
+                    'browser_media_apply_screen_window(',
+                    [StringComparison]::Ordinal) -ge 0) {
+            throw (
+                'B264 first POST must be slot-lifetime diagnostics only, ' +
+                'with no visibility gate or route-reset dependency'
+            )
+        }
+
+        foreach ($b264MainForbiddenToken in @(
+            'static bool g_media_native_scrollbar_wait_fresh',
+            'browser_media_webcore_window_first_post_seen',
+            'reset_first_posts',
+            'first-post=required|',
+            'if (g_element_fullscreen_active != mapped_fullscreen)',
+            'register_script_message_handler_fn(manager, MEDIA_MESSAGE_HANDLER'
+        )) {
+            if ($mainSourceText.IndexOf(
+                    $b264MainForbiddenToken,
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw "B264 main source retains a forbidden recovery token: $b264MainForbiddenToken"
+            }
+        }
+
+        function ConvertFrom-B264CStringLiteral {
+            param([Parameter(Mandatory = $true)][string]$Literal)
+
+            if ($Literal.Length -lt 2 -or
+                    $Literal[0] -ne [char]34 -or
+                    $Literal[$Literal.Length - 1] -ne [char]34) {
+                throw 'B264 reCAPTCHA format contains an invalid C literal'
+            }
+            $builder = New-Object Text.StringBuilder
+            for ($index = 1; $index -lt $Literal.Length - 1; $index++) {
+                $character = $Literal[$index]
+                if ($character -ne [char]92) {
+                    [void]$builder.Append($character)
+                    continue
+                }
+                $index++
+                if ($index -ge $Literal.Length - 1) {
+                    throw 'B264 reCAPTCHA format contains a truncated C escape'
+                }
+                $escape = [int]$Literal[$index]
+                switch ($escape) {
+                    34 { [void]$builder.Append([char]34); break }
+                    92 { [void]$builder.Append([char]92); break }
+                    110 { [void]$builder.Append([char]10); break }
+                    114 { [void]$builder.Append([char]13); break }
+                    116 { [void]$builder.Append([char]9); break }
+                    default {
+                        throw "B264 reCAPTCHA format has an unsupported C escape: $escape"
+                    }
+                }
+            }
+            return $builder.ToString()
+        }
+
+        $b264RecaptchaBufferMatches = [regex]::Matches(
+            $mainSourceText,
+            'char\s+recaptcha_handshake_timeout_script\[5200\];')
+        $b264RecaptchaSourceStart = $mainSourceText.IndexOf(
+            'snprintf(recaptcha_handshake_timeout_script,',
+            [StringComparison]::Ordinal)
+        $b264RecaptchaSourceEnd = if ($b264RecaptchaSourceStart -ge 0) {
+            $mainSourceText.IndexOf(
+                'recaptcha_handshake_timeout_ms);',
+                $b264RecaptchaSourceStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264RecaptchaBufferMatches.Count -ne 1 -or
+                $b264RecaptchaSourceStart -lt 0 -or
+                $b264RecaptchaSourceEnd -le $b264RecaptchaSourceStart) {
+            throw 'B264 reCAPTCHA handshake script buffer/format is missing'
+        }
+        $b264RecaptchaSourceEnd +=
+            'recaptcha_handshake_timeout_ms);'.Length
+        $b264RecaptchaSourceText = $mainSourceText.Substring(
+            $b264RecaptchaSourceStart,
+            $b264RecaptchaSourceEnd - $b264RecaptchaSourceStart)
+        $b264RecaptchaLiteralMatches = [regex]::Matches(
+            $b264RecaptchaSourceText,
+            '"(?:\\.|[^"\\])*"',
+            [Text.RegularExpressions.RegexOptions]::Singleline)
+        if ($b264RecaptchaLiteralMatches.Count -ne 30) {
+            throw (
+                'B264 reCAPTCHA format literal count mismatch: ' +
+                $b264RecaptchaLiteralMatches.Count
+            )
+        }
+        $b264RecaptchaFormatBuilder = New-Object Text.StringBuilder
+        foreach ($b264RecaptchaLiteralMatch in
+                $b264RecaptchaLiteralMatches) {
+            [void]$b264RecaptchaFormatBuilder.Append(
+                (ConvertFrom-B264CStringLiteral `
+                    -Literal $b264RecaptchaLiteralMatch.Value))
+        }
+        $b264RecaptchaFormatText =
+            $b264RecaptchaFormatBuilder.ToString()
+        if ([regex]::Matches(
+                $b264RecaptchaFormatText,
+                [regex]::Escape('%d')).Count -ne 1) {
+            throw 'B264 reCAPTCHA format must contain exactly one timeout slot'
+        }
+        $b264RecaptchaScriptText =
+            $b264RecaptchaFormatText.Replace('%d', '60000')
+        $b264RecaptchaGeneratedBytes =
+            [Text.Encoding]::UTF8.GetByteCount($b264RecaptchaScriptText)
+        $b264RecaptchaBufferBytes = 5200
+        $b264RecaptchaHeadroomBytes =
+            $b264RecaptchaBufferBytes - $b264RecaptchaGeneratedBytes - 1
+        if ($b264RecaptchaGeneratedBytes -ne 2748 -or
+                $b264RecaptchaHeadroomBytes -ne 2451 -or
+                $b264RecaptchaHeadroomBytes -lt 2048) {
+            throw (
+                'B264 reCAPTCHA generated script size/headroom mismatch: ' +
+                "generated=$b264RecaptchaGeneratedBytes " +
+                "buffer=$b264RecaptchaBufferBytes " +
+                "headroom=$b264RecaptchaHeadroomBytes"
+            )
+        }
+        foreach ($b264RecaptchaRequiredToken in @(
+            "cr='XOqlk8PL_yVx6IdpLbpXdiLy',lr='A7KpaEASfhDcK0nXxgQEyyYv'",
+            'if(typeof f!==''function''||v!==15000||v>=t||!scope())return n.apply(this,arguments);',
+            'x=!u&&/(?:^|[^\w$])(?:new\s+)?Error\s*\(\s*(["''])reCAPTCHA Timeout\1\s*\)/.test(s);',
+            'else if(!m.fallbackUsed){if(u)m.sourceUnavailable++;',
+            'if(line(k,cr,''ko'',380)){c=2;r=''current-ko-380'';}else if(line(k,cr,''en'',382)){c=3;r=''current-en-382'';}',
+            'else if(line(k,lr,''ko'',657)){c=4;r=''legacy-ko-657'';}else if(line(k,lr,''en'',660)){c=5;r=''legacy-en-660'';}',
+            'if(c)m.fallbackUsed=1;',
+            'if(!c)return n.apply(this,arguments);'
+        )) {
+            if ($b264RecaptchaScriptText.IndexOf(
+                    $b264RecaptchaRequiredToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 reCAPTCHA exact-source/fallback contract is missing: $b264RecaptchaRequiredToken"
+            }
+        }
+        if ([regex]::Matches(
+                $b264RecaptchaScriptText,
+                [regex]::Escape('reCAPTCHA Timeout')).Count -ne 1 -or
+                $b264RecaptchaScriptText.IndexOf(
+                    "indexOf('reCAPTCHA Timeout')",
+                    [StringComparison]::Ordinal) -ge 0 -or
+                $b264RecaptchaScriptText.IndexOf(
+                    "includes('reCAPTCHA Timeout')",
+                    [StringComparison]::Ordinal) -ge 0) {
+            throw 'B264 reCAPTCHA hook may match an unrelated RPC timeout'
+        }
+        $b264WitnessStart = $b264RecaptchaScriptText.IndexOf(
+            'function witness(v,c,r){',
+            [StringComparison]::Ordinal)
+        $b264WitnessEnd = if ($b264WitnessStart -ge 0) {
+            $b264RecaptchaScriptText.IndexOf(
+                'window.setTimeout=function',
+                $b264WitnessStart,
+                [StringComparison]::Ordinal)
+        } else {
+            -1
+        }
+        if ($b264WitnessStart -lt 0 -or
+                $b264WitnessEnd -le $b264WitnessStart) {
+            throw 'B264 reCAPTCHA witness block is missing'
+        }
+        $b264WitnessText = $b264RecaptchaScriptText.Substring(
+            $b264WitnessStart,
+            $b264WitnessEnd - $b264WitnessStart)
+        foreach ($b264WitnessRequiredToken in @(
+            'responsePresent:false',
+            'responseLength:0',
+            'matchCode:c',
+            'matchSignature:r',
+            'atMs:0'
+        )) {
+            if ($b264WitnessText.IndexOf(
+                    $b264WitnessRequiredToken,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 reCAPTCHA privacy witness is missing: $b264WitnessRequiredToken"
+            }
+        }
+        foreach ($b264WitnessForbiddenToken in @(
+            'response:',
+            'token:',
+            'source:',
+            'stack:',
+            'href:',
+            'url:',
+            'callback:'
+        )) {
+            if ($b264WitnessText.IndexOf(
+                    $b264WitnessForbiddenToken,
+                    [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "B264 reCAPTCHA witness leaks page data: $b264WitnessForbiddenToken"
+            }
+        }
+
+        $b264SettingsPath = Join-Path $staging 'data\settings.conf'
+        $b264SettingsBytes = [IO.File]::ReadAllBytes($b264SettingsPath)
+        if ($b264SettingsBytes.LongLength -ne 4802 -or
+                $settingsHash.ToLowerInvariant() -cne
+                    'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95' -or
+                [regex]::Matches(
+                    $settingsText,
+                    '(?m)^worker-microtask-budget=0\r?$').Count -ne 1 -or
+                [regex]::Matches(
+                    $settingsText,
+                    '(?m)^recaptcha-handshake-timeout-ms=60000\r?$').Count -ne 1) {
+            throw (
+                'B264 settings identity/worker/reCAPTCHA contract mismatch: ' +
+                "bytes=$($b264SettingsBytes.LongLength) " +
+                "sha256=$($settingsHash.ToLowerInvariant())"
+            )
+        }
+
+        $b264ReleaseGateLogs = @(
+            'GATE10_MEDIA_FAIL_CLOSED_B263 enabled=%d contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_HIDE reason=%s contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=physical-hidden reason=%s sequence_floor=%u v8_state=%d',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=invalid-after-trust-hidden sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=regressive-after-trust-hidden publication=%u published_ms=%lld previous_ms=%lld sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=ambiguous-after-trust-hidden publication=%u published_ms=%lld sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=trusted-first-sample publication=%u published_ms=%lld offset_y=%.3f',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=hidden publication=%u offset_y=%.3f sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=top-await-fresh-geometry publication=%u offset_y=%.3f sequence_floor=%u',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_FRESH accepted=1 sequence=%u floor=%u timestamp_ns=%llu fullscreen=%d',
+            'GATE10_MEDIA_FAIL_CLOSED_B263_NON_YOUTUBE_FRESH accepted=1 sequence=%u timestamp_ns=%llu',
+            'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=1 visibility_gate=none policy=b264',
+            'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264',
+            'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
+        )
+        foreach ($b264ReleaseGateLog in $b264ReleaseGateLogs) {
+            if ($mainSourceText.IndexOf(
+                    $b264ReleaseGateLog,
+                    [StringComparison]::Ordinal) -lt 0) {
+                throw "B264 main source is missing a Release gate log: $b264ReleaseGateLog"
+            }
+        }
+        Assert-FileContainsAsciiPatternsLowMemory `
+            -Path (Join-Path $staging 'BB10Browser44') `
+            -Patterns $b264ReleaseGateLogs
+        $b264FirstPostDiagnosticLog =
+            'GATE10_MEDIA_FIRST_POST_B264 window=%p slot=%d action=diagnostic-slot-lifetime visibility_gate=none'
+        if ($ExpectedFlavor -eq 'Debug') {
+            Assert-FileContainsAsciiPatternsLowMemory `
+                -Path (Join-Path $staging 'BB10Browser44') `
+                -Patterns @($b264FirstPostDiagnosticLog)
+        } elseif ($ExpectedFlavor -eq 'Release') {
+            Assert-FileContainsAsciiPatternsLowMemory `
+                -Path (Join-Path $staging 'BB10Browser44') `
+                -Patterns @($b264FirstPostDiagnosticLog) `
+                -MustBeAbsent
+        }
     }
 
     $b262CommonInstallPattern =
@@ -9481,4 +10137,23 @@ if ($ExpectedBuildId -eq 261) {
     "B263_GENERAL_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262GeneralInjectedBytes)"
     "B263_SITE_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262SiteInjectedBytes)"
     "B263_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
+} elseif ($ExpectedBuildId -eq 264) {
+    "B264_MAIN_SOURCE_BYTES=$($b264MainSourceBytes.LongLength)"
+    "B264_MAIN_SOURCE_SHA256=$b264MainSourceSha256"
+    "B264_COMMON_BYTES=$browserCommonByteCount"
+    "B264_SITE_COMPAT_BYTES=$browserSiteCompatByteCount"
+    "B264_INTEGRATION_RAW_BYTES=$($integrationBytes.LongLength)"
+    "B264_STRIPPED_PROGRESSIVE_BYTES=$b262ProgressiveRemovedBytes"
+    "B264_STRIPPED_ADDRESS_BYTES=$b262AddressRemovedBytes"
+    "B264_STRIPPED_SITE_COMPAT_BYTES=$b262SiteCompatRemovedBytes"
+    "B264_STRIPPED_LEGACY_MEDIA_BYTES=$b262LegacyMediaRemovedBytes"
+    "B264_YOUTUBE_ONLY_BYTES=$b262YouTubeOnlyByteCount"
+    "B264_YOUTUBE_ONLY_SHA256=$b262YouTubeOnlySha256"
+    "B264_GENERAL_INJECTED_BYTES=$b262GeneralInjectedBytes"
+    "B264_SITE_INJECTED_BYTES=$b262SiteInjectedBytes"
+    "B264_YOUTUBE_INJECTED_BYTES=$b262YouTubeInjectedBytes"
+    "B264_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
+    "B264_RECAPTCHA_GENERATED_BYTES=$b264RecaptchaGeneratedBytes"
+    "B264_RECAPTCHA_BUFFER_BYTES=$b264RecaptchaBufferBytes"
+    "B264_RECAPTCHA_HEADROOM_BYTES=$b264RecaptchaHeadroomBytes"
 }
