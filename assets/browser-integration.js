@@ -1671,7 +1671,9 @@
         function youtubeFauxFullscreenActive() {
             var body = documentRef.body;
             return !!(body &&
-                body.getAttribute('faux-fullscreen') === 'true');
+                (body.getAttribute('faux-fullscreen') === 'true' ||
+                 body.getAttribute(
+                    'data-bb10-youtube-controls-fullscreen') === 'true'));
         }
 
         function youtubeFullscreenActive() {
@@ -1878,6 +1880,11 @@
                         if (body && body.getAttribute('faux-fullscreen') ===
                                 'true')
                             body.removeAttribute('faux-fullscreen');
+                        if (body && body.getAttribute(
+                                'data-bb10-youtube-controls-fullscreen') ===
+                                'true')
+                            body.removeAttribute(
+                                'data-bb10-youtube-controls-fullscreen');
                         publish();
                     }, 0);
                 }
@@ -1891,7 +1898,8 @@
                     observer = new MutationObserver(publish);
                     observer.observe(documentRef.body, {
                         attributes: true,
-                        attributeFilter: ['faux-fullscreen']
+                        attributeFilter: ['faux-fullscreen',
+                            'data-bb10-youtube-controls-fullscreen']
                     });
                 }
                 publish();
@@ -2556,9 +2564,12 @@
                 if ((!routeActive || state.navigationPending) &&
                         !realFullscreen && fauxFullscreen) {
                     try {
-                        if (documentRef.body)
+                        if (documentRef.body) {
                             documentRef.body.removeAttribute(
                                 'faux-fullscreen');
+                            documentRef.body.removeAttribute(
+                                'data-bb10-youtube-controls-fullscreen');
+                        }
                     } catch (ignoreStaleFauxRemoval) {}
                     fauxFullscreen = false;
                     state.staleFauxFullscreenClears++;
@@ -2611,9 +2622,12 @@
                 if (!youtubeRealFullscreenElement() &&
                         youtubeFauxFullscreenActive()) {
                     try {
-                        if (documentRef.body)
+                        if (documentRef.body) {
                             documentRef.body.removeAttribute(
                                 'faux-fullscreen');
+                            documentRef.body.removeAttribute(
+                                'data-bb10-youtube-controls-fullscreen');
+                        }
                     } catch (ignoreNavigationFauxRemoval) {}
                     state.staleFauxFullscreenClears++;
                 }
@@ -2713,25 +2727,24 @@
             window.webkit.messageHandlers.bb10Media;
 
         /* E28 uses WebCore's Q20 codec policy. The page keeps its real
-         * HTMLMediaElement methods and controls; JavaScript does not forward
-         * play/pause/geometry to the UI process. On YouTube, the WebKit
+         * HTMLMediaElement and source; JavaScript does not forward playback or
+         * geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1: YouTube's mobile
-         * shell always creates a custom-control host, but on WPE 2.44.4 that
-         * host can remain an empty pair of custom elements. Do not mistake
-         * the empty shell for a usable controller. Prefer YouTube's own
-         * populated transport/timeline UI or its own large-play control when
-         * either exists; otherwise expose the standard HTMLVideoElement
-         * controls as the fallback. Exactly one owner is selected at a time.
-         * Playback methods are never called or replaced here. */
+        /* BB10_YOUTUBE_STABLE_CONTROLS_B265_R4: WebKit 2.44's standard video
+         * controller mutates its media/fullscreen presentation when tapped.
+         * On Q20 that changed the selected YouTube element's height, exposed
+         * the misleading "Live Broadcast" controller, and left no reliable
+         * exit control. Keep decoding in WebCore/QNX, but use one small,
+         * page-local controller whose fullscreen mode is a reversible CSS
+         * state. No media prototype or page player method is replaced. */
         function installYouTubeAdaptiveVideoControls() {
             if (window.__bb10YouTubeAdaptiveVideoControls)
                 return;
             var controlsState = {
-                version: 2,
-                marker: 'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
-                policy: 'active-route-youtube-ui-or-html-video-controls-b263',
+                version: 3,
+                marker: 'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4',
+                policy: 'active-route-bb10-dom-controls-b265-r4',
                 installed: true,
                 owner: 'pending',
                 routeActive: false,
@@ -2749,7 +2762,14 @@
                 fallbackDeferred: false,
                 mediaGeneration: 0,
                 ownerPinned: false,
-                restoredVideos: 0
+                restoredVideos: 0,
+                overlayAttached: false,
+                overlayVisible: false,
+                fullscreen: false,
+                fullscreenTransitions: 0,
+                backgroundTaps: 0,
+                playPauseActions: 0,
+                seekActions: 0
             };
             var controlsObserver = null;
             var controlsDiscoveryObserver = null;
@@ -2770,6 +2790,17 @@
             var controlsPinnedVideo = null;
             var controlsPinnedMediaGeneration = -1;
             var controlsPinnedOwner = '';
+            var controlsOverlay = null;
+            var controlsBar = null;
+            var controlsCenterButton = null;
+            var controlsPlayButton = null;
+            var controlsTimeLabel = null;
+            var controlsFullscreenButton = null;
+            var controlsAutoHideTimer = 0;
+            var controlsTapStartX = 0;
+            var controlsTapStartY = 0;
+            var controlsTapMoved = false;
+            var controlsLastTouchMs = 0;
             window.__bb10YouTubeAdaptiveVideoControls = controlsState;
 
             function restoreB263VideoControls(expectedVideo) {
@@ -2793,7 +2824,10 @@
                 } catch (ignoreControlsRestore) {}
             }
 
-            restoreYouTubeAdaptiveControls = restoreB263VideoControls;
+            restoreYouTubeAdaptiveControls = function (expectedVideo) {
+                detachControlOverlay(expectedVideo);
+                restoreB263VideoControls(expectedVideo);
+            };
 
             function rememberB263VideoControls(video) {
                 if (controlsOwnedVideo === video)
@@ -2822,6 +2856,471 @@
                     ancestor = ancestor.parentNode;
                 }
                 return false;
+            }
+
+            function controlSurfaceForVideo(video) {
+                var surface = null;
+                try {
+                    surface = documentRef.querySelector(
+                        '[data-bb10-youtube-player-surface-b263="active"]');
+                    if (surface && video && surface.contains(video))
+                        return surface;
+                } catch (ignoreControlSurfaceQuery) {}
+                var node = video;
+                var fallback = null;
+                var depth = 0;
+                while (node && node !== documentRef && depth++ < 24) {
+                    if (node.id === 'player-container-id')
+                        return node;
+                    if (!fallback && (node.id === 'player-container' ||
+                            node.id === 'movie_player' ||
+                            String(node.nodeName || '').toLowerCase() ===
+                                'ytm-player'))
+                        fallback = node;
+                    node = node.parentNode;
+                }
+                return fallback;
+            }
+
+            function controlNodeConnected(node) {
+                try {
+                    return !!(node && documentRef.documentElement &&
+                        documentRef.documentElement.contains(node));
+                } catch (ignoreNodeConnection) {}
+                return false;
+            }
+
+            function controlPlayerApi(surface) {
+                var player = null;
+                try {
+                    player = surface && surface.querySelector('#movie_player');
+                    if (!player)
+                        player = documentRef.getElementById('movie_player');
+                } catch (ignorePlayerApiQuery) {}
+                return player;
+            }
+
+            function formatControlTime(value) {
+                value = Number(value);
+                if (!isFinite(value) || value < 0)
+                    return '--:--';
+                value = Math.floor(value);
+                var hours = Math.floor(value / 3600);
+                var minutes = Math.floor((value % 3600) / 60);
+                var seconds = value % 60;
+                return (hours ? hours + ':' +
+                    (minutes < 10 ? '0' : '') : '') + minutes + ':' +
+                    (seconds < 10 ? '0' : '') + seconds;
+            }
+
+            function stopControlEvent(event) {
+                if (!event)
+                    return;
+                try { event.preventDefault(); } catch (ignorePrevent) {}
+                try { event.stopPropagation(); } catch (ignoreStop) {}
+            }
+
+            function controlFullscreenActive() {
+                var body = documentRef.body;
+                return !!(body && body.getAttribute(
+                    'data-bb10-youtube-controls-fullscreen') === 'true');
+            }
+
+            function setControlsVisible(visible) {
+                controlsState.overlayVisible = !!visible;
+                if (!controlsOverlay)
+                    return;
+                try {
+                    controlsOverlay.setAttribute('data-visible',
+                        visible ? 'true' : 'false');
+                } catch (ignoreVisibleMarker) {}
+            }
+
+            function cancelControlsAutoHide() {
+                if (controlsAutoHideTimer) {
+                    clearTimeout(controlsAutoHideTimer);
+                    controlsAutoHideTimer = 0;
+                }
+            }
+
+            function scheduleControlsAutoHide(video) {
+                cancelControlsAutoHide();
+                if (!video || video.paused || video.ended)
+                    return;
+                controlsAutoHideTimer = setTimeout(function () {
+                    controlsAutoHideTimer = 0;
+                    setControlsVisible(false);
+                }, 2600);
+            }
+
+            function refreshAfterControlsFullscreen(reason) {
+                if (refreshYouTubeFullscreenState)
+                    refreshYouTubeFullscreenState();
+                else if (refreshYouTubePlaybackSurfacePolicy)
+                    refreshYouTubePlaybackSurfacePolicy(reason);
+                scheduleEvaluation(0);
+            }
+
+            /* BB10_YOUTUBE_REVERSIBLE_FULLSCREEN_B265_R4: never invoke the
+             * broken WebKit media-controller fullscreen path. One body bit
+             * drives the already-scoped outer-surface CSS and the native
+             * chrome message. The same button and Escape always clear it. */
+            function setControlFullscreen(active, reason) {
+                var body = documentRef.body;
+                if (!body)
+                    return;
+                active = !!active;
+                try {
+                    if (active)
+                        body.setAttribute(
+                            'data-bb10-youtube-controls-fullscreen', 'true');
+                    else
+                        body.removeAttribute(
+                            'data-bb10-youtube-controls-fullscreen');
+                } catch (ignoreFullscreenMarker) {
+                    return;
+                }
+                if (controlsState.fullscreen !== active)
+                    controlsState.fullscreenTransitions++;
+                controlsState.fullscreen = active;
+                setControlsVisible(true);
+                refreshAfterControlsFullscreen(reason ||
+                    'bb10-controls-fullscreen');
+            }
+
+            function updateControlOverlay() {
+                var video = controlsOwnedVideo;
+                var surface = controlSurfaceForVideo(video);
+                var playing = !!(video && !video.paused && !video.ended);
+                if (!controlsOverlay || !controlsState.routeActive || !video ||
+                        !surface || !controlNodeConnected(video) ||
+                        !controlNodeConnected(surface)) {
+                    if (controlsOverlay)
+                        controlsOverlay.style.setProperty(
+                            'display', 'none', 'important');
+                    controlsState.overlayAttached = false;
+                    return;
+                }
+                try {
+                    if (controlsOverlay.parentNode !== surface)
+                        surface.appendChild(controlsOverlay);
+                    controlsOverlay.style.setProperty(
+                        'display', 'block', 'important');
+                    controlsOverlay.setAttribute('data-playing',
+                        playing ? 'true' : 'false');
+                    controlsState.overlayAttached = true;
+                } catch (ignoreOverlayAttach) {
+                    controlsState.overlayAttached = false;
+                    return;
+                }
+                if (controlsPlayButton) {
+                    controlsPlayButton.textContent = playing ? 'II' : '>';
+                    controlsPlayButton.setAttribute('aria-label',
+                        playing ? 'Pause video' : 'Play video');
+                }
+                if (controlsCenterButton) {
+                    controlsCenterButton.textContent = '>';
+                    controlsCenterButton.setAttribute('aria-label',
+                        playing ? 'Show video controls' : 'Play video');
+                }
+                if (controlsTimeLabel)
+                    controlsTimeLabel.textContent =
+                        formatControlTime(video.currentTime) + ' / ' +
+                        formatControlTime(video.duration);
+                controlsState.fullscreen = controlFullscreenActive();
+                if (controlsFullscreenButton) {
+                    controlsFullscreenButton.textContent =
+                        controlsState.fullscreen ? 'EXIT' : 'FULL';
+                    controlsFullscreenButton.setAttribute('aria-label',
+                        controlsState.fullscreen ?
+                            'Exit fullscreen' : 'Enter fullscreen');
+                }
+                if (!playing)
+                    setControlsVisible(true);
+            }
+
+            function toggleControlPlayback(event) {
+                stopControlEvent(event);
+                var video = controlsOwnedVideo;
+                var surface = controlSurfaceForVideo(video);
+                var player = controlPlayerApi(surface);
+                if (!video)
+                    return;
+                controlsState.playPauseActions++;
+                try {
+                    if (!video.paused && !video.ended) {
+                        if (player && typeof player.pauseVideo === 'function')
+                            player.pauseVideo();
+                        else
+                            video.pause();
+                    } else {
+                        if (video.ended && isFinite(video.duration)) {
+                            if (player && typeof player.seekTo === 'function')
+                                player.seekTo(0, true);
+                            else
+                                video.currentTime = 0;
+                        }
+                        if (player && typeof player.playVideo === 'function')
+                            player.playVideo();
+                        else {
+                            var result = video.play();
+                            if (result && typeof result.catch === 'function')
+                                result.catch(function () {});
+                        }
+                    }
+                } catch (ignorePlayPause) {}
+                setControlsVisible(true);
+                setTimeout(function () {
+                    updateControlOverlay();
+                    scheduleControlsAutoHide(controlsOwnedVideo);
+                }, 0);
+            }
+
+            function seekControlVideo(seconds, event) {
+                stopControlEvent(event);
+                var video = controlsOwnedVideo;
+                var surface = controlSurfaceForVideo(video);
+                var player = controlPlayerApi(surface);
+                if (!video)
+                    return;
+                var duration = Number(video.duration);
+                var target = Number(video.currentTime) + Number(seconds || 0);
+                if (!isFinite(target))
+                    return;
+                target = Math.max(0, target);
+                if (isFinite(duration) && duration > 0)
+                    target = Math.min(duration, target);
+                try {
+                    if (player && typeof player.seekTo === 'function')
+                        player.seekTo(target, true);
+                    else
+                        video.currentTime = target;
+                    controlsState.seekActions++;
+                } catch (ignoreSeek) {}
+                setControlsVisible(true);
+                updateControlOverlay();
+                scheduleControlsAutoHide(video);
+            }
+
+            function bindControlButton(node, handler) {
+                var lastTouchMs = 0;
+                node.addEventListener('touchstart', function (event) {
+                    try { event.stopPropagation(); } catch (ignore) {}
+                }, true);
+                node.addEventListener('touchend', function (event) {
+                    lastTouchMs = Date.now();
+                    stopControlEvent(event);
+                    handler(event);
+                }, true);
+                node.addEventListener('click', function (event) {
+                    stopControlEvent(event);
+                    if (Date.now() - lastTouchMs < 650)
+                        return;
+                    handler(event);
+                }, false);
+            }
+
+            function makeControlButton(className, label, text) {
+                var button = documentRef.createElement('button');
+                button.type = 'button';
+                button.className = className;
+                button.setAttribute('aria-label', label);
+                button.textContent = text;
+                return button;
+            }
+
+            function ensureControlOverlay() {
+                if (controlsOverlay || !documentRef.documentElement)
+                    return !!controlsOverlay;
+                var style = documentRef.createElement('style');
+                style.id = '__bb10_youtube_controls_b265_r4_style';
+                style.textContent =
+                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
+                    '[data-bb10-youtube-player-surface-b263="active"] ' +
+                    '#player-control-container,' +
+                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
+                    '[data-bb10-youtube-player-surface-b263="active"] ' +
+                    '.ytp-chrome-bottom,' +
+                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
+                    '[data-bb10-youtube-player-surface-b263="active"] ' +
+                    '.ytp-chrome-controls,' +
+                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
+                    '[data-bb10-youtube-player-surface-b263="active"] ' +
+                    '.ytp-large-play-button{' +
+                    'visibility:hidden!important;opacity:0!important;' +
+                    'pointer-events:none!important;}' +
+                    '#__bb10_youtube_controls_b265_r4{' +
+                    'position:absolute!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'display:none;overflow:hidden!important;' +
+                    'z-index:2147483600!important;' +
+                    'background:transparent!important;' +
+                    'pointer-events:auto!important;' +
+                    'touch-action:pan-y!important;' +
+                    'font-family:Arial,sans-serif!important;' +
+                    'box-sizing:border-box!important;}' +
+                    '#__bb10_youtube_controls_b265_r4 *{' +
+                    'box-sizing:border-box!important;}' +
+                    '#__bb10_youtube_controls_b265_r4 .bb10-center{' +
+                    'position:absolute!important;left:50%!important;' +
+                    'top:50%!important;width:64px!important;' +
+                    'height:64px!important;margin:-32px 0 0 -32px!important;' +
+                    'padding:0 0 2px 4px!important;border:2px solid #fff!important;' +
+                    'border-radius:32px!important;background:rgba(0,0,0,.68)!important;' +
+                    'color:#fff!important;font:bold 34px/60px Arial,sans-serif!important;' +
+                    'text-align:center!important;pointer-events:auto!important;}' +
+                    '#__bb10_youtube_controls_b265_r4[data-playing="true"] ' +
+                    '.bb10-center{display:none!important;}' +
+                    '#__bb10_youtube_controls_b265_r4 .bb10-bar{' +
+                    'position:absolute!important;left:0!important;' +
+                    'right:0!important;bottom:0!important;height:56px!important;' +
+                    'padding:8px!important;display:flex!important;' +
+                    'align-items:center!important;gap:6px!important;' +
+                    'background:rgba(0,0,0,.78)!important;' +
+                    'transition:none!important;pointer-events:auto!important;}' +
+                    '#__bb10_youtube_controls_b265_r4[data-visible="false"] ' +
+                    '.bb10-bar{visibility:hidden!important;opacity:0!important;' +
+                    'pointer-events:none!important;}' +
+                    '#__bb10_youtube_controls_b265_r4 .bb10-button{' +
+                    'display:block!important;height:40px!important;' +
+                    'min-width:48px!important;margin:0!important;' +
+                    'padding:0 7px!important;border:1px solid #aaa!important;' +
+                    'border-radius:4px!important;background:#202020!important;' +
+                    'color:#fff!important;font:bold 14px/38px Arial,sans-serif!important;' +
+                    'text-align:center!important;pointer-events:auto!important;' +
+                    'touch-action:manipulation!important;}' +
+                    '#__bb10_youtube_controls_b265_r4 .bb10-time{' +
+                    'display:block!important;flex:1 1 auto!important;' +
+                    'min-width:120px!important;color:#fff!important;' +
+                    'font:14px/40px Arial,sans-serif!important;' +
+                    'text-align:center!important;white-space:nowrap!important;}';
+                appendEarly(style);
+
+                controlsOverlay = documentRef.createElement('div');
+                controlsOverlay.id = '__bb10_youtube_controls_b265_r4';
+                controlsOverlay.setAttribute('data-visible', 'true');
+                controlsOverlay.setAttribute('data-playing', 'false');
+                controlsOverlay.setAttribute('role', 'group');
+                controlsOverlay.setAttribute('aria-label',
+                    'BB10 video controls');
+                controlsState.overlayVisible = true;
+                controlsCenterButton = makeControlButton(
+                    'bb10-center', 'Play video', '>');
+                controlsBar = documentRef.createElement('div');
+                controlsBar.className = 'bb10-bar';
+                controlsPlayButton = makeControlButton(
+                    'bb10-button', 'Play video', '>');
+                var backButton = makeControlButton(
+                    'bb10-button', 'Back 10 seconds', '-10');
+                controlsTimeLabel = documentRef.createElement('span');
+                controlsTimeLabel.className = 'bb10-time';
+                controlsTimeLabel.textContent = '--:-- / --:--';
+                var forwardButton = makeControlButton(
+                    'bb10-button', 'Forward 10 seconds', '+10');
+                controlsFullscreenButton = makeControlButton(
+                    'bb10-button', 'Enter fullscreen', 'FULL');
+                controlsBar.appendChild(controlsPlayButton);
+                controlsBar.appendChild(backButton);
+                controlsBar.appendChild(controlsTimeLabel);
+                controlsBar.appendChild(forwardButton);
+                controlsBar.appendChild(controlsFullscreenButton);
+                controlsOverlay.appendChild(controlsCenterButton);
+                controlsOverlay.appendChild(controlsBar);
+                appendEarly(controlsOverlay);
+
+                bindControlButton(controlsCenterButton,
+                    toggleControlPlayback);
+                bindControlButton(controlsPlayButton,
+                    toggleControlPlayback);
+                bindControlButton(backButton, function (event) {
+                    seekControlVideo(-10, event);
+                });
+                bindControlButton(forwardButton, function (event) {
+                    seekControlVideo(10, event);
+                });
+                bindControlButton(controlsFullscreenButton,
+                    function (event) {
+                        stopControlEvent(event);
+                        setControlFullscreen(!controlFullscreenActive(),
+                            'bb10-controls-button');
+                        updateControlOverlay();
+                    });
+
+                controlsOverlay.addEventListener('touchstart',
+                    function (event) {
+                        if (event.target !== controlsOverlay)
+                            return;
+                        var touch = event.touches && event.touches[0];
+                        controlsTapStartX = touch ? Number(touch.clientX) : 0;
+                        controlsTapStartY = touch ? Number(touch.clientY) : 0;
+                        controlsTapMoved = false;
+                        try { event.stopPropagation(); } catch (ignore) {}
+                    }, true);
+                controlsOverlay.addEventListener('touchmove',
+                    function (event) {
+                        if (event.target !== controlsOverlay)
+                            return;
+                        var touch = event.touches && event.touches[0];
+                        if (touch && (Math.abs(Number(touch.clientX) -
+                                controlsTapStartX) > 10 ||
+                                Math.abs(Number(touch.clientY) -
+                                controlsTapStartY) > 10))
+                            controlsTapMoved = true;
+                        try { event.stopPropagation(); } catch (ignore) {}
+                    }, true);
+                controlsOverlay.addEventListener('touchend',
+                    function (event) {
+                        if (event.target !== controlsOverlay)
+                            return;
+                        try { event.stopPropagation(); } catch (ignore) {}
+                        controlsLastTouchMs = Date.now();
+                        if (controlsTapMoved)
+                            return;
+                        try { event.preventDefault(); } catch (ignoreAgain) {}
+                        controlsState.backgroundTaps++;
+                        setControlsVisible(!controlsState.overlayVisible);
+                        if (controlsState.overlayVisible)
+                            scheduleControlsAutoHide(controlsOwnedVideo);
+                    }, true);
+                controlsOverlay.addEventListener('click', function (event) {
+                    if (event.target !== controlsOverlay)
+                        return;
+                    stopControlEvent(event);
+                    if (Date.now() - controlsLastTouchMs < 650)
+                        return;
+                    controlsState.backgroundTaps++;
+                    setControlsVisible(!controlsState.overlayVisible);
+                    if (controlsState.overlayVisible)
+                        scheduleControlsAutoHide(controlsOwnedVideo);
+                }, false);
+                documentRef.addEventListener('keydown', function (event) {
+                    var key = String(event && (event.key || event.keyIdentifier)
+                        || '');
+                    var keyCode = Number(event && event.keyCode || 0);
+                    if (controlFullscreenActive() &&
+                            (key === 'Escape' || key === 'Esc' ||
+                             keyCode === 27)) {
+                        stopControlEvent(event);
+                        setControlFullscreen(false,
+                            'bb10-controls-escape');
+                        updateControlOverlay();
+                    }
+                }, true);
+                return true;
+            }
+
+            function detachControlOverlay(expectedVideo) {
+                if (expectedVideo && controlsOwnedVideo !== expectedVideo)
+                    return;
+                cancelControlsAutoHide();
+                if (controlsOverlay)
+                    controlsOverlay.style.setProperty(
+                        'display', 'none', 'important');
+                controlsState.overlayAttached = false;
+                if (controlFullscreenActive())
+                    setControlFullscreen(false, 'bb10-controls-detach');
             }
 
             function overlapsPlayer(node, playerRect) {
@@ -2961,18 +3460,13 @@
                     return;
                 try {
                     rememberB263VideoControls(video);
-                    if (youtubeOwnsControls) {
-                        if (video.controls)
-                            video.controls = false;
-                        if (video.hasAttribute('controls'))
-                            video.removeAttribute('controls');
-                    } else {
-                        if (!video.controls)
-                            video.controls = true;
-                        if (!video.hasAttribute('controls'))
-                            video.setAttribute('controls', '');
-                    }
+                    if (video.controls)
+                        video.controls = false;
+                    if (video.hasAttribute('controls'))
+                        video.removeAttribute('controls');
                 } catch (ignoreControlsMutation) {}
+                ensureControlOverlay();
+                updateControlOverlay();
             }
 
             function evaluateControlOwner() {
@@ -3025,7 +3519,7 @@
                         (controlsOwnedVideo !== video ||
                          controlsGraceRouteKey !== routeKey ||
                          newControlEpoch))
-                    restoreB263VideoControls();
+                    restoreYouTubeAdaptiveControls();
                 controlsState.routeActive = routeActive;
                 controlsState.routeKey = routeKey;
                 controlsState.matchedVideos = video ? 1 : 0;
@@ -3044,6 +3538,7 @@
                     controlsState.youtubeInteractiveCount = 0;
                     controlsState.youtubeSeekCount = 0;
                     controlsState.youtubeLargePlayVisible = false;
+                    detachControlOverlay();
                 } else {
                     if (newControlEpoch) {
                         controlsPinnedVideo = null;
@@ -3055,40 +3550,16 @@
                             selectionGeneration;
                         controlsGraceMediaGeneration =
                             controlsMediaGeneration;
-                        controlsState.fallbackGraceUntilMs =
-                            now + controlsState.fallbackGraceMs;
+                        controlsState.fallbackGraceUntilMs = now;
                     }
-                    youtubeOwnsControls = youtubeOwnControlsReady();
-                    remainingGrace = Math.max(0,
-                        controlsState.fallbackGraceUntilMs - now);
-                    controlsState.fallbackGraceRemainingMs = remainingGrace;
-                    controlsState.fallbackDeferred =
-                        !youtubeOwnsControls && remainingGrace > 0;
-                    /* BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3: the standard
-                     * WebKit controller is the required fallback when
-                     * YouTube's custom-control host is empty. It can label an
-                     * ordinary progressive stream "Live Broadcast", but it is
-                     * still only UI above the native mm-renderer plane. Pin one
-                     * owner for this exact media epoch so a touch/class change
-                     * cannot toggle controls and resize the player. */
-                    if (controlsPinnedVideo === video &&
-                            controlsPinnedMediaGeneration ===
-                                controlsMediaGeneration) {
-                        owner = controlsPinnedOwner;
-                        youtubeOwnsControls = owner === 'youtube';
-                    } else if (youtubeOwnsControls) {
-                        owner = 'youtube';
-                        controlsPinnedVideo = video;
-                        controlsPinnedMediaGeneration =
-                            controlsMediaGeneration;
-                        controlsPinnedOwner = owner;
-                    } else if (!remainingGrace) {
-                        owner = 'html-video';
-                        controlsPinnedVideo = video;
-                        controlsPinnedMediaGeneration =
-                            controlsMediaGeneration;
-                        controlsPinnedOwner = owner;
-                    }
+                    youtubeOwnsControls = false;
+                    remainingGrace = 0;
+                    controlsState.fallbackGraceRemainingMs = 0;
+                    controlsState.fallbackDeferred = false;
+                    owner = 'bb10';
+                    controlsPinnedVideo = video;
+                    controlsPinnedMediaGeneration = controlsMediaGeneration;
+                    controlsPinnedOwner = owner;
                 }
                 controlsState.ownerPinned = !!(video &&
                     controlsPinnedVideo === video && controlsPinnedOwner);
@@ -3096,6 +3567,7 @@
                     navigationPending ? 'pending-navigation' :
                     !routeActive ? 'inactive' :
                     owner === 'pending' ? 'pending' :
+                    owner === 'bb10' ? 'bb10' :
                     controlsState.youtubeInteractiveCount > 0 ||
                     controlsState.youtubeSeekCount > 0 ?
                         'interactive' : 'empty';
@@ -3250,6 +3722,20 @@
                 scheduleEvaluation(0);
             }
 
+            function handleControlPlaybackState(event) {
+                if (!controlsOwnedVideo || event && event.target !==
+                        controlsOwnedVideo)
+                    return;
+                updateControlOverlay();
+                if (event && event.type === 'playing')
+                    scheduleControlsAutoHide(controlsOwnedVideo);
+                else if (event && (event.type === 'pause' ||
+                        event.type === 'ended')) {
+                    cancelControlsAutoHide();
+                    setControlsVisible(true);
+                }
+            }
+
             var mediaEpochEvents = ['loadstart', 'emptied'];
             var mediaEvents = ['loadedmetadata', 'loadeddata', 'play',
                 'playing', 'pause', 'ended'];
@@ -3259,9 +3745,16 @@
                 documentRef.addEventListener(mediaEpochEvents[epochIndex],
                     handleMediaEpoch, true);
             for (var eventIndex = 0; eventIndex < mediaEvents.length;
-                    eventIndex++)
+                    eventIndex++) {
                 documentRef.addEventListener(mediaEvents[eventIndex],
                     scheduleEvaluation, true);
+                documentRef.addEventListener(mediaEvents[eventIndex],
+                    handleControlPlaybackState, true);
+            }
+            documentRef.addEventListener('timeupdate',
+                handleControlPlaybackState, true);
+            documentRef.addEventListener('durationchange',
+                handleControlPlaybackState, true);
             documentRef.addEventListener('yt-navigate-start', function () {
                 scheduleEvaluation(0);
             }, true);
@@ -3354,6 +3847,8 @@
                      * parked-offset repair apply only to nonfullscreen,
                      * non-Shorts playback surfaces at root scroll. */
                     normalLayoutSurfaceScope + canonicalOuterSurface + '{' +
+                    'position:relative!important;' +
+                    'width:100%!important;' +
                     'height:56.25vw!important;' +
                     'max-height:calc(100vh - 48px)!important;}' +
                     /* BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1: Mobile
@@ -3484,7 +3979,11 @@
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'background:transparent!important;' +
-                    'transform:none!important;object-fit:contain!important;}' +
+                    'transform:none!important;object-fit:contain!important;' +
+                    /* BB10_YOUTUBE_TAP_GEOMETRY_ISOLATION_B265_R4: the
+                     * selected video is still rendered by WebCore/QNX, but
+                     * touch belongs only to the stable overlay above it. */
+                    'pointer-events:none!important;}' +
                     activeSurfaceScope + selectedSurface +
                         ' #movie_player.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay,' +
@@ -3526,9 +4025,9 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'canonical-outer-route-viewport-native-underlay-b265-r3';
+                    'canonical-outer-route-viewport-native-underlay-b265-r4';
                 nativeState.youtubeControlsPolicy =
-                    'active-route-stable-control-owner-b265-r3';
+                    'active-route-bb10-dom-controls-b265-r4';
                 installYouTubeAdaptiveVideoControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
