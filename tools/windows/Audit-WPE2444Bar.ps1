@@ -1594,7 +1594,8 @@ if ($ExpectedBuildId -ge 260) {
 if ($ExpectedBuildId -ge 202) {
     if ($ExpectedBuildId -ge 263) {
         if ($ExpectedBuildId -ne 263 -and
-                $ExpectedBuildId -ne 264) {
+                $ExpectedBuildId -ne 264 -and
+                $ExpectedBuildId -ne 265) {
             throw (
                 'YouTube playback-surface audit is fail-closed for an ' +
                 "unknown build: B$ExpectedBuildId"
@@ -1732,7 +1733,7 @@ if ($ExpectedBuildId -ge 202) {
                 )
             }
         }
-        if ($ExpectedBuildId -eq 264) {
+        if ($ExpectedBuildId -ge 264) {
             $b264FreshMediaStart = $integrationText.IndexOf(
                 'function freshMediaCandidateReady(routeKey, video) {',
                 [StringComparison]::Ordinal)
@@ -1776,6 +1777,67 @@ if ($ExpectedBuildId -ge 202) {
                     'B264 must accept same-ID cold hydration only from ' +
                     'post-start media-element/epoch evidence'
                 )
+            }
+        }
+        if ($ExpectedBuildId -eq 265) {
+            $b265PlayingRecoveryStart = $integrationText.IndexOf(
+                'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1',
+                [StringComparison]::Ordinal)
+            $b265PlayingRecoveryEnd = if (
+                    $b265PlayingRecoveryStart -ge 0) {
+                $integrationText.IndexOf(
+                    'function fullscreenContainsNode(node) {',
+                    $b265PlayingRecoveryStart,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b265PlayingRecoveryStart -lt 0 -or
+                    $b265PlayingRecoveryEnd -le
+                        $b265PlayingRecoveryStart) {
+                throw 'B265 playing fresh-media recovery block is missing'
+            }
+            $b265PlayingRecoveryText = $integrationText.Substring(
+                $b265PlayingRecoveryStart,
+                $b265PlayingRecoveryEnd - $b265PlayingRecoveryStart)
+            foreach ($b265PlayingRecoveryToken in @(
+                "event.type === 'playing'",
+                'identity.key === navigationStartRouteKey',
+                'navigationEventPending = false;',
+                'state.playingFreshMediaRecoveries++;',
+                'syncNavigationPendingState();'
+            )) {
+                if ($b265PlayingRecoveryText.IndexOf(
+                        $b265PlayingRecoveryToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B265 same-route playing recovery is missing: ' +
+                        $b265PlayingRecoveryToken
+                    )
+                }
+            }
+            foreach ($b265PlayingRecoveryForbidden in @(
+                'identity.key === activeRouteKey',
+                'setTimeout(',
+                'video.play()',
+                'video.pause()'
+            )) {
+                if ($b265PlayingRecoveryText.IndexOf(
+                        $b265PlayingRecoveryForbidden,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw (
+                        'B265 playing recovery retained a broad or active ' +
+                        "media action: $b265PlayingRecoveryForbidden"
+                    )
+                }
+            }
+            if ([regex]::Matches(
+                    $integrationText,
+                    [regex]::Escape(
+                        "documentRef.addEventListener('playing',") +
+                        '\s*' + [regex]::Escape(
+                        'handlePlaybackMediaEpoch, true);')).Count -ne 1) {
+                throw 'B265 playing recovery listener count mismatch'
             }
         }
     } else {
@@ -7362,7 +7424,8 @@ foreach ($e1DefaultSetting in @(
 }
 $b263MainSourceBytes = $null
 $b264MainSourceBytes = $null
-if ($ExpectedBuildId -eq 263 -or $ExpectedBuildId -eq 264) {
+if ($ExpectedBuildId -eq 263 -or $ExpectedBuildId -eq 264 -or
+        $ExpectedBuildId -eq 265) {
     $pinnedSplitMainSourceBytes =
         Get-PinnedAppSourceBytes -GitPath 'main.c'
     if ($ExpectedBuildId -eq 263) {
@@ -7817,6 +7880,15 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeOnlyExpectedSha256 =
             '0c3f4c8d0b4d3e6c70564d704b9c3e7e2bd6709073a81eda4ccbf2c87b10956b'
         $splitYouTubeInjectedExpectedBytes = [long]92428
+    } elseif ($ExpectedBuildId -eq 265) {
+        $splitIntegrationExpectedBytes = [long]214602
+        $splitIntegrationExpectedSha256 =
+            '44d755fb3b271aa6e57cfc6bb6962c6c64d77ad48c4dea8a0065c3125eb6a791'
+        $splitLegacyMediaExpectedRemovedBytes = [long]50542
+        $splitYouTubeOnlyExpectedBytes = [long]85938
+        $splitYouTubeOnlyExpectedSha256 =
+            'e594d13c64aed61c6377fd08e16dece0afb9dbd0cb3528ba5ff5420b796504e1'
+        $splitYouTubeInjectedExpectedBytes = [long]93660
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8635,7 +8707,8 @@ if ($ExpectedBuildId -ge 262) {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns $b263ReleaseGateLogs
-    } elseif ($ExpectedBuildId -eq 264) {
+    } elseif ($ExpectedBuildId -eq 264 -or
+            $ExpectedBuildId -eq 265) {
         # Hash the exact committed blob captured from git cat-file's raw
         # stdout BaseStream. PowerShell's native-command text decoding is not
         # an identity boundary on a Windows Korean locale.
@@ -10149,23 +10222,24 @@ if ($ExpectedBuildId -eq 261) {
     "B263_GENERAL_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262GeneralInjectedBytes)"
     "B263_SITE_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262SiteInjectedBytes)"
     "B263_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
-} elseif ($ExpectedBuildId -eq 264) {
-    "B264_MAIN_SOURCE_BYTES=$($b264MainSourceBytes.LongLength)"
-    "B264_MAIN_SOURCE_SHA256=$b264MainSourceSha256"
-    "B264_COMMON_BYTES=$browserCommonByteCount"
-    "B264_SITE_COMPAT_BYTES=$browserSiteCompatByteCount"
-    "B264_INTEGRATION_RAW_BYTES=$($integrationBytes.LongLength)"
-    "B264_STRIPPED_PROGRESSIVE_BYTES=$b262ProgressiveRemovedBytes"
-    "B264_STRIPPED_ADDRESS_BYTES=$b262AddressRemovedBytes"
-    "B264_STRIPPED_SITE_COMPAT_BYTES=$b262SiteCompatRemovedBytes"
-    "B264_STRIPPED_LEGACY_MEDIA_BYTES=$b262LegacyMediaRemovedBytes"
-    "B264_YOUTUBE_ONLY_BYTES=$b262YouTubeOnlyByteCount"
-    "B264_YOUTUBE_ONLY_SHA256=$b262YouTubeOnlySha256"
-    "B264_GENERAL_INJECTED_BYTES=$b262GeneralInjectedBytes"
-    "B264_SITE_INJECTED_BYTES=$b262SiteInjectedBytes"
-    "B264_YOUTUBE_INJECTED_BYTES=$b262YouTubeInjectedBytes"
-    "B264_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
-    "B264_RECAPTCHA_GENERATED_BYTES=$b264RecaptchaGeneratedBytes"
-    "B264_RECAPTCHA_BUFFER_BYTES=$b264RecaptchaBufferBytes"
-    "B264_RECAPTCHA_HEADROOM_BYTES=$b264RecaptchaHeadroomBytes"
+} elseif ($ExpectedBuildId -eq 264 -or $ExpectedBuildId -eq 265) {
+    $b264OutputLabel = "B$ExpectedBuildId"
+    "$($b264OutputLabel)_MAIN_SOURCE_BYTES=$($b264MainSourceBytes.LongLength)"
+    "$($b264OutputLabel)_MAIN_SOURCE_SHA256=$b264MainSourceSha256"
+    "$($b264OutputLabel)_COMMON_BYTES=$browserCommonByteCount"
+    "$($b264OutputLabel)_SITE_COMPAT_BYTES=$browserSiteCompatByteCount"
+    "$($b264OutputLabel)_INTEGRATION_RAW_BYTES=$($integrationBytes.LongLength)"
+    "$($b264OutputLabel)_STRIPPED_PROGRESSIVE_BYTES=$b262ProgressiveRemovedBytes"
+    "$($b264OutputLabel)_STRIPPED_ADDRESS_BYTES=$b262AddressRemovedBytes"
+    "$($b264OutputLabel)_STRIPPED_SITE_COMPAT_BYTES=$b262SiteCompatRemovedBytes"
+    "$($b264OutputLabel)_STRIPPED_LEGACY_MEDIA_BYTES=$b262LegacyMediaRemovedBytes"
+    "$($b264OutputLabel)_YOUTUBE_ONLY_BYTES=$b262YouTubeOnlyByteCount"
+    "$($b264OutputLabel)_YOUTUBE_ONLY_SHA256=$b262YouTubeOnlySha256"
+    "$($b264OutputLabel)_GENERAL_INJECTED_BYTES=$b262GeneralInjectedBytes"
+    "$($b264OutputLabel)_SITE_INJECTED_BYTES=$b262SiteInjectedBytes"
+    "$($b264OutputLabel)_YOUTUBE_INJECTED_BYTES=$b262YouTubeInjectedBytes"
+    "$($b264OutputLabel)_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
+    "$($b264OutputLabel)_RECAPTCHA_GENERATED_BYTES=$b264RecaptchaGeneratedBytes"
+    "$($b264OutputLabel)_RECAPTCHA_BUFFER_BYTES=$b264RecaptchaBufferBytes"
+    "$($b264OutputLabel)_RECAPTCHA_HEADROOM_BYTES=$b264RecaptchaHeadroomBytes"
 }
