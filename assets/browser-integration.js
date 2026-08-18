@@ -1659,8 +1659,8 @@
         var youtubePlaybackSurfacePolicy = null;
         var refreshYouTubePlaybackSurfacePolicy = null;
         var refreshYouTubeFullscreenState = null;
-        var scheduleYouTubeAdaptiveControls = null;
-        var restoreYouTubeAdaptiveControls = null;
+        var scheduleYouTubePageControls = null;
+        var releaseYouTubePageControls = null;
 
         function youtubeRealFullscreenElement() {
             return documentRef.fullscreenElement ||
@@ -1671,9 +1671,7 @@
         function youtubeFauxFullscreenActive() {
             var body = documentRef.body;
             return !!(body &&
-                (body.getAttribute('faux-fullscreen') === 'true' ||
-                 body.getAttribute(
-                    'data-bb10-youtube-controls-fullscreen') === 'true'));
+                body.getAttribute('faux-fullscreen') === 'true');
         }
 
         function youtubeFullscreenActive() {
@@ -1880,11 +1878,6 @@
                         if (body && body.getAttribute('faux-fullscreen') ===
                                 'true')
                             body.removeAttribute('faux-fullscreen');
-                        if (body && body.getAttribute(
-                                'data-bb10-youtube-controls-fullscreen') ===
-                                'true')
-                            body.removeAttribute(
-                                'data-bb10-youtube-controls-fullscreen');
                         publish();
                     }, 0);
                 }
@@ -1898,8 +1891,7 @@
                     observer = new MutationObserver(publish);
                     observer.observe(documentRef.body, {
                         attributes: true,
-                        attributeFilter: ['faux-fullscreen',
-                            'data-bb10-youtube-controls-fullscreen']
+                        attributeFilter: ['faux-fullscreen']
                     });
                 }
                 publish();
@@ -2049,8 +2041,8 @@
                     }
                 }
                 if (selectedVideo) {
-                    if (restoreYouTubeAdaptiveControls)
-                        restoreYouTubeAdaptiveControls(selectedVideo);
+                    if (releaseYouTubePageControls)
+                        releaseYouTubePageControls(selectedVideo);
                     try {
                         selectedVideo.removeAttribute(
                             'data-bb10-youtube-native-video-b263');
@@ -2519,8 +2511,8 @@
                     root.setAttribute('data-bb10-youtube-player-fullscreen',
                         fullscreen ? 'true' : 'false');
                 } catch (ignoreRootMarker) {}
-                if (markerChanged && scheduleYouTubeAdaptiveControls)
-                    scheduleYouTubeAdaptiveControls(0);
+                if (markerChanged && scheduleYouTubePageControls)
+                    scheduleYouTubePageControls(0);
             }
 
             function refresh(reason) {
@@ -2564,12 +2556,9 @@
                 if ((!routeActive || state.navigationPending) &&
                         !realFullscreen && fauxFullscreen) {
                     try {
-                        if (documentRef.body) {
+                        if (documentRef.body)
                             documentRef.body.removeAttribute(
                                 'faux-fullscreen');
-                            documentRef.body.removeAttribute(
-                                'data-bb10-youtube-controls-fullscreen');
-                        }
                     } catch (ignoreStaleFauxRemoval) {}
                     fauxFullscreen = false;
                     state.staleFauxFullscreenClears++;
@@ -2622,12 +2611,9 @@
                 if (!youtubeRealFullscreenElement() &&
                         youtubeFauxFullscreenActive()) {
                     try {
-                        if (documentRef.body) {
+                        if (documentRef.body)
                             documentRef.body.removeAttribute(
                                 'faux-fullscreen');
-                            documentRef.body.removeAttribute(
-                                'data-bb10-youtube-controls-fullscreen');
-                        }
                     } catch (ignoreNavigationFauxRemoval) {}
                     state.staleFauxFullscreenClears++;
                 }
@@ -2731,114 +2717,40 @@
          * geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_STABLE_CONTROLS_B265_R4: WebKit 2.44's standard video
-         * controller mutates its media/fullscreen presentation when tapped.
-         * On Q20 that changed the selected YouTube element's height, exposed
-         * the misleading "Live Broadcast" controller, and left no reliable
-         * exit control. Keep decoding in WebCore/QNX, but use one small,
-         * page-local controller whose fullscreen mode is a reversible CSS
-         * state. No media prototype or page player method is replaced. */
-        function installYouTubeAdaptiveVideoControls() {
-            if (window.__bb10YouTubeAdaptiveVideoControls)
+        /* BB10_YOUTUBE_PAGE_CONTROLS_B265_R5: keep YouTube's own mobile
+         * transport, timeline and fullscreen buttons as the only visible
+         * controller. The standard WebKit HTMLVideoElement controller is
+         * disabled on the exact selected YouTube video because it changes
+         * presentation geometry on touch and exposes the unrelated
+         * standard-controller status label. This policy creates no DOM
+         * control, hides no YouTube control, intercepts no touch, and never
+         * calls a media or fullscreen method. */
+        function installYouTubePageOwnedControls() {
+            if (window.__bb10YouTubePageOwnedControls)
                 return;
             var controlsState = {
-                version: 3,
-                marker: 'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4',
-                policy: 'active-route-bb10-dom-controls-b265-r4',
+                version: 1,
+                marker: 'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5',
+                policy: 'youtube-page-controls-only-b265-r5',
                 installed: true,
                 owner: 'pending',
                 routeActive: false,
                 routeKey: '',
-                matchedVideos: 0,
-                ownerSwitches: 0,
-                observer: 'pending',
-                youtubeInteractiveCount: 0,
-                youtubeSeekCount: 0,
-                youtubeLargePlayVisible: false,
-                youtubeControlHostState: 'pending',
-                fallbackGraceMs: 250,
-                fallbackGraceUntilMs: 0,
-                fallbackGraceRemainingMs: 0,
-                fallbackDeferred: false,
-                mediaGeneration: 0,
-                ownerPinned: false,
-                restoredVideos: 0,
-                overlayAttached: false,
-                overlayVisible: false,
-                fullscreen: false,
-                fullscreenTransitions: 0,
-                backgroundTaps: 0,
-                playPauseActions: 0,
-                seekActions: 0
+                selectedVideo: 'missing',
+                htmlControlsSuppressed: 0,
+                controlsCreated: 0,
+                mediaMethodCalls: 0,
+                fullscreenMethodCalls: 0,
+                observer: 'pending'
             };
             var controlsObserver = null;
-            var controlsDiscoveryObserver = null;
-            var controlsDiscoveryTarget = null;
-            var controlsDiscoverySurface = null;
-            var controlsObservationRoot = null;
-            var controlsMutationObserverConstructor = null;
-            var controlsFallbackTimer = 0;
+            var controlsMutationObserverConstructor =
+                window.MutationObserver || window.WebKitMutationObserver;
+            var controlsObservedTarget = null;
             var evaluationTimer = 0;
             var evaluationDueAt = 0;
-            var controlsGraceRouteKey = '';
-            var controlsGraceVideo = null;
-            var controlsGraceSelectionGeneration = -1;
-            var controlsMediaGeneration = 0;
-            var controlsGraceMediaGeneration = -1;
-            var controlsOwnedVideo = null;
-            var controlsOriginalState = null;
-            var controlsPinnedVideo = null;
-            var controlsPinnedMediaGeneration = -1;
-            var controlsPinnedOwner = '';
-            var controlsOverlay = null;
-            var controlsBar = null;
-            var controlsCenterButton = null;
-            var controlsPlayButton = null;
-            var controlsTimeLabel = null;
-            var controlsFullscreenButton = null;
-            var controlsAutoHideTimer = 0;
-            var controlsTapStartX = 0;
-            var controlsTapStartY = 0;
-            var controlsTapMoved = false;
-            var controlsLastTouchMs = 0;
-            window.__bb10YouTubeAdaptiveVideoControls = controlsState;
-
-            function restoreB263VideoControls(expectedVideo) {
-                var video = controlsOwnedVideo;
-                var original = controlsOriginalState;
-                if (expectedVideo && video !== expectedVideo)
-                    return;
-                controlsOwnedVideo = null;
-                controlsOriginalState = null;
-                if (!video || !original)
-                    return;
-                try {
-                    video.controls = !!original.controls;
-                    if (original.hadAttribute) {
-                        if (!video.hasAttribute('controls'))
-                            video.setAttribute('controls', '');
-                    } else if (video.hasAttribute('controls')) {
-                        video.removeAttribute('controls');
-                    }
-                    controlsState.restoredVideos++;
-                } catch (ignoreControlsRestore) {}
-            }
-
-            restoreYouTubeAdaptiveControls = function (expectedVideo) {
-                detachControlOverlay(expectedVideo);
-                restoreB263VideoControls(expectedVideo);
-            };
-
-            function rememberB263VideoControls(video) {
-                if (controlsOwnedVideo === video)
-                    return;
-                restoreB263VideoControls();
-                controlsOwnedVideo = video;
-                controlsOriginalState = {
-                    controls: !!video.controls,
-                    hadAttribute: !!video.hasAttribute('controls')
-                };
-            }
+            var selectedVideo = null;
+            window.__bb10YouTubePageOwnedControls = controlsState;
 
             function isYouTubePlayerVideo(video) {
                 if (!video || String(video.nodeName).toLowerCase() !== 'video')
@@ -2858,904 +2770,163 @@
                 return false;
             }
 
-            function controlSurfaceForVideo(video) {
-                var surface = null;
-                try {
-                    surface = documentRef.querySelector(
-                        '[data-bb10-youtube-player-surface-b263="active"]');
-                    if (surface && video && surface.contains(video))
-                        return surface;
-                } catch (ignoreControlSurfaceQuery) {}
-                var node = video;
-                var fallback = null;
-                var depth = 0;
-                while (node && node !== documentRef && depth++ < 24) {
-                    if (node.id === 'player-container-id')
-                        return node;
-                    if (!fallback && (node.id === 'player-container' ||
-                            node.id === 'movie_player' ||
-                            String(node.nodeName || '').toLowerCase() ===
-                                'ytm-player'))
-                        fallback = node;
-                    node = node.parentNode;
-                }
-                return fallback;
-            }
-
-            function controlNodeConnected(node) {
-                try {
-                    return !!(node && documentRef.documentElement &&
-                        documentRef.documentElement.contains(node));
-                } catch (ignoreNodeConnection) {}
-                return false;
-            }
-
-            function controlPlayerApi(surface) {
-                var player = null;
-                try {
-                    player = surface && surface.querySelector('#movie_player');
-                    if (!player)
-                        player = documentRef.getElementById('movie_player');
-                } catch (ignorePlayerApiQuery) {}
-                return player;
-            }
-
-            function formatControlTime(value) {
-                value = Number(value);
-                if (!isFinite(value) || value < 0)
-                    return '--:--';
-                value = Math.floor(value);
-                var hours = Math.floor(value / 3600);
-                var minutes = Math.floor((value % 3600) / 60);
-                var seconds = value % 60;
-                return (hours ? hours + ':' +
-                    (minutes < 10 ? '0' : '') : '') + minutes + ':' +
-                    (seconds < 10 ? '0' : '') + seconds;
-            }
-
-            function stopControlEvent(event) {
-                if (!event)
-                    return;
-                try { event.preventDefault(); } catch (ignorePrevent) {}
-                try { event.stopPropagation(); } catch (ignoreStop) {}
-            }
-
-            function controlFullscreenActive() {
-                var body = documentRef.body;
-                return !!(body && body.getAttribute(
-                    'data-bb10-youtube-controls-fullscreen') === 'true');
-            }
-
-            function setControlsVisible(visible) {
-                controlsState.overlayVisible = !!visible;
-                if (!controlsOverlay)
+            function writeControlOwner(active) {
+                var root = documentRef.documentElement;
+                if (!root)
                     return;
                 try {
-                    controlsOverlay.setAttribute('data-visible',
-                        visible ? 'true' : 'false');
-                } catch (ignoreVisibleMarker) {}
-            }
-
-            function cancelControlsAutoHide() {
-                if (controlsAutoHideTimer) {
-                    clearTimeout(controlsAutoHideTimer);
-                    controlsAutoHideTimer = 0;
-                }
-            }
-
-            function scheduleControlsAutoHide(video) {
-                cancelControlsAutoHide();
-                if (!video || video.paused || video.ended)
-                    return;
-                controlsAutoHideTimer = setTimeout(function () {
-                    controlsAutoHideTimer = 0;
-                    setControlsVisible(false);
-                }, 2600);
-            }
-
-            function refreshAfterControlsFullscreen(reason) {
-                if (refreshYouTubeFullscreenState)
-                    refreshYouTubeFullscreenState();
-                else if (refreshYouTubePlaybackSurfacePolicy)
-                    refreshYouTubePlaybackSurfacePolicy(reason);
-                scheduleEvaluation(0);
-            }
-
-            /* BB10_YOUTUBE_REVERSIBLE_FULLSCREEN_B265_R4: never invoke the
-             * broken WebKit media-controller fullscreen path. One body bit
-             * drives the already-scoped outer-surface CSS and the native
-             * chrome message. The same button and Escape always clear it. */
-            function setControlFullscreen(active, reason) {
-                var body = documentRef.body;
-                if (!body)
-                    return;
-                active = !!active;
-                try {
-                    if (active)
-                        body.setAttribute(
-                            'data-bb10-youtube-controls-fullscreen', 'true');
-                    else
-                        body.removeAttribute(
-                            'data-bb10-youtube-controls-fullscreen');
-                } catch (ignoreFullscreenMarker) {
-                    return;
-                }
-                if (controlsState.fullscreen !== active)
-                    controlsState.fullscreenTransitions++;
-                controlsState.fullscreen = active;
-                setControlsVisible(true);
-                refreshAfterControlsFullscreen(reason ||
-                    'bb10-controls-fullscreen');
-            }
-
-            function updateControlOverlay() {
-                var video = controlsOwnedVideo;
-                var surface = controlSurfaceForVideo(video);
-                var playing = !!(video && !video.paused && !video.ended);
-                if (!controlsOverlay || !controlsState.routeActive || !video ||
-                        !surface || !controlNodeConnected(video) ||
-                        !controlNodeConnected(surface)) {
-                    if (controlsOverlay)
-                        controlsOverlay.style.setProperty(
-                            'display', 'none', 'important');
-                    controlsState.overlayAttached = false;
-                    return;
-                }
-                try {
-                    if (controlsOverlay.parentNode !== surface)
-                        surface.appendChild(controlsOverlay);
-                    controlsOverlay.style.setProperty(
-                        'display', 'block', 'important');
-                    controlsOverlay.setAttribute('data-playing',
-                        playing ? 'true' : 'false');
-                    controlsState.overlayAttached = true;
-                } catch (ignoreOverlayAttach) {
-                    controlsState.overlayAttached = false;
-                    return;
-                }
-                if (controlsPlayButton) {
-                    controlsPlayButton.textContent = playing ? 'II' : '>';
-                    controlsPlayButton.setAttribute('aria-label',
-                        playing ? 'Pause video' : 'Play video');
-                }
-                if (controlsCenterButton) {
-                    controlsCenterButton.textContent = '>';
-                    controlsCenterButton.setAttribute('aria-label',
-                        playing ? 'Show video controls' : 'Play video');
-                }
-                if (controlsTimeLabel)
-                    controlsTimeLabel.textContent =
-                        formatControlTime(video.currentTime) + ' / ' +
-                        formatControlTime(video.duration);
-                controlsState.fullscreen = controlFullscreenActive();
-                if (controlsFullscreenButton) {
-                    controlsFullscreenButton.textContent =
-                        controlsState.fullscreen ? 'EXIT' : 'FULL';
-                    controlsFullscreenButton.setAttribute('aria-label',
-                        controlsState.fullscreen ?
-                            'Exit fullscreen' : 'Enter fullscreen');
-                }
-                if (!playing)
-                    setControlsVisible(true);
-            }
-
-            function toggleControlPlayback(event) {
-                stopControlEvent(event);
-                var video = controlsOwnedVideo;
-                var surface = controlSurfaceForVideo(video);
-                var player = controlPlayerApi(surface);
-                if (!video)
-                    return;
-                controlsState.playPauseActions++;
-                try {
-                    if (!video.paused && !video.ended) {
-                        if (player && typeof player.pauseVideo === 'function')
-                            player.pauseVideo();
-                        else
-                            video.pause();
+                    if (active) {
+                        root.setAttribute('data-bb10-youtube-controls-owner',
+                            'youtube');
+                        root.setAttribute('data-bb10-youtube-control-host',
+                            'page-owned');
                     } else {
-                        if (video.ended && isFinite(video.duration)) {
-                            if (player && typeof player.seekTo === 'function')
-                                player.seekTo(0, true);
-                            else
-                                video.currentTime = 0;
-                        }
-                        if (player && typeof player.playVideo === 'function')
-                            player.playVideo();
-                        else {
-                            var result = video.play();
-                            if (result && typeof result.catch === 'function')
-                                result.catch(function () {});
-                        }
+                        root.removeAttribute(
+                            'data-bb10-youtube-controls-owner');
+                        root.removeAttribute(
+                            'data-bb10-youtube-control-host');
                     }
-                } catch (ignorePlayPause) {}
-                setControlsVisible(true);
-                setTimeout(function () {
-                    updateControlOverlay();
-                    scheduleControlsAutoHide(controlsOwnedVideo);
-                }, 0);
+                } catch (ignoreOwnerMarker) {}
             }
 
-            function seekControlVideo(seconds, event) {
-                stopControlEvent(event);
-                var video = controlsOwnedVideo;
-                var surface = controlSurfaceForVideo(video);
-                var player = controlPlayerApi(surface);
-                if (!video)
+            function releaseSelectedVideo(expectedVideo) {
+                if (expectedVideo && selectedVideo !== expectedVideo)
                     return;
-                var duration = Number(video.duration);
-                var target = Number(video.currentTime) + Number(seconds || 0);
-                if (!isFinite(target))
-                    return;
-                target = Math.max(0, target);
-                if (isFinite(duration) && duration > 0)
-                    target = Math.min(duration, target);
-                try {
-                    if (player && typeof player.seekTo === 'function')
-                        player.seekTo(target, true);
-                    else
-                        video.currentTime = target;
-                    controlsState.seekActions++;
-                } catch (ignoreSeek) {}
-                setControlsVisible(true);
-                updateControlOverlay();
-                scheduleControlsAutoHide(video);
+                selectedVideo = null;
+                controlsState.selectedVideo = 'missing';
+                controlsState.owner = controlsState.routeActive ?
+                    'pending' : 'inactive';
+                writeControlOwner(false);
             }
 
-            function bindControlButton(node, handler) {
-                var lastTouchMs = 0;
-                node.addEventListener('touchstart', function (event) {
-                    try { event.stopPropagation(); } catch (ignore) {}
-                }, true);
-                node.addEventListener('touchend', function (event) {
-                    lastTouchMs = Date.now();
-                    stopControlEvent(event);
-                    handler(event);
-                }, true);
-                node.addEventListener('click', function (event) {
-                    stopControlEvent(event);
-                    if (Date.now() - lastTouchMs < 650)
-                        return;
-                    handler(event);
-                }, false);
-            }
+            releaseYouTubePageControls = releaseSelectedVideo;
 
-            function makeControlButton(className, label, text) {
-                var button = documentRef.createElement('button');
-                button.type = 'button';
-                button.className = className;
-                button.setAttribute('aria-label', label);
-                button.textContent = text;
-                return button;
-            }
-
-            function ensureControlOverlay() {
-                if (controlsOverlay || !documentRef.documentElement)
-                    return !!controlsOverlay;
-                var style = documentRef.createElement('style');
-                style.id = '__bb10_youtube_controls_b265_r4_style';
-                style.textContent =
-                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
-                    '[data-bb10-youtube-player-surface-b263="active"] ' +
-                    '#player-control-container,' +
-                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
-                    '[data-bb10-youtube-player-surface-b263="active"] ' +
-                    '.ytp-chrome-bottom,' +
-                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
-                    '[data-bb10-youtube-player-surface-b263="active"] ' +
-                    '.ytp-chrome-controls,' +
-                    'html[data-bb10-youtube-controls-owner="bb10"] ' +
-                    '[data-bb10-youtube-player-surface-b263="active"] ' +
-                    '.ytp-large-play-button{' +
-                    'visibility:hidden!important;opacity:0!important;' +
-                    'pointer-events:none!important;}' +
-                    '#__bb10_youtube_controls_b265_r4{' +
-                    'position:absolute!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100%!important;height:100%!important;' +
-                    'margin:0!important;padding:0!important;' +
-                    'display:none;overflow:hidden!important;' +
-                    'z-index:2147483600!important;' +
-                    'background:transparent!important;' +
-                    'pointer-events:auto!important;' +
-                    'touch-action:pan-y!important;' +
-                    'font-family:Arial,sans-serif!important;' +
-                    'box-sizing:border-box!important;}' +
-                    '#__bb10_youtube_controls_b265_r4 *{' +
-                    'box-sizing:border-box!important;}' +
-                    '#__bb10_youtube_controls_b265_r4 .bb10-center{' +
-                    'position:absolute!important;left:50%!important;' +
-                    'top:50%!important;width:64px!important;' +
-                    'height:64px!important;margin:-32px 0 0 -32px!important;' +
-                    'padding:0 0 2px 4px!important;border:2px solid #fff!important;' +
-                    'border-radius:32px!important;background:rgba(0,0,0,.68)!important;' +
-                    'color:#fff!important;font:bold 34px/60px Arial,sans-serif!important;' +
-                    'text-align:center!important;pointer-events:auto!important;}' +
-                    '#__bb10_youtube_controls_b265_r4[data-playing="true"] ' +
-                    '.bb10-center{display:none!important;}' +
-                    '#__bb10_youtube_controls_b265_r4 .bb10-bar{' +
-                    'position:absolute!important;left:0!important;' +
-                    'right:0!important;bottom:0!important;height:56px!important;' +
-                    'padding:8px!important;display:flex!important;' +
-                    'align-items:center!important;gap:6px!important;' +
-                    'background:rgba(0,0,0,.78)!important;' +
-                    'transition:none!important;pointer-events:auto!important;}' +
-                    '#__bb10_youtube_controls_b265_r4[data-visible="false"] ' +
-                    '.bb10-bar{visibility:hidden!important;opacity:0!important;' +
-                    'pointer-events:none!important;}' +
-                    '#__bb10_youtube_controls_b265_r4 .bb10-button{' +
-                    'display:block!important;height:40px!important;' +
-                    'min-width:48px!important;margin:0!important;' +
-                    'padding:0 7px!important;border:1px solid #aaa!important;' +
-                    'border-radius:4px!important;background:#202020!important;' +
-                    'color:#fff!important;font:bold 14px/38px Arial,sans-serif!important;' +
-                    'text-align:center!important;pointer-events:auto!important;' +
-                    'touch-action:manipulation!important;}' +
-                    '#__bb10_youtube_controls_b265_r4 .bb10-time{' +
-                    'display:block!important;flex:1 1 auto!important;' +
-                    'min-width:120px!important;color:#fff!important;' +
-                    'font:14px/40px Arial,sans-serif!important;' +
-                    'text-align:center!important;white-space:nowrap!important;}';
-                appendEarly(style);
-
-                controlsOverlay = documentRef.createElement('div');
-                controlsOverlay.id = '__bb10_youtube_controls_b265_r4';
-                controlsOverlay.setAttribute('data-visible', 'true');
-                controlsOverlay.setAttribute('data-playing', 'false');
-                controlsOverlay.setAttribute('role', 'group');
-                controlsOverlay.setAttribute('aria-label',
-                    'BB10 video controls');
-                controlsState.overlayVisible = true;
-                controlsCenterButton = makeControlButton(
-                    'bb10-center', 'Play video', '>');
-                controlsBar = documentRef.createElement('div');
-                controlsBar.className = 'bb10-bar';
-                controlsPlayButton = makeControlButton(
-                    'bb10-button', 'Play video', '>');
-                var backButton = makeControlButton(
-                    'bb10-button', 'Back 10 seconds', '-10');
-                controlsTimeLabel = documentRef.createElement('span');
-                controlsTimeLabel.className = 'bb10-time';
-                controlsTimeLabel.textContent = '--:-- / --:--';
-                var forwardButton = makeControlButton(
-                    'bb10-button', 'Forward 10 seconds', '+10');
-                controlsFullscreenButton = makeControlButton(
-                    'bb10-button', 'Enter fullscreen', 'FULL');
-                controlsBar.appendChild(controlsPlayButton);
-                controlsBar.appendChild(backButton);
-                controlsBar.appendChild(controlsTimeLabel);
-                controlsBar.appendChild(forwardButton);
-                controlsBar.appendChild(controlsFullscreenButton);
-                controlsOverlay.appendChild(controlsCenterButton);
-                controlsOverlay.appendChild(controlsBar);
-                appendEarly(controlsOverlay);
-
-                bindControlButton(controlsCenterButton,
-                    toggleControlPlayback);
-                bindControlButton(controlsPlayButton,
-                    toggleControlPlayback);
-                bindControlButton(backButton, function (event) {
-                    seekControlVideo(-10, event);
-                });
-                bindControlButton(forwardButton, function (event) {
-                    seekControlVideo(10, event);
-                });
-                bindControlButton(controlsFullscreenButton,
-                    function (event) {
-                        stopControlEvent(event);
-                        setControlFullscreen(!controlFullscreenActive(),
-                            'bb10-controls-button');
-                        updateControlOverlay();
-                    });
-
-                controlsOverlay.addEventListener('touchstart',
-                    function (event) {
-                        if (event.target !== controlsOverlay)
-                            return;
-                        var touch = event.touches && event.touches[0];
-                        controlsTapStartX = touch ? Number(touch.clientX) : 0;
-                        controlsTapStartY = touch ? Number(touch.clientY) : 0;
-                        controlsTapMoved = false;
-                        try { event.stopPropagation(); } catch (ignore) {}
-                    }, true);
-                controlsOverlay.addEventListener('touchmove',
-                    function (event) {
-                        if (event.target !== controlsOverlay)
-                            return;
-                        var touch = event.touches && event.touches[0];
-                        if (touch && (Math.abs(Number(touch.clientX) -
-                                controlsTapStartX) > 10 ||
-                                Math.abs(Number(touch.clientY) -
-                                controlsTapStartY) > 10))
-                            controlsTapMoved = true;
-                        try { event.stopPropagation(); } catch (ignore) {}
-                    }, true);
-                controlsOverlay.addEventListener('touchend',
-                    function (event) {
-                        if (event.target !== controlsOverlay)
-                            return;
-                        try { event.stopPropagation(); } catch (ignore) {}
-                        controlsLastTouchMs = Date.now();
-                        if (controlsTapMoved)
-                            return;
-                        try { event.preventDefault(); } catch (ignoreAgain) {}
-                        controlsState.backgroundTaps++;
-                        setControlsVisible(!controlsState.overlayVisible);
-                        if (controlsState.overlayVisible)
-                            scheduleControlsAutoHide(controlsOwnedVideo);
-                    }, true);
-                controlsOverlay.addEventListener('click', function (event) {
-                    if (event.target !== controlsOverlay)
-                        return;
-                    stopControlEvent(event);
-                    if (Date.now() - controlsLastTouchMs < 650)
-                        return;
-                    controlsState.backgroundTaps++;
-                    setControlsVisible(!controlsState.overlayVisible);
-                    if (controlsState.overlayVisible)
-                        scheduleControlsAutoHide(controlsOwnedVideo);
-                }, false);
-                documentRef.addEventListener('keydown', function (event) {
-                    var key = String(event && (event.key || event.keyIdentifier)
-                        || '');
-                    var keyCode = Number(event && event.keyCode || 0);
-                    if (controlFullscreenActive() &&
-                            (key === 'Escape' || key === 'Esc' ||
-                             keyCode === 27)) {
-                        stopControlEvent(event);
-                        setControlFullscreen(false,
-                            'bb10-controls-escape');
-                        updateControlOverlay();
-                    }
-                }, true);
-                return true;
-            }
-
-            function detachControlOverlay(expectedVideo) {
-                if (expectedVideo && controlsOwnedVideo !== expectedVideo)
-                    return;
-                cancelControlsAutoHide();
-                if (controlsOverlay)
-                    controlsOverlay.style.setProperty(
-                        'display', 'none', 'important');
-                controlsState.overlayAttached = false;
-                if (controlFullscreenActive())
-                    setControlFullscreen(false, 'bb10-controls-detach');
-            }
-
-            function overlapsPlayer(node, playerRect) {
-                if (!playerRect || playerRect.width <= 0 ||
-                        playerRect.height <= 0)
-                    return false;
-                var rect;
-                try { rect = node.getBoundingClientRect(); }
-                catch (ignoreRect) { return false; }
-                if (!rect || rect.width <= 0 || rect.height <= 0 ||
-                        rect.right <= playerRect.left ||
-                        rect.left >= playerRect.right ||
-                        rect.bottom <= playerRect.top ||
-                        rect.top >= playerRect.bottom)
-                    return false;
-                return true;
-            }
-
-            function inspectControlTree(root, result, visited) {
-                if (!root || visited.indexOf(root) >= 0)
-                    return;
-                visited.push(root);
-                var nodes = [];
-                try {
-                    /* Do not scan every player descendant. Progress and
-                     * thumbnail trees are large on old WebKit and are not
-                     * control evidence. Include the known custom hosts only
-                     * so their open shadow roots can still be inspected. */
-                    nodes = root.querySelectorAll ? root.querySelectorAll(
-                        'button,input,[role="button"],[role="slider"],' +
-                        '.ytp-progress-bar,.ytp-scrubber-container,' +
-                        '.player-progress,.scrubber,.timeline,' +
-                        'ytm-custom-control,ytm-watch-player-controls,' +
-                        'ytm-player-controls') : [];
-                } catch (ignoreQuery) {}
-                for (var index = 0; index < nodes.length; index++) {
-                    var node = nodes[index];
-                    var name = String(node.nodeName || '').toLowerCase();
-                    var role = String(node.getAttribute &&
-                        node.getAttribute('role') || '').toLowerCase();
-                    var className = ' ' + String(node.className || '') + ' ';
-                    var interactive = name === 'button' || name === 'input' ||
-                        role === 'button' || role === 'slider';
-                    var seek = role === 'slider' || name === 'input' &&
-                        String(node.type || '').toLowerCase() === 'range' ||
-                        / (?:ytp-progress-bar|ytp-scrubber-container|player-progress|scrubber|timeline) /.test(
-                            className);
-                    if (interactive)
-                        result.interactive++;
-                    if (seek)
-                        result.seek++;
-                    try {
-                        if (node.shadowRoot)
-                            inspectControlTree(node.shadowRoot, result, visited);
-                    } catch (ignoreShadowRoot) {}
-                }
-            }
-
-            function youtubeLargePlayButtonVisible(playerRect, playerRoot) {
-                var button = null;
-                try {
-                    button = playerRoot && playerRoot.querySelector(
-                        '.ytp-large-play-button');
-                } catch (ignoreLargePlayQuery) {}
-                if (!button || !overlapsPlayer(button, playerRect))
-                    return false;
-                try {
-                    if (button.hasAttribute('hidden') ||
-                            button.getAttribute('aria-hidden') === 'true')
-                        return false;
-                    var style = window.getComputedStyle ?
-                        window.getComputedStyle(button) : null;
-                    if (style && (style.display === 'none' ||
-                            style.visibility === 'hidden' ||
-                            parseFloat(style.opacity) <= 0))
-                        return false;
-                } catch (ignoreLargePlayStyle) {}
-                return true;
-            }
-
-            function youtubeOwnControlsReady() {
-                var result = {
-                    interactive: 0,
-                    seek: 0
-                };
-                var roots = [];
-                var playerRect = null;
-                var playerRoot = null;
-                try {
-                    playerRoot = documentRef.querySelector(
-                        '[data-bb10-youtube-player-surface-b263="active"]');
-                    if (playerRoot)
-                        playerRect = playerRoot.getBoundingClientRect();
-                } catch (ignorePlayerRect) {}
-                var youtubeLargePlayVisible =
-                    youtubeLargePlayButtonVisible(playerRect, playerRoot);
-                try {
-                    var desktopChrome = playerRoot &&
-                        playerRoot.querySelector(
-                            '.ytp-chrome-bottom,.ytp-chrome-controls');
-                    if (desktopChrome)
-                        roots.push(desktopChrome);
-                } catch (ignoreDesktopChrome) {}
-                try {
-                    var mobileControls = playerRoot &&
-                        playerRoot.querySelector('#player-control-container');
-                    if (mobileControls)
-                        roots.push(mobileControls);
-                } catch (ignoreMobileControls) {}
-                for (var index = 0; index < roots.length; index++)
-                    inspectControlTree(roots[index], result, []);
-                controlsState.youtubeInteractiveCount = result.interactive;
-                controlsState.youtubeSeekCount = result.seek;
-                controlsState.youtubeLargePlayVisible =
-                    youtubeLargePlayVisible;
-                /* A full YouTube controller has a seek surface plus a
-                 * transport button. Its momentary geometry does not decide
-                 * ownership: B259 anchors the control host to the player slot
-                 * below, while this test decides only whether real controls
-                 * exist. Four or more interactive descendants is the
-                 * conservative fallback for revisions whose seek surface is
-                 * hidden in a closed custom-element root. The empty WPE host
-                 * has zero of both. YouTube's visible large-play button is
-                 * itself a page-owned transport control, so it also selects
-                 * YouTube ownership and suppresses HTMLVideoElement controls.
-                 * The empty sibling control host is made hit-test transparent
-                 * below so it cannot intercept this button's real click. */
-                return youtubeLargePlayVisible ||
-                    result.interactive > 0 && result.seek > 0 ||
-                    result.interactive >= 4;
-            }
-
-            function applyOwner(video, youtubeOwnsControls) {
+            function suppressStandardWebKitControls(video) {
                 if (!isYouTubePlayerVideo(video) ||
                         !video.hasAttribute(
                             'data-bb10-youtube-native-video-b263'))
-                    return;
+                    return false;
+                var changed = false;
                 try {
-                    rememberB263VideoControls(video);
-                    if (video.controls)
+                    if (video.controls) {
                         video.controls = false;
-                    if (video.hasAttribute('controls'))
+                        changed = true;
+                    }
+                    if (video.hasAttribute('controls')) {
                         video.removeAttribute('controls');
-                } catch (ignoreControlsMutation) {}
-                ensureControlOverlay();
-                updateControlOverlay();
+                        changed = true;
+                    }
+                } catch (ignoreControlSuppression) {
+                    return false;
+                }
+                if (changed)
+                    controlsState.htmlControlsSuppressed++;
+                return true;
             }
 
-            function evaluateControlOwner() {
+            function bindControlsObserver(target, discover) {
+                var nextTarget = target || (discover ?
+                    documentRef.documentElement : null);
+                if (controlsObservedTarget === nextTarget)
+                    return;
+                if (controlsObserver) {
+                    try { controlsObserver.disconnect(); }
+                    catch (ignoreDisconnect) {}
+                }
+                controlsObserver = null;
+                controlsObservedTarget = nextTarget;
+                if (!nextTarget || !controlsMutationObserverConstructor) {
+                    controlsState.observer = nextTarget ?
+                        'event-only' : 'idle';
+                    return;
+                }
+                try {
+                    controlsObserver =
+                        new controlsMutationObserverConstructor(function () {
+                            scheduleEvaluation(0);
+                        });
+                    if (target) {
+                        controlsObserver.observe(target, {
+                            attributes: true,
+                            attributeFilter: ['controls']
+                        });
+                        controlsState.observer =
+                            'selected-video-controls-only';
+                    } else {
+                        controlsObserver.observe(nextTarget, {
+                            childList: true,
+                            subtree: true
+                        });
+                        controlsState.observer =
+                            'eligible-route-discovery-only';
+                    }
+                } catch (ignoreObserver) {
+                    controlsObserver = null;
+                    controlsState.observer = 'event-only';
+                }
+            }
+
+            function evaluateControlsPolicy() {
                 evaluationTimer = 0;
                 evaluationDueAt = 0;
                 if (refreshYouTubePlaybackSurfacePolicy)
                     refreshYouTubePlaybackSurfacePolicy(
-                        'adaptive-controls-evaluation');
-                bindControlObservationRoot();
+                        'page-controls-evaluation');
                 var playbackState = youtubePlaybackSurfacePolicy ||
                     window.__bb10YouTubePlaybackSurfacePolicy;
-                var navigationPending = !!(playbackState &&
-                    playbackState.navigationPending);
-                var policyRouteActive = !!(playbackState &&
+                var routeActive = !!(playbackState &&
                     playbackState.routeActive &&
-                    !navigationPending);
-                var discoveryRouteActive = !!(playbackState &&
-                    playbackState.routeActive &&
-                    (!navigationPending ||
-                     playbackState.navigationAwaitingFreshMedia));
-                var routeActive = !!(policyRouteActive &&
+                    !playbackState.navigationPending &&
                     playbackState.viewport === 'visible');
                 var routeKey = playbackState ?
                     String(playbackState.routeKey || '') : '';
-                var selectionGeneration = playbackState ?
-                    Number(playbackState.selectionGeneration || 0) : 0;
                 var video = null;
-                var youtubeOwnsControls = false;
-                var owner = 'pending';
-                var now = Date.now();
-                var remainingGrace = 0;
-                var newControlEpoch = false;
-                try {
-                    video = documentRef.querySelector(
-                        'video[data-bb10-youtube-native-video-b263="active"]');
-                } catch (ignoreSelectedVideo) {}
-                routeActive = routeActive && !!video;
-                newControlEpoch = !!(routeActive &&
-                    (controlsGraceRouteKey !== routeKey ||
-                     controlsGraceVideo !== video ||
-                     controlsGraceSelectionGeneration !==
-                        selectionGeneration ||
-                     controlsGraceMediaGeneration !==
-                        controlsMediaGeneration));
-                bindDiscoveryObservation(!!(discoveryRouteActive &&
-                    (playbackState.fullscreen ||
-                     !playbackState.scrolling &&
-                        Number(playbackState.scrollOffset || 0) <= 2)));
-                if (!routeActive || controlsOwnedVideo &&
-                        (controlsOwnedVideo !== video ||
-                         controlsGraceRouteKey !== routeKey ||
-                         newControlEpoch))
-                    restoreYouTubeAdaptiveControls();
-                controlsState.routeActive = routeActive;
+                if (routeActive) {
+                    try {
+                        video = documentRef.querySelector(
+                            'video[data-bb10-youtube-native-video-b263="active"]');
+                    } catch (ignoreSelectedVideo) {}
+                }
+                if (!video || !suppressStandardWebKitControls(video)) {
+                    selectedVideo = null;
+                    controlsState.routeActive = routeActive;
+                    controlsState.routeKey = routeKey;
+                    controlsState.selectedVideo = 'missing';
+                    controlsState.owner = routeActive ?
+                        'pending' : 'inactive';
+                    writeControlOwner(false);
+                    bindControlsObserver(null, routeActive);
+                    return;
+                }
+                selectedVideo = video;
+                controlsState.routeActive = true;
                 controlsState.routeKey = routeKey;
-                controlsState.matchedVideos = video ? 1 : 0;
-
-                if (!routeActive) {
-                    controlsPinnedVideo = null;
-                    controlsPinnedMediaGeneration = -1;
-                    controlsPinnedOwner = '';
-                    controlsGraceRouteKey = '';
-                    controlsGraceVideo = null;
-                    controlsGraceSelectionGeneration = -1;
-                    controlsGraceMediaGeneration = -1;
-                    controlsState.fallbackGraceUntilMs = 0;
-                    controlsState.fallbackGraceRemainingMs = 0;
-                    controlsState.fallbackDeferred = false;
-                    controlsState.youtubeInteractiveCount = 0;
-                    controlsState.youtubeSeekCount = 0;
-                    controlsState.youtubeLargePlayVisible = false;
-                    detachControlOverlay();
-                } else {
-                    if (newControlEpoch) {
-                        controlsPinnedVideo = null;
-                        controlsPinnedMediaGeneration = -1;
-                        controlsPinnedOwner = '';
-                        controlsGraceRouteKey = routeKey;
-                        controlsGraceVideo = video;
-                        controlsGraceSelectionGeneration =
-                            selectionGeneration;
-                        controlsGraceMediaGeneration =
-                            controlsMediaGeneration;
-                        controlsState.fallbackGraceUntilMs = now;
-                    }
-                    youtubeOwnsControls = false;
-                    remainingGrace = 0;
-                    controlsState.fallbackGraceRemainingMs = 0;
-                    controlsState.fallbackDeferred = false;
-                    owner = 'bb10';
-                    controlsPinnedVideo = video;
-                    controlsPinnedMediaGeneration = controlsMediaGeneration;
-                    controlsPinnedOwner = owner;
-                }
-                controlsState.ownerPinned = !!(video &&
-                    controlsPinnedVideo === video && controlsPinnedOwner);
-                var controlHostState =
-                    navigationPending ? 'pending-navigation' :
-                    !routeActive ? 'inactive' :
-                    owner === 'pending' ? 'pending' :
-                    owner === 'bb10' ? 'bb10' :
-                    controlsState.youtubeInteractiveCount > 0 ||
-                    controlsState.youtubeSeekCount > 0 ?
-                        'interactive' : 'empty';
-                if (controlsState.owner !== owner) {
-                    controlsState.owner = owner;
-                    controlsState.ownerSwitches++;
-                }
-                controlsState.youtubeControlHostState = controlHostState;
-                try {
-                    documentRef.documentElement.setAttribute(
-                        'data-bb10-youtube-controls-owner', owner);
-                    documentRef.documentElement.setAttribute(
-                        'data-bb10-youtube-control-host', controlHostState);
-                } catch (ignoreOwnerMarker) {}
-                if (routeActive && owner !== 'pending')
-                    applyOwner(video, youtubeOwnsControls);
-                if (routeActive && owner === 'pending')
-                    scheduleEvaluation(Math.max(50, remainingGrace));
+                controlsState.selectedVideo = 'active';
+                controlsState.owner = 'youtube';
+                writeControlOwner(true);
+                bindControlsObserver(video, false);
             }
 
             function scheduleEvaluation(delay) {
-                var actualDelay = typeof delay === 'number' &&
-                    isFinite(delay) ? Math.max(0, Math.round(delay)) : 50;
-                var dueAt = Date.now() + actualDelay;
+                delay = Math.max(0, Number(delay) || 0);
+                var dueAt = Date.now() + delay;
                 if (evaluationTimer && evaluationDueAt <= dueAt)
                     return;
                 if (evaluationTimer)
                     clearTimeout(evaluationTimer);
                 evaluationDueAt = dueAt;
-                evaluationTimer = setTimeout(evaluateControlOwner,
-                    actualDelay);
+                evaluationTimer = setTimeout(evaluateControlsPolicy, delay);
             }
 
-            function findControlObservationRoot() {
-                try {
-                    var surface = documentRef.querySelector(
-                        '[data-bb10-youtube-player-surface-b263="active"]');
-                    return surface && (surface.querySelector(
-                        '#player-control-container,.ytp-chrome-bottom,' +
-                        '.ytp-chrome-controls') || surface);
-                } catch (ignoreObservationRoot) {}
-                return null;
-            }
-
-            function bindDiscoveryObservation(active) {
-                if (!controlsDiscoveryObserver)
-                    return;
-                var nextTarget = null;
-                var nextSurface = null;
-                if (active) {
-                    try {
-                        nextSurface =
-                            documentRef.querySelector(
-                            '[data-bb10-youtube-player-surface-b263="active"]');
-                        nextTarget = nextSurface && nextSurface.parentNode ||
-                            documentRef.documentElement;
-                    } catch (ignoreDiscoveryTarget) {
-                        nextTarget = documentRef.documentElement;
-                    }
-                }
-                if (nextTarget === controlsDiscoveryTarget &&
-                        nextSurface === controlsDiscoverySurface)
-                    return;
-                try { controlsDiscoveryObserver.disconnect(); }
-                catch (ignoreDiscoveryDisconnect) {}
-                controlsDiscoveryTarget = nextTarget;
-                controlsDiscoverySurface = nextSurface;
-                if (!nextTarget) {
-                    controlsState.observer = 'inactive-route';
-                    return;
-                }
-                try {
-                    controlsDiscoveryObserver.observe(nextTarget, {
-                        childList: true,
-                        subtree: nextTarget === documentRef.documentElement
-                    });
-                    if (nextSurface && nextSurface !== nextTarget)
-                        controlsDiscoveryObserver.observe(nextSurface, {
-                            childList: true,
-                            subtree: false
-                        });
-                    controlsState.observer = controlsObservationRoot ?
-                        'player-root-local-plus-parent-discovery' :
-                        'active-route-player-root-discovery';
-                } catch (ignoreDiscoveryObserve) {
-                    controlsDiscoveryTarget = null;
-                }
-            }
-
-            function bindControlObservationRoot() {
-                if (!controlsMutationObserverConstructor)
-                    return;
-                var nextRoot = findControlObservationRoot();
-                if (nextRoot === controlsObservationRoot) {
-                    if (!nextRoot)
-                        controlsState.observer = 'player-root-discovery';
-                    return;
-                }
-                if (controlsObserver) {
-                    try { controlsObserver.disconnect(); }
-                    catch (ignoreDisconnect) {}
-                    controlsObserver = null;
-                }
-                controlsObservationRoot = nextRoot;
-                if (!nextRoot) {
-                    controlsState.observer = 'player-root-discovery';
-                    return;
-                }
-                controlsObserver = new controlsMutationObserverConstructor(
-                    scheduleEvaluation);
-                controlsObserver.observe(nextRoot, {
-                    childList: true,
-                    subtree: true,
-                    attributes: true,
-                    attributeFilter: ['controls', 'class', 'hidden',
-                        'aria-hidden']
-                });
-                controlsState.observer =
-                    'player-root-local-plus-child-discovery';
-            }
-
-            function startAdaptiveControls() {
-                if (controlsState.observer !== 'pending' ||
-                        !documentRef.documentElement)
-                    return;
-                var MutationObserverConstructor = window.MutationObserver ||
-                    window.WebKitMutationObserver;
-                if (MutationObserverConstructor) {
-                    controlsMutationObserverConstructor =
-                        MutationObserverConstructor;
-                    /* Structural discovery runs only on an eligible playback
-                     * route. Once the selected surface exists, observe its
-                     * immediate parent rather than the whole YouTube document;
-                     * attribute churn remains local to the selected root. */
-                    controlsDiscoveryObserver =
-                        new MutationObserverConstructor(scheduleEvaluation);
-                    bindControlObservationRoot();
-                } else {
-                    controlsFallbackTimer = setInterval(
-                        evaluateControlOwner, 1000);
-                    controlsState.observer = 'one-second-fallback';
-                }
-                evaluateControlOwner();
-            }
-
-            function handleMediaEpoch(event) {
-                if (isYouTubePlayerVideo(event && event.target)) {
-                    controlsMediaGeneration++;
-                    controlsState.mediaGeneration =
-                        controlsMediaGeneration;
-                }
-                scheduleEvaluation(0);
-            }
-
-            function handleControlPlaybackState(event) {
-                if (!controlsOwnedVideo || event && event.target !==
-                        controlsOwnedVideo)
-                    return;
-                updateControlOverlay();
-                if (event && event.type === 'playing')
-                    scheduleControlsAutoHide(controlsOwnedVideo);
-                else if (event && (event.type === 'pause' ||
-                        event.type === 'ended')) {
-                    cancelControlsAutoHide();
-                    setControlsVisible(true);
-                }
-            }
-
-            var mediaEpochEvents = ['loadstart', 'emptied'];
-            var mediaEvents = ['loadedmetadata', 'loadeddata', 'play',
-                'playing', 'pause', 'ended'];
-            scheduleYouTubeAdaptiveControls = scheduleEvaluation;
-            for (var epochIndex = 0; epochIndex < mediaEpochEvents.length;
-                    epochIndex++)
-                documentRef.addEventListener(mediaEpochEvents[epochIndex],
-                    handleMediaEpoch, true);
+            scheduleYouTubePageControls = scheduleEvaluation;
+            var mediaEvents = ['loadstart', 'emptied', 'loadedmetadata',
+                'loadeddata', 'play', 'playing', 'pause', 'ended'];
             for (var eventIndex = 0; eventIndex < mediaEvents.length;
-                    eventIndex++) {
+                    eventIndex++)
                 documentRef.addEventListener(mediaEvents[eventIndex],
                     scheduleEvaluation, true);
-                documentRef.addEventListener(mediaEvents[eventIndex],
-                    handleControlPlaybackState, true);
-            }
-            documentRef.addEventListener('timeupdate',
-                handleControlPlaybackState, true);
-            documentRef.addEventListener('durationchange',
-                handleControlPlaybackState, true);
             documentRef.addEventListener('yt-navigate-start', function () {
+                releaseSelectedVideo();
                 scheduleEvaluation(0);
             }, true);
             documentRef.addEventListener('yt-navigate-finish', function () {
@@ -3765,9 +2936,10 @@
                 scheduleEvaluation(0);
             }, false);
             if (documentRef.readyState === 'loading')
-                documentRef.addEventListener('DOMContentLoaded',
-                    startAdaptiveControls, false);
-            startAdaptiveControls();
+                documentRef.addEventListener('DOMContentLoaded', function () {
+                    scheduleEvaluation(0);
+                }, false);
+            scheduleEvaluation(0);
         }
 
         if (!messageHandler) {
@@ -3826,10 +2998,6 @@
                     'html[data-bb10-youtube-playback-route="active"]' +
                     '[data-bb10-youtube-player-viewport="visible"]' +
                     '[data-bb10-youtube-player-fullscreen="true"] ';
-                var emptyControlScope =
-                    'html[data-bb10-youtube-playback-route="active"]' +
-                    '[data-bb10-youtube-player-viewport="visible"]' +
-                    '[data-bb10-youtube-control-host="empty"] ';
                 nativeGeometryStyle.textContent =
                     /* BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1: every rule
                      * requires the exact playback-route/root-viewport marker
@@ -3939,24 +3107,6 @@
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'margin:0!important;transform:none!important;}' +
-                    /* BB10_YOUTUBE_EMPTY_CONTROL_HOST_PASSTHROUGH_B259_R5:
-                     * YouTube's current WPE shell creates an empty mobile
-                     * control host as a sibling above #player. Its full-size
-                     * box otherwise intercepts the click intended for the
-                     * real .ytp-large-play-button below it. Keep YouTube's
-                     * own button and thumbnail untouched; only make the
-                     * proven-empty host transparent to hit testing. If the
-                     * host later gains controls, the observer switches this
-                     * marker to interactive and normal hit testing resumes. */
-                    emptyControlScope + selectedSurface +
-                        ' #player-control-container,' +
-                    emptyControlScope + selectedSurface +
-                        ' #player-control-container>' +
-                    'ytm-custom-control,' +
-                    emptyControlScope + selectedSurface +
-                        ' #player-control-container ' +
-                    'ytm-watch-player-controls{' +
-                    'pointer-events:none!important;}' +
                     layoutSurfaceScope + selectedSurface + ' #movie_player,' +
                     layoutSurfaceScope + selectedSurface +
                         ' .html5-video-container{' +
@@ -3979,11 +3129,7 @@
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
                     'background:transparent!important;' +
-                    'transform:none!important;object-fit:contain!important;' +
-                    /* BB10_YOUTUBE_TAP_GEOMETRY_ISOLATION_B265_R4: the
-                     * selected video is still rendered by WebCore/QNX, but
-                     * touch belongs only to the stable overlay above it. */
-                    'pointer-events:none!important;}' +
+                    'transform:none!important;object-fit:contain!important;}' +
                     activeSurfaceScope + selectedSurface +
                         ' #movie_player.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay,' +
@@ -4025,10 +3171,10 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'canonical-outer-route-viewport-native-underlay-b265-r4';
+                    'canonical-outer-route-viewport-native-underlay-b265-r5';
                 nativeState.youtubeControlsPolicy =
-                    'active-route-bb10-dom-controls-b265-r4';
-                installYouTubeAdaptiveVideoControls();
+                    'youtube-page-controls-only-b265-r5';
+                installYouTubePageOwnedControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
             window.__bb10NativeMediaBridge = nativeState;
