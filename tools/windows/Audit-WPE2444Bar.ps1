@@ -2340,7 +2340,7 @@ if ($ExpectedBuildId -ge 202) {
             "'#player-container-id #player{' +",
             "'#player-control-container{' +",
             "'video.html5-main-video{' +",
-            "'object-fit:contain!important;}' +"
+            "object-fit:contain!important;}' +"
         )) {
             if ($b266StyleText.IndexOf(
                     $b266StyleRequired,
