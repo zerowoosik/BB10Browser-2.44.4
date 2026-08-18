@@ -183,7 +183,7 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'navigationAwaitingFreshMedia'," +
     [Environment]::NewLine +
-    "                'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1'," +
+    "                'data-bb10-youtube-controls-fullscreen'," +
     [Environment]::NewLine +
     "                'function installYouTubeAdaptiveVideoControls()'," +
     [Environment]::NewLine +
