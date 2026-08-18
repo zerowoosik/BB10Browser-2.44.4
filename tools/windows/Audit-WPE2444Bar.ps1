@@ -2238,7 +2238,8 @@ if ($ExpectedBuildId -ge 202) {
                 )
             }
         }
-    } elseif ($ExpectedBuildId -eq 266) {
+    } elseif ($ExpectedBuildId -eq 266 -or $ExpectedBuildId -eq 267) {
+        $b266AuditLabel = "B$ExpectedBuildId"
         $b266RequiredYouTubeTokens = @(
             '__bb10_youtube_native_media_geometry',
             'BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1',
@@ -2253,10 +2254,6 @@ if ($ExpectedBuildId -ge 202) {
             'function playerSlotIntersectsViewport(slot) {',
             'visibleRight - visibleLeft < 2',
             'visibleBottom - visibleTop < 2',
-            'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B266_R1',
-            'stable-route-intersection-native-underlay-b266-r1',
-            'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5',
-            "policy: 'youtube-page-controls-only-b265-r5'",
             'function installYouTubePageOwnedControls() {',
             'BB10_YOUTUBE_INLINE_PLAYBACK_B266_R1',
             'video.playsInline = true;',
@@ -2268,11 +2265,8 @@ if ($ExpectedBuildId -ge 202) {
             'controlsCreated: 0',
             'mediaMethodCalls: 0',
             'fullscreenMethodCalls: 0',
-            'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B266_R1',
-            'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B266_R1',
             'function installYouTubeFullscreenStateSync() {',
             "youtubePlaybackRouteKind() !== 'inactive' &&",
-            'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
             'data-bb10-youtube-playback-route',
             'data-bb10-youtube-playback-kind',
             'data-bb10-youtube-playback-id',
@@ -2281,11 +2275,34 @@ if ($ExpectedBuildId -ge 202) {
             'navigationAwaitingFreshMedia',
             'installYouTubePageOwnedControls();'
         )
+        if ($ExpectedBuildId -eq 266) {
+            $b266RequiredYouTubeTokens += @(
+                'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B266_R1',
+                'stable-route-intersection-native-underlay-b266-r1',
+                'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5',
+                "policy: 'youtube-page-controls-only-b265-r5'",
+                'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B266_R1',
+                'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B266_R1',
+                'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1'
+            )
+        } else {
+            $b266RequiredYouTubeTokens += @(
+                'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
+                'selected-video-only-page-layout-owned-b267-r1',
+                'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
+                "policy: 'youtube-page-controls-only-b267-r1'",
+                'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
+                'function suppressAllPlayerVideoControls() {',
+                'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1',
+                'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B267_R1',
+                'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1'
+            )
+        }
         foreach ($b266RequiredYouTubeToken in $b266RequiredYouTubeTokens) {
             if ($integrationText.IndexOf(
                     $b266RequiredYouTubeToken,
                     [StringComparison]::Ordinal) -lt 0) {
-                throw "B266 integration is missing: $b266RequiredYouTubeToken"
+                throw "$b266AuditLabel integration is missing: $b266RequiredYouTubeToken"
             }
         }
 
@@ -2300,7 +2317,7 @@ if ($ExpectedBuildId -ge 202) {
         } else { -1 }
         if ($b266IntersectionStart -lt 0 -or
                 $b266IntersectionEnd -le $b266IntersectionStart) {
-            throw 'B266 player viewport-intersection block is missing'
+            throw "$b266AuditLabel player viewport-intersection block is missing"
         }
         $b266IntersectionText = $integrationText.Substring(
             $b266IntersectionStart,
@@ -2313,7 +2330,7 @@ if ($ExpectedBuildId -ge 202) {
             if ($b266IntersectionText.IndexOf(
                     $b266IntersectionForbidden,
                     [StringComparison]::Ordinal) -ge 0) {
-                throw "B266 viewport intersection retained a binary top-offset gate: $b266IntersectionForbidden"
+                throw "$b266AuditLabel viewport intersection retained a binary top-offset gate: $b266IntersectionForbidden"
             }
         }
 
@@ -2326,39 +2343,66 @@ if ($ExpectedBuildId -ge 202) {
                 [StringComparison]::Ordinal)
         } else { -1 }
         if ($b266StyleStart -lt 0 -or $b266StyleEnd -le $b266StyleStart) {
-            throw 'B266 stable route-scoped geometry block is missing'
+            throw "$b266AuditLabel route-scoped geometry block is missing"
         }
         $b266StyleText = $integrationText.Substring(
             $b266StyleStart, $b266StyleEnd - $b266StyleStart)
-        foreach ($b266StyleRequired in @(
-            'nativeGeometryStyle.textContent =',
-            "'#player-container-id{' +",
-            "'height:56.25vw!important;' +",
-            "body:not([faux-fullscreen=true])",
-            "body[faux-fullscreen=true]",
-            "'width:100vw!important;height:100vh!important;' +",
-            "'#player-container-id #player{' +",
-            "'#player-control-container{' +",
-            "'video.html5-main-video{' +",
-            "object-fit:contain!important;}' +"
-        )) {
+        $b266StyleRequiredTokens = if ($ExpectedBuildId -eq 266) {
+            @(
+                'nativeGeometryStyle.textContent =',
+                "'#player-container-id{' +",
+                "'height:56.25vw!important;' +",
+                "body:not([faux-fullscreen=true])",
+                "body[faux-fullscreen=true]",
+                "'width:100vw!important;height:100vh!important;' +",
+                "'#player-container-id #player{' +",
+                "'#player-control-container{' +",
+                "'video.html5-main-video{' +",
+                "object-fit:contain!important;}' +"
+            )
+        } else {
+            @(
+                'nativeGeometryStyle.textContent =',
+                'var selectedSurfaceScope = playbackScope +',
+                'var selectedVideoScope = playbackScope +',
+                'data-bb10-youtube-player-surface-b263="active"',
+                'data-bb10-youtube-native-video-b263="active"',
+                "selectedVideoScope + '{' +",
+                'video::-webkit-media-controls',
+                'video::-webkit-media-controls-panel',
+                "object-fit:contain!important;}' +"
+            )
+        }
+        foreach ($b266StyleRequired in $b266StyleRequiredTokens) {
             if ($b266StyleText.IndexOf(
                     $b266StyleRequired,
                     [StringComparison]::Ordinal) -lt 0) {
-                throw "B266 stable geometry style is missing: $b266StyleRequired"
+                throw "$b266AuditLabel geometry style is missing: $b266StyleRequired"
             }
         }
-        foreach ($b266StyleForbidden in @(
-            'selectedSurface +',
+        $b266StyleForbiddenTokens = @(
             'visibleSurfaceScope',
             'data-bb10-youtube-player-viewport="visible"',
             'data-bb10-youtube-flow-slot-b265="parked"',
             'background:#000!important'
-        )) {
+        )
+        if ($ExpectedBuildId -eq 266) {
+            $b266StyleForbiddenTokens += 'selectedSurface +'
+        } else {
+            $b266StyleForbiddenTokens += @(
+                'height:56.25vw!important',
+                'width:100vw!important;height:100vh!important',
+                '#player-control-container{',
+                'body[faux-fullscreen=true]',
+                'fullscreenSurfaceScope',
+                'watchScope +'
+            )
+        }
+        foreach ($b266StyleForbidden in $b266StyleForbiddenTokens) {
             if ($b266StyleText.IndexOf(
                     $b266StyleForbidden,
                     [StringComparison]::Ordinal) -ge 0) {
-                throw "B266 stable geometry still toggles on a transient surface state: $b266StyleForbidden"
+                throw "$b266AuditLabel geometry retains a forbidden layout override: $b266StyleForbidden"
             }
         }
 
@@ -2373,7 +2417,7 @@ if ($ExpectedBuildId -ge 202) {
         } else { -1 }
         if ($b266ControlsStart -lt 0 -or
                 $b266ControlsEnd -le $b266ControlsStart) {
-            throw 'B266 page-controls-only block is missing'
+            throw "$b266AuditLabel page-controls-only block is missing"
         }
         $b266ControlsText = $integrationText.Substring(
             $b266ControlsStart, $b266ControlsEnd - $b266ControlsStart)
@@ -2392,7 +2436,7 @@ if ($ExpectedBuildId -ge 202) {
             if ($b266ControlsText.IndexOf(
                     $b266ForbiddenControlAction,
                     [StringComparison]::Ordinal) -ge 0) {
-                throw "B266 page-controls policy performs a forbidden action: $b266ForbiddenControlAction"
+                throw "$b266AuditLabel page-controls policy performs a forbidden action: $b266ForbiddenControlAction"
             }
         }
 
@@ -2407,24 +2451,51 @@ if ($ExpectedBuildId -ge 202) {
         } else { -1 }
         if ($b266FullscreenStart -lt 0 -or
                 $b266FullscreenEnd -le $b266FullscreenStart) {
-            throw 'B266 page-owned fullscreen state block is missing'
+            throw "$b266AuditLabel page-owned fullscreen state block is missing"
         }
         $b266FullscreenText = $integrationText.Substring(
             $b266FullscreenStart,
             $b266FullscreenEnd - $b266FullscreenStart)
-        foreach ($b266FullscreenForbidden in @(
+        $b266FullscreenForbiddenTokens = @(
             'navigationPending',
-            "removeAttribute('faux-fullscreen')",
             "setAttribute('faux-fullscreen'",
             'requestFullscreen(',
             'webkitEnterFullscreen(',
             '.play()',
             '.pause()'
-        )) {
+        )
+        if ($ExpectedBuildId -eq 266) {
+            $b266FullscreenForbiddenTokens +=
+                "removeAttribute('faux-fullscreen')"
+        }
+        foreach ($b266FullscreenForbidden in $b266FullscreenForbiddenTokens) {
             if ($b266FullscreenText.IndexOf(
                     $b266FullscreenForbidden,
                     [StringComparison]::Ordinal) -ge 0) {
-                throw "B266 fullscreen state sync took ownership from YouTube: $b266FullscreenForbidden"
+                throw "$b266AuditLabel fullscreen state sync has a forbidden action: $b266FullscreenForbidden"
+            }
+        }
+        if ($ExpectedBuildId -eq 267) {
+            foreach ($b267FullscreenRequired in @(
+                'var realFullscreenWasActive = false;',
+                'var fullscreenTransitionGeneration = 0;',
+                'function handleFullscreenChange() {',
+                'if (!realFullscreenWasActive) {',
+                'fullscreenTransitionGeneration !== exitGeneration',
+                "body.removeAttribute('faux-fullscreen');",
+                '}, 180);'
+            )) {
+                if ($b266FullscreenText.IndexOf(
+                        $b267FullscreenRequired,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw "B267 guarded fullscreen exit is missing: $b267FullscreenRequired"
+                }
+            }
+            if ([regex]::Matches(
+                    $b266FullscreenText,
+                    [regex]::Escape(
+                        "removeAttribute('faux-fullscreen')")).Count -ne 1) {
+                throw 'B267 stale faux-fullscreen cleanup count mismatch'
             }
         }
 
@@ -2444,7 +2515,7 @@ if ($ExpectedBuildId -ge 202) {
             if ($integrationText.IndexOf(
                     $b266RetiredGlobalToken,
                     [StringComparison]::Ordinal) -ge 0) {
-                throw "B266 integration retains a retired/custom controller: $b266RetiredGlobalToken"
+                throw "$b266AuditLabel integration retains a retired/custom controller: $b266RetiredGlobalToken"
             }
         }
     } elseif ($ExpectedBuildId -ge 263) {
@@ -8037,7 +8108,8 @@ foreach ($e1DefaultSetting in @(
 $b263MainSourceBytes = $null
 $b264MainSourceBytes = $null
 if ($ExpectedBuildId -eq 263 -or $ExpectedBuildId -eq 264 -or
-        $ExpectedBuildId -eq 265 -or $ExpectedBuildId -eq 266) {
+        $ExpectedBuildId -eq 265 -or $ExpectedBuildId -eq 266 -or
+        $ExpectedBuildId -eq 267) {
     $pinnedSplitMainSourceBytes =
         Get-PinnedAppSourceBytes -GitPath 'main.c'
     if ($ExpectedBuildId -eq 263) {
@@ -8510,6 +8582,15 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeOnlyExpectedSha256 =
             'dc1cde2b9ce339a86daa52808e9d522f0dfb5d96719a63bc98134b11db25acb5'
         $splitYouTubeInjectedExpectedBytes = [long]80295
+    } elseif ($ExpectedBuildId -eq 267) {
+        $splitIntegrationExpectedBytes = [long]197637
+        $splitIntegrationExpectedSha256 =
+            'a56fabea7b3b5edf599c66986e66eb3383f2280808ea769b0316706abca94907'
+        $splitLegacyMediaExpectedRemovedBytes = [long]50542
+        $splitYouTubeOnlyExpectedBytes = [long]68973
+        $splitYouTubeOnlyExpectedSha256 =
+            'c394f29233603c56c8ab4533249898a53dfe7cd9043c7b4ac9f1d14e3be867ed'
+        $splitYouTubeInjectedExpectedBytes = [long]76695
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8804,7 +8885,7 @@ if ($ExpectedBuildId -ge 262) {
             'installNativeMediaBridge();',
             'javascriptPlaybackBridge: false'
         )
-    } elseif ($ExpectedBuildId -eq 266) {
+    } elseif ($ExpectedBuildId -eq 266 -or $ExpectedBuildId -eq 267) {
         @(
             'BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1',
             'BB10_YOUTUBE_PLAYBACK_IDENTITY_B263_R1',
@@ -8904,6 +8985,37 @@ if ($ExpectedBuildId -ge 262) {
             'visibility:visible!important',
             'opacity:1!important'
         )
+    } elseif ($ExpectedBuildId -eq 267) {
+        $splitYouTubeRequiredTokens += @(
+            'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1',
+            'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2',
+            'BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3',
+            'BB10_YOUTUBE_PLAYBACK_SURFACE_B266_R1',
+            'BB10_YOUTUBE_PARTIAL_VIEWPORT_B266_R1',
+            'BB10_YOUTUBE_INLINE_PLAYBACK_B266_R1',
+            'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B267_R1',
+            'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1',
+            'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
+            'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
+            'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
+            'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1',
+            'data-bb10-youtube-controls-owner',
+            'data-bb10-youtube-control-host',
+            'selected-video-only-page-layout-owned-b267-r1',
+            'youtube-page-controls-only-b267-r1',
+            'function playerSlotIntersectsViewport(slot) {',
+            'function installYouTubePageOwnedControls() {',
+            'function suppressAllPlayerVideoControls() {',
+            'installYouTubePageOwnedControls();',
+            'video.playsInline = true;',
+            "video.setAttribute('playsinline', '');",
+            "video.setAttribute('webkit-playsinline', '');",
+            'video.controls = false;',
+            "video.removeAttribute('controls');",
+            'video::-webkit-media-controls',
+            'visibility:visible!important',
+            'opacity:1!important'
+        )
     }
     foreach ($b262YouTubeRequiredToken in
             $splitYouTubeRequiredTokens) {
@@ -8938,6 +9050,19 @@ if ($ExpectedBuildId -ge 262) {
         )
         if ($ExpectedBuildId -lt 266) {
             $splitYouTubeForbiddenTokens += 'video.html5-main-video{'
+        }
+        if ($ExpectedBuildId -eq 267) {
+            $splitYouTubeForbiddenTokens += @(
+                '__bb10_media_controls',
+                'toggleFullscreen(state)',
+                "Object.defineProperty(video, 'play'",
+                "Object.defineProperty(video, 'pause'",
+                'height:56.25vw!important',
+                'width:100vw!important;height:100vh!important',
+                '#player-control-container{',
+                'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B266_R1',
+                'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B266_R1'
+            )
         }
         if ($ExpectedBuildId -lt 265) {
             $splitYouTubeForbiddenTokens += @(
@@ -10019,7 +10144,7 @@ if ($ExpectedBuildId -ge 262) {
                 -Patterns @($b264FirstPostDiagnosticLog) `
                 -MustBeAbsent
         }
-    } elseif ($ExpectedBuildId -eq 266) {
+    } elseif ($ExpectedBuildId -eq 266 -or $ExpectedBuildId -eq 267) {
         $b266MainSourceAlgorithm =
             [Security.Cryptography.SHA256]::Create()
         try {
@@ -11125,7 +11250,7 @@ if ($ExpectedBuildId -eq 261) {
     "B263_SITE_BYTES_SAVED_VS_B261=$($b261NativeChromeInjectedBytes - $b262SiteInjectedBytes)"
     "B263_INTEGRATION_BYTES_STRIPPED=$($integrationBytes.LongLength - $b262YouTubeOnlyByteCount)"
 } elseif ($ExpectedBuildId -eq 264 -or $ExpectedBuildId -eq 265 -or
-        $ExpectedBuildId -eq 266) {
+        $ExpectedBuildId -eq 266 -or $ExpectedBuildId -eq 267) {
     $b264OutputLabel = "B$ExpectedBuildId"
     "$($b264OutputLabel)_MAIN_SOURCE_BYTES=$($b264MainSourceBytes.LongLength)"
     "$($b264OutputLabel)_MAIN_SOURCE_SHA256=$b264MainSourceSha256"
