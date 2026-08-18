@@ -1048,6 +1048,18 @@ if ($ExpectedBuildId -ge 200) {
     }
 }
 if ($ExpectedBuildId -ge 236) {
+    $expectedMediaScreenMetricsContract =
+        if ($ExpectedBuildId -ge 264) {
+            'BB10_QNX_MEDIA_SCREEN_METRICS_R1|source=SCREEN_PROPERTY_METRICS|post=SCREEN_WINDOW_METRIC_POST_COUNT|event-post=child-window-lifetime-first-post|decoded-frame=not-guaranteed|reset=on-read|debug-only=1'
+        } else {
+            'BB10_QNX_MEDIA_SCREEN_METRICS_R1|source=SCREEN_PROPERTY_METRICS|post=SCREEN_WINDOW_METRIC_POST_COUNT|event-post=child-first-frame-only|reset=on-read|debug-only=1'
+        }
+    $expectedMediaScreenFirstPostLog =
+        if ($ExpectedBuildId -ge 264) {
+            'GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-window-lifetime-first-post decoded_frame=not-guaranteed fps_counter=0 contract=%s'
+        } else {
+            'GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-first-frame-only fps_counter=0 contract=%s'
+        }
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
         -Patterns @(
@@ -1057,9 +1069,9 @@ if ($ExpectedBuildId -ge 236) {
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
-                'BB10_QNX_MEDIA_SCREEN_METRICS_R1|source=SCREEN_PROPERTY_METRICS|post=SCREEN_WINDOW_METRIC_POST_COUNT|event-post=child-first-frame-only|reset=on-read|debug-only=1',
+                $expectedMediaScreenMetricsContract,
                 'GATE10_MEDIA_SCREEN_METRICS window=%p posts_delta=%lld posts_total=%llu interval_ms=%lld fps_milli=%llu updates_delta=%lld updates_total=%llu visible_ms=%lld visible_total_ms=%llu fully_visible_ms=%lld fully_visible_total_ms=%llu reason=%s contract=%s',
-                'GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-first-frame-only fps_counter=0 contract=%s'
+                $expectedMediaScreenFirstPostLog
             )
     } elseif ($ExpectedFlavor -ceq 'Release') {
         Assert-FileContainsAsciiPatternsLowMemory `
