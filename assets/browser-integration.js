@@ -1941,6 +1941,7 @@
                 scrolling: false,
                 scrollOffset: 0,
                 playerSlot: 'missing',
+                playerSurfaceKind: 'missing',
                 selectedVideo: 'missing',
                 selectionGeneration: 0,
                 playerRect: '',
@@ -1962,6 +1963,7 @@
             var selectedVideo = null;
             var lastPlaybackVideo = null;
             var parkedFlowSurface = null;
+            var parkedPlayerSurface = null;
             var navigationEventPending = false;
             var awaitingFreshMedia = false;
             var navigationStartRouteKey = '';
@@ -2003,7 +2005,14 @@
                             'data-bb10-youtube-flow-surface-b263');
                     } catch (ignoreFlowMarkerRemoval) {}
                 }
+                if (parkedPlayerSurface) {
+                    try {
+                        parkedPlayerSurface.removeAttribute(
+                            'data-bb10-youtube-flow-slot-b265');
+                    } catch (ignoreFlowSlotMarkerRemoval) {}
+                }
                 parkedFlowSurface = null;
+                parkedPlayerSurface = null;
                 state.flowSurfaceParked = false;
             }
 
@@ -2012,13 +2021,20 @@
                 var nextFlowSurface = parkForFlow ?
                     (selectedSurface ? playerFlowSurface(selectedSurface) :
                         parkedFlowSurface) : null;
-                if (parkedFlowSurface !== nextFlowSurface)
+                var nextPlayerSurface = parkForFlow ?
+                    (selectedSurface || parkedPlayerSurface) : null;
+                if (parkedFlowSurface !== nextFlowSurface ||
+                        parkedPlayerSurface !== nextPlayerSurface)
                     clearParkedFlowSurface();
                 if (nextFlowSurface) {
                     parkedFlowSurface = nextFlowSurface;
+                    parkedPlayerSurface = nextPlayerSurface;
                     try {
                         parkedFlowSurface.setAttribute(
                             'data-bb10-youtube-flow-surface-b263', 'parked');
+                        if (parkedPlayerSurface)
+                            parkedPlayerSurface.setAttribute(
+                                'data-bb10-youtube-flow-slot-b265', 'parked');
                         state.flowSurfaceParked = true;
                     } catch (ignoreFlowMarker) {
                         clearParkedFlowSurface();
@@ -2037,9 +2053,12 @@
                     try {
                         selectedSurface.removeAttribute(
                             'data-bb10-youtube-player-surface-b263');
+                        selectedSurface.removeAttribute(
+                            'data-bb10-youtube-player-surface-b265');
                     } catch (ignoreSurfaceMarkerRemoval) {}
                     selectedSurface = null;
                 }
+                state.playerSurfaceKind = 'missing';
                 state.selectedVideo = 'missing';
                 if (hadSelection)
                     state.selectionGeneration++;
@@ -2084,6 +2103,37 @@
                     ancestor = ancestor.parentNode;
                 }
                 return false;
+            }
+
+            /* BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3: YouTube nests
+             * #movie_player inside #player-container-id.  Geometry and height
+             * ownership must stay on the outer slot: selecting the inner
+             * player lets a controls/touch class change move the marker and
+             * leaves faux fullscreen constrained by the old 16:9 ancestor. */
+            function canonicalPlayerSurface(video) {
+                var node = video;
+                var fallbackContainer = null;
+                var fallbackShell = null;
+                var fallbackPlayer = null;
+                var depth = 0;
+                while (node && node !== documentRef && depth++ < 24) {
+                    if (node.id === 'player-container-id')
+                        return node;
+                    if (node.id === 'player-container')
+                        fallbackContainer = node;
+                    else if (String(node.nodeName || '').toLowerCase() ===
+                            'ytm-player')
+                        fallbackShell = node;
+                    else if (!fallbackPlayer && node.id === 'movie_player')
+                        fallbackPlayer = node;
+                    node = node.parentNode;
+                }
+                return fallbackContainer || fallbackShell || fallbackPlayer;
+            }
+
+            function playerSurfaceKind(slot) {
+                return slot && slot.id === 'player-container-id' ?
+                    'outer' : 'fallback';
             }
 
             /* BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1: active-to-active
@@ -2155,6 +2205,8 @@
                 var video = event && event.target;
                 if (!isPlaybackPlayerVideo(video))
                     return;
+                if (event.type === 'playing')
+                    lastPlaybackVideo = video;
                 playbackMediaEpoch++;
                 state.playbackMediaEpoch = playbackMediaEpoch;
                 var existing = -1;
@@ -2190,7 +2242,7 @@
                         syncNavigationPendingState();
                     }
                 }
-                if (awaitingFreshMedia)
+                if (awaitingFreshMedia || event.type === 'playing')
                     deferRefresh('fresh-media-event', 0);
             }
 
@@ -2285,6 +2337,11 @@
                     return -1;
                 if (fullscreenContainsNode(slot))
                     score += 1000;
+                if (slot.id === 'player-container-id')
+                    score += 2000;
+                if (lastPlaybackVideo && bestVideoInSlot(slot) ===
+                        lastPlaybackVideo)
+                    score += 4000;
                 if (selectedSurface === slot)
                     score += 25;
                 try {
@@ -2313,12 +2370,16 @@
                         for (var candidateIndex = 0;
                                 candidateIndex < candidates.length;
                                 candidateIndex++) {
+                            var candidate = candidates[candidateIndex];
+                            var candidateVideo = bestVideoInSlot(candidate);
+                            var canonical = canonicalPlayerSurface(
+                                candidateVideo) || candidate;
                             var score = playerSlotScore(
-                                candidates[candidateIndex],
+                                canonical,
                                 requireTopViewport);
                             if (score > bestScore) {
                                 bestScore = score;
-                                bestSlot = candidates[candidateIndex];
+                                bestSlot = canonical;
                             }
                         }
                     }
@@ -2333,13 +2394,18 @@
                 video = bestVideoInSlot(slot);
                 if (!video)
                     return false;
+                slot = canonicalPlayerSurface(video) || slot;
+                video = bestVideoInSlot(slot);
+                if (!video)
+                    return false;
+                clearParkedFlowSurface();
                 if (selectedSurface !== slot || selectedVideo !== video) {
                     clearSelectedSurface();
                     state.selectionGeneration++;
                 }
                 selectedSurface = slot;
                 selectedVideo = video;
-                lastPlaybackVideo = video;
+                state.playerSurfaceKind = playerSurfaceKind(slot);
                 try {
                     if (selectedSurface.getAttribute(
                             'data-bb10-youtube-player-surface-b263') !==
@@ -2347,6 +2413,9 @@
                         selectedSurface.setAttribute(
                             'data-bb10-youtube-player-surface-b263', 'active');
                     }
+                    selectedSurface.setAttribute(
+                        'data-bb10-youtube-player-surface-b265',
+                        state.playerSurfaceKind);
                     if (selectedVideo.getAttribute(
                             'data-bb10-youtube-native-video-b263') !==
                             'active') {
@@ -2679,6 +2748,7 @@
                 fallbackGraceRemainingMs: 0,
                 fallbackDeferred: false,
                 mediaGeneration: 0,
+                ownerPinned: false,
                 restoredVideos: 0
             };
             var controlsObserver = null;
@@ -2697,6 +2767,9 @@
             var controlsGraceMediaGeneration = -1;
             var controlsOwnedVideo = null;
             var controlsOriginalState = null;
+            var controlsPinnedVideo = null;
+            var controlsPinnedMediaGeneration = -1;
+            var controlsPinnedOwner = '';
             window.__bb10YouTubeAdaptiveVideoControls = controlsState;
 
             function restoreB263VideoControls(expectedVideo) {
@@ -2958,6 +3031,9 @@
                 controlsState.matchedVideos = video ? 1 : 0;
 
                 if (!routeActive) {
+                    controlsPinnedVideo = null;
+                    controlsPinnedMediaGeneration = -1;
+                    controlsPinnedOwner = '';
                     controlsGraceRouteKey = '';
                     controlsGraceVideo = null;
                     controlsGraceSelectionGeneration = -1;
@@ -2970,6 +3046,9 @@
                     controlsState.youtubeLargePlayVisible = false;
                 } else {
                     if (newControlEpoch) {
+                        controlsPinnedVideo = null;
+                        controlsPinnedMediaGeneration = -1;
+                        controlsPinnedOwner = '';
                         controlsGraceRouteKey = routeKey;
                         controlsGraceVideo = video;
                         controlsGraceSelectionGeneration =
@@ -2985,11 +3064,34 @@
                     controlsState.fallbackGraceRemainingMs = remainingGrace;
                     controlsState.fallbackDeferred =
                         !youtubeOwnsControls && remainingGrace > 0;
-                    if (youtubeOwnsControls)
+                    /* BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3: the standard
+                     * WebKit controller is the required fallback when
+                     * YouTube's custom-control host is empty. It can label an
+                     * ordinary progressive stream "Live Broadcast", but it is
+                     * still only UI above the native mm-renderer plane. Pin one
+                     * owner for this exact media epoch so a touch/class change
+                     * cannot toggle controls and resize the player. */
+                    if (controlsPinnedVideo === video &&
+                            controlsPinnedMediaGeneration ===
+                                controlsMediaGeneration) {
+                        owner = controlsPinnedOwner;
+                        youtubeOwnsControls = owner === 'youtube';
+                    } else if (youtubeOwnsControls) {
                         owner = 'youtube';
-                    else if (!remainingGrace)
+                        controlsPinnedVideo = video;
+                        controlsPinnedMediaGeneration =
+                            controlsMediaGeneration;
+                        controlsPinnedOwner = owner;
+                    } else if (!remainingGrace) {
                         owner = 'html-video';
+                        controlsPinnedVideo = video;
+                        controlsPinnedMediaGeneration =
+                            controlsMediaGeneration;
+                        controlsPinnedOwner = owner;
+                    }
                 }
+                controlsState.ownerPinned = !!(video &&
+                    controlsPinnedVideo === video && controlsPinnedOwner);
                 var controlHostState =
                     navigationPending ? 'pending-navigation' :
                     !routeActive ? 'inactive' :
@@ -3222,8 +3324,15 @@
                     ':not([data-bb10-youtube-playback-kind="shorts"]) ';
                 var selectedSurface =
                     '[data-bb10-youtube-player-surface-b263="active"]';
+                var canonicalOuterSurface =
+                    '[data-bb10-youtube-player-surface-b263="active"]' +
+                    '[data-bb10-youtube-player-surface-b265="outer"]';
                 var selectedVideo =
                     'video[data-bb10-youtube-native-video-b263="active"]';
+                var fullscreenSurfaceScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-viewport="visible"]' +
+                    '[data-bb10-youtube-player-fullscreen="true"] ';
                 var emptyControlScope =
                     'html[data-bb10-youtube-playback-route="active"]' +
                     '[data-bb10-youtube-player-viewport="visible"]' +
@@ -3244,7 +3353,7 @@
                     /* Shorts retain YouTube's vertical size. The 16:9 slot and
                      * parked-offset repair apply only to nonfullscreen,
                      * non-Shorts playback surfaces at root scroll. */
-                    normalLayoutSurfaceScope + selectedSurface + '{' +
+                    normalLayoutSurfaceScope + canonicalOuterSurface + '{' +
                     'height:56.25vw!important;' +
                     'max-height:calc(100vh - 48px)!important;}' +
                     /* BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1: Mobile
@@ -3257,7 +3366,7 @@
                      * viewport; the shared inset rules below then keep the
                      * page-owned video and controls in the same geometry. */
                     activeSurfaceScope + 'body[faux-fullscreen=true] ' +
-                        selectedSurface + '{' +
+                        canonicalOuterSurface + '{' +
                     'position:fixed!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +
                     'width:100vw!important;height:100vh!important;' +
@@ -3265,6 +3374,23 @@
                     'max-width:none!important;max-height:none!important;' +
                     'margin:0!important;padding:0!important;' +
                     'overflow:hidden!important;' +
+                    'z-index:2147483000!important;}' +
+                    /* BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3:
+                     * Fullscreen state is already synchronized onto the root.
+                     * Use that state to size the canonical outer slot directly
+                     * instead of relying only on a transient body attribute or
+                     * a pseudo-class on the nested #movie_player. */
+                    fullscreenSurfaceScope + 'body{' +
+                    'overflow:hidden!important;}' +
+                    fullscreenSurfaceScope + canonicalOuterSurface + '{' +
+                    'position:fixed!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'width:100vw!important;height:100vh!important;' +
+                    'min-width:100vw!important;min-height:100vh!important;' +
+                    'max-width:none!important;max-height:none!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'overflow:hidden!important;' +
+                    'transform:none!important;' +
                     'z-index:2147483000!important;}' +
                     activeSurfaceScope + selectedSurface +
                         ':-webkit-full-screen,' +
@@ -3381,16 +3507,28 @@
                     'position:relative!important;left:auto!important;' +
                     'right:auto!important;top:auto!important;' +
                     'bottom:auto!important;transform:none!important;' +
-                    'z-index:auto!important;}';
+                    'z-index:auto!important;}' +
+                    /* Keep the canonical 16:9 slot stable while the native
+                     * plane is deliberately hidden during root scrolling.
+                     * This prevents the white collapsed gap and keeps the
+                     * metadata/list below the player instead of under it. */
+                    parkedFlowScope +
+                        '[data-bb10-youtube-flow-slot-b265="parked"]{' +
+                    'position:relative!important;' +
+                    'height:56.25vw!important;' +
+                    'max-height:calc(100vh - 48px)!important;' +
+                    'overflow:hidden!important;' +
+                    'transform:none!important;' +
+                    'background:#000!important;}';
                 if (!appendEarly(nativeGeometryStyle)) {
                     setTimeout(function () {
                         appendEarly(nativeGeometryStyle);
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-playback-route-root-viewport-native-underlay-b263';
+                    'canonical-outer-route-viewport-native-underlay-b265-r3';
                 nativeState.youtubeControlsPolicy =
-                    'active-route-youtube-ui-or-html-video-controls-b263';
+                    'active-route-stable-control-owner-b265-r3';
                 installYouTubeAdaptiveVideoControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
