@@ -29,7 +29,7 @@ $expectedParentSha256 =
 # B265_PIN_ANCHOR: the functional app tree is frozen independently from this
 # packager. Keep the sentinel comparisons below so an accidentally reverted
 # pin still disables real BAR generation.
-$pinnedAppCommit = '3e7663584e4b42faba77534fda1f815751eceead'
+$pinnedAppCommit = '4a074b1a9579cbdafcd850313fae332d2af5ee5e'
 $expectedSettingsSha256 =
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
 
@@ -103,7 +103,7 @@ Replace-Required 'ExpectedSettingsBytes = 4803' `
 # B265_FUNCTIONAL_AUDIT_ANCHOR: the generated E33 wrapper must retain the
 # complete B263 playback-route/surface marker set plus B265 same-identity
 # recovery, scoped visibility, canonical outer/fullscreen geometry, stable
-# scroll flow, and reversible BB10 DOM controls. The common Audit owns the
+# scroll flow, and YouTube page-owned controls. The common Audit owns the
 # exact raw asset/main identities and native recovery state-machine contracts.
 $nestedAnchor =
     '$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }'
@@ -155,13 +155,7 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3'," +
     [Environment]::NewLine +
-    "                'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4'," +
-    [Environment]::NewLine +
-    "                'BB10_YOUTUBE_REVERSIBLE_FULLSCREEN_B265_R4'," +
-    [Environment]::NewLine +
-    "                'BB10_YOUTUBE_TAP_GEOMETRY_ISOLATION_B265_R4'," +
-    [Environment]::NewLine +
-    "                'controlsPinnedMediaGeneration'," +
+    "                'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1'," +
     [Environment]::NewLine +
@@ -183,31 +177,29 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'navigationAwaitingFreshMedia'," +
     [Environment]::NewLine +
-    "                'data-bb10-youtube-controls-fullscreen'," +
+    "                'data-bb10-youtube-controls-owner'," +
     [Environment]::NewLine +
-    "                'function installYouTubeAdaptiveVideoControls()'," +
+    "                'data-bb10-youtube-control-host'," +
     [Environment]::NewLine +
-    "                'function ensureControlOverlay()'," +
+    "                'function installYouTubePageOwnedControls()'," +
     [Environment]::NewLine +
-    "                'function setControlFullscreen(active, reason)'," +
+    "                'window.__bb10YouTubePageOwnedControls'," +
     [Environment]::NewLine +
-    "                '__bb10_youtube_controls_b265_r4'," +
+    "                'controlsCreated: 0'," +
     [Environment]::NewLine +
-    "                'fallbackGraceMs: 250'," +
+    "                'mediaMethodCalls: 0'," +
+    [Environment]::NewLine +
+    "                'fullscreenMethodCalls: 0'," +
     [Environment]::NewLine +
     "                'video.controls = false;'," +
     [Environment]::NewLine +
     "                `"video.removeAttribute('controls');`"," +
     [Environment]::NewLine +
-    "                'player.playVideo();'," +
-    [Environment]::NewLine +
-    "                'player.pauseVideo();'," +
-    [Environment]::NewLine +
     "                'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1'," +
     [Environment]::NewLine +
-    "                'canonical-outer-route-viewport-native-underlay-b265-r4'," +
+    "                'canonical-outer-route-viewport-native-underlay-b265-r5'," +
     [Environment]::NewLine +
-    "                'active-route-bb10-dom-controls-b265-r4'," +
+    "                'youtube-page-controls-only-b265-r5'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1'," +
     [Environment]::NewLine +
@@ -221,7 +213,7 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'function handleFullscreenChange()'," +
     [Environment]::NewLine +
-    "                'installYouTubeAdaptiveVideoControls();'," +
+    "                'installYouTubePageOwnedControls();'," +
     [Environment]::NewLine +
     "                'Same-ID cold hydration follows this evidence.'," +
     [Environment]::NewLine +
