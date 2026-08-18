@@ -29,7 +29,7 @@ $expectedParentSha256 =
 # B265_PIN_ANCHOR: the functional app tree is frozen independently from this
 # packager. Keep the sentinel comparisons below so an accidentally reverted
 # pin still disables real BAR generation.
-$pinnedAppCommit = '4f87752de0769069731032f55932e7ef025ba100'
+$pinnedAppCommit = '3e7663584e4b42faba77534fda1f815751eceead'
 $expectedSettingsSha256 =
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
 
@@ -103,7 +103,7 @@ Replace-Required 'ExpectedSettingsBytes = 4803' `
 # B265_FUNCTIONAL_AUDIT_ANCHOR: the generated E33 wrapper must retain the
 # complete B263 playback-route/surface marker set plus B265 same-identity
 # recovery, scoped visibility, canonical outer/fullscreen geometry, stable
-# scroll flow, and one-owner-per-media controls. The common Audit owns the
+# scroll flow, and reversible BB10 DOM controls. The common Audit owns the
 # exact raw asset/main identities and native recovery state-machine contracts.
 $nestedAnchor =
     '$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }'
@@ -155,7 +155,11 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3'," +
     [Environment]::NewLine +
-    "                'BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3'," +
+    "                'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_REVERSIBLE_FULLSCREEN_B265_R4'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_TAP_GEOMETRY_ISOLATION_B265_R4'," +
     [Environment]::NewLine +
     "                'controlsPinnedMediaGeneration'," +
     [Environment]::NewLine +
@@ -183,11 +187,11 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'function installYouTubeAdaptiveVideoControls()'," +
     [Environment]::NewLine +
-    "                'function youtubeOwnControlsReady()'," +
+    "                'function ensureControlOverlay()'," +
     [Environment]::NewLine +
-    "                'function inspectControlTree(root, result, visited)'," +
+    "                'function setControlFullscreen(active, reason)'," +
     [Environment]::NewLine +
-    "                'function overlapsPlayer(node, playerRect)'," +
+    "                '__bb10_youtube_controls_b265_r4'," +
     [Environment]::NewLine +
     "                'fallbackGraceMs: 250'," +
     [Environment]::NewLine +
@@ -195,15 +199,15 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                `"video.removeAttribute('controls');`"," +
     [Environment]::NewLine +
-    "                'video.controls = true;'," +
+    "                'player.playVideo();'," +
     [Environment]::NewLine +
-    "                `"video.setAttribute('controls', '');`"," +
+    "                'player.pauseVideo();'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1'," +
     [Environment]::NewLine +
-    "                'canonical-outer-route-viewport-native-underlay-b265-r3'," +
+    "                'canonical-outer-route-viewport-native-underlay-b265-r4'," +
     [Environment]::NewLine +
-    "                'active-route-stable-control-owner-b265-r3'," +
+    "                'active-route-bb10-dom-controls-b265-r4'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1'," +
     [Environment]::NewLine +

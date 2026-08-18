@@ -1602,14 +1602,19 @@ if ($ExpectedBuildId -ge 202) {
             )
         }
         $expectedYouTubeGeometryPolicy = if ($ExpectedBuildId -eq 265) {
-            'canonical-outer-route-viewport-native-underlay-b265-r3'
+            'canonical-outer-route-viewport-native-underlay-b265-r4'
         } else {
             'selected-playback-route-root-viewport-native-underlay-b263'
         }
         $expectedYouTubeControlsPolicy = if ($ExpectedBuildId -eq 265) {
-            'active-route-stable-control-owner-b265-r3'
+            'active-route-bb10-dom-controls-b265-r4'
         } else {
             'active-route-youtube-ui-or-html-video-controls-b263'
+        }
+        $expectedYouTubeControlsMarker = if ($ExpectedBuildId -eq 265) {
+            'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4'
+        } else {
+            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1'
         }
         $expectedB263YouTubeSurfaceTokens = @(
             '__bb10_youtube_native_media_geometry',
@@ -1642,7 +1647,7 @@ if ($ExpectedBuildId -ge 202) {
             'data-bb10-youtube-player-surface-b263',
             'data-bb10-youtube-native-video-b263',
             'data-bb10-youtube-flow-surface-b263',
-            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
+            $expectedYouTubeControlsMarker,
             'fallbackGraceMs: 250',
             'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1',
             $expectedYouTubeGeometryPolicy,
@@ -1671,18 +1676,25 @@ if ($ExpectedBuildId -ge 202) {
             'video.html5-main-video{',
             'HTMLMediaElement.prototype.play =',
             'HTMLMediaElement.prototype.pause =',
-            'HTMLMediaElement.prototype.currentTime =',
-            'player.playVideo();',
-            'player.pauseVideo();',
-            'player.seekTo(',
-            'video.play()',
-            'video.pause()',
-            'video.currentTime ='
+            'HTMLMediaElement.prototype.currentTime ='
         )
         if ($ExpectedBuildId -lt 265) {
             $forbiddenB263YouTubeSurfaceTokens += @(
+                'player.playVideo();',
+                'player.pauseVideo();',
+                'player.seekTo(',
+                'video.play()',
+                'video.pause()',
+                'video.currentTime =',
                 'visibility:visible!important',
                 'opacity:1!important'
+            )
+        } else {
+            $forbiddenB263YouTubeSurfaceTokens += @(
+                'requestFullscreen(',
+                'webkitEnterFullscreen(',
+                'webkitRequestFullscreen(',
+                'webkitRequestFullScreen('
             )
         }
         foreach ($forbiddenB263YouTubeSurfaceToken in
@@ -2061,6 +2073,7 @@ if ($ExpectedBuildId -ge 202) {
 
             foreach ($b265CanonicalStyleToken in @(
                 'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3',
+                'BB10_YOUTUBE_TAP_GEOMETRY_ISOLATION_B265_R4',
                 "'[data-bb10-youtube-player-surface-b265=`"outer`"]'",
                 'normalLayoutSurfaceScope + canonicalOuterSurface',
                 'fullscreenSurfaceScope + canonicalOuterSurface',
@@ -2087,7 +2100,7 @@ if ($ExpectedBuildId -ge 202) {
             }
 
             $b265StableControlsStart = $integrationText.IndexOf(
-                'BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3',
+                'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4',
                 [StringComparison]::Ordinal)
             $b265StableControlsEnd = if (
                     $b265StableControlsStart -ge 0) {
@@ -2106,11 +2119,25 @@ if ($ExpectedBuildId -ge 202) {
                 $b265StableControlsStart,
                 $b265StableControlsEnd - $b265StableControlsStart)
             foreach ($b265StableControlsToken in @(
-                'controlsPinnedVideo === video',
-                'controlsPinnedMediaGeneration ===',
-                'controlsMediaGeneration',
-                "owner = 'youtube';",
-                "owner = 'html-video';",
+                "policy: 'active-route-bb10-dom-controls-b265-r4'",
+                'BB10_YOUTUBE_REVERSIBLE_FULLSCREEN_B265_R4',
+                'function controlSurfaceForVideo(video) {',
+                'function ensureControlOverlay() {',
+                '__bb10_youtube_controls_b265_r4',
+                'touch-action:pan-y!important;',
+                'touch-action:manipulation!important;',
+                'rememberB263VideoControls(video);',
+                'video.controls = false;',
+                "video.removeAttribute('controls');",
+                'player.pauseVideo();',
+                'player.playVideo();',
+                'player.seekTo(target, true);',
+                'var result = video.play();',
+                "'data-bb10-youtube-controls-fullscreen', 'true'",
+                "key === 'Escape'",
+                'event.target !== controlsOverlay',
+                'controlsTapMoved',
+                "owner = 'bb10';",
                 'controlsPinnedOwner = owner;'
             )) {
                 if ($b265StableControlsText.IndexOf(
@@ -2119,6 +2146,45 @@ if ($ExpectedBuildId -ge 202) {
                     throw (
                         'B265 stable control-owner evidence is missing: ' +
                         $b265StableControlsToken
+                    )
+                }
+            }
+            foreach ($b265ScopedPlaybackCall in @(
+                'player.pauseVideo();',
+                'player.playVideo();',
+                'player.seekTo(',
+                'video.pause();',
+                'video.play();',
+                'video.currentTime ='
+            )) {
+                $b265ScopedCallTotal = [regex]::Matches(
+                    $integrationText,
+                    [regex]::Escape($b265ScopedPlaybackCall)).Count
+                $b265ScopedCallInside = [regex]::Matches(
+                    $b265StableControlsText,
+                    [regex]::Escape($b265ScopedPlaybackCall)).Count
+                if ($b265ScopedCallTotal -lt 1 -or
+                        $b265ScopedCallInside -ne $b265ScopedCallTotal) {
+                    throw (
+                        'B265 playback action escaped the exact BB10 control ' +
+                        "block: $b265ScopedPlaybackCall"
+                    )
+                }
+            }
+            foreach ($b265ForbiddenControlToken in @(
+                "owner = 'html-video';",
+                "owner = 'youtube';",
+                'requestFullscreen(',
+                'webkitEnterFullscreen(',
+                'HTMLMediaElement.prototype.play =',
+                'HTMLMediaElement.prototype.pause ='
+            )) {
+                if ($integrationText.IndexOf(
+                        $b265ForbiddenControlToken,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw (
+                        'B265 retains a broken standard/fullscreen control ' +
+                        "path: $b265ForbiddenControlToken"
                     )
                 }
             }
@@ -8169,14 +8235,14 @@ if ($ExpectedBuildId -ge 262) {
             '0c3f4c8d0b4d3e6c70564d704b9c3e7e2bd6709073a81eda4ccbf2c87b10956b'
         $splitYouTubeInjectedExpectedBytes = [long]92428
     } elseif ($ExpectedBuildId -eq 265) {
-        $splitIntegrationExpectedBytes = [long]223442
+        $splitIntegrationExpectedBytes = [long]247774
         $splitIntegrationExpectedSha256 =
-            '9a077409788b6d07ae804c49256ddd5239d6ee97339ea7678d5532180e57335d'
+            '38e808f18b5b6f681d92c8e9d0df47ece535fa779c7e9998c84bc381e27c14ef'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]94778
+        $splitYouTubeOnlyExpectedBytes = [long]119110
         $splitYouTubeOnlyExpectedSha256 =
-            'c4b04e0d1941ca7ad0c88caa41c512f6076961450ce584eaf495f6aaf461bb20'
-        $splitYouTubeInjectedExpectedBytes = [long]102500
+            '60e17ea3ea9acfa742f6473a0c376d90a21ec34007d6e073f3b5b2ac21aa1e74'
+        $splitYouTubeInjectedExpectedBytes = [long]126832
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8508,11 +8574,15 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2',
             'BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3',
             'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3',
-            'BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3',
+            'BB10_YOUTUBE_STABLE_CONTROLS_B265_R4',
+            'BB10_YOUTUBE_REVERSIBLE_FULLSCREEN_B265_R4',
+            'BB10_YOUTUBE_TAP_GEOMETRY_ISOLATION_B265_R4',
             'data-bb10-youtube-player-surface-b265',
             'data-bb10-youtube-flow-slot-b265',
-            'canonical-outer-route-viewport-native-underlay-b265-r3',
-            'active-route-stable-control-owner-b265-r3',
+            'data-bb10-youtube-controls-fullscreen',
+            '__bb10_youtube_controls_b265_r4',
+            'canonical-outer-route-viewport-native-underlay-b265-r4',
+            'active-route-bb10-dom-controls-b265-r4',
             'visibility:visible!important',
             'opacity:1!important'
         )
