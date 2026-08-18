@@ -1202,23 +1202,24 @@ static bool g_media_screen_is_webcore;
 static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
-/* BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1: a QNX media Screen child is a
+/* BB10_WEBCORE_MEDIA_FAIL_CLOSED_B266_R1: a QNX media Screen child is a
  * separate native plane.  Never expose its retained buffer on a non-player
  * YouTube route or while the page/compositor is moving.  An unseen optional
  * V8 publisher does not suppress initial playback.  After V8 is trusted, an
- * invalid/regressive or away-from-top sample closes the gate until fresh top
- * state plus geometry arrives.  Physical input hides through settle but keeps
- * the V8 state, so a boundary no-op can reuse post-begin fresh geometry while
- * a real away sample remains suppressed.  Screen POST is lifetime diagnostics
- * only: QNX reports the child window's first post, not decoded video frames. */
+ * invalid/regressive sample closes the gate until a fresh sample plus geometry
+ * arrives. A valid nonzero offset is not a visibility verdict: final clipped
+ * TextureMapper geometry decides whether any of the player remains onscreen.
+ * Physical input hides through settle but keeps the V8 state, so a boundary
+ * no-op can reuse post-begin fresh geometry. Screen POST is lifetime
+ * diagnostics only: QNX reports the child window's first post, not decoded
+ * video frames. */
 #define MEDIA_NATIVE_SCROLLBAR_POLL_MS 40
-#define MEDIA_NATIVE_SCROLL_OFFSET_EPSILON 2.0f
 static const char g_media_native_fail_closed_contract[] =
-    "BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1|lineage=B263|"
+    "BB10_WEBCORE_MEDIA_FAIL_CLOSED_B266_R1|lineage=B264+B265|"
     "youtube-route=watch-v,shorts,embed,live,youtu.be-video|"
     "video-id=[A-Za-z0-9_-]{3,128}|identity=kind+video-id|"
     "id-route-trailing-slash=single-optional|"
-    "scroll=v8-unseen-open,trusted,wait-fresh+"
+    "scroll=v8-unseen-open,trusted-offset-clipped,wait-fresh-invalid-regressive+"
     "physical-hide-preserve-v8+idle-recheck-begin-epoch|"
     "resume=slot-generation+window-sequence+monotonic-order|"
     "non-youtube-transition=fresh-replay-fence|"
@@ -12828,6 +12829,7 @@ static void browser_probe_dom(const char *reason)
         "return out;}catch(x){return {error:String(x&&x.message||x).slice(0,160)};}})(),"
         "telegramWorkerStorage:window.__bb10TelegramWorkerStorageProbe||null,"
         "telegramStartupRaf:window.__bb10TelegramStartupRaf||null,"
+        "youtubeAcceptance:window.__bb10YouTubeAcceptance||null,"
         "features:{worker:typeof Worker!=='undefined',sharedWorker:typeof SharedWorker!=='undefined',serviceWorker:!!navigator.serviceWorker,indexedDB:!!window.indexedDB,crypto:!!window.crypto,subtle:!!(window.crypto&&crypto.subtle),webSocket:typeof WebSocket!=='undefined',webAssembly:typeof WebAssembly!=='undefined',bigInt:typeof BigInt!=='undefined',offscreenCanvas:typeof OffscreenCanvas!=='undefined',textEncoder:typeof TextEncoder!=='undefined',proxy:typeof Proxy!=='undefined',moduleScript:'noModule' in document.createElement('script'),mediaCanPlayType:typeof document.createElement('video').canPlayType,telegramMediaCompat:!!window.__bb10TelegramMediaCompat,telegramImageCompat:!!window.__bb10TelegramImageCompat,telegramVideoCtorCompat:window.__bb10TelegramVideoCtorCompat||''},"
         "nativeMedia:window.__bb10NativeMediaBridge||null,"
         "htmlLength:html.length,"
@@ -13909,6 +13911,78 @@ static void browser_install_document_start_policy(void)
         "function arm(){setTimeout(run,1500);}"
         "if(document.readyState==='complete')arm();"
         "else window.addEventListener('load',arm,false);})();";
+
+    /* BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1: Debug-only and inert unless an
+     * exact bb10_acceptance query value is present on a YouTube watch URL.
+     * It clicks only controls/elements owned by the page and uses ordinary
+     * page scrolling.  It never creates a player/control or replaces/calls a
+     * media/fullscreen method.  Release does not contain this script. */
+    static const char *youtube_acceptance_driver_script =
+        "(function(){'use strict';if(window.top!==window||window.__bb10YouTubeAcceptance)return;"
+        "var q=String(location.search||'').replace(/^\\?/,'').split('&'),a='',vid='',i,p,"
+        "h=String(location.hostname||'').toLowerCase().replace(/\\.+$/,'');"
+        "for(i=0;i<q.length;i++){p=q[i].split('=');if(p[0]==='bb10_acceptance')a=p[1]||'';"
+        "else if(p[0]==='v')vid=p[1]||'';}"
+        "if(String(location.protocol||'').toLowerCase()!=='https:'||"
+        "(h!=='youtube.com'&&h!=='www.youtube.com'&&h!=='m.youtube.com')||"
+        "String(location.pathname||'')!=='/watch'||!/^[A-Za-z0-9_-]{3,128}$/.test(vid)||"
+        "['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
+        "var d=document,s={version:1,marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',action:a,stage:'armed',"
+        "playClicked:false,controlClicked:false,fullscreenActive:false,scrollY:0,playerRect:null,videoRect:null,"
+        "videoPaused:true,videoControls:false,currentMs:0,samples:0,error:''},ticks=0,timer=0;"
+        "window.__bb10YouTubeAcceptance=s;"
+        "function stage(v){s.stage=v;try{d.documentElement.setAttribute('data-bb10-youtube-acceptance',v);}catch(e){}}"
+        "function parent(n){return n&&(n.parentNode||(n.host?n.host:null));}"
+        "function player(){try{return d.querySelector('#player-container-id');}catch(e){return null;}}"
+        "function video(){var p=player();try{return p&&p.querySelector('video.html5-main-video,video');}catch(e){return null;}}"
+        "function rect(n){var r;try{r=n&&n.getBoundingClientRect();return r?[Math.round(r.left),Math.round(r.top),"
+        "Math.round(r.width),Math.round(r.height)]:null;}catch(e){return null;}}"
+        "function sample(){var v=video(),b=d.body;s.samples++;s.scrollY=Math.round(window.pageYOffset||"
+        "(d.scrollingElement&&d.scrollingElement.scrollTop)||0);s.playerRect=rect(player());s.videoRect=rect(v);"
+        "s.videoPaused=v?!!v.paused:true;s.videoControls=v?!!(v.controls||v.hasAttribute('controls')):false;"
+        "s.currentMs=v?Math.round(Number(v.currentTime||0)*1000):0;s.fullscreenActive=!!(d.fullscreenElement||"
+        "d.webkitFullscreenElement||d.webkitCurrentFullScreenElement||(b&&b.getAttribute('faux-fullscreen')==='true'));}"
+        "function inside(n,p){var x=n,k=0;while(x&&k++<32){if(x===p)return true;x=parent(x);}return false;}"
+        "function visible(n){var r,c;try{r=n.getBoundingClientRect();c=getComputedStyle(n);return r.width>1&&r.height>1&&"
+        "c.display!=='none'&&c.visibility!=='hidden'&&Number(c.opacity||1)>0;}catch(e){return false;}}"
+        "function signature(n){var x=n,k=0,t='';while(x&&k++<8){try{t+=' '+String(x.getAttribute&&"
+        "(x.getAttribute('aria-label')||x.getAttribute('title')||x.getAttribute('data-title-no-tooltip'))||'')+"
+        "' '+String(x.id||'')+' '+String(x.className||'');}catch(e){}x=parent(x);}return t.toLowerCase();}"
+        "function owner(n,p){var x=n,k=0,name,role;while(x&&x!==p&&k++<8){name=String(x.nodeName||'').toLowerCase();"
+        "try{role=String(x.getAttribute&&x.getAttribute('role')||'').toLowerCase();}catch(e){role='';}"
+        "if(typeof x.click==='function'&&(name==='button'||role==='button'||name.indexOf('button')>=0||"
+        "name.indexOf('icon')>=0))return x;x=parent(x);}return typeof n.click==='function'?n:null;}"
+        "function walk(root,fn){var n=[],i,c=0;try{n=root.querySelectorAll('*');}catch(e){}"
+        "for(i=0;i<n.length&&c++<4000;i++){if(fn(n[i]))return n[i];try{if(n[i].shadowRoot){var r=walk(n[i].shadowRoot,fn);"
+        "if(r)return r;}}catch(e){}}return null;}"
+        "function pick(kind){var p=player(),found=null,enter='\\uc804\\uccb4\\ud654\\uba74',"
+        "exit='\\uc885\\ub8cc',leave='\\ub098\\uac00',small='\\ucd95\\uc18c',mini='\\ucd5c\\uc18c\\ud654',"
+        "play='\\uc7ac\\uc0dd';if(!p)return null;found=walk(p,function(n){var z=signature(n),o=owner(n,p);"
+        "if(!o||!visible(o)||!inside(o,p))return false;if(kind==='play')return z.indexOf('ytp-large-play')>=0||"
+        "z.indexOf(play)>=0||z.indexOf(' play ')>=0;if(kind==='fullscreen-exit')return"
+        "(z.indexOf(enter)>=0||z.indexOf('fullscreen')>=0||z.indexOf('full screen')>=0)&&"
+        "(z.indexOf(exit)>=0||z.indexOf(leave)>=0||z.indexOf(small)>=0||z.indexOf(mini)>=0||"
+        "z.indexOf('exit')>=0||z.indexOf('leave')>=0||z.indexOf('minimize')>=0);"
+        "return(z.indexOf(enter)>=0||z.indexOf('fullscreen')>=0||z.indexOf('full screen')>=0)&&"
+        "z.indexOf(exit)<0&&z.indexOf(leave)<0&&z.indexOf(small)<0&&z.indexOf(mini)<0&&"
+        "z.indexOf('exit')<0&&z.indexOf('leave')<0&&z.indexOf('minimize')<0;});return found?owner(found,p):null;}"
+        "function click(kind){var n=pick(kind);if(!n)return false;try{n.click();return true;}catch(e){return false;}}"
+        "function reveal(){var p=player();try{if(p&&typeof p.click==='function'){p.click();return true;}}catch(e){}return false;}"
+        "function finish(v){sample();stage(v);if(timer){clearInterval(timer);timer=0;}}"
+        "function fullscreenClick(kind){reveal();setTimeout(function(){s.controlClicked=click(kind);"
+        "stage(kind==='fullscreen'?'fullscreen-clicked':'fullscreen-exit-clicked');},350);}"
+        "function run(){var p=player(),v=video();sample();if(!p||!v){if(++ticks<60){setTimeout(run,500);return;}"
+        "s.error='player-timeout';finish('failed');return;}stage('player-ready');if(v.paused)s.playClicked=click('play')||reveal();"
+        "stage('play-requested');setTimeout(function(){sample();if(a==='touch'){s.controlClicked=reveal();stage('touch-clicked');"
+        "setTimeout(function(){finish('touch-final');},2500);return;}if(a==='scroll-small'){window.scrollTo(0,48);"
+        "stage('scroll-small-set');setTimeout(function(){finish('scroll-small-final');},2500);return;}"
+        "if(a==='scroll-return'){window.scrollTo(0,48);stage('scroll-away-set');setTimeout(function(){window.scrollTo(0,0);"
+        "stage('scroll-return-set');setTimeout(function(){finish('scroll-return-final');},2500);},2500);return;}"
+        "fullscreenClick('fullscreen');if(a==='fullscreen'){setTimeout(function(){finish('fullscreen-final');},4500);return;}"
+        "setTimeout(function(){sample();fullscreenClick('fullscreen-exit');setTimeout(function(){finish('fullscreen-exit-final');},"
+        "4500);},4500);},5000);}"
+        "timer=setInterval(sample,1000);if(d.readyState==='complete')setTimeout(run,800);"
+        "else window.addEventListener('load',function(){setTimeout(run,800);},false);})();";
 #endif
     /* The complete integration script is top-frame-only during normal use.
      * Child frames need only a white root to avoid uninitialised black iframe
@@ -14819,6 +14893,18 @@ static void browser_install_document_start_policy(void)
         }
         startup_timing_log(
                 "event=LIVE_SCROLL_PROBE_CONFIG enabled=1 installed=%d frames=top distance_viewports=3 steps=36 touch_input=0",
+                content ? 1 : 0);
+    }
+    if (g_webkit_user_script_new_fn && g_webkit_user_script_unref_fn) {
+        content = g_webkit_user_script_new_fn(
+                youtube_acceptance_driver_script, 1, 0,
+                youtube_url_allow_list, NULL);
+        if (content) {
+            g_webkit_user_content_manager_add_script_fn(manager, content);
+            g_webkit_user_script_unref_fn(content);
+        }
+        startup_timing_log(
+                "event=YOUTUBE_ACCEPTANCE_DRIVER_B266 installed=%d frames=top activation=exact-query controls=page-owned release=absent",
                 content ? 1 : 0);
     }
 #endif
@@ -16166,8 +16252,9 @@ static void browser_media_native_scroll_begin(const char *reason)
     g_media_native_physical_scroll_suppressed = true;
     /* A dispatched nonzero delta is not proof that WebCore moved: top/bottom
      * boundary input may be a no-op and produces no new V8 publication.  Keep
-     * the current UNSEEN/TRUSTED scrollbar state.  A real move publishes a
-     * new away-from-top sample, which independently closes the V8 gate. */
+     * the current UNSEEN/TRUSTED scrollbar state. A real move publishes a
+     * newer V8 sample for ordering while post-begin clipped geometry decides
+     * whether any part of the player may become visible after settle. */
     g_media_native_scrollbar_poll_due_ms = 0;
     browser_media_native_require_fresh_geometry(reason,
             browser_media_monotonic_nanoseconds());
@@ -16184,8 +16271,8 @@ static void browser_media_native_scroll_end(const char *reason)
     g_media_native_physical_scroll_suppressed = false;
     /* Do not move the epoch to idle: a settle paint may already have published
      * fresh geometry while physical suppression was active.  Force one replay
-     * of that latest record; the begin-epoch timestamp/order fence and any
-     * trusted away-from-top V8 suppression still decide whether it may show. */
+     * of that latest record; the begin-epoch timestamp/order fence, valid V8
+     * ordering and the record's clipped rectangle decide whether it may show. */
     g_media_geometry_observed_sequence = 0;
     g_media_geometry_observed_window_id[0] = '\0';
     g_media_geometry_observed_monotonic_ns = 0;
@@ -16420,28 +16507,19 @@ static void browser_media_poll_scrollbar_gate(void)
         app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=trusted-first-sample publication=%u published_ms=%lld offset_y=%.3f",
                 sample.publication, sample.published_ms, sample.offset_y);
 
-    if (sample.offset_y > MEDIA_NATIVE_SCROLL_OFFSET_EPSILON) {
-        g_media_native_scrollbar_suppressed = true;
-        if (!was_suppressed) {
-            browser_media_native_require_fresh_geometry(
-                    "scrollbar-v8-away-from-top",
-                    browser_media_monotonic_nanoseconds());
-            app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=hidden publication=%u offset_y=%.3f sequence_floor=%u",
-                    sample.publication, sample.offset_y,
-                    g_media_native_geometry_sequence_floor);
-        }
-        return;
-    }
-
+    /* BB10_YOUTUBE_PARTIAL_SCROLL_GEOMETRY_B266_R1: a nonzero root offset is
+     * not equivalent to an offscreen player. The old binary gate hid the
+     * native plane after a one-pixel scroll and left an otherwise healthy
+     * video playing behind a black slot. Physical motion already hides the
+     * plane until the settle paint, and each compositor publication has a
+     * monotonic geometry record. Once V8 is trusted, allow that clipped record
+     * to position the plane at any offset; invalid or regressive V8 still uses
+     * the fail-closed WAIT_FRESH path above. */
     g_media_native_scrollbar_suppressed = false;
     if (was_suppressed || (was_valid &&
                 fabsf(sample.offset_y - previous_offset) > 0.5f)) {
-        browser_media_native_require_fresh_geometry(
-                "scrollbar-v8-returned-top",
-                browser_media_monotonic_nanoseconds());
-        app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=top-await-fresh-geometry publication=%u offset_y=%.3f sequence_floor=%u",
-                sample.publication, sample.offset_y,
-                g_media_native_geometry_sequence_floor);
+        app_log("GATE10_MEDIA_SCROLLBAR_B266 state=trusted-offset publication=%u offset_y=%.3f previous_y=%.3f geometry=clip-record",
+                sample.publication, sample.offset_y, previous_offset);
     }
 }
 
