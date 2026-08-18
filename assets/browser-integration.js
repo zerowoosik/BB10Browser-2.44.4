@@ -1936,6 +1936,7 @@
                 navigationPending: false,
                 navigationAwaitingFreshMedia: false,
                 playbackMediaEpoch: 0,
+                playingFreshMediaRecoveries: 0,
                 freshMediaRetryPass: 0,
                 scrolling: false,
                 scrollOffset: 0,
@@ -2172,6 +2173,23 @@
                 });
                 while (playbackMediaRecords.length > 16)
                     playbackMediaRecords.shift();
+                /* BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1:
+                 * YouTube can create and start the cold-watch media element
+                 * before its SPA finish notification.  In that ordering the
+                 * post-start loadstart/emptied edge is already gone, while a
+                 * real playing event proves that this exact route/video has
+                 * entered a new playable epoch.  Release only the same-route
+                 * navigation edge; a watch A -> watch B transition cannot
+                 * reuse A's playing event because its URL identity differs. */
+                if (awaitingFreshMedia && event.type === 'playing') {
+                    var identity = youtubePlaybackIdentity();
+                    if (identity.kind !== 'inactive' &&
+                            identity.key === navigationStartRouteKey) {
+                        navigationEventPending = false;
+                        state.playingFreshMediaRecoveries++;
+                        syncNavigationPendingState();
+                    }
+                }
                 if (awaitingFreshMedia)
                     deferRefresh('fresh-media-event', 0);
             }
@@ -2573,6 +2591,8 @@
             documentRef.addEventListener('loadstart',
                 handlePlaybackMediaEpoch, true);
             documentRef.addEventListener('emptied',
+                handlePlaybackMediaEpoch, true);
+            documentRef.addEventListener('playing',
                 handlePlaybackMediaEpoch, true);
             documentRef.addEventListener('yt-navigate-start',
                 beginSpaNavigation, true);
