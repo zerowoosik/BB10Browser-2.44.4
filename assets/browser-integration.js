@@ -2215,19 +2215,26 @@
                         String(video.nodeName || '').toLowerCase() !== 'video')
                     return -1;
                 try {
-                    if (!slot.contains(video) || video.hasAttribute('hidden') ||
-                            video.getAttribute('aria-hidden') === 'true')
+                    if (!slot.contains(video))
                         return -1;
+                    /* YouTube may leave the actively playing media element
+                     * hidden while it swaps its progressive player surface.
+                     * Do not discard that element before the exact scoped
+                     * recovery rule below can restore its compositor layer.
+                     * Hidden non-playing siblings remain heavily penalized. */
+                    if (video.hasAttribute('hidden') ||
+                            video.getAttribute('aria-hidden') === 'true')
+                        score -= 120;
                     if (window.getComputedStyle)
                         style = window.getComputedStyle(video);
                 } catch (ignoreVideoEligibility) {
                     return -1;
                 }
                 if (style && style.display === 'none')
-                    return -1;
+                    score -= 120;
                 if (style && (style.visibility === 'hidden' ||
                         parseFloat(style.opacity) === 0))
-                    score -= 50;
+                    score -= 80;
                 className = ' ' + String(video.className || '') + ' ';
                 if (className.indexOf(' html5-main-video ') >= 0)
                     score += 80;
@@ -2236,7 +2243,7 @@
                 if (Number(video.readyState || 0) > 0)
                     score += 10;
                 if (video.paused === false)
-                    score += 30;
+                    score += 500;
                 if (video.ended === false)
                     score += 2;
                 if (fullscreenContainsNode(video))
@@ -3338,6 +3345,15 @@
                     'transform:none!important;}' +
                     layoutSurfaceScope + selectedSurface + ' ' +
                         selectedVideo + '{' +
+                    /* BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2:
+                     * B262 proved that old WebKit needs these three paint
+                     * properties to bring YouTube's parked playing element
+                     * back into TextureMapper. B263 removed their global
+                     * form to protect home/feed. Restore them only for the
+                     * exact active-route, root-viewport, selected video. */
+                    'display:block!important;' +
+                    'visibility:visible!important;' +
+                    'opacity:1!important;' +
                     'position:absolute!important;' +
                     'inset:0!important;left:0!important;top:0!important;' +
                     'width:100%!important;height:100%!important;' +
