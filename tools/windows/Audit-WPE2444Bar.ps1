@@ -2367,7 +2367,7 @@ if ($ExpectedBuildId -ge 202) {
             [StringComparison]::Ordinal)
         $b266ControlsEnd = if ($b266ControlsStart -ge 0) {
             $integrationText.IndexOf(
-                '/* BB10_BROWSER_INTEGRATION_LEGACY_BB10MEDIA_BEGIN_B261_R1 */',
+                '        if (!messageHandler) {',
                 $b266ControlsStart,
                 [StringComparison]::Ordinal)
         } else { -1 }
