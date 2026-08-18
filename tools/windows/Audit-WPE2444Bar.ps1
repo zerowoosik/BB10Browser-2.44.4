@@ -8544,7 +8544,6 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_PLAYBACK_SURFACE_B263_R1',
             'BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1',
             'BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1',
-            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
             'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1',
             'data-bb10-youtube-playback-route',
             'data-bb10-youtube-playback-kind',
@@ -8568,7 +8567,10 @@ if ($ExpectedBuildId -ge 262) {
             'javascriptPlaybackBridge: false'
         )
     }
-    if ($ExpectedBuildId -eq 265) {
+    if ($ExpectedBuildId -eq 263 -or $ExpectedBuildId -eq 264) {
+        $splitYouTubeRequiredTokens +=
+            'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1'
+    } elseif ($ExpectedBuildId -eq 265) {
         $splitYouTubeRequiredTokens += @(
             'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1',
             'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2',
