@@ -29,7 +29,7 @@ $expectedParentSha256 =
 # B265_PIN_ANCHOR: the functional app tree is frozen independently from this
 # packager. Keep the sentinel comparisons below so an accidentally reverted
 # pin still disables real BAR generation.
-$pinnedAppCommit = 'bbe4f18c896ebe536ed99a4f1cf0639c252a01bb'
+$pinnedAppCommit = 'cefc464e0a281a2ead64c29fe2dbd8234ad5d878'
 $expectedSettingsSha256 =
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
 
@@ -102,8 +102,9 @@ Replace-Required 'ExpectedSettingsBytes = 4803' `
 
 # B265_FUNCTIONAL_AUDIT_ANCHOR: the generated E33 wrapper must retain the
 # complete B263 playback-route/surface marker set plus the minimal B265
-# same-identity cold-hydration evidence. The common Audit owns the exact raw
-# asset/main identities and the native recovery state-machine contracts.
+# same-identity cold-hydration evidence plus the scoped B262 visibility
+# restoration. The common Audit owns the exact raw asset/main identities and
+# the native recovery state-machine contracts.
 $nestedAnchor =
     '$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }'
 $nestedYouTubeRecoveryAuditTransform = @'
@@ -133,6 +134,16 @@ $youtubeRecoveryAudit =
     "                'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1'," +
     [Environment]::NewLine +
     "                'playingFreshMediaRecoveries'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2'," +
+    [Environment]::NewLine +
+    "                'function videoSelectionScore(video, slot)'," +
+    [Environment]::NewLine +
+    "                'score += 500;'," +
+    [Environment]::NewLine +
+    "                'visibility:visible!important'," +
+    [Environment]::NewLine +
+    "                'opacity:1!important'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1'," +
     [Environment]::NewLine +

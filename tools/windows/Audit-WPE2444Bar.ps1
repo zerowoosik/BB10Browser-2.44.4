@@ -1653,11 +1653,9 @@ if ($ExpectedBuildId -ge 202) {
             }
         }
 
-        foreach ($forbiddenB263YouTubeSurfaceToken in @(
+        $forbiddenB263YouTubeSurfaceTokens = @(
             'identity-settle-50ms',
             "querySelectorAll('*')",
-            'visibility:visible!important',
-            'opacity:1!important',
             'body[faux-fullscreen=true]{',
             'video{display:block!important',
             'video.html5-main-video{',
@@ -1670,7 +1668,15 @@ if ($ExpectedBuildId -ge 202) {
             'video.play()',
             'video.pause()',
             'video.currentTime ='
-        )) {
+        )
+        if ($ExpectedBuildId -lt 265) {
+            $forbiddenB263YouTubeSurfaceTokens += @(
+                'visibility:visible!important',
+                'opacity:1!important'
+            )
+        }
+        foreach ($forbiddenB263YouTubeSurfaceToken in
+                $forbiddenB263YouTubeSurfaceTokens) {
             if ($integrationText.IndexOf(
                     $forbiddenB263YouTubeSurfaceToken,
                     [StringComparison]::Ordinal) -ge 0) {
@@ -1838,6 +1844,125 @@ if ($ExpectedBuildId -ge 202) {
                         '\s*' + [regex]::Escape(
                         'handlePlaybackMediaEpoch, true);')).Count -ne 1) {
                 throw 'B265 playing recovery listener count mismatch'
+            }
+
+            $b265VideoScoreStart = $integrationText.IndexOf(
+                'function videoSelectionScore(video, slot) {',
+                [StringComparison]::Ordinal)
+            $b265VideoScoreEnd = if ($b265VideoScoreStart -ge 0) {
+                $integrationText.IndexOf(
+                    'function bestVideoInSlot(slot) {',
+                    $b265VideoScoreStart,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b265VideoScoreStart -lt 0 -or
+                    $b265VideoScoreEnd -le $b265VideoScoreStart) {
+                throw 'B265 selected-video score block is missing'
+            }
+            $b265VideoScoreText = $integrationText.Substring(
+                $b265VideoScoreStart,
+                $b265VideoScoreEnd - $b265VideoScoreStart)
+            foreach ($b265VideoScoreToken in @(
+                'if (!slot.contains(video))',
+                'score -= 120;',
+                'score -= 80;',
+                'if (video.paused === false)',
+                'score += 500;'
+            )) {
+                if ($b265VideoScoreText.IndexOf(
+                        $b265VideoScoreToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B265 hidden-playing video selection is missing: ' +
+                        $b265VideoScoreToken
+                    )
+                }
+            }
+            if ([regex]::Matches(
+                    $b265VideoScoreText,
+                    [regex]::Escape('score -= 120;')).Count -ne 2 -or
+                    $b265VideoScoreText.IndexOf(
+                        "if (style && style.display === 'none')`n" +
+                        '                    return -1;',
+                        [StringComparison]::Ordinal) -ge 0) {
+                throw (
+                    'B265 must rank the actively playing hidden video ' +
+                    'without restoring an unconditional display-none reject'
+                )
+            }
+
+            $b265VisibilityMarker =
+                'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2'
+            $b265VisibilityMarkerIndex =
+                $b263NativeGeometryText.IndexOf(
+                    $b265VisibilityMarker,
+                    [StringComparison]::Ordinal)
+            $b265SelectedVideoRuleIndex =
+                $b263NativeGeometryText.IndexOf(
+                    "layoutSurfaceScope + selectedSurface + ' ' +",
+                    [StringComparison]::Ordinal)
+            $b265VisibilityDisplayIndex =
+                if ($b265VisibilityMarkerIndex -ge 0) {
+                    $b263NativeGeometryText.IndexOf(
+                        "'display:block!important;' +",
+                        $b265VisibilityMarkerIndex,
+                        [StringComparison]::Ordinal)
+                } else {
+                    -1
+                }
+            $b265VisibilityVisibleIndex =
+                if ($b265VisibilityMarkerIndex -ge 0) {
+                    $b263NativeGeometryText.IndexOf(
+                        "'visibility:visible!important;' +",
+                        $b265VisibilityMarkerIndex,
+                        [StringComparison]::Ordinal)
+                } else {
+                    -1
+                }
+            $b265VisibilityOpacityIndex =
+                if ($b265VisibilityMarkerIndex -ge 0) {
+                    $b263NativeGeometryText.IndexOf(
+                        "'opacity:1!important;' +",
+                        $b265VisibilityMarkerIndex,
+                        [StringComparison]::Ordinal)
+                } else {
+                    -1
+                }
+            $b265VisibilityNextRuleIndex = if (
+                    $b265VisibilityMarkerIndex -ge 0) {
+                $b263NativeGeometryText.IndexOf(
+                    'activeSurfaceScope + selectedSurface +',
+                    $b265VisibilityMarkerIndex,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b265SelectedVideoRuleIndex -lt 0 -or
+                    $b265VisibilityMarkerIndex -le
+                        $b265SelectedVideoRuleIndex -or
+                    $b265VisibilityDisplayIndex -le
+                        $b265VisibilityMarkerIndex -or
+                    $b265VisibilityVisibleIndex -le
+                        $b265VisibilityDisplayIndex -or
+                    $b265VisibilityOpacityIndex -le
+                        $b265VisibilityVisibleIndex -or
+                    $b265VisibilityNextRuleIndex -le
+                        $b265VisibilityOpacityIndex -or
+                    [regex]::Matches(
+                        $integrationText,
+                        [regex]::Escape(
+                            'visibility:visible!important')).Count -ne 1 -or
+                    [regex]::Matches(
+                        $integrationText,
+                        [regex]::Escape(
+                            'opacity:1!important')).Count -ne 1) {
+                throw (
+                    'B265 selected-video visibility recovery must occur ' +
+                    'exactly once inside the route/viewport/selected-video ' +
+                    'style rule'
+                )
             }
         }
     } else {
@@ -7881,14 +8006,14 @@ if ($ExpectedBuildId -ge 262) {
             '0c3f4c8d0b4d3e6c70564d704b9c3e7e2bd6709073a81eda4ccbf2c87b10956b'
         $splitYouTubeInjectedExpectedBytes = [long]92428
     } elseif ($ExpectedBuildId -eq 265) {
-        $splitIntegrationExpectedBytes = [long]214602
+        $splitIntegrationExpectedBytes = [long]215657
         $splitIntegrationExpectedSha256 =
-            '44d755fb3b271aa6e57cfc6bb6962c6c64d77ad48c4dea8a0065c3125eb6a791'
+            '0cad77b0c53d47556e87832f7af90bb2262b7c955fe18386cc83610803cdc2d1'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]85938
+        $splitYouTubeOnlyExpectedBytes = [long]86993
         $splitYouTubeOnlyExpectedSha256 =
-            'e594d13c64aed61c6377fd08e16dece0afb9dbd0cb3528ba5ff5420b796504e1'
-        $splitYouTubeInjectedExpectedBytes = [long]93660
+            '9f1ba0cfccc10e5f9ccd02cf03127382129abe6253abfe033889a39a48946cf5'
+        $splitYouTubeInjectedExpectedBytes = [long]94715
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8214,6 +8339,14 @@ if ($ExpectedBuildId -ge 262) {
             'javascriptPlaybackBridge: false'
         )
     }
+    if ($ExpectedBuildId -eq 265) {
+        $splitYouTubeRequiredTokens += @(
+            'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1',
+            'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2',
+            'visibility:visible!important',
+            'opacity:1!important'
+        )
+    }
     foreach ($b262YouTubeRequiredToken in
             $splitYouTubeRequiredTokens) {
         if ($b262YouTubeOnlyText.IndexOf(
@@ -8242,12 +8375,16 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeForbiddenTokens += @(
             'identity-settle-50ms',
             "querySelectorAll('*')",
-            'visibility:visible!important',
-            'opacity:1!important',
             'body[faux-fullscreen=true]{',
             'video{display:block!important',
             'video.html5-main-video{'
         )
+        if ($ExpectedBuildId -lt 265) {
+            $splitYouTubeForbiddenTokens += @(
+                'visibility:visible!important',
+                'opacity:1!important'
+            )
+        }
     }
     foreach ($b262YouTubeForbiddenToken in
             $splitYouTubeForbiddenTokens) {
