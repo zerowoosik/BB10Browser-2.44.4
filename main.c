@@ -1202,22 +1202,33 @@ static bool g_media_screen_is_webcore;
 static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
-/* BB10_WEBCORE_MEDIA_FAIL_CLOSED_B263_R1: a QNX media Screen child is a
+/* BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1: a QNX media Screen child is a
  * separate native plane.  Never expose its retained buffer on a non-player
- * YouTube route or while the page/compositor is moving.  Re-opening the gate
- * requires a new compositor geometry publication from after the suppression
- * epoch, and the selected child must have posted at least one buffer. */
+ * YouTube route or while the page/compositor is moving.  An unseen optional
+ * V8 publisher does not suppress initial playback.  After V8 is trusted, an
+ * invalid/regressive or away-from-top sample closes the gate until fresh top
+ * state plus geometry arrives.  Physical input hides through settle but keeps
+ * the V8 state, so a boundary no-op can reuse post-begin fresh geometry while
+ * a real away sample remains suppressed.  Screen POST is lifetime diagnostics
+ * only: QNX reports the child window's first post, not decoded video frames. */
 #define MEDIA_NATIVE_SCROLLBAR_POLL_MS 40
 #define MEDIA_NATIVE_SCROLL_OFFSET_EPSILON 2.0f
 static const char g_media_native_fail_closed_contract[] =
-    "BB10_WEBCORE_MEDIA_FAIL_CLOSED_B263_R1|"
+    "BB10_WEBCORE_MEDIA_FAIL_CLOSED_B264_R1|lineage=B263|"
     "youtube-route=watch-v,shorts,embed,live,youtu.be-video|"
     "video-id=[A-Za-z0-9_-]{3,128}|identity=kind+video-id|"
     "id-route-trailing-slash=single-optional|"
-    "scroll=physical+compositor-v8-offset+post-epoch-publication|"
+    "scroll=v8-unseen-open,trusted,wait-fresh+"
+    "physical-hide-preserve-v8+idle-recheck-begin-epoch|"
     "resume=slot-generation+window-sequence+monotonic-order|"
-    "non-youtube-transition=fresh-replay-fence|first-post=required|"
-    "fullscreen=element+geometry";
+    "non-youtube-transition=fresh-replay-fence|"
+    "first-post=diagnostic-slot-lifetime,visibility-gate=none|"
+    "fullscreen=element-active-requires-fullrect,inline-fullrect-allowed";
+typedef enum {
+    MEDIA_NATIVE_SCROLLBAR_UNSEEN = 0,
+    MEDIA_NATIVE_SCROLLBAR_TRUSTED,
+    MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH
+} browser_media_native_scrollbar_state_t;
 static bool g_media_native_physical_scroll_suppressed;
 static bool g_media_native_scrollbar_suppressed;
 static bool g_media_native_wait_fresh_geometry = true;
@@ -1238,7 +1249,8 @@ static long long g_media_native_scrollbar_published_ms_floor;
 static long long g_media_native_scrollbar_fresh_after_ms;
 static float g_media_native_scrollbar_offset_y;
 static bool g_media_native_scrollbar_valid;
-static bool g_media_native_scrollbar_wait_fresh = true;
+static browser_media_native_scrollbar_state_t
+    g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_UNSEEN;
 #if BB10_BUILD_DIAGNOSTICS
 static screen_window_t g_media_screen_metrics_window;
 static unsigned long long g_media_screen_metrics_posts_total;
@@ -3150,8 +3162,7 @@ static void configure_native_keep_awake(void);
 static void browser_reset_screen_magnifier(app_state_t *state, const char *reason);
 static void browser_publish_scroll_motion(long long motion_ms);
 static void browser_publish_scroll_metadata(void);
-static void browser_media_native_gate_reset(const char *reason,
-        bool reset_first_posts);
+static void browser_media_native_gate_reset(const char *reason);
 static void browser_media_native_route_transition(const char *old_url,
         const char *new_url, const char *reason);
 static void browser_media_native_scroll_begin(const char *reason);
@@ -14450,7 +14461,7 @@ static void browser_install_document_start_policy(void)
     static const char *slack_captcha_probe_gate_script =
         "(function(){'use strict';window.__bb10SlackCaptchaProbeEnabled=true;})();";
     char language_script[2200];
-    char recaptcha_handshake_timeout_script[2600];
+    char recaptcha_handshake_timeout_script[5200];
     char policy_buf[24];
     char preconnect_buf[24];
     char naver_static_buf[24];
@@ -14708,14 +14719,15 @@ static void browser_install_document_start_policy(void)
      *
      * Dynamic provider iframes can execute the document-start user script
      * while their first URL is still about:blank. Do not reject installation
-     * from that transient URL. Instead, classify each 10-45s timer at the
-     * moment it is scheduled. Prefer the literal `reCAPTCHA Timeout`
-     * callback. QNX JSC can omit source text for an optimized closure, so use
-     * a second, tightly scoped match only for the current provider handshake
-     * call site (recaptcha__*.js line 657) and its 15s timer. Matching every
-     * 15s timer in that bundle also delays challenge housekeeping, so the
-     * source line is part of the safety gate. No unrelated timer is changed.
-     * This neither creates a token nor bypasses validation. */
+     * from that transient URL. Instead, classify an exact 15s timer when it is
+     * scheduled inside the committed provider document. Prefer the bare
+     * Error("reCAPTCHA Timeout") callback source; unlike the former substring
+     * test this excludes the provider's parameterised request timeout. QNX JSC
+     * can omit optimized closure source, and older bundles may expose a
+     * non-canonical wrapper. An exact-source miss may therefore use one
+     * document-bounded fallback pinned to a known release, locale and line.
+     * No unrelated timer is changed. This neither creates a token nor bypasses
+     * validation, and its witness contains only a numeric/string match class. */
     if (recaptcha_handshake_timeout_ms > 0 &&
             g_webkit_user_script_new_fn &&
             g_webkit_user_script_unref_fn) {
@@ -14723,19 +14735,33 @@ static void browser_install_document_start_policy(void)
                 sizeof(recaptcha_handshake_timeout_script),
                 "(function(){'use strict';"
                 "if(window===window.top||window.__bb10RecaptchaHandshakeTimeout||typeof window.setTimeout!=='function')return;"
-                "var n=window.setTimeout,t=%d,m={version:3,targetMs:t,candidates:0,matched:0,exact:0,stack:0,lastOriginalMs:0,lastReason:''};"
+                "var n=window.setTimeout,t=%d,cr='XOqlk8PL_yVx6IdpLbpXdiLy',lr='A7KpaEASfhDcK0nXxgQEyyYv',"
+                "m={version:4,targetMs:t,candidates:0,matched:0,exact:0,stack:0,sourceUnavailable:0,fallbackUsed:0,lastOriginalMs:0,lastReason:'',lastCode:0,lastSignature:''};"
                 "window.__bb10RecaptchaHandshakeTimeout=m;"
-                "function scope(){var h=String(location.hostname||'').toLowerCase(),p=String(location.pathname||'');"
-                "return ((/(^|\\.)google\\.[a-z.]+$/.test(h)||/(^|\\.)recaptcha\\.net$/.test(h))&&p.indexOf('/recaptcha/')>=0);}"
-                "window.setTimeout=function(f,d){var v=Number(d)||0,s='',k='',x=false,q=false,a;"
-                "if(typeof f!=='function'||v<10000||v>=t||!scope())return n.apply(this,arguments);"
-                "a=Array.prototype.slice.call(arguments);m.candidates++;"
-                "try{s=Function.prototype.toString.call(f);}catch(e){}x=s.indexOf('reCAPTCHA Timeout')>=0;"
-                "if(!x&&v===15000){try{k=String((new Error()).stack||'');}catch(e){}"
-                "q=/recaptcha__(?:[a-z]{2})?\\.js:657:/i.test(k);}"
-                "if(x||q){m.matched++;m.exact+=x?1:0;m.stack+=q?1:0;m.lastOriginalMs=v;"
-                "m.lastReason=x?'source':'stack';a[1]=t;"
-                "try{window.top.postMessage({__bb10CaptchaFrame:1,provider:'recaptcha',kind:'handshake-timeout-extended',responsePresent:false,responseLength:0,detail:'from='+v+'|to='+t+'|reason='+m.lastReason,atMs:0},'*');}catch(e){}}"
+                "function domain(h,d){return h===d||(h.length>d.length&&h.slice(-d.length-1)==='.'+d);}"
+                "function scope(){var h=String(location.hostname||'').toLowerCase().replace(/\\.+$/,''),p=String(location.pathname||'');"
+                "return String(location.protocol||'').toLowerCase()==='https:'&&p.indexOf('/recaptcha/')===0&&"
+                "(domain(h,'google.com')||domain(h,'google.co.kr')||domain(h,'recaptcha.net'));}"
+                "function bundle(id,f){var q=document.scripts||[],i,u,h,path='/recaptcha/releases/'+id+'/'+f;"
+                "for(i=0;i<q.length;i++){try{u=new URL(String(q[i].src||''),location.href);h=String(u.hostname||'').toLowerCase().replace(/\\.+$/,'');"
+                "if(u.protocol==='https:'&&(h==='www.gstatic.com'||h==='www.recaptcha.net')&&u.pathname===path)return true;}catch(e){}}return false;}"
+                "function line(k,id,l,nr){var f='recaptcha__'+l+'.js',sig=f+':'+nr+':',path='/recaptcha/releases/'+id+'/'+sig;"
+                "return k.indexOf('https://www.gstatic.com'+path)>=0||k.indexOf('https://www.recaptcha.net'+path)>=0||"
+                "(k.indexOf(sig)>=0&&bundle(id,f));}"
+                "function witness(v,c,r){try{window.top.postMessage({__bb10CaptchaFrame:1,provider:'recaptcha',kind:'handshake-timeout-extended',"
+                "responsePresent:false,responseLength:0,matchCode:c,matchSignature:r,detail:'from='+v+'|to='+t+'|reason='+r+'|code='+c+'|signature='+r,atMs:0},'*');}catch(e){}}"
+                "window.setTimeout=function(f,d){var v=Number(d)||0,s='',k='',u=false,x=false,c=0,r='',a;"
+                "if(typeof f!=='function'||v!==15000||v>=t||!scope())return n.apply(this,arguments);m.candidates++;"
+                "try{s=Function.prototype.toString.call(f);}catch(e){u=true;}"
+                "if(!u)u=!s||/^\\s*\\[native code\\]\\s*$/.test(s)||/^\\s*function(?:\\s+[^\\s(]+)?\\s*\\([^)]*\\)\\s*\\{\\s*(?:\\[native code\\])?\\s*\\}\\s*$/.test(s);"
+                "x=!u&&/(?:^|[^\\w$])(?:new\\s+)?Error\\s*\\(\\s*([\"'])reCAPTCHA Timeout\\1\\s*\\)/.test(s);"
+                "if(x){c=1;r='source-bare';}else if(!m.fallbackUsed){if(u)m.sourceUnavailable++;"
+                "try{k=String((new Error()).stack||'');}catch(e){}"
+                "if(line(k,cr,'ko',380)){c=2;r='current-ko-380';}else if(line(k,cr,'en',382)){c=3;r='current-en-382';}"
+                "else if(line(k,lr,'ko',657)){c=4;r='legacy-ko-657';}else if(line(k,lr,'en',660)){c=5;r='legacy-en-660';}"
+                "if(c)m.fallbackUsed=1;}"
+                "if(!c)return n.apply(this,arguments);a=Array.prototype.slice.call(arguments);m.matched++;"
+                "if(c===1)m.exact++;else m.stack++;m.lastOriginalMs=v;m.lastReason=r;m.lastCode=c;m.lastSignature=r;a[1]=t;witness(v,c,r);"
                 "return n.apply(this,a);};})();",
                 recaptcha_handshake_timeout_ms);
         content = g_webkit_user_script_new_fn(
@@ -15682,14 +15708,6 @@ static int browser_media_webcore_window_slot_index(screen_window_t window)
     return -1;
 }
 
-static bool browser_media_webcore_window_first_post_seen(
-        screen_window_t window)
-{
-    int index = browser_media_webcore_window_slot_index(window);
-
-    return index >= 0 && g_webcore_media_windows[index].first_post_seen;
-}
-
 static uint64_t browser_media_webcore_window_slot_generation(
         screen_window_t window)
 {
@@ -15767,10 +15785,6 @@ static bool browser_media_apply_screen_window(const char *reason)
         break;
     }
     if (size[0] <= 0 || size[1] <= 0 || deferred_placeholder)
-        visible = 0;
-    if (visible && g_media_screen_is_webcore &&
-            !browser_media_webcore_window_first_post_seen(
-                g_media_screen_window))
         visible = 0;
     position_rc = screen_set_window_property_iv(g_media_screen_window,
             SCREEN_PROPERTY_POSITION, position);
@@ -16043,40 +16057,48 @@ static void browser_media_native_require_fresh_scrollbar(long long after_ms)
         g_media_native_scrollbar_published_ms;
     g_media_native_scrollbar_fresh_after_ms = after_ms > 0 ?
         after_ms : now_ms();
-    g_media_native_scrollbar_wait_fresh = true;
+    g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH;
     g_media_native_scrollbar_valid = false;
     g_media_native_scrollbar_suppressed = true;
     g_media_native_scrollbar_poll_due_ms = 0;
 }
 
-static void browser_media_native_gate_reset(const char *reason,
-        bool reset_first_posts)
+static void browser_media_native_begin_unseen_scrollbar(long long after_ms)
 {
-    int index;
+    g_media_native_scrollbar_publication_floor =
+        g_media_native_scrollbar_publication;
+    g_media_native_scrollbar_published_ms_floor =
+        g_media_native_scrollbar_published_ms;
+    g_media_native_scrollbar_fresh_after_ms = after_ms > 0 ?
+        after_ms : now_ms();
+    g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_UNSEEN;
+    g_media_native_scrollbar_valid = false;
+    g_media_native_scrollbar_suppressed = false;
+    g_media_native_scrollbar_poll_due_ms = 0;
+}
+
+static void browser_media_native_gate_reset(const char *reason)
+{
+    bool playback_route = browser_url_is_youtube_native_playback_route(
+            g_state.browser_committed_url);
 
     g_media_native_physical_scroll_suppressed = false;
     g_media_native_non_youtube_wait_fresh_geometry =
         !browser_url_is_youtube_document_host(
                 g_state.browser_committed_url);
     g_media_native_scrollbar_offset_y = 0.0f;
-    if (browser_url_is_youtube_native_playback_route(
-                g_state.browser_committed_url) &&
-            !g_element_fullscreen_active) {
-        browser_media_native_require_fresh_scrollbar(now_ms());
+    if (playback_route && !g_element_fullscreen_active) {
+        browser_media_native_begin_unseen_scrollbar(now_ms());
     } else {
         g_media_native_scrollbar_suppressed = false;
         g_media_native_scrollbar_valid = false;
-        g_media_native_scrollbar_wait_fresh = true;
+        g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_UNSEEN;
         g_media_native_scrollbar_publication = 0;
         g_media_native_scrollbar_publication_floor = 0;
         g_media_native_scrollbar_published_ms = 0;
         g_media_native_scrollbar_published_ms_floor = 0;
         g_media_native_scrollbar_fresh_after_ms = 0;
         g_media_native_scrollbar_poll_due_ms = 0;
-    }
-    if (reset_first_posts) {
-        for (index = 0; index < MEDIA_WINDOW_SLOT_COUNT; ++index)
-            g_webcore_media_windows[index].first_post_seen = false;
     }
     browser_media_native_require_fresh_geometry(reason,
             browser_media_monotonic_nanoseconds());
@@ -16088,14 +16110,14 @@ static void browser_media_native_gate_reset(const char *reason,
     g_media_geometry_observed_sequence = 0;
     g_media_geometry_observed_window_id[0] = '\0';
     g_media_geometry_observed_monotonic_ns = 0;
-    app_log("GATE10_MEDIA_FAIL_CLOSED_B263_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u first_posts_reset=%d contract=%s",
+    app_log("GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s",
             reason ? reason : "unknown",
             browser_url_is_youtube_document_host(
                 g_state.browser_committed_url) ? 1 : 0,
-            browser_url_is_youtube_native_playback_route(
-                g_state.browser_committed_url) ? 1 : 0,
+            playback_route ? 1 : 0,
             g_media_native_geometry_sequence_floor,
-            reset_first_posts ? 1 : 0,
+            playback_route && !g_element_fullscreen_active ?
+                "unseen-open" : "inactive",
             g_media_native_fail_closed_contract);
 }
 
@@ -16114,7 +16136,7 @@ static void browser_media_native_route_transition(const char *old_url,
             &old_identity, &new_identity));
 
     if (identity_changed) {
-        browser_media_native_gate_reset(reason, true);
+        browser_media_native_gate_reset(reason);
         g_media_native_non_youtube_wait_fresh_geometry =
             old_valid && !new_youtube_document;
         app_log("GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s",
@@ -16142,12 +16164,17 @@ static void browser_media_native_scroll_begin(const char *reason)
             g_media_native_physical_scroll_suppressed)
         return;
     g_media_native_physical_scroll_suppressed = true;
-    browser_media_native_require_fresh_scrollbar(now_ms());
+    /* A dispatched nonzero delta is not proof that WebCore moved: top/bottom
+     * boundary input may be a no-op and produces no new V8 publication.  Keep
+     * the current UNSEEN/TRUSTED scrollbar state.  A real move publishes a
+     * new away-from-top sample, which independently closes the V8 gate. */
+    g_media_native_scrollbar_poll_due_ms = 0;
     browser_media_native_require_fresh_geometry(reason,
             browser_media_monotonic_nanoseconds());
-    app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLL state=hidden reason=%s sequence_floor=%u",
+    app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=physical-hidden reason=%s sequence_floor=%u v8_state=%d",
             reason ? reason : "physical-motion",
-            g_media_native_geometry_sequence_floor);
+            g_media_native_geometry_sequence_floor,
+            (int)g_media_native_scrollbar_state);
 }
 
 static void browser_media_native_scroll_end(const char *reason)
@@ -16155,11 +16182,19 @@ static void browser_media_native_scroll_end(const char *reason)
     if (!g_media_native_physical_scroll_suppressed)
         return;
     g_media_native_physical_scroll_suppressed = false;
-    browser_media_native_require_fresh_geometry(reason,
-            browser_media_monotonic_nanoseconds());
-    app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLL state=await-fresh reason=%s sequence_floor=%u",
+    /* Do not move the epoch to idle: a settle paint may already have published
+     * fresh geometry while physical suppression was active.  Force one replay
+     * of that latest record; the begin-epoch timestamp/order fence and any
+     * trusted away-from-top V8 suppression still decide whether it may show. */
+    g_media_geometry_observed_sequence = 0;
+    g_media_geometry_observed_window_id[0] = '\0';
+    g_media_geometry_observed_monotonic_ns = 0;
+    g_media_native_scrollbar_poll_due_ms = 0;
+    app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d",
             reason ? reason : "physical-idle",
-            g_media_native_geometry_sequence_floor);
+            g_media_native_geometry_sequence_floor,
+            (int)g_media_native_scrollbar_state,
+            g_media_native_scrollbar_suppressed ? 1 : 0);
 }
 
 static bool browser_media_parse_scrollbar_sample(const char *buffer,
@@ -16286,6 +16321,7 @@ static void browser_media_poll_scrollbar_gate(void)
     bool epoch_fresh;
     bool was_valid;
     bool was_suppressed;
+    browser_media_native_scrollbar_state_t previous_state;
     float previous_offset;
     long long now;
 
@@ -16299,8 +16335,15 @@ static void browser_media_poll_scrollbar_gate(void)
     g_media_native_scrollbar_poll_due_ms = now +
         MEDIA_NATIVE_SCROLLBAR_POLL_MS;
     if (!browser_media_read_scrollbar_sample(&sample)) {
+        if (g_media_native_scrollbar_state ==
+                MEDIA_NATIVE_SCROLLBAR_UNSEEN) {
+            g_media_native_scrollbar_valid = false;
+            g_media_native_scrollbar_suppressed = false;
+            return;
+        }
         was_suppressed = g_media_native_scrollbar_suppressed;
-        if (!g_media_native_scrollbar_wait_fresh)
+        if (g_media_native_scrollbar_state ==
+                MEDIA_NATIVE_SCROLLBAR_TRUSTED)
             browser_media_native_require_fresh_scrollbar(now);
         else {
             g_media_native_scrollbar_valid = false;
@@ -16310,7 +16353,7 @@ static void browser_media_poll_scrollbar_gate(void)
             browser_media_native_require_fresh_geometry(
                     "scrollbar-v8-invalid",
                     browser_media_monotonic_nanoseconds());
-            app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=invalid-hidden sequence_floor=%u",
+            app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=invalid-after-trust-hidden sequence_floor=%u",
                     g_media_native_geometry_sequence_floor);
         }
         return;
@@ -16326,7 +16369,7 @@ static void browser_media_poll_scrollbar_gate(void)
             browser_media_native_require_fresh_geometry(
                     "scrollbar-v8-regressive-order",
                     browser_media_monotonic_nanoseconds());
-            app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=regressive-hidden publication=%u published_ms=%lld previous_ms=%lld sequence_floor=%u",
+            app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=regressive-after-trust-hidden publication=%u published_ms=%lld previous_ms=%lld sequence_floor=%u",
                     sample.publication, sample.published_ms,
                     g_media_native_scrollbar_published_ms,
                     g_media_native_geometry_sequence_floor);
@@ -16347,13 +16390,14 @@ static void browser_media_poll_scrollbar_gate(void)
             browser_media_native_require_fresh_geometry(
                     "scrollbar-v8-ambiguous-order",
                     browser_media_monotonic_nanoseconds());
-            app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=ambiguous-hidden publication=%u published_ms=%lld sequence_floor=%u",
+            app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=ambiguous-after-trust-hidden publication=%u published_ms=%lld sequence_floor=%u",
                     sample.publication, sample.published_ms,
                     g_media_native_geometry_sequence_floor);
         }
         return;
     }
-    epoch_fresh = !g_media_native_scrollbar_wait_fresh ||
+    epoch_fresh = g_media_native_scrollbar_state ==
+            MEDIA_NATIVE_SCROLLBAR_TRUSTED ||
         (sample.published_ms > g_media_native_scrollbar_fresh_after_ms &&
          (sample.publication !=
               g_media_native_scrollbar_publication_floor ||
@@ -16361,14 +16405,20 @@ static void browser_media_poll_scrollbar_gate(void)
               g_media_native_scrollbar_published_ms_floor));
     if (!epoch_fresh) {
         g_media_native_scrollbar_valid = false;
-        g_media_native_scrollbar_suppressed = true;
+        g_media_native_scrollbar_suppressed =
+            g_media_native_scrollbar_state ==
+                MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH;
         return;
     }
-    g_media_native_scrollbar_wait_fresh = false;
+    previous_state = g_media_native_scrollbar_state;
+    g_media_native_scrollbar_state = MEDIA_NATIVE_SCROLLBAR_TRUSTED;
     g_media_native_scrollbar_valid = true;
     g_media_native_scrollbar_publication = sample.publication;
     g_media_native_scrollbar_published_ms = sample.published_ms;
     g_media_native_scrollbar_offset_y = sample.offset_y;
+    if (previous_state == MEDIA_NATIVE_SCROLLBAR_UNSEEN)
+        app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=trusted-first-sample publication=%u published_ms=%lld offset_y=%.3f",
+                sample.publication, sample.published_ms, sample.offset_y);
 
     if (sample.offset_y > MEDIA_NATIVE_SCROLL_OFFSET_EPSILON) {
         g_media_native_scrollbar_suppressed = true;
@@ -16376,7 +16426,7 @@ static void browser_media_poll_scrollbar_gate(void)
             browser_media_native_require_fresh_geometry(
                     "scrollbar-v8-away-from-top",
                     browser_media_monotonic_nanoseconds());
-            app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=hidden publication=%u offset_y=%.3f sequence_floor=%u",
+            app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=hidden publication=%u offset_y=%.3f sequence_floor=%u",
                     sample.publication, sample.offset_y,
                     g_media_native_geometry_sequence_floor);
         }
@@ -16389,7 +16439,7 @@ static void browser_media_poll_scrollbar_gate(void)
         browser_media_native_require_fresh_geometry(
                 "scrollbar-v8-returned-top",
                 browser_media_monotonic_nanoseconds());
-        app_log("GATE10_MEDIA_FAIL_CLOSED_B263_SCROLLBAR state=await-fresh publication=%u offset_y=%.3f sequence_floor=%u",
+        app_log("GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=top-await-fresh-geometry publication=%u offset_y=%.3f sequence_floor=%u",
                 sample.publication, sample.offset_y,
                 g_media_native_geometry_sequence_floor);
     }
@@ -16446,10 +16496,10 @@ static bool browser_media_native_geometry_allowed(
      * visible candidate; an unknown/stale publisher must remain hidden. */
     if (!selected)
         return false;
-    /* Enter and leave are two independent fail-closed epochs.  Do not let a
-     * delayed inline record reopen fullscreen, or a delayed fullscreen record
-     * cover the inline page after exit. */
-    if (g_element_fullscreen_active != mapped_fullscreen)
+    /* While element fullscreen is active, require a matching full-viewport
+     * record.  The inverse is not valid: Shorts and legitimate inline players
+     * may fill the viewport without entering the Fullscreen API. */
+    if (g_element_fullscreen_active && !mapped_fullscreen)
         return false;
 
     fullscreen_exempt = g_element_fullscreen_active && mapped_fullscreen;
@@ -16659,7 +16709,8 @@ static const char g_media_screen_metrics_contract[] =
     "BB10_QNX_MEDIA_SCREEN_METRICS_R1|"
     "source=SCREEN_PROPERTY_METRICS|"
     "post=SCREEN_WINDOW_METRIC_POST_COUNT|"
-    "event-post=child-first-frame-only|reset=on-read|debug-only=1";
+    "event-post=child-window-lifetime-first-post|"
+    "decoded-frame=not-guaranteed|reset=on-read|debug-only=1";
 
 static void browser_media_screen_metrics_reset(screen_window_t,
         const char *);
@@ -16806,7 +16857,7 @@ static void browser_media_screen_first_post_observe(screen_window_t window)
 {
     if (!window || window != g_media_screen_metrics_window)
         return;
-    app_log("GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-first-frame-only fps_counter=0 contract=%s",
+    app_log("GATE10_MEDIA_SCREEN_FIRST_POST window=%p semantics=child-window-lifetime-first-post decoded_frame=not-guaranteed fps_counter=0 contract=%s",
             (void *)window, g_media_screen_metrics_contract);
 }
 
@@ -16857,12 +16908,9 @@ static void browser_media_screen_post_observe(screen_window_t window)
     g_webcore_media_windows[index].first_post_seen = true;
 #if BB10_BUILD_DIAGNOSTICS
     browser_media_screen_first_post_observe(window);
-    app_log("GATE10_MEDIA_FAIL_CLOSED_B263_FIRST_POST window=%p slot=%d action=release-first-post-gate",
+    app_log("GATE10_MEDIA_FIRST_POST_B264 window=%p slot=%d action=diagnostic-slot-lifetime visibility_gate=none",
             (void *)window, index);
 #endif
-    if (g_media_screen_is_webcore && g_media_screen_window == window &&
-            g_media_screen_visible)
-        (void)browser_media_apply_screen_window("webcore-first-post");
 }
 
 static bool browser_media_register_screen_window(screen_window_t window)
@@ -16882,6 +16930,18 @@ static bool browser_media_register_screen_window(screen_window_t window)
     identifier[sizeof(identifier) - 1] = '\0';
     if (strncmp(identifier, WEBCORE_MEDIA_WINDOW_ID_PREFIX,
                 strlen(WEBCORE_MEDIA_WINDOW_ID_PREFIX)) == 0) {
+        index = browser_media_webcore_window_slot_index(window);
+        if (index >= 0 &&
+                strcmp(g_webcore_media_windows[index].identifier,
+                    identifier) == 0) {
+            app_log("GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=1 visibility_gate=none policy=b264",
+                    (void *)window, identifier, index,
+                    (unsigned long long)
+                        g_webcore_media_windows[index].generation,
+                    g_media_screen_window == window ? 1 : 0,
+                    g_webcore_media_windows[index].first_post_seen ? 1 : 0);
+            return true;
+        }
         /* QNX Screen treats SCREEN_USAGE_OVERLAY as a non-composited hardware
          * layer.  Such a layer cannot appear through the transparent pixels
          * in WPE's RGBA source-over window, even when parentage and z-order
@@ -16926,9 +16986,10 @@ static bool browser_media_register_screen_window(screen_window_t window)
                 "%.*s",
                 (int)sizeof(g_webcore_media_windows[empty_slot].identifier) - 1,
                 identifier);
-        /* A CREATE may follow the shmem publication, and a restarted child
+        /* A new CREATE may follow the shmem publication, and a restarted child
          * may reuse both its identifier and process-local sequence.  Force
-         * the current record through the slot/first-POST gates once more. */
+         * the current record through the new slot-generation gate once more.
+         * A duplicate notification for the exact handle is not a new slot. */
         if (strcmp(identifier,
                     g_media_geometry_observed_window_id) == 0)
             g_media_geometry_observed_sequence = 0;
@@ -16944,11 +17005,12 @@ static bool browser_media_register_screen_window(screen_window_t window)
                 g_media_screen_visible = false;
             (void)browser_media_apply_screen_window("webcore-window-create");
         }
-        app_log("GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=0 fail_closed=b263",
+        app_log("GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264",
                 (void *)window, identifier, empty_slot,
                 (unsigned long long)
                     g_webcore_media_windows[empty_slot].generation,
-                g_media_screen_window == window ? 1 : 0);
+                g_media_screen_window == window ? 1 : 0,
+                g_webcore_media_windows[empty_slot].first_post_seen ? 1 : 0);
         return true;
     }
     if (strncmp(identifier, MEDIA_WINDOW_ID_PREFIX,
@@ -17006,7 +17068,7 @@ static bool browser_media_unregister_screen_window(screen_window_t window)
     }
     if (found) {
         if (selected_or_current_webcore)
-            browser_media_native_gate_reset("selected-window-close", true);
+            browser_media_native_gate_reset("selected-window-close");
         app_log("GATE10_WEBCORE_MEDIA_WINDOW_CLOSE window=%p action=%s",
                 (void *)window, selected_or_current_webcore ?
                 "reset-selected-fresh-gate" : "clear-slot-only");
@@ -17087,7 +17149,7 @@ static void browser_media_stop(const char *reason)
     if (g_gstreamer_dom_media_enabled)
         return;
     was_loaded = bb10_media_player_is_loaded(g_media_player);
-    browser_media_native_gate_reset(reason ? reason : "media-stop", true);
+    browser_media_native_gate_reset(reason ? reason : "media-stop");
 
     if (!reason || strcmp(reason, "navigator-background") != 0)
         g_media_stopped_for_background = false;
@@ -18566,7 +18628,7 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
         g_element_fullscreen_active = true;
         if (browser_url_is_youtube_document_host(
                     state->browser_committed_url))
-            browser_media_native_gate_reset("fullscreen-enter", false);
+            browser_media_native_gate_reset("fullscreen-enter");
 
         state->browser_url_caret_active = false;
         state->browser_home_search_editing = false;
@@ -18588,7 +18650,7 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
         g_element_fullscreen_active = false;
         if (browser_url_is_youtube_document_host(
                     state->browser_committed_url))
-            browser_media_native_gate_reset("fullscreen-leave", false);
+            browser_media_native_gate_reset("fullscreen-leave");
 
         if (restore_top_tab) {
             browser_show_small_top_tab(state, false,

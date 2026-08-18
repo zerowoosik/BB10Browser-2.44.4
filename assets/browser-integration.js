@@ -2088,8 +2088,9 @@
             /* BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1: active-to-active
              * navigation may reuse the old DOM/video after yt-navigate-finish.
              * A timeout is never a positive signal. Re-open only after the
-             * kind+ID changes and either a new video element is selected or
-             * the old element emits a post-start loadstart/emptied epoch. */
+             * navigation event finishes and either a new video element is
+             * selected or the old element emits a post-start loadstart/
+             * emptied epoch. Same-ID cold hydration follows this evidence. */
             function syncNavigationPendingState() {
                 state.navigationAwaitingFreshMedia = awaitingFreshMedia;
                 state.navigationPending = !!(navigationEventPending ||
@@ -2127,8 +2128,7 @@
             }
 
             function freshMediaCandidateReady(routeKey, video) {
-                return !!(!navigationEventPending &&
-                    routeKey !== navigationStartRouteKey && video &&
+                return !!(!navigationEventPending && video &&
                     (video !== navigationStartVideo ||
                     playerVideoMediaEpoch(video) >
                         navigationStartVideoEpoch));
