@@ -1802,14 +1802,16 @@
             } catch (ignorePolicyMarker) {}
         }
 
-        /* BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B266_R1: YouTube mobile can
+        /* BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B267_R1: YouTube mobile can
          * implement fullscreen by toggling body[faux-fullscreen=true]
          * without invoking the Fullscreen API. Publish only that one-bit UI
          * state so the app can hide its independent browser chrome. This
          * observer never calls, replaces or forwards media playback methods
-         * and never creates a control. BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B266_R1
-         * also means this observer never adds/removes the page's fullscreen
-         * attributes; YouTube's own enter/exit button is the sole owner. */
+         * and never creates a control. YouTube's own enter/exit button is the
+         * sole owner. BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1 only clears a
+         * leftover faux-fullscreen bit after an observed real WebKit
+         * fullscreen element has exited; pure faux-fullscreen remains entirely
+         * page-owned. */
         function installYouTubeFullscreenStateSync() {
             if (!isYouTubeHost || window.top !== window ||
                     window.__bb10YouTubeFullscreenState)
@@ -1825,6 +1827,8 @@
             };
             var observer = null;
             var lastPublished = -1;
+            var realFullscreenWasActive = false;
+            var fullscreenTransitionGeneration = 0;
             window.__bb10YouTubeFullscreenState = state;
 
             function currentState() {
@@ -1846,6 +1850,35 @@
                 try { handler.postMessage(active); } catch (ignorePost) {}
             }
 
+            function handleFullscreenChange() {
+                var fullscreenElement = youtubeRealFullscreenElement();
+                if (fullscreenElement) {
+                    realFullscreenWasActive = true;
+                    fullscreenTransitionGeneration++;
+                    publish();
+                    return;
+                }
+                if (!realFullscreenWasActive) {
+                    publish();
+                    return;
+                }
+                realFullscreenWasActive = false;
+                var exitGeneration = ++fullscreenTransitionGeneration;
+                window.setTimeout(function () {
+                    if (fullscreenTransitionGeneration !== exitGeneration ||
+                            youtubeRealFullscreenElement()) {
+                        publish();
+                        return;
+                    }
+                    var body = documentRef.body;
+                    if (body && body.getAttribute('faux-fullscreen') ===
+                            'true')
+                        body.removeAttribute('faux-fullscreen');
+                    publish();
+                }, 180);
+                publish();
+            }
+
             function observeBody() {
                 if (!documentRef.body)
                     return;
@@ -1861,9 +1894,9 @@
 
             refreshYouTubeFullscreenState = publish;
             documentRef.addEventListener('fullscreenchange',
-                publish, false);
+                handleFullscreenChange, false);
             documentRef.addEventListener('webkitfullscreenchange',
-                publish, false);
+                handleFullscreenChange, false);
             if (documentRef.body)
                 observeBody();
             else
@@ -2666,7 +2699,7 @@
          * geometry to the UI process. On YouTube, the WebKit
          * setting and the document-start capability gate select progressive
          * H.264/AAC for QNX mm-renderer; other sites keep MediaSource. */
-        /* BB10_YOUTUBE_PAGE_CONTROLS_B265_R5: keep YouTube's own mobile
+        /* BB10_YOUTUBE_PAGE_CONTROLS_B267_R1: keep YouTube's own mobile
          * transport, timeline and fullscreen buttons as the only visible
          * controller. The standard WebKit HTMLVideoElement controller is
          * disabled on the exact selected YouTube video because it changes
@@ -2679,8 +2712,8 @@
                 return;
             var controlsState = {
                 version: 1,
-                marker: 'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5',
-                policy: 'youtube-page-controls-only-b265-r5',
+                marker: 'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
+                policy: 'youtube-page-controls-only-b267-r1',
                 installed: true,
                 owner: 'pending',
                 routeActive: false,
@@ -2785,8 +2818,7 @@
 
             function suppressStandardWebKitControls(video) {
                 if (!isYouTubePlayerVideo(video) ||
-                        !video.hasAttribute(
-                            'data-bb10-youtube-native-video-b263'))
+                        youtubePlaybackRouteKind() === 'inactive')
                     return false;
                 if (!pinInlinePlayback(video))
                     return false;
@@ -2808,6 +2840,35 @@
                 return true;
             }
 
+            /* BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1:
+             * selection markers are compositor evidence, not a prerequisite
+             * for disabling WebKit's unrelated standard controller. Apply the
+             * page-owned-controls policy to every video inside the exact
+             * playback-route player as soon as it appears or mutates. */
+            function suppressAllPlayerVideoControls() {
+                var videos = [];
+                if (youtubePlaybackRouteKind() === 'inactive')
+                    return 0;
+                try {
+                    videos = documentRef.querySelectorAll(
+                        '#player-container-id video,' +
+                        'ytm-player video,#movie_player video');
+                } catch (ignoreVideoDiscovery) {
+                    return 0;
+                }
+                var suppressed = 0;
+                for (var index = 0; index < videos.length; index++) {
+                    if (suppressStandardWebKitControls(videos[index]))
+                        suppressed++;
+                }
+                return suppressed;
+            }
+
+            function controlsMutationObserved() {
+                suppressAllPlayerVideoControls();
+                scheduleEvaluation(0);
+            }
+
             function bindControlsObserver(target, discover) {
                 var nextTarget = target || (discover ?
                     documentRef.documentElement : null);
@@ -2826,9 +2887,8 @@
                 }
                 try {
                     controlsObserver =
-                        new controlsMutationObserverConstructor(function () {
-                            scheduleEvaluation(0);
-                        });
+                        new controlsMutationObserverConstructor(
+                            controlsMutationObserved);
                     if (target) {
                         controlsObserver.observe(target, {
                             attributes: true,
@@ -2854,6 +2914,7 @@
             function evaluateControlsPolicy() {
                 evaluationTimer = 0;
                 evaluationDueAt = 0;
+                suppressAllPlayerVideoControls();
                 if (refreshYouTubePlaybackSurfacePolicy)
                     refreshYouTubePlaybackSurfacePolicy(
                         'page-controls-evaluation');
@@ -2906,10 +2967,17 @@
             scheduleYouTubePageControls = scheduleEvaluation;
             var mediaEvents = ['loadstart', 'emptied', 'loadedmetadata',
                 'loadeddata', 'play', 'playing', 'pause', 'ended'];
+            function mediaControlsEvent(event) {
+                var target = event && event.target;
+                if (isYouTubePlayerVideo(target))
+                    suppressStandardWebKitControls(target);
+                suppressAllPlayerVideoControls();
+                scheduleEvaluation(0);
+            }
             for (var eventIndex = 0; eventIndex < mediaEvents.length;
                     eventIndex++)
                 documentRef.addEventListener(mediaEvents[eventIndex],
-                    scheduleEvaluation, true);
+                    mediaControlsEvent, true);
             documentRef.addEventListener('yt-navigate-start', function () {
                 releaseSelectedVideo();
                 scheduleEvaluation(0);
@@ -2924,6 +2992,7 @@
                 documentRef.addEventListener('DOMContentLoaded', function () {
                     scheduleEvaluation(0);
                 }, false);
+            suppressAllPlayerVideoControls();
             scheduleEvaluation(0);
         }
 
@@ -2957,134 +3026,22 @@
                     '__bb10_youtube_native_media_geometry';
                 var playbackScope =
                     'html[data-bb10-youtube-playback-route="active"] ';
-                var watchScope =
-                    'html[data-bb10-youtube-playback-route="active"]' +
-                    ':not([data-bb10-youtube-playback-kind="shorts"]) ';
-                var fullscreenSurfaceScope =
-                    'html[data-bb10-youtube-playback-route="active"]' +
-                    '[data-bb10-youtube-player-fullscreen="true"] ';
+                var selectedSurfaceScope = playbackScope +
+                    '[data-bb10-youtube-player-surface-b263="active"]';
+                var selectedVideoScope = playbackScope +
+                    'video[data-bb10-youtube-native-video-b263="active"]';
                 nativeGeometryStyle.textContent =
-                    /* BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B266_R1: B260's
-                     * exact #player-container-id geometry is the last
-                     * screenshot-proven page-owned layout. Scope that stable
-                     * layout to a validated playback route, but never toggle
-                     * it merely because controls appeared or the page moved a
-                     * few pixels. Home/feed siblings therefore remain inert. */
-                    playbackScope + '#player-container-id,' +
-                    playbackScope + '#player-container-id #player,' +
-                    playbackScope + '#player-container-id #movie_player,' +
-                    playbackScope +
-                        '#player-container-id .html5-video-container{' +
+                    /* BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1: expose only
+                     * the selected native-video surface. YouTube keeps sole
+                     * ownership of the outer slot height, control host,
+                     * transforms, fullscreen viewport and exit layout. */
+                    selectedSurfaceScope + ',' +
+                    selectedSurfaceScope + ' #player,' +
+                    selectedSurfaceScope + ' #movie_player,' +
+                    selectedSurfaceScope + ' .html5-video-container{' +
                     'background-color:transparent!important;' +
-                    'background-image:none!important;' +
-                    '}' +
-                    /* Shorts retain YouTube's vertical size. Ordinary watch,
-                     * live and embed routes keep one stable 16:9 flow slot. */
-                    watchScope +
-                        'body:not([faux-fullscreen=true]) ' +
-                        '#player-container-id{' +
-                    'position:relative!important;' +
-                    'left:0!important;top:0!important;' +
-                    'right:auto!important;bottom:auto!important;' +
-                    'width:100%!important;' +
-                    'height:56.25vw!important;' +
-                    'max-height:calc(100vh - 48px)!important;' +
-                    'transform:none!important;}' +
-                    /* BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1: Mobile
-                     * YouTube normally uses body[faux-fullscreen=true], while
-                     * other player revisions request Fullscreen API on the
-                     * container, #player or #movie_player. Old WebKit can keep
-                     * the inline containing block in either path, leaving the
-                     * video and YouTube's sibling control host at the old 16:9
-                     * size. Expand only the active fullscreen target to the
-                     * viewport; the shared inset rules below then keep the
-                     * page-owned video and controls in the same geometry. */
-                    watchScope + 'body[faux-fullscreen=true] ' +
-                        '#player-container-id{' +
-                    'position:fixed!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100vw!important;height:100vh!important;' +
-                    'min-width:100vw!important;min-height:100vh!important;' +
-                    'max-width:none!important;max-height:none!important;' +
-                    'margin:0!important;padding:0!important;' +
-                    'overflow:hidden!important;' +
-                    'z-index:2147483000!important;}' +
-                    /* The root bit is a fallback for mobile revisions which
-                     * publish fullscreen before the body attribute settles. */
-                    fullscreenSurfaceScope + 'body{' +
-                    'overflow:hidden!important;}' +
-                    fullscreenSurfaceScope + '#player-container-id{' +
-                    'position:fixed!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100vw!important;height:100vh!important;' +
-                    'min-width:100vw!important;min-height:100vh!important;' +
-                    'max-width:none!important;max-height:none!important;' +
-                    'margin:0!important;padding:0!important;' +
-                    'overflow:hidden!important;' +
-                    'transform:none!important;' +
-                    'z-index:2147483000!important;}' +
-                    playbackScope + '#player-container-id' +
-                        ':-webkit-full-screen,' +
-                    playbackScope + '#player-container-id ' +
-                        '#player:-webkit-full-screen,' +
-                    playbackScope + '#player-container-id ' +
-                        '#movie_player:-webkit-full-screen{' +
-                    'position:fixed!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100vw!important;height:100vh!important;' +
-                    'max-width:none!important;max-height:none!important;' +
-                    'margin:0!important;padding:0!important;' +
-                    'overflow:hidden!important;}' +
-                    playbackScope + '#player-container-id:fullscreen,' +
-                    playbackScope + '#player-container-id ' +
-                        '#player:fullscreen,' +
-                    playbackScope + '#player-container-id ' +
-                        '#movie_player:fullscreen{' +
-                    'position:fixed!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100vw!important;height:100vh!important;' +
-                    'max-width:none!important;max-height:none!important;' +
-                    'margin:0!important;padding:0!important;' +
-                    'overflow:hidden!important;}' +
-                    watchScope + '#player-container-id #player{' +
-                    'position:absolute!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100%!important;height:100%!important;' +
-                    'padding-bottom:0!important;transform:none!important;' +
-                    'z-index:0!important;}' +
-                    /* BB10_YOUTUBE_CONTROL_HOST_SLOT_B259_R2: The mobile
-                     * control host is a sibling of absolute #player. Give the
-                     * host the same containing block and stacking slot so a
-                     * populated YouTube controller paints over the video,
-                     * rather than at the document top or behind the native
-                     * media plane. This does not create any controls. */
-                    watchScope + '#player-container-id ' +
-                        '#player-control-container{' +
-                    'display:block!important;position:absolute!important;' +
-                    'inset:0!important;left:0!important;top:0!important;' +
-                    'width:100%!important;height:100%!important;' +
-                    'margin:0!important;overflow:hidden!important;' +
-                    'z-index:2!important;transform:none!important;}' +
-                    watchScope + '#player-container-id ' +
-                        '#player-control-container>' +
-                    'ytm-custom-control,' +
-                    watchScope + '#player-container-id ' +
-                        '#player-control-container ' +
-                    'ytm-watch-player-controls{' +
-                    'display:block!important;position:absolute!important;' +
-                    'inset:0!important;left:0!important;top:0!important;' +
-                    'width:100%!important;height:100%!important;' +
-                    'margin:0!important;transform:none!important;}' +
-                    watchScope + '#player-container-id #movie_player,' +
-                    watchScope +
-                        '#player-container-id .html5-video-container{' +
-                    'position:absolute!important;inset:0!important;' +
-                    'left:0!important;top:0!important;' +
-                    'width:100%!important;height:100%!important;' +
-                    'transform:none!important;}' +
-                    watchScope + '#player-container-id ' +
-                        '.html5-video-container>' +
-                        'video.html5-main-video{' +
+                    'background-image:none!important;}' +
+                    selectedVideoScope + '{' +
                     /* BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2:
                      * B262 proved that old WebKit needs these three paint
                      * properties to bring YouTube's parked playing element
@@ -3100,15 +3057,23 @@
                     'width:100%!important;height:100%!important;' +
                     'background:transparent!important;' +
                     'transform:none!important;object-fit:contain!important;}' +
+                    /* BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1:
+                     * the standard WebKit media controller is not YouTube's
+                     * navigation. Hide its shadow host even during the brief
+                     * interval before the controls attribute is removed. */
                     playbackScope + '#player-container-id ' +
-                        '#movie_player.playing-mode ' +
+                        'video::-webkit-media-controls,' +
+                    playbackScope + '#player-container-id ' +
+                        'video::-webkit-media-controls-panel{' +
+                    'display:none!important;opacity:0!important;' +
+                    'pointer-events:none!important;}' +
+                    selectedSurfaceScope + ' #movie_player.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay,' +
-                    playbackScope + '#player-container-id ' +
-                        '#movie_player.playing-mode ' +
+                    selectedSurfaceScope + ' #movie_player.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay-image,' +
-                    playbackScope + '#player-container-id.playing-mode ' +
+                    selectedSurfaceScope + '.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay,' +
-                    playbackScope + '#player-container-id.playing-mode ' +
+                    selectedSurfaceScope + '.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay-image{' +
                     'background-color:transparent!important;' +
                     'background-image:none!important;' +
@@ -3119,9 +3084,9 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'stable-route-intersection-native-underlay-b266-r1';
+                    'selected-video-only-page-layout-owned-b267-r1';
                 nativeState.youtubeControlsPolicy =
-                    'youtube-page-controls-only-b265-r5';
+                    'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();
             }
             window.__bb10WebCoreNativeMedia = nativeState;
