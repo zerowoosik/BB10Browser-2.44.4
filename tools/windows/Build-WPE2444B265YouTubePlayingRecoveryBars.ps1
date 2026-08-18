@@ -29,7 +29,7 @@ $expectedParentSha256 =
 # B265_PIN_ANCHOR: the functional app tree is frozen independently from this
 # packager. Keep the sentinel comparisons below so an accidentally reverted
 # pin still disables real BAR generation.
-$pinnedAppCommit = 'cefc464e0a281a2ead64c29fe2dbd8234ad5d878'
+$pinnedAppCommit = '4f87752de0769069731032f55932e7ef025ba100'
 $expectedSettingsSha256 =
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
 
@@ -101,10 +101,10 @@ Replace-Required 'ExpectedSettingsBytes = 4803' `
     'ExpectedSettingsBytes = 4802'
 
 # B265_FUNCTIONAL_AUDIT_ANCHOR: the generated E33 wrapper must retain the
-# complete B263 playback-route/surface marker set plus the minimal B265
-# same-identity cold-hydration evidence plus the scoped B262 visibility
-# restoration. The common Audit owns the exact raw asset/main identities and
-# the native recovery state-machine contracts.
+# complete B263 playback-route/surface marker set plus B265 same-identity
+# recovery, scoped visibility, canonical outer/fullscreen geometry, stable
+# scroll flow, and one-owner-per-media controls. The common Audit owns the
+# exact raw asset/main identities and native recovery state-machine contracts.
 $nestedAnchor =
     '$lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }'
 $nestedYouTubeRecoveryAuditTransform = @'
@@ -144,6 +144,20 @@ $youtubeRecoveryAudit =
     "                'visibility:visible!important'," +
     [Environment]::NewLine +
     "                'opacity:1!important'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3'," +
+    [Environment]::NewLine +
+    "                'function canonicalPlayerSurface(video)'," +
+    [Environment]::NewLine +
+    "                'data-bb10-youtube-player-surface-b265'," +
+    [Environment]::NewLine +
+    "                'data-bb10-youtube-flow-slot-b265'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3'," +
+    [Environment]::NewLine +
+    "                'BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3'," +
+    [Environment]::NewLine +
+    "                'controlsPinnedMediaGeneration'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_ROUTE_EXIT_STALE_FAUX_B263_R1'," +
     [Environment]::NewLine +
@@ -187,9 +201,9 @@ $youtubeRecoveryAudit =
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1'," +
     [Environment]::NewLine +
-    "                'selected-playback-route-root-viewport-native-underlay-b263'," +
+    "                'canonical-outer-route-viewport-native-underlay-b265-r3'," +
     [Environment]::NewLine +
-    "                'active-route-youtube-ui-or-html-video-controls-b263'," +
+    "                'active-route-stable-control-owner-b265-r3'," +
     [Environment]::NewLine +
     "                'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1'," +
     [Environment]::NewLine +

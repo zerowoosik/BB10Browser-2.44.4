@@ -1601,6 +1601,16 @@ if ($ExpectedBuildId -ge 202) {
                 "unknown build: B$ExpectedBuildId"
             )
         }
+        $expectedYouTubeGeometryPolicy = if ($ExpectedBuildId -eq 265) {
+            'canonical-outer-route-viewport-native-underlay-b265-r3'
+        } else {
+            'selected-playback-route-root-viewport-native-underlay-b263'
+        }
+        $expectedYouTubeControlsPolicy = if ($ExpectedBuildId -eq 265) {
+            'active-route-stable-control-owner-b265-r3'
+        } else {
+            'active-route-youtube-ui-or-html-video-controls-b263'
+        }
         $expectedB263YouTubeSurfaceTokens = @(
             '__bb10_youtube_native_media_geometry',
             'BB10_YOUTUBE_HOST_NORMALIZATION_B263_R1',
@@ -1635,8 +1645,8 @@ if ($ExpectedBuildId -ge 202) {
             'BB10_YOUTUBE_ADAPTIVE_VIDEO_CONTROLS_B263_R1',
             'fallbackGraceMs: 250',
             'BB10_YOUTUBE_SELECTED_SURFACE_CSS_B263_R1',
-            'selected-playback-route-root-viewport-native-underlay-b263',
-            'active-route-youtube-ui-or-html-video-controls-b263',
+            $expectedYouTubeGeometryPolicy,
+            $expectedYouTubeControlsPolicy,
             'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B260_R1',
             'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1',
             'BB10_YOUTUBE_FULLSCREEN_EXIT_STALE_FAUX_B261_R1'
@@ -1963,6 +1973,159 @@ if ($ExpectedBuildId -ge 202) {
                     'exactly once inside the route/viewport/selected-video ' +
                     'style rule'
                 )
+            }
+
+            $b265CanonicalSurfaceStart = $integrationText.IndexOf(
+                'BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3',
+                [StringComparison]::Ordinal)
+            $b265CanonicalSurfaceEnd = if (
+                    $b265CanonicalSurfaceStart -ge 0) {
+                $integrationText.IndexOf(
+                    'BB10_YOUTUBE_SPA_FRESH_MEDIA_GATE_B263_R1',
+                    $b265CanonicalSurfaceStart,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b265CanonicalSurfaceStart -lt 0 -or
+                    $b265CanonicalSurfaceEnd -le
+                        $b265CanonicalSurfaceStart) {
+                throw 'B265 canonical outer-player surface block is missing'
+            }
+            $b265CanonicalSurfaceText = $integrationText.Substring(
+                $b265CanonicalSurfaceStart,
+                $b265CanonicalSurfaceEnd - $b265CanonicalSurfaceStart)
+            foreach ($b265CanonicalSurfaceToken in @(
+                'function canonicalPlayerSurface(video) {',
+                "if (node.id === 'player-container-id')",
+                "if (node.id === 'player-container')",
+                "node.id === 'movie_player'",
+                'return fallbackContainer || fallbackShell || fallbackPlayer;',
+                'function playerSurfaceKind(slot) {'
+            )) {
+                if ($b265CanonicalSurfaceText.IndexOf(
+                        $b265CanonicalSurfaceToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B265 canonical outer-player surface is missing: ' +
+                        $b265CanonicalSurfaceToken
+                    )
+                }
+            }
+
+            $b265SelectionStart = $integrationText.IndexOf(
+                'function selectPlayerSurface(slot) {',
+                [StringComparison]::Ordinal)
+            $b265SelectionEnd = if ($b265SelectionStart -ge 0) {
+                $integrationText.IndexOf(
+                    'function playerSlotAtTopViewport(slot) {',
+                    $b265SelectionStart,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b265SelectionStart -lt 0 -or
+                    $b265SelectionEnd -le $b265SelectionStart) {
+                throw 'B265 selected-player surface block is missing'
+            }
+            $b265SelectionText = $integrationText.Substring(
+                $b265SelectionStart,
+                $b265SelectionEnd - $b265SelectionStart)
+            foreach ($b265SelectionToken in @(
+                'slot = canonicalPlayerSurface(video) || slot;',
+                'state.playerSurfaceKind = playerSurfaceKind(slot);',
+                "'data-bb10-youtube-player-surface-b265',",
+                'state.playerSurfaceKind);'
+            )) {
+                if ($b265SelectionText.IndexOf(
+                        $b265SelectionToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B265 selected-player canonicalization is missing: ' +
+                        $b265SelectionToken
+                    )
+                }
+            }
+            if ($b265SelectionText.IndexOf(
+                    'lastPlaybackVideo = video;',
+                    [StringComparison]::Ordinal) -ge 0 -or
+                    [regex]::Matches(
+                        $integrationText,
+                        [regex]::Escape(
+                            'lastPlaybackVideo = video;')).Count -ne 1) {
+                throw (
+                    'B265 must pin lastPlaybackVideo only from the exact ' +
+                    'playing event'
+                )
+            }
+
+            foreach ($b265CanonicalStyleToken in @(
+                'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3',
+                "'[data-bb10-youtube-player-surface-b265=`"outer`"]'",
+                'normalLayoutSurfaceScope + canonicalOuterSurface',
+                'fullscreenSurfaceScope + canonicalOuterSurface',
+                "'[data-bb10-youtube-flow-slot-b265=`"parked`"]{'",
+                "'height:56.25vw!important;' +",
+                "'background:#000!important;}'"
+            )) {
+                if ($b263NativeGeometryText.IndexOf(
+                        $b265CanonicalStyleToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B265 canonical fullscreen/scroll style is missing: ' +
+                        $b265CanonicalStyleToken
+                    )
+                }
+            }
+            if ($b263NativeGeometryText.IndexOf(
+                    'normalLayoutSurfaceScope + selectedSurface +',
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw (
+                    'B265 normal 16:9 height must not follow a movable ' +
+                    'nested player surface'
+                )
+            }
+
+            $b265StableControlsStart = $integrationText.IndexOf(
+                'BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3',
+                [StringComparison]::Ordinal)
+            $b265StableControlsEnd = if (
+                    $b265StableControlsStart -ge 0) {
+                $integrationText.IndexOf(
+                    'function scheduleEvaluation(delay) {',
+                    $b265StableControlsStart,
+                    [StringComparison]::Ordinal)
+            } else {
+                -1
+            }
+            if ($b265StableControlsStart -lt 0 -or
+                    $b265StableControlsEnd -le $b265StableControlsStart) {
+                throw 'B265 stable control-owner block is missing'
+            }
+            $b265StableControlsText = $integrationText.Substring(
+                $b265StableControlsStart,
+                $b265StableControlsEnd - $b265StableControlsStart)
+            foreach ($b265StableControlsToken in @(
+                'controlsPinnedVideo === video',
+                'controlsPinnedMediaGeneration ===',
+                'controlsMediaGeneration',
+                "owner = 'youtube';",
+                "owner = 'html-video';",
+                'controlsPinnedOwner = owner;'
+            )) {
+                if ($b265StableControlsText.IndexOf(
+                        $b265StableControlsToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw (
+                        'B265 stable control-owner evidence is missing: ' +
+                        $b265StableControlsToken
+                    )
+                }
+            }
+            if ($integrationText.IndexOf(
+                    'controlsConfirmedVideo',
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw 'B265 retains obsolete playing-only control suppression'
             }
         }
     } else {
@@ -8006,14 +8169,14 @@ if ($ExpectedBuildId -ge 262) {
             '0c3f4c8d0b4d3e6c70564d704b9c3e7e2bd6709073a81eda4ccbf2c87b10956b'
         $splitYouTubeInjectedExpectedBytes = [long]92428
     } elseif ($ExpectedBuildId -eq 265) {
-        $splitIntegrationExpectedBytes = [long]215657
+        $splitIntegrationExpectedBytes = [long]223442
         $splitIntegrationExpectedSha256 =
-            '0cad77b0c53d47556e87832f7af90bb2262b7c955fe18386cc83610803cdc2d1'
+            '9a077409788b6d07ae804c49256ddd5239d6ee97339ea7678d5532180e57335d'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]86993
+        $splitYouTubeOnlyExpectedBytes = [long]94778
         $splitYouTubeOnlyExpectedSha256 =
-            '9f1ba0cfccc10e5f9ccd02cf03127382129abe6253abfe033889a39a48946cf5'
-        $splitYouTubeInjectedExpectedBytes = [long]94715
+            'c4b04e0d1941ca7ad0c88caa41c512f6076961450ce584eaf495f6aaf461bb20'
+        $splitYouTubeInjectedExpectedBytes = [long]102500
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8343,6 +8506,13 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeRequiredTokens += @(
             'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1',
             'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2',
+            'BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3',
+            'BB10_YOUTUBE_CANONICAL_FULLSCREEN_SURFACE_B265_R3',
+            'BB10_YOUTUBE_STABLE_CONTROL_OWNER_B265_R3',
+            'data-bb10-youtube-player-surface-b265',
+            'data-bb10-youtube-flow-slot-b265',
+            'canonical-outer-route-viewport-native-underlay-b265-r3',
+            'active-route-stable-control-owner-b265-r3',
             'visibility:visible!important',
             'opacity:1!important'
         )
