@@ -3057,16 +3057,13 @@
                     'width:100%!important;height:100%!important;' +
                     'background:transparent!important;' +
                     'transform:none!important;object-fit:contain!important;}' +
-                    /* BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1:
-                     * the standard WebKit media controller is not YouTube's
-                     * navigation. Hide its shadow host even during the brief
-                     * interval before the controls attribute is removed. */
-                    playbackScope + '#player-container-id ' +
-                        'video::-webkit-media-controls,' +
-                    playbackScope + '#player-container-id ' +
-                        'video::-webkit-media-controls-panel{' +
-                    'display:none!important;opacity:0!important;' +
-                    'pointer-events:none!important;}' +
+                    /* BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2:
+                     * Q20 WebKit can apply display:none from its legacy media
+                     * control pseudo-element selector to the video host after
+                     * a tap, collapsing an otherwise selected 480x270 video to
+                     * 0x0. The controls property/attribute suppression above
+                     * remains the sole standard-controller policy; never style
+                     * WebKit's shadow control pseudo-elements here. */
                     selectedSurfaceScope + ' #movie_player.playing-mode ' +
                         '.ytp-cued-thumbnail-overlay,' +
                     selectedSurfaceScope + ' #movie_player.playing-mode ' +
