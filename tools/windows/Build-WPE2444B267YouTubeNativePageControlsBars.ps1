@@ -16,7 +16,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = '5d51159ac64d5405c3d129345f85711155785755'
+$pinnedAppCommit = '94b9bda9835de4058970a2d02eb730496e03b2d9'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B267YouTubeNativePageControls.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
@@ -88,7 +88,7 @@ Replace-Required 'youtube-page-controls-only-b265-r5' `
 Replace-Required 'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B267_R1' `
     'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1'
 Replace-Required 'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1' `
-    'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1'
+    'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2'
 
 $lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
 $oldControlsFunctionMarker =
@@ -106,9 +106,7 @@ $newControlsCountMarkers =
     "                'controlsCreated: 0'," + $lineEnding +
     "                'var selectedSurfaceScope = playbackScope +'," +
     $lineEnding +
-    "                'var selectedVideoScope = playbackScope +'," +
-    $lineEnding +
-    "                'video::-webkit-media-controls',"
+    "                'var selectedVideoScope = playbackScope +',"
 Replace-Required $oldControlsCountMarker $newControlsCountMarkers
 
 $directory = Split-Path -Parent $generated

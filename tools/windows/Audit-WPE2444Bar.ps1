@@ -2293,7 +2293,7 @@ if ($ExpectedBuildId -ge 202) {
                 "policy: 'youtube-page-controls-only-b267-r1'",
                 'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
                 'function suppressAllPlayerVideoControls() {',
-                'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1',
+                'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
                 'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B267_R1',
                 'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1'
             )
@@ -2368,8 +2368,7 @@ if ($ExpectedBuildId -ge 202) {
                 'data-bb10-youtube-player-surface-b263="active"',
                 'data-bb10-youtube-native-video-b263="active"',
                 "selectedVideoScope + '{' +",
-                'video::-webkit-media-controls',
-                'video::-webkit-media-controls-panel',
+                'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
                 "object-fit:contain!important;}' +"
             )
         }
@@ -2395,7 +2394,9 @@ if ($ExpectedBuildId -ge 202) {
                 '#player-control-container{',
                 'body[faux-fullscreen=true]',
                 'fullscreenSurfaceScope',
-                'watchScope +'
+                'watchScope +',
+                'video::-webkit-media-controls',
+                'video::-webkit-media-controls-panel'
             )
         }
         foreach ($b266StyleForbidden in $b266StyleForbiddenTokens) {
@@ -8583,14 +8584,14 @@ if ($ExpectedBuildId -ge 262) {
             'dc1cde2b9ce339a86daa52808e9d522f0dfb5d96719a63bc98134b11db25acb5'
         $splitYouTubeInjectedExpectedBytes = [long]80295
     } elseif ($ExpectedBuildId -eq 267) {
-        $splitIntegrationExpectedBytes = [long]197637
+        $splitIntegrationExpectedBytes = [long]197505
         $splitIntegrationExpectedSha256 =
-            'a56fabea7b3b5edf599c66986e66eb3383f2280808ea769b0316706abca94907'
+            'd0b7587e06a2a0d43f7b8e7b66b46b1140d207414f1e03835d66632cef1a42c8'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]68973
+        $splitYouTubeOnlyExpectedBytes = [long]68841
         $splitYouTubeOnlyExpectedSha256 =
-            'c394f29233603c56c8ab4533249898a53dfe7cd9043c7b4ac9f1d14e3be867ed'
-        $splitYouTubeInjectedExpectedBytes = [long]76695
+            '57f2e28e5c60a904a2f99d7281e755f48ae79b776c0ae0d857cb31b1ab5f637c'
+        $splitYouTubeInjectedExpectedBytes = [long]76563
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8998,7 +8999,7 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
             'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
             'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
-            'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROLS_HIDDEN_B267_R1',
+            'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
             'data-bb10-youtube-controls-owner',
             'data-bb10-youtube-control-host',
             'selected-video-only-page-layout-owned-b267-r1',
@@ -9012,7 +9013,7 @@ if ($ExpectedBuildId -ge 262) {
             "video.setAttribute('webkit-playsinline', '');",
             'video.controls = false;',
             "video.removeAttribute('controls');",
-            'video::-webkit-media-controls',
+            'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
             'visibility:visible!important',
             'opacity:1!important'
         )
@@ -9061,7 +9062,9 @@ if ($ExpectedBuildId -ge 262) {
                 'width:100vw!important;height:100vh!important',
                 '#player-control-container{',
                 'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B266_R1',
-                'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B266_R1'
+                'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B266_R1',
+                'video::-webkit-media-controls',
+                'video::-webkit-media-controls-panel'
             )
         }
         if ($ExpectedBuildId -lt 265) {
