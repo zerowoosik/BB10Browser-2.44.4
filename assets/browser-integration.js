@@ -3030,6 +3030,12 @@
                     '[data-bb10-youtube-player-surface-b263="active"]';
                 var selectedVideoScope = playbackScope +
                     'video[data-bb10-youtube-native-video-b263="active"]';
+                var fullscreenRootScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-player-fullscreen="true"] ';
+                var fauxFullscreenBodyScope =
+                    'html[data-bb10-youtube-playback-route="active"] ' +
+                    'body[faux-fullscreen=true]';
                 nativeGeometryStyle.textContent =
                     /* BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1: expose only
                      * the selected native-video surface. YouTube keeps sole
@@ -3065,6 +3071,86 @@
                     'width:auto!important;height:auto!important;' +
                     'margin:0!important;' +
                     'overflow:hidden!important;transform:none!important;}' +
+                    /* BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_VIEWPORT_B267_R6:
+                     * R5 correctly returned inline sizing to YouTube, but it
+                     * also removed the last-working fullscreen-only viewport
+                     * repair. Old WebKit then retained the 480x270 inline
+                     * containing block after YouTube's own fullscreen button
+                     * changed page/fullscreen state, and the native video
+                     * surface collapsed. Expand only an observed page-owned
+                     * faux/element fullscreen state. No control is created,
+                     * clicked, hidden or replaced here. */
+                    fauxFullscreenBodyScope + '{' +
+                    'overflow:hidden!important;}' +
+                    fauxFullscreenBodyScope + ' #player-container-id,' +
+                    fullscreenRootScope + '#player-container-id{' +
+                    'position:fixed!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'right:0!important;bottom:0!important;' +
+                    'width:100vw!important;height:100vh!important;' +
+                    'min-width:100vw!important;min-height:100vh!important;' +
+                    'max-width:none!important;max-height:none!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'overflow:hidden!important;transform:none!important;' +
+                    'z-index:2147483000!important;}' +
+                    playbackScope +
+                        '#player-container-id:-webkit-full-screen,' +
+                    playbackScope +
+                        '#player-container-id #player:-webkit-full-screen,' +
+                    playbackScope +
+                        '#player-container-id #movie_player:-webkit-full-screen,' +
+                    playbackScope + '#player-container-id:fullscreen,' +
+                    playbackScope +
+                        '#player-container-id #player:fullscreen,' +
+                    playbackScope +
+                        '#player-container-id #movie_player:fullscreen{' +
+                    'position:fixed!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'right:0!important;bottom:0!important;' +
+                    'width:100vw!important;height:100vh!important;' +
+                    'max-width:none!important;max-height:none!important;' +
+                    'margin:0!important;padding:0!important;' +
+                    'overflow:hidden!important;transform:none!important;}' +
+                    fauxFullscreenBodyScope +
+                        ' #player-container-id #player,' +
+                    fullscreenRootScope + '#player-container-id #player{' +
+                    'position:absolute!important;inset:0!important;' +
+                    'left:0!important;top:0!important;' +
+                    'right:0!important;bottom:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'padding:0!important;transform:none!important;}' +
+                    /* BB10_YOUTUBE_PAGE_FULLSCREEN_CONTROL_HOST_B267_R6:
+                     * this is YouTube's existing sibling control host. Give
+                     * it the same observed fullscreen rectangle so its own
+                     * exit button remains reachable; do not synthesize or
+                     * restyle any individual control. */
+                    fauxFullscreenBodyScope +
+                        ' #player-container-id #player-control-container,' +
+                    fullscreenRootScope +
+                        '#player-container-id #player-control-container{' +
+                    'display:block!important;position:absolute!important;' +
+                    'inset:0!important;left:0!important;top:0!important;' +
+                    'right:0!important;bottom:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'margin:0!important;overflow:hidden!important;' +
+                    'z-index:2!important;transform:none!important;}' +
+                    fauxFullscreenBodyScope +
+                        ' #player-container-id #player-control-container>' +
+                        'ytm-custom-control,' +
+                    fauxFullscreenBodyScope +
+                        ' #player-container-id #player-control-container ' +
+                        'ytm-watch-player-controls,' +
+                    fullscreenRootScope +
+                        '#player-container-id #player-control-container>' +
+                        'ytm-custom-control,' +
+                    fullscreenRootScope +
+                        '#player-container-id #player-control-container ' +
+                        'ytm-watch-player-controls{' +
+                    'display:block!important;position:absolute!important;' +
+                    'inset:0!important;left:0!important;top:0!important;' +
+                    'right:0!important;bottom:0!important;' +
+                    'width:100%!important;height:100%!important;' +
+                    'margin:0!important;transform:none!important;}' +
                     selectedVideoScope + '{' +
                     /* BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2:
                      * B262 proved that old WebKit needs these three paint
@@ -3105,7 +3191,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-flow-preserving-layer-page-outer-owned-b267-r5';
+                    'selected-flow-inline-page-fullscreen-owned-b267-r6';
                 nativeState.youtubeControlsPolicy =
                     'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();

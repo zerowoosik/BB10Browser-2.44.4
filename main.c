@@ -114,6 +114,9 @@
 #define INPUT_FOCUS_MESSAGE_HANDLER "bb10InputFocus"
 #define MEDIA_PACING_MESSAGE_HANDLER "bb10MediaPacing"
 #define UI_FULLSCREEN_MESSAGE_HANDLER "bb10FullscreenState"
+#if BB10_BUILD_DIAGNOSTICS
+#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"
+#endif
 #define LOADING_READY_MESSAGE_HANDLER "bb10LoadingReady"
 #define MEDIA_PACING_HEARTBEAT_MS 1000
 #define MEDIA_PACING_ACTIVE_LEASE_MS 2500
@@ -1364,6 +1367,10 @@ static int g_chrome_touch_start_y;
 static void browser_restore_chrome_window(const char *reason);
 static void browser_set_element_fullscreen(app_state_t *state, bool active,
         const char *reason);
+#if BB10_BUILD_DIAGNOSTICS
+static bool browser_dispatch_wpe_touch_tap(app_state_t *state, int touch_id,
+        int web_x, int web_y, uint32_t down_time, uint32_t up_time);
+#endif
 static void browser_media_stop(const char *reason);
 static GMainContextIterationFn g_main_context_iteration_fn;
 static WebKitWebContextClearCacheFn g_webkit_web_context_clear_cache_fn;
@@ -13927,12 +13934,16 @@ static void browser_install_document_start_policy(void)
         "(h!=='youtube.com'&&h!=='www.youtube.com'&&h!=='m.youtube.com')||"
         "String(location.pathname||'')!=='/watch'||!/^[A-Za-z0-9_-]{3,128}$/.test(vid)||"
         "['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
-        "var d=document,s={version:3,marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
+        "var d=document,tap=window.webkit&&window.webkit.messageHandlers&&"
+        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:4,"
+        "marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
         "playRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',action:a,stage:'armed',"
         "evidenceMarker:'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
+        "trustedTapAvailable:!!tap,trustedTapRequested:false,trustedTapKind:0,"
         "postTouchResumeClicked:false,fullscreenActive:false,scrollY:0,playerRect:null,videoRect:null,"
         "layerRects:null,videoComputed:null,beforeAction:null,midAction:null,videoPaused:true,videoControls:false,"
+        "fullscreenTarget:'none',fauxFullscreen:false,legacyDisplayingFullscreen:false,"
         "currentMs:0,samples:0,error:''},ticks=0,timer=0;"
         "window.__bb10YouTubeAcceptance=s;"
         "function rr(v){return v&&v.join?v.join(','):'-';}"
@@ -13941,15 +13952,19 @@ static void browser_install_document_start_policy(void)
         "'|l:'+lr(v.layerRects)+'|c:'+String(c.position||'-')+','+String(c.left||'-')+','+String(c.top||'-')+','+"
         "String(c.right||'-')+','+String(c.bottom||'-')+','+String(c.width||'-')+','+String(c.height||'-')+','+"
         "String(c.display||'-')+','+String(c.visibility||'-')+','+String(c.opacity||'-')+'|q:'+(v.videoPaused?1:0)+"
-        "','+Number(v.currentMs||0)+','+(v.fullscreenActive?1:0)+','+Number(v.scrollY||0):'-';}"
+        "','+Number(v.currentMs||0)+','+(v.fullscreenActive?1:0)+','+Number(v.scrollY||0)+'|f:'+"
+        "String(v.fullscreenTarget||'none').replace(/[^A-Za-z0-9_.#-]/g,'_')+','+"
+        "(v.fauxFullscreen?1:0)+','+(v.legacyDisplayingFullscreen?1:0):'-';}"
         "function snapshot(){return{playerRect:s.playerRect,videoRect:s.videoRect,layerRects:s.layerRects,"
         "videoComputed:s.videoComputed,videoPaused:s.videoPaused,currentMs:s.currentMs,"
-        "fullscreenActive:s.fullscreenActive,scrollY:s.scrollY};}"
+        "fullscreenActive:s.fullscreenActive,scrollY:s.scrollY,fullscreenTarget:s.fullscreenTarget,"
+        "fauxFullscreen:s.fauxFullscreen,legacyDisplayingFullscreen:s.legacyDisplayingFullscreen};}"
         "function publish(){var r=d.documentElement;if(!r)return;try{r.setAttribute("
         "'data-bb10-youtube-acceptance-metrics','BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1|stage:'+"
         "String(s.stage||'')+'|now:'+pack(snapshot())+'|before:'+pack(s.beforeAction)+'|mid:'+pack(s.midAction)+"
         "'|actions:'+(s.playClicked?1:0)+','+(s.playRevealClicked?1:0)+','+(s.playRetryClicked?1:0)+','+"
-        "(s.controlClicked?1:0)+','+(s.postTouchResumeClicked?1:0)+','+(s.videoControls?1:0));}catch(e){}}"
+        "(s.controlClicked?1:0)+','+(s.postTouchResumeClicked?1:0)+','+(s.videoControls?1:0)+','+"
+        "(s.trustedTapAvailable?1:0)+','+(s.trustedTapRequested?1:0)+','+Number(s.trustedTapKind||0));}catch(e){}}"
         "function stage(v){s.stage=v;try{d.documentElement.setAttribute('data-bb10-youtube-acceptance',v);}catch(e){}publish();}"
         "function parent(n){return n&&(n.parentNode||(n.host?n.host:null));}"
         "function player(){try{return d.querySelector('#player-container-id');}catch(e){return null;}}"
@@ -13961,14 +13976,18 @@ static void browser_install_document_start_policy(void)
         "width:String(c.width||''),height:String(c.height||''),display:String(c.display||''),"
         "visibility:String(c.visibility||''),opacity:String(c.opacity||''),transform:String(c.transform||'')}:null;"
         "}catch(e){return null;}}"
-        "function sample(){var p=player(),v=video(),b=d.body,inner=null;s.samples++;s.scrollY=Math.round(window.pageYOffset||"
+        "function sample(){var p=player(),v=video(),b=d.body,inner=null,f=null;s.samples++;s.scrollY=Math.round(window.pageYOffset||"
         "(d.scrollingElement&&d.scrollingElement.scrollTop)||0);s.playerRect=rect(player());s.videoRect=rect(v);"
         "try{inner=p?{surface:rect(p),player:rect(p.querySelector('#player')),movie:rect(p.querySelector('#movie_player')),"
         "container:rect(p.querySelector('.html5-video-container'))}:null;}catch(e){inner=null;}s.layerRects=inner;"
         "s.videoComputed=computed(v);"
         "s.videoPaused=v?!!v.paused:true;s.videoControls=v?!!(v.controls||v.hasAttribute('controls')):false;"
-        "s.currentMs=v?Math.round(Number(v.currentTime||0)*1000):0;s.fullscreenActive=!!(d.fullscreenElement||"
-        "d.webkitFullscreenElement||d.webkitCurrentFullScreenElement||(b&&b.getAttribute('faux-fullscreen')==='true'));}"
+        "s.currentMs=v?Math.round(Number(v.currentTime||0)*1000):0;f=d.fullscreenElement||"
+        "d.webkitFullscreenElement||d.webkitCurrentFullScreenElement||null;s.fauxFullscreen=!!(b&&"
+        "b.getAttribute('faux-fullscreen')==='true');s.legacyDisplayingFullscreen=!!(v&&v.webkitDisplayingFullscreen);"
+        "s.fullscreenActive=!!(f||s.fauxFullscreen||s.legacyDisplayingFullscreen);s.fullscreenTarget=f?"
+        "String(f.nodeName||'node').toLowerCase()+'#'+String(f.id||'none'):(s.fauxFullscreen?'body#faux':"
+        "(s.legacyDisplayingFullscreen?'video#legacy':'none'));}"
         "function inside(n,p){var x=n,k=0;while(x&&k++<32){if(x===p)return true;x=parent(x);}return false;}"
         "function visible(n){var r,c;try{r=n.getBoundingClientRect();c=getComputedStyle(n);return r.width>1&&r.height>1&&"
         "c.display!=='none'&&c.visibility!=='hidden'&&Number(c.opacity||1)>0;}catch(e){return false;}}"
@@ -13994,9 +14013,15 @@ static void browser_install_document_start_policy(void)
         "z.indexOf(exit)<0&&z.indexOf(leave)<0&&z.indexOf(small)<0&&z.indexOf(mini)<0&&"
         "z.indexOf('exit')<0&&z.indexOf('leave')<0&&z.indexOf('minimize')<0;});return found?owner(found,p):null;}"
         "function click(kind){var n=pick(kind);if(!n)return false;try{n.click();return true;}catch(e){return false;}}"
+        "function trustedFullscreenClick(kind){var n=pick(kind),r,x,y,code;if(!n)return false;"
+        "if(!tap)return click(kind);try{r=n.getBoundingClientRect();if(!r||r.width<2||r.height<2)return false;"
+        "x=Math.max(0,Math.min(1023,Math.round(r.left+r.width/2)));"
+        "y=Math.max(0,Math.min(1023,Math.round(r.top+r.height/2)));"
+        "code=kind==='fullscreen-exit'?2:1;s.trustedTapRequested=true;s.trustedTapKind=code;"
+        "tap.postMessage((code<<20)|(x<<10)|y);return true;}catch(e){return false;}}"
         "function reveal(){var p=player();try{if(p&&typeof p.click==='function'){p.click();return true;}}catch(e){}return false;}"
         "function finish(v){sample();stage(v);if(timer){clearInterval(timer);timer=0;}}"
-        "function fullscreenClick(kind){reveal();setTimeout(function(){s.controlClicked=click(kind);"
+        "function fullscreenClick(kind){reveal();setTimeout(function(){s.controlClicked=trustedFullscreenClick(kind);"
         "stage(kind==='fullscreen'?'fullscreen-clicked':'fullscreen-exit-clicked');},350);}"
         "function remember(){sample();s.beforeAction=snapshot();publish();}"
         "function dispatch(){remember();if(a==='touch'){s.controlClicked=reveal();stage('touch-clicked');"
@@ -19730,6 +19755,77 @@ static void webkit_ui_fullscreen_message_cb(void *manager,
             active);
 }
 
+#if BB10_BUILD_DIAGNOSTICS
+/* BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1: The Debug-only
+ * acceptance driver resolves the centre of YouTube's own visible fullscreen
+ * button, then asks the same WPE touch path used by a physical finger to tap
+ * that coordinate. This supplies a real WebKit user activation for the
+ * Fullscreen API without creating a control, calling a media/fullscreen
+ * method, or injecting an OS/device event. Release does not register this
+ * handler. The packed payload is kind:4 | css-x:10 | css-y:10. */
+static void webkit_youtube_acceptance_tap_message_cb(void *manager,
+        void *message_value, void *user_data)
+{
+    const char *url = g_state.browser_committed_url;
+    int payload;
+    int kind;
+    int css_x;
+    int css_y;
+    int web_x;
+    int web_y;
+    float scale;
+    long long event_ms;
+    bool dispatched;
+
+    (void)manager;
+    (void)user_data;
+    if (!message_value || !g_jsc_value_is_number_fn ||
+            !g_jsc_value_is_number_fn(message_value) ||
+            !g_jsc_value_to_int32_fn)
+        return;
+    if (!url || !browser_url_is_youtube_media_document(url) ||
+            (!strstr(url, "bb10_acceptance=fullscreen") &&
+             !strstr(url, "bb10_acceptance=fullscreen-exit"))) {
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=scope");
+        return;
+    }
+    if (!g_state.browser_ready || !g_state.browser_navigator_active ||
+            g_state.browser_engine_parked ||
+            g_state.browser_page_suspended || !g_wpe_view_backend ||
+            g_state.browser_view_width <= 0 ||
+            g_state.browser_view_height <= 0) {
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=lifecycle");
+        return;
+    }
+
+    payload = (int)g_jsc_value_to_int32_fn(message_value);
+    kind = (payload >> 20) & 0x0f;
+    css_x = (payload >> 10) & 0x03ff;
+    css_y = payload & 0x03ff;
+    if ((kind != 1 && kind != 2) || css_x < 0 || css_y < 0 ||
+            css_x >= 1024 || css_y >= 1024) {
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=payload kind=%d point=%d,%d",
+                kind, css_x, css_y);
+        return;
+    }
+
+    scale = g_device_scale_factor > 0.0f ? g_device_scale_factor : 1.0f;
+    web_x = clamp_int((int)(css_x * scale + 0.5f), 0,
+            g_state.browser_view_width - 1);
+    web_y = clamp_int((int)(css_y * scale + 0.5f), 0,
+            g_state.browser_view_height - 1);
+    event_ms = now_ms();
+    dispatched = browser_dispatch_wpe_touch_tap(&g_state, 15,
+            web_x, web_y,
+            (uint32_t)(event_ms & 0xffffffffu),
+            (uint32_t)((event_ms + 32) & 0xffffffffu));
+    app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s css=%d,%d web=%d,%d scale=%.2f control=page-owned",
+            dispatched ? 1 : 0,
+            kind == 1 ? "enter" : "exit",
+            css_x, css_y, web_x, web_y, scale);
+}
+#endif
+
 #define BROWSER_FILE_CHOOSER_MAX_FILES 8
 #define BROWSER_FILE_CHOOSER_PATH_MAX 1024
 
@@ -20111,6 +20207,7 @@ static void connect_webkit_load_diagnostics(void *view)
     unsigned long media_pacing_signal_id = 0;
 #if BB10_BUILD_DIAGNOSTICS
     unsigned long live_probe_signal_id = 0;
+    unsigned long youtube_acceptance_tap_signal_id = 0;
 #endif
     unsigned long policy_signal_id = 0;
     unsigned long create_signal_id = 0;
@@ -20308,6 +20405,40 @@ static void connect_webkit_load_diagnostics(void *view)
     } else if (view == g_webkit_view) {
         app_log("GATE10_UI_FULLSCREEN_STATE_SYNC registered=0 connected=0 reason=api-missing");
     }
+#if BB10_BUILD_DIAGNOSTICS
+    if (view == g_webkit_view &&
+            g_webkit_web_view_get_user_content_manager_fn &&
+            g_webkit_user_content_manager_register_script_message_handler_fn &&
+            g_jsc_value_is_number_fn && g_jsc_value_to_int32_fn) {
+        void *manager =
+            g_webkit_web_view_get_user_content_manager_fn(view);
+        int registered = 0;
+
+        if (manager) {
+            youtube_acceptance_tap_signal_id =
+                g_signal_connect_data_fn(manager,
+                        "script-message-received::"
+                        YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER,
+                        (void *)webkit_youtube_acceptance_tap_message_cb,
+                        NULL,
+                        NULL,
+                        0);
+            if (youtube_acceptance_tap_signal_id) {
+                registered =
+                    g_webkit_user_content_manager_register_script_message_handler_fn(
+                            manager,
+                            YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER,
+                            NULL);
+            }
+        }
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP registered=%d connected=%d signal_id=%lu scope=debug-exact-query control=page-owned transport=wpe-touch",
+                registered ? 1 : 0,
+                youtube_acceptance_tap_signal_id ? 1 : 0,
+                youtube_acceptance_tap_signal_id);
+    } else if (view == g_webkit_view) {
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP registered=0 connected=0 reason=api-missing");
+    }
+#endif
     if (view == g_webkit_view && g_gstreamer_dom_media_enabled &&
             g_media_video_frame_pacing_enabled &&
             g_webkit_web_view_get_user_content_manager_fn &&
