@@ -10184,12 +10184,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1287670
+            [long]1288010
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            '1c8c01bd69a0fb80c97d718759ae7567c9f724c268909b60082f67e16ca4e4a4'
+            '6e04a66ba626204ae5b215def4f1c01e52303786c0fcb85f27fd663d54da8929'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10250,6 +10250,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',
+                'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_RETRY_B267_R7',
                 '#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'playRevealClicked:false,playRetryClicked:false',
@@ -10267,7 +10268,8 @@ if ($ExpectedBuildId -ge 262) {
                 'function trustedTapNode(n,code)',
                 'function trustedReveal()',
                 'function fullscreenAttempt(kind,n,done)',
-                'function waitFullscreen(expected,n,done)',
+                'function waitFullscreenWindow(expected,n,done)',
+                'function activateFullscreen(kind,n,done)',
                 'function ensurePlaying(n,last,stable,done)',
                 "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 "s.controlClicked=tap?trustedReveal():reveal()",
@@ -10407,6 +10409,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',
+                'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_RETRY_B267_R7',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )
