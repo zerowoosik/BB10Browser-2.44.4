@@ -10267,12 +10267,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1295672
+            [long]1297413
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            'aef59d96f551a62173c9bff497e5d8f6b017f203fb172691608099d665ea5800'
+            '61acb629e8668f376094014db7505a73f3ea2fa2f6b5bc7a185feab46d2808af'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10340,6 +10340,11 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
                 'BB10_YOUTUBE_ACCEPTANCE_COARSE_CLOCK_READY_B267_R13',
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_SURFACE_READY_B267_R15',
+                'BB10_YOUTUBE_ACCEPTANCE_SCROLL_PLAY_SCOPE_B267_R16',
+                'static bool browser_youtube_acceptance_query_equals(',
+                'browser_youtube_acceptance_query_equals(url, "scroll-small")',
+                'browser_youtube_acceptance_query_equals(url, "scroll-return")',
+                'scroll_play_only && kind != 4',
                 'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
                 'BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11',
                 'static void browser_notify_youtube_native_fullscreen_transition(',
@@ -10545,6 +10550,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
                 'BB10_YOUTUBE_ACCEPTANCE_COARSE_CLOCK_READY_B267_R13',
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_SURFACE_READY_B267_R15',
+                'BB10_YOUTUBE_ACCEPTANCE_SCROLL_PLAY_SCOPE_B267_R16',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )

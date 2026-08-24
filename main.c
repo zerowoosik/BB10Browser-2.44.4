@@ -20074,7 +20074,8 @@ static void webkit_ui_fullscreen_message_cb(void *manager,
 #if BB10_BUILD_DIAGNOSTICS
 /* BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1,
  * BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2 and
- * BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4: The Debug-only
+ * BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4, and
+ * BB10_YOUTUBE_ACCEPTANCE_SCROLL_PLAY_SCOPE_B267_R16: The Debug-only
  * acceptance driver taps YouTube's own player or play button until playback
  * time advances, then resolves and taps YouTube's own semantic fullscreen
  * button. Every tap uses the same WPE touch path as a physical finger. This
@@ -20083,6 +20084,44 @@ static void webkit_ui_fullscreen_message_cb(void *manager,
  * register this handler. The packed payload is
  * kind:4 | normalized-x:10 |
  * normalized-y:10, where each axis spans the current CSS viewport. */
+static bool browser_youtube_acceptance_query_equals(const char *url,
+        const char *expected)
+{
+    static const char name[] = "bb10_acceptance";
+    const char *cursor;
+    const char *end;
+    size_t expected_length;
+
+    if (!url || !expected)
+        return false;
+    cursor = strchr(url, '?');
+    if (!cursor)
+        return false;
+    cursor++;
+    end = strchr(cursor, '#');
+    if (!end)
+        end = url + strlen(url);
+    expected_length = strlen(expected);
+    while (cursor < end) {
+        const char *field_end = memchr(cursor, '&', (size_t)(end - cursor));
+        const char *equals;
+
+        if (!field_end)
+            field_end = end;
+        equals = memchr(cursor, '=', (size_t)(field_end - cursor));
+        if (equals &&
+                (size_t)(equals - cursor) == sizeof(name) - 1 &&
+                !memcmp(cursor, name, sizeof(name) - 1) &&
+                (size_t)(field_end - equals - 1) == expected_length &&
+                !memcmp(equals + 1, expected, expected_length))
+            return true;
+        if (field_end == end)
+            break;
+        cursor = field_end + 1;
+    }
+    return false;
+}
+
 static void webkit_youtube_acceptance_tap_message_cb(void *manager,
         void *message_value, void *user_data)
 {
@@ -20095,6 +20134,8 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
     int web_y;
     long long event_ms;
     bool dispatched;
+    bool scroll_play_only;
+    bool scope_allowed;
 
     (void)manager;
     (void)user_data;
@@ -20102,10 +20143,15 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
             !g_jsc_value_is_number_fn(message_value) ||
             !g_jsc_value_to_int32_fn)
         return;
+    scroll_play_only =
+        browser_youtube_acceptance_query_equals(url, "scroll-small") ||
+        browser_youtube_acceptance_query_equals(url, "scroll-return");
+    scope_allowed = scroll_play_only ||
+        browser_youtube_acceptance_query_equals(url, "fullscreen") ||
+        browser_youtube_acceptance_query_equals(url, "fullscreen-exit") ||
+        browser_youtube_acceptance_query_equals(url, "touch");
     if (!url || !browser_url_is_youtube_media_document(url) ||
-            (!strstr(url, "bb10_acceptance=fullscreen") &&
-             !strstr(url, "bb10_acceptance=fullscreen-exit") &&
-             !strstr(url, "bb10_acceptance=touch"))) {
+            !scope_allowed) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=scope");
         return;
     }
@@ -20127,6 +20173,11 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
             normalized_y >= 1024) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=payload kind=%d point=%d,%d",
                 kind, normalized_x, normalized_y);
+        return;
+    }
+    if (scroll_play_only && kind != 4) {
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=scope-kind kind=%d marker=BB10_YOUTUBE_ACCEPTANCE_SCROLL_PLAY_SCOPE_B267_R16",
+                kind);
         return;
     }
 
