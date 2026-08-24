@@ -10184,12 +10184,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1286031
+            [long]1287670
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            '3c654d3d0c700816aab7b1c0f4b4cd3d983bf87aafe42eacac1e529515679a7b'
+            '1c8c01bd69a0fb80c97d718759ae7567c9f724c268909b60082f67e16ca4e4a4'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10249,6 +10249,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
+                'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',
                 '#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'playRevealClicked:false,playRetryClicked:false',
@@ -10262,13 +10263,15 @@ if ($ExpectedBuildId -ge 262) {
                 'function computed(n)',
                 'function publish()',
                 'function trustedFullscreenClick(kind)',
+                'function trustedPlay()',
                 'function trustedTapNode(n,code)',
                 'function trustedReveal()',
-                'function fullscreenAttempt(kind,n)',
+                'function fullscreenAttempt(kind,n,done)',
                 'function waitFullscreen(expected,n,done)',
+                'function ensurePlaying(n,last,stable,done)',
                 "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 "s.controlClicked=tap?trustedReveal():reveal()",
-                '(kind != 1 && kind != 2 && kind != 3)',
+                '(kind != 1 && kind != 2 && kind != 3 && kind != 4)',
                 '!strstr(url, "bb10_acceptance=touch")',
                 'function requestPlay()',
                 'function remember(){sample();s.beforeAction=snapshot();publish();}'
@@ -10403,6 +10406,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
+                'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )
