@@ -10226,7 +10226,7 @@ if ($ExpectedBuildId -ge 262) {
                 'function computed(n)',
                 'function publish()',
                 'function requestPlay()',
-                's.beforeAction={playerRect:s.playerRect,videoRect:s.videoRect'
+                'function remember(){sample();s.beforeAction=snapshot();publish();}'
             )
         }
         foreach ($b266MainRequiredToken in $b266MainRequiredTokens) {
