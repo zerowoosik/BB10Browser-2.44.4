@@ -10495,11 +10495,22 @@ if ($ExpectedBuildId -ge 262) {
     $loadingReadySignalPattern =
         '"script-message-received::"\s*' +
         'LOADING_READY_MESSAGE_HANDLER'
+    $youtubeAcceptanceTapRegistrationPattern =
+        'register_script_message_handler_fn\s*\(\s*manager\s*,\s*' +
+        'YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER'
+    $youtubeAcceptanceTapSignalPattern =
+        '"script-message-received::"\s*' +
+        'YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER'
     $registerScriptMessageHandlerCallCount = [regex]::Matches(
         $mainSourceText,
         '\bg_webkit_user_content_manager_' +
         'register_script_message_handler_fn\s*\(').Count
-    if ($registerScriptMessageHandlerCallCount -ne 5 -or
+    $expectedRegisterScriptMessageHandlerCallCount =
+        if ($ExpectedBuildId -eq 267) { 6 } else { 5 }
+    $expectedYoutubeAcceptanceTapCount =
+        if ($ExpectedBuildId -eq 267) { 1 } else { 0 }
+    if ($registerScriptMessageHandlerCallCount -ne
+            $expectedRegisterScriptMessageHandlerCallCount -or
             [regex]::Matches(
                 $mainSourceText,
                 $mediaMessageHandlerRegistrationPattern).Count -ne 0 -or
@@ -10511,7 +10522,15 @@ if ($ExpectedBuildId -ge 262) {
                 $loadingReadyRegistrationPattern).Count -ne 1 -or
             [regex]::Matches(
                 $mainSourceText,
-                $loadingReadySignalPattern).Count -ne 1) {
+                $loadingReadySignalPattern).Count -ne 1 -or
+            [regex]::Matches(
+                $mainSourceText,
+                $youtubeAcceptanceTapRegistrationPattern).Count -ne
+                    $expectedYoutubeAcceptanceTapCount -or
+            [regex]::Matches(
+                $mainSourceText,
+                $youtubeAcceptanceTapSignalPattern).Count -ne
+                    $expectedYoutubeAcceptanceTapCount) {
         throw (
             'B262 message-handler contract mismatch: ' +
             "registrations=$registerScriptMessageHandlerCallCount"
