@@ -3041,24 +3041,29 @@
                     selectedSurfaceScope + ' .html5-video-container{' +
                     'background-color:transparent!important;' +
                     'background-image:none!important;}' +
-                    /* BB10_YOUTUBE_PADDING_BOX_LAYER_GEOMETRY_B267_R4: leave the
-                     * page-owned #player-container-id at YouTube's measured
-                     * inline/fullscreen size, but fill that exact selected
-                     * slot with the three internal WebKit player layers. The
-                     * mobile page gives the outer slot a 56.25% padding box
-                     * with a 0px content height. Percentage child heights
-                     * therefore collapse on this WebKit even while the outer
-                     * border box is a correct 16:9 rectangle. Four explicit
-                     * edges fill that padding box without assigning any size
-                     * to the outer slot or YouTube's sibling control host. */
-                    selectedSurfaceScope + ' #player,' +
+                    /* BB10_YOUTUBE_FLOW_PRESERVING_LAYER_GEOMETRY_B267_R5:
+                     * #player is YouTube's in-flow 16:9 padding box. R3/R4
+                     * accidentally made it absolute and removed its padding,
+                     * so the page still reserved a 480x270 outer slot while
+                     * the actual video containing block collapsed to 480x0.
+                     * Preserve that page-owned sizing box exactly as the last
+                     * working B254 flow policy did. Only the two internal
+                     * media layers fill its padding box; the outer player and
+                     * YouTube's sibling control host remain page-owned. */
+                    selectedSurfaceScope + ' #player{' +
+                    'position:relative!important;' +
+                    'inset:auto!important;' +
+                    'left:auto!important;top:auto!important;' +
+                    'right:auto!important;bottom:auto!important;' +
+                    'width:100%!important;height:auto!important;' +
+                    'transform:none!important;}' +
                     selectedSurfaceScope + ' #movie_player,' +
                     selectedSurfaceScope + ' .html5-video-container{' +
                     'position:absolute!important;' +
                     'left:0!important;top:0!important;' +
                     'right:0!important;bottom:0!important;' +
                     'width:auto!important;height:auto!important;' +
-                    'margin:0!important;padding:0!important;' +
+                    'margin:0!important;' +
                     'overflow:hidden!important;transform:none!important;}' +
                     selectedVideoScope + '{' +
                     /* BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2:
@@ -3100,7 +3105,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-padding-box-layer-page-outer-owned-b267-r4';
+                    'selected-flow-preserving-layer-page-outer-owned-b267-r5';
                 nativeState.youtubeControlsPolicy =
                     'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();
