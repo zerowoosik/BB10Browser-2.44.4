@@ -1420,8 +1420,6 @@ static WPEViewBackendDispatchSetSizeFn g_wpe_view_backend_dispatch_set_size_fn;
 static WPEViewBackendDispatchSetDeviceScaleFactorFn
     g_wpe_view_backend_dispatch_set_device_scale_factor_fn;
 static WPEViewBackendDispatchFullscreenFn
-    g_wpe_view_backend_dispatch_did_enter_fullscreen_fn;
-static WPEViewBackendDispatchFullscreenFn
     g_wpe_view_backend_dispatch_did_exit_fullscreen_fn;
 static WPEViewBackendDispatchPointerEventFn g_wpe_view_backend_dispatch_pointer_event_fn;
 static WPEViewBackendDispatchAxisEventFn g_wpe_view_backend_dispatch_axis_event_fn;
@@ -13970,6 +13968,7 @@ static void browser_install_document_start_policy(void)
         "fullscreenRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_RETRY_B267_R7',"
         "nativeExitWitnessMarker:'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',"
         "actionPlayReadyMarker:'BB10_YOUTUBE_ACCEPTANCE_ACTION_PLAY_READY_B267_R9',"
+        "nativePlayTargetMarker:'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
         "trustedTapAvailable:!!tap,trustedTapRequested:false,trustedTapKind:0,"
         "trustedTapRect:null,trustedTapPoint:null,trustedRevealRequested:false,trustedTapCount:0,controlAttempts:0,"
@@ -14036,6 +14035,9 @@ static void browser_install_document_start_policy(void)
         "(n.getAttribute('aria-label')||n.getAttribute('title')||n.getAttribute('data-title-no-tooltip'))||'')+"
         "' '+String(n&&n.id||'')+' '+String(n&&n.className||'')+' '+String(n&&n.nodeName||'');}catch(e){}"
         "return t.toLowerCase();}"
+        "function label(n){var t='';try{t=String(n&&n.getAttribute&&"
+        "(n.getAttribute('aria-label')||n.getAttribute('title')||n.getAttribute('data-title-no-tooltip'))||'');}"
+        "catch(e){}return t.toLowerCase();}"
         "function owner(n,p){var x=n,k=0,name,role;while(x&&x!==p&&k++<8){name=String(x.nodeName||'').toLowerCase();"
         "try{role=String(x.getAttribute&&x.getAttribute('role')||'').toLowerCase();}catch(e){role='';}"
         "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;"
@@ -14045,9 +14047,14 @@ static void browser_install_document_start_policy(void)
         "if(r)return r;}}catch(e){}}return null;}"
         "function pick(kind){var p=player(),found=null,enter='\\uc804\\uccb4\\ud654\\uba74',"
         "exit='\\uc885\\ub8cc',leave='\\ub098\\uac00',small='\\ucd95\\uc18c',mini='\\ucd5c\\uc18c\\ud654',"
-        "play='\\uc7ac\\uc0dd';if(!p)return null;found=walk(p,function(n){var o=owner(n,p),z;"
-        "if(!o||!visible(o)||!inside(o,p))return false;z=signature(o);if(kind==='play'){var pr=rect(o);return!!(pr&&"
-        "pr[2]>=18&&pr[3]>=18&&(z.indexOf('ytp-large-play')>=0||z.indexOf(play)>=0||z.indexOf(' play ')>=0));}"
+        "play='\\uc7ac\\uc0dd',videoPlay='\\ub3d9\\uc601\\uc0c1 \\uc7ac\\uc0dd',autoplay='\\uc790\\ub3d9\\uc7ac\\uc0dd';"
+        "if(!p)return null;found=walk(p,function(n){var o=owner(n,p),z,l;if(!o||!visible(o)||!inside(o,p))"
+        "return false;z=signature(o);l=label(o);if(kind==='play'){var pr=rect(o);if(!pr||pr[2]<18||pr[3]<18)"
+        "return false;if(z.indexOf('autoplay')>=0||z.indexOf(autoplay)>=0||z.indexOf('autonav')>=0||"
+        "z.indexOf('ytwautonavtogglebutton')>=0||z.indexOf('ytw-autonav-toggle-button')>=0)return false;return"
+        "z.indexOf('ytp-large-play')>=0||z.indexOf('player-control-play-pause')>=0||"
+        "z.indexOf('play-pause')>=0||l===play||l===videoPlay||l==='play'||l==='play video'||"
+        "l.indexOf(videoPlay)>=0||(l.indexOf(play)>=0&&l.length<=24);}"
         "if(kind==='fullscreen-exit')return"
         "(z.indexOf(enter)>=0||z.indexOf('fullscreen')>=0||z.indexOf('full screen')>=0)&&"
         "(z.indexOf(exit)>=0||z.indexOf(leave)>=0||z.indexOf(small)>=0||z.indexOf(mini)>=0||"
@@ -19068,56 +19075,59 @@ static void browser_notify_youtube_native_fullscreen_transition(
             route_allowed ? 1 : 0, reason ? reason : "webkit-signal");
 }
 
-/* BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10: libwpe's platform
- * fullscreen handler and its did-enter/did-exit client dispatches are two
- * separate halves of one transition. The BB10 Site View is already a fixed
- * 720x720 Screen child, so the platform operation completes without a
- * resize. Dispatch its completion on the next default-context iteration,
- * after WPEWebKit's setFullScreen() caller has returned from this handler and
- * updated its own state. Without this completion WebCore leaves the element
- * in its fullscreen top layer after the public leave-fullscreen signal. */
-static gboolean bb10_wpe_fullscreen_completion_cb(gpointer user_data)
+/* BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11: this legacy WPE
+ * stack already completes the fixed-size platform enter path after the
+ * handler acknowledges it. Dispatching did-enter a second time resets the
+ * active YouTube media pipeline to time zero and stops frame publication.
+ * The leave path is asymmetric: without a deferred did-exit notification,
+ * WebCore retains the element in its fullscreen top layer. Therefore enter
+ * is acknowledged without a client dispatch, while exit alone is completed
+ * on the next default-context iteration. */
+static gboolean bb10_wpe_fullscreen_exit_completion_cb(gpointer user_data)
 {
-    int transition = GPOINTER_TO_INT(user_data);
-    bool enable = transition == 1;
-    WPEViewBackendDispatchFullscreenFn completion_fn = enable ?
-        g_wpe_view_backend_dispatch_did_enter_fullscreen_fn :
+    WPEViewBackendDispatchFullscreenFn completion_fn =
         g_wpe_view_backend_dispatch_did_exit_fullscreen_fn;
     void *backend = g_wpe_view_backend;
 
-    if (!backend || !completion_fn || (transition != 1 && transition != 2)) {
-        app_log("GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch enable=%d applied=0 backend=%p fn=%p reason=unavailable marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
-                enable ? 1 : 0, backend, (void *)completion_fn);
+    (void)user_data;
+
+    if (!backend || !completion_fn) {
+        app_log("GATE10_WPE_FULLSCREEN_EXIT_COMPLETION_B267 phase=dispatch enable=0 applied=0 backend=%p fn=%p reason=unavailable marker=BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11",
+                backend, (void *)completion_fn);
         return G_SOURCE_REMOVE;
     }
 
     completion_fn(backend);
-    app_log("GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch enable=%d applied=1 backend=%p marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
-            enable ? 1 : 0, backend);
+    app_log("GATE10_WPE_FULLSCREEN_EXIT_COMPLETION_B267 phase=dispatch enable=0 applied=1 backend=%p marker=BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11",
+            backend);
     return G_SOURCE_REMOVE;
 }
 
 static bool bb10_wpe_fullscreen_handler(void *userdata, bool enable)
 {
     app_state_t *state = (app_state_t *)userdata;
-    WPEViewBackendDispatchFullscreenFn completion_fn = enable ?
-        g_wpe_view_backend_dispatch_did_enter_fullscreen_fn :
-        g_wpe_view_backend_dispatch_did_exit_fullscreen_fn;
     guint source_id = 0;
+    bool accepted;
+    const char *action;
 
-    if (g_wpe_view_backend && completion_fn) {
+    if (!enable && g_wpe_view_backend &&
+            g_wpe_view_backend_dispatch_did_exit_fullscreen_fn) {
         source_id = g_timeout_add(0,
-                bb10_wpe_fullscreen_completion_cb,
-                GINT_TO_POINTER(enable ? 1 : 2));
+                bb10_wpe_fullscreen_exit_completion_cb, NULL);
     }
+    accepted = enable ? g_wpe_view_backend != NULL : source_id != 0;
+    action = enable ?
+        "ack-no-resize+legacy-enter-no-client-dispatch" :
+        "ack-no-resize+deferred-exit-client-completion";
 
-    app_log("GATE10_WPE_FULLSCREEN_HANDLER enable=%d ready=%d action=ack-no-resize+deferred-client-completion size=%dx%d scheduled=%d source_id=%u marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
+    app_log("GATE10_WPE_FULLSCREEN_HANDLER enable=%d ready=%d action=%s size=%dx%d scheduled=%d source_id=%u accepted=%d marker=BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11",
             enable ? 1 : 0,
             state && state->browser_ready ? 1 : 0,
+            action,
             state ? state->browser_view_width : 0,
             state ? state->browser_view_height : 0,
-            source_id ? 1 : 0, source_id);
-    return source_id != 0;
+            source_id ? 1 : 0, source_id, accepted ? 1 : 0);
+    return accepted;
 }
 
 /* The renderer initially creates every WPE target at a transient Site-sized
@@ -20900,8 +20910,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     WPEViewBackendSetFullscreenHandlerFn
         wpe_view_backend_set_fullscreen_handler_fn = NULL;
     WPEViewBackendDispatchFullscreenFn
-        wpe_view_backend_dispatch_did_enter_fullscreen_fn = NULL;
-    WPEViewBackendDispatchFullscreenFn
         wpe_view_backend_dispatch_did_exit_fullscreen_fn = NULL;
     WPEViewBackendDispatchPointerEventFn wpe_view_backend_dispatch_pointer_event_fn = NULL;
     WPEViewBackendDispatchAxisEventFn wpe_view_backend_dispatch_axis_event_fn = NULL;
@@ -20971,9 +20979,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_set_fullscreen_handler_fn,
             WPEViewBackendSetFullscreenHandlerFn,
             "wpe_view_backend_set_fullscreen_handler");
-    LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_dispatch_did_enter_fullscreen_fn,
-            WPEViewBackendDispatchFullscreenFn,
-            "wpe_view_backend_dispatch_did_enter_fullscreen");
     LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_dispatch_did_exit_fullscreen_fn,
             WPEViewBackendDispatchFullscreenFn,
             "wpe_view_backend_dispatch_did_exit_fullscreen");
@@ -21053,8 +21058,6 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     g_wpe_view_backend_dispatch_set_size_fn = wpe_view_backend_dispatch_set_size_fn;
     g_wpe_view_backend_dispatch_set_device_scale_factor_fn =
         wpe_view_backend_dispatch_set_device_scale_factor_fn;
-    g_wpe_view_backend_dispatch_did_enter_fullscreen_fn =
-        wpe_view_backend_dispatch_did_enter_fullscreen_fn;
     g_wpe_view_backend_dispatch_did_exit_fullscreen_fn =
         wpe_view_backend_dispatch_did_exit_fullscreen_fn;
     g_wpe_view_backend_dispatch_pointer_event_fn = wpe_view_backend_dispatch_pointer_event_fn;
@@ -21394,7 +21397,7 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
 
     wpe_view_backend_set_fullscreen_handler_fn(g_wpe_view_backend,
             bb10_wpe_fullscreen_handler, state);
-    app_log("GATE10_WPE_FULLSCREEN_HANDLER installed=1 backend=%p policy=ack-no-resize+deferred-client-completion marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
+    app_log("GATE10_WPE_FULLSCREEN_HANDLER installed=1 backend=%p policy=legacy-enter-no-client-dispatch+deferred-exit-client-completion marker=BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11",
             g_wpe_view_backend);
 
     wpe_view_backend_dispatch_set_device_scale_factor_fn(g_wpe_view_backend,
