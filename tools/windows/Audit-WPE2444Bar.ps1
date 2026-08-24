@@ -10184,12 +10184,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1277416
+            [long]1286031
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            'd0f09c3a422cf17be64a90c5c4f2288fc76e31a77c32b06dba75f553b23235cd'
+            '3c654d3d0c700816aab7b1c0f4b4cd3d983bf87aafe42eacac1e529515679a7b'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10212,7 +10212,6 @@ if ($ExpectedBuildId -ge 262) {
             'resume=slot-generation+window-sequence+monotonic-order|',
             'non-youtube-transition=fresh-replay-fence|',
             'first-post=diagnostic-slot-lifetime,visibility-gate=none|',
-            'fullscreen=element-active-requires-fullrect,inline-fullrect-allowed',
             'MEDIA_NATIVE_SCROLLBAR_UNSEEN = 0,',
             'MEDIA_NATIVE_SCROLLBAR_TRUSTED,',
             'MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH',
@@ -10236,12 +10235,20 @@ if ($ExpectedBuildId -ge 262) {
         )
         if ($ExpectedBuildId -eq 267) {
             $b266MainRequiredTokens += @(
+                'BB10_YOUTUBE_ELEMENT_FULLSCREEN_NATIVE_HANDOFF_B267_R1',
+                'fullscreen=trusted-slot-snapshot-promote+same-slot-restore+',
+                'fullrect-refresh-allowed+fallback-fresh',
+                'static bool browser_media_native_promote_element_fullscreen(',
+                'static bool browser_media_native_restore_element_inline(',
+                'GATE10_MEDIA_FULLSCREEN_HANDOFF_B267 action=promote applied=%d',
+                'GATE10_MEDIA_FULLSCREEN_HANDOFF_B267 action=restore valid=%d applied=%d',
                 'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',
+                'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
                 '#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'playRevealClicked:false,playRetryClicked:false',
@@ -10258,12 +10265,17 @@ if ($ExpectedBuildId -ge 262) {
                 'function trustedTapNode(n,code)',
                 'function trustedReveal()',
                 'function fullscreenAttempt(kind,n)',
+                'function waitFullscreen(expected,n,done)',
                 "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 "s.controlClicked=tap?trustedReveal():reveal()",
                 '(kind != 1 && kind != 2 && kind != 3)',
                 '!strstr(url, "bb10_acceptance=touch")',
                 'function requestPlay()',
                 'function remember(){sample();s.beforeAction=snapshot();publish();}'
+            )
+        } else {
+            $b266MainRequiredTokens += @(
+                'fullscreen=element-active-requires-fullrect,inline-fullrect-allowed'
             )
         }
         foreach ($b266MainRequiredToken in $b266MainRequiredTokens) {
@@ -10390,6 +10402,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',
+                'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )

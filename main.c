@@ -1202,6 +1202,24 @@ static int g_media_screen_height;
 static bool g_media_screen_visible;
 static bool g_media_screen_fullscreen;
 static bool g_media_screen_is_webcore;
+/* BB10_YOUTUBE_ELEMENT_FULLSCREEN_NATIVE_HANDOFF_B267_R1: WebKit's
+ * fullscreen signal can arrive after the last TextureMapper media-geometry
+ * publication.  Preserve only the currently accepted WebCore media slot so
+ * that the native decoder plane can be promoted without waiting for a record
+ * the page may never republish, then restore the exact inline slot on exit.
+ * Route/window resets invalidate this snapshot through the existing
+ * fail-closed gate. */
+static bool g_media_fullscreen_inline_snapshot_valid;
+static screen_window_t g_media_fullscreen_inline_snapshot_window;
+static uint64_t g_media_fullscreen_inline_snapshot_generation;
+static char g_media_fullscreen_inline_snapshot_window_id[
+    BB10_QNX_MEDIA_WINDOW_ID_MAX];
+static int g_media_fullscreen_inline_snapshot_x;
+static int g_media_fullscreen_inline_snapshot_y;
+static int g_media_fullscreen_inline_snapshot_width;
+static int g_media_fullscreen_inline_snapshot_height;
+static bool g_media_fullscreen_inline_snapshot_visible;
+static bool g_media_fullscreen_inline_snapshot_fullscreen;
 static bool g_media_screen_aspect_resolved;
 static unsigned int g_media_screen_aspect_probe_count;
 static long long g_media_screen_aspect_probe_due_ms;
@@ -1227,7 +1245,8 @@ static const char g_media_native_fail_closed_contract[] =
     "resume=slot-generation+window-sequence+monotonic-order|"
     "non-youtube-transition=fresh-replay-fence|"
     "first-post=diagnostic-slot-lifetime,visibility-gate=none|"
-    "fullscreen=element-active-requires-fullrect,inline-fullrect-allowed";
+    "fullscreen=trusted-slot-snapshot-promote+same-slot-restore+"
+    "fullrect-refresh-allowed+fallback-fresh";
 typedef enum {
     MEDIA_NATIVE_SCROLLBAR_UNSEEN = 0,
     MEDIA_NATIVE_SCROLLBAR_TRUSTED,
@@ -13935,12 +13954,13 @@ static void browser_install_document_start_policy(void)
         "String(location.pathname||'')!=='/watch'||!/^[A-Za-z0-9_-]{3,128}$/.test(vid)||"
         "['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
         "var d=document,tap=window.webkit&&window.webkit.messageHandlers&&"
-        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:7,"
+        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:8,"
         "marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
         "playRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',action:a,stage:'armed',"
         "evidenceMarker:'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',"
         "tapTargetMarker:'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',"
         "tapSequenceMarker:'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',"
+        "fullscreenWaitMarker:'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
         "trustedTapAvailable:!!tap,trustedTapRequested:false,trustedTapKind:0,"
         "trustedTapRect:null,trustedTapPoint:null,trustedRevealRequested:false,trustedTapCount:0,controlAttempts:0,"
@@ -14042,6 +14062,10 @@ static void browser_install_document_start_policy(void)
         "setTimeout(function(){fullscreenAttempt(kind,n+1);},500);}"
         "function fullscreenClick(kind){if(!trustedReveal())reveal();"
         "setTimeout(function(){fullscreenAttempt(kind,1);},650);}"
+        "function waitFullscreen(expected,n,done){sample();if(s.fullscreenActive===expected){"
+        "stage(expected?'fullscreen-enter-observed':'fullscreen-exit-observed');done(true);return;}"
+        "if(n>=100){stage(expected?'fullscreen-enter-timeout':'fullscreen-exit-timeout');done(false);return;}"
+        "setTimeout(function(){waitFullscreen(expected,n+1,done);},250);}"
         "function remember(){sample();s.beforeAction=snapshot();publish();}"
         "function dispatch(){remember();if(a==='touch'){s.controlClicked=tap?trustedReveal():reveal();stage('touch-clicked');"
         "setTimeout(function(){var v=video();if(v&&v.paused)s.postTouchResumeClicked=click('play');"
@@ -14050,10 +14074,12 @@ static void browser_install_document_start_policy(void)
         "if(a==='scroll-return'){window.scrollTo(0,48);stage('scroll-away-set');setTimeout(function(){sample();"
         "s.midAction=snapshot();publish();window.scrollTo(0,0);"
         "stage('scroll-return-set');setTimeout(function(){finish('scroll-return-final');},2500);},2500);return;}"
-        "fullscreenClick('fullscreen');if(a==='fullscreen'){setTimeout(function(){finish('fullscreen-final');},7500);return;}"
-        "setTimeout(function(){sample();s.midAction=snapshot();publish();fullscreenClick('fullscreen-exit');"
-        "setTimeout(function(){finish('fullscreen-exit-final');},"
-        "7500);},7500);}"
+        "fullscreenClick('fullscreen');if(a==='fullscreen'){waitFullscreen(true,0,function(ok){"
+        "setTimeout(function(){finish(ok?'fullscreen-final':'fullscreen-enter-timeout');},ok?2500:0);});return;}"
+        "waitFullscreen(true,0,function(entered){if(!entered){finish('fullscreen-enter-timeout');return;}"
+        "sample();s.midAction=snapshot();publish();setTimeout(function(){fullscreenClick('fullscreen-exit');"
+        "waitFullscreen(false,0,function(exited){setTimeout(function(){finish(exited?'fullscreen-exit-final':"
+        "'fullscreen-exit-timeout');},exited?2500:0);});},2500);});}"
         "function startAction(){stage('play-requested');setTimeout(dispatch,5000);}"
         "function requestPlay(){var v=video();if(!v||!v.paused){startAction();return;}s.playClicked=click('play');"
         "stage('play-first-click');setTimeout(function(){v=video();if(v&&!v.paused){startAction();return;}"
@@ -16244,11 +16270,137 @@ static void browser_media_native_begin_unseen_scrollbar(long long after_ms)
     g_media_native_scrollbar_poll_due_ms = 0;
 }
 
+static void browser_media_native_clear_fullscreen_snapshot(
+        const char *reason)
+{
+    if (g_media_fullscreen_inline_snapshot_valid) {
+        app_log("GATE10_MEDIA_FULLSCREEN_HANDOFF_B267 action=invalidate window=%p generation=%llu reason=%s marker=BB10_YOUTUBE_ELEMENT_FULLSCREEN_NATIVE_HANDOFF_B267_R1",
+                (void *)g_media_fullscreen_inline_snapshot_window,
+                (unsigned long long)
+                    g_media_fullscreen_inline_snapshot_generation,
+                reason ? reason : "unknown");
+    }
+    g_media_fullscreen_inline_snapshot_valid = false;
+    g_media_fullscreen_inline_snapshot_window = NULL;
+    g_media_fullscreen_inline_snapshot_generation = 0;
+    g_media_fullscreen_inline_snapshot_window_id[0] = '\0';
+    g_media_fullscreen_inline_snapshot_x = 0;
+    g_media_fullscreen_inline_snapshot_y = 0;
+    g_media_fullscreen_inline_snapshot_width = 0;
+    g_media_fullscreen_inline_snapshot_height = 0;
+    g_media_fullscreen_inline_snapshot_visible = false;
+    g_media_fullscreen_inline_snapshot_fullscreen = false;
+}
+
+static bool browser_media_native_promote_element_fullscreen(
+        const char *reason)
+{
+    uint64_t generation;
+    int screen_width = g_state.screen_width > 0 ?
+        g_state.screen_width : BROWSER_DEFAULT_VIEW_WIDTH;
+    int screen_height = g_state.screen_height > 0 ?
+        g_state.screen_height : BROWSER_DEFAULT_VIEW_WIDTH;
+    bool applied;
+
+    browser_media_native_clear_fullscreen_snapshot("replace");
+    if (!browser_url_is_youtube_native_playback_route(
+                g_state.browser_committed_url) ||
+            !g_media_screen_is_webcore || !g_media_screen_window ||
+            !g_media_screen_visible || g_media_screen_width < 2 ||
+            g_media_screen_height < 2 || !g_media_geometry_window_id[0] ||
+            browser_media_find_webcore_window(g_media_geometry_window_id) !=
+                g_media_screen_window)
+        return false;
+    generation = browser_media_webcore_window_slot_generation(
+            g_media_screen_window);
+    if (!generation || generation != g_media_geometry_slot_generation)
+        return false;
+
+    g_media_fullscreen_inline_snapshot_valid = true;
+    g_media_fullscreen_inline_snapshot_window = g_media_screen_window;
+    g_media_fullscreen_inline_snapshot_generation = generation;
+    snprintf(g_media_fullscreen_inline_snapshot_window_id,
+            sizeof(g_media_fullscreen_inline_snapshot_window_id), "%s",
+            g_media_geometry_window_id);
+    g_media_fullscreen_inline_snapshot_x = g_media_screen_x;
+    g_media_fullscreen_inline_snapshot_y = g_media_screen_y;
+    g_media_fullscreen_inline_snapshot_width = g_media_screen_width;
+    g_media_fullscreen_inline_snapshot_height = g_media_screen_height;
+    g_media_fullscreen_inline_snapshot_visible = g_media_screen_visible;
+    g_media_fullscreen_inline_snapshot_fullscreen =
+        g_media_screen_fullscreen;
+
+    g_media_screen_x = 0;
+    g_media_screen_y = 0;
+    g_media_screen_width = screen_width;
+    g_media_screen_height = screen_height;
+    g_media_screen_visible = true;
+    g_media_screen_fullscreen = true;
+    g_media_native_physical_scroll_suppressed = false;
+    g_media_native_scrollbar_suppressed = false;
+    browser_media_hide_other_webcore_windows(g_media_screen_window);
+    applied = browser_media_apply_screen_window(
+            reason ? reason : "element-fullscreen-promote");
+    app_log("GATE10_MEDIA_FULLSCREEN_HANDOFF_B267 action=promote applied=%d window=%p generation=%llu inline=%d,%d/%dx%d fullscreen=0,0/%dx%d reason=%s marker=BB10_YOUTUBE_ELEMENT_FULLSCREEN_NATIVE_HANDOFF_B267_R1",
+            applied ? 1 : 0, (void *)g_media_screen_window,
+            (unsigned long long)generation,
+            g_media_fullscreen_inline_snapshot_x,
+            g_media_fullscreen_inline_snapshot_y,
+            g_media_fullscreen_inline_snapshot_width,
+            g_media_fullscreen_inline_snapshot_height,
+            screen_width, screen_height,
+            reason ? reason : "unknown");
+    return applied;
+}
+
+static bool browser_media_native_restore_element_inline(
+        const char *reason)
+{
+    bool valid = g_media_fullscreen_inline_snapshot_valid &&
+        browser_url_is_youtube_native_playback_route(
+                g_state.browser_committed_url) &&
+        g_media_screen_is_webcore && g_media_screen_window &&
+        g_media_screen_window == g_media_fullscreen_inline_snapshot_window &&
+        browser_media_find_webcore_window(
+                g_media_fullscreen_inline_snapshot_window_id) ==
+            g_media_screen_window &&
+        browser_media_webcore_window_slot_generation(g_media_screen_window) ==
+            g_media_fullscreen_inline_snapshot_generation;
+    bool applied = false;
+    screen_window_t window = g_media_screen_window;
+    uint64_t generation = g_media_fullscreen_inline_snapshot_generation;
+
+    if (valid) {
+        g_media_screen_x = g_media_fullscreen_inline_snapshot_x;
+        g_media_screen_y = g_media_fullscreen_inline_snapshot_y;
+        g_media_screen_width = g_media_fullscreen_inline_snapshot_width;
+        g_media_screen_height = g_media_fullscreen_inline_snapshot_height;
+        g_media_screen_visible =
+            g_media_fullscreen_inline_snapshot_visible;
+        g_media_screen_fullscreen =
+            g_media_fullscreen_inline_snapshot_fullscreen;
+        applied = browser_media_apply_screen_window(
+                reason ? reason : "element-fullscreen-restore");
+    }
+    app_log("GATE10_MEDIA_FULLSCREEN_HANDOFF_B267 action=restore valid=%d applied=%d window=%p generation=%llu inline=%d,%d/%dx%d reason=%s marker=BB10_YOUTUBE_ELEMENT_FULLSCREEN_NATIVE_HANDOFF_B267_R1",
+            valid ? 1 : 0, applied ? 1 : 0, (void *)window,
+            (unsigned long long)generation,
+            g_media_fullscreen_inline_snapshot_x,
+            g_media_fullscreen_inline_snapshot_y,
+            g_media_fullscreen_inline_snapshot_width,
+            g_media_fullscreen_inline_snapshot_height,
+            reason ? reason : "unknown");
+    browser_media_native_clear_fullscreen_snapshot(
+            applied ? "restored" : "restore-rejected");
+    return applied;
+}
+
 static void browser_media_native_gate_reset(const char *reason)
 {
     bool playback_route = browser_url_is_youtube_native_playback_route(
             g_state.browser_committed_url);
 
+    browser_media_native_clear_fullscreen_snapshot(reason);
     g_media_native_physical_scroll_suppressed = false;
     g_media_native_non_youtube_wait_fresh_geometry =
         !browser_url_is_youtube_document_host(
@@ -18769,9 +18921,17 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
 {
     bool restore_top_tab;
     bool restore_chrome_toolbar;
+    bool youtube_document;
+    bool youtube_playback;
+    bool media_handoff_applied = false;
 
     if (!state || g_element_fullscreen_active == active)
         return;
+
+    youtube_document = browser_url_is_youtube_document_host(
+            state->browser_committed_url);
+    youtube_playback = browser_url_is_youtube_native_playback_route(
+            state->browser_committed_url);
 
     restore_top_tab = active ? state->browser_top_tab_visible :
         (g_element_fullscreen_restore_top_tab_visible ||
@@ -18785,9 +18945,6 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
         g_element_fullscreen_restore_chrome_toolbar_visible =
             restore_chrome_toolbar;
         g_element_fullscreen_active = true;
-        if (browser_url_is_youtube_document_host(
-                    state->browser_committed_url))
-            browser_media_native_gate_reset("fullscreen-enter");
 
         state->browser_url_caret_active = false;
         state->browser_home_search_editing = false;
@@ -18807,9 +18964,6 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
         browser_restore_chrome_window("element-fullscreen-enter");
     } else {
         g_element_fullscreen_active = false;
-        if (browser_url_is_youtube_document_host(
-                    state->browser_committed_url))
-            browser_media_native_gate_reset("fullscreen-leave");
 
         if (restore_top_tab) {
             browser_show_small_top_tab(state, false,
@@ -18829,14 +18983,26 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
     browser_sync_webview_destination(state, true,
             active ? "element-fullscreen-enter" :
                 "element-fullscreen-leave");
+    if (youtube_playback) {
+        media_handoff_applied = active ?
+            browser_media_native_promote_element_fullscreen(
+                    "element-fullscreen-promote") :
+            browser_media_native_restore_element_inline(
+                    "element-fullscreen-restore");
+    }
+    if (youtube_document && !media_handoff_applied) {
+        browser_media_native_gate_reset(active ?
+                "fullscreen-enter-no-trusted-slot" :
+                "fullscreen-leave-no-trusted-slot");
+    }
     /* Fullscreen only changes native chrome visibility. The parent remains
      * either the current cover or its already-posted transparent buffer. */
     browser_mark_native_chrome_dirty();
-    app_log("GATE10_ELEMENT_FULLSCREEN active=%d reason=%s restore_top_tab=%d restore_chrome_toolbar=%d webview_inset=%d",
+    app_log("GATE10_ELEMENT_FULLSCREEN active=%d reason=%s restore_top_tab=%d restore_chrome_toolbar=%d webview_inset=%d media_handoff=%d",
             active ? 1 : 0, reason ? reason : "webkit-signal",
             restore_top_tab ? 1 : 0,
             restore_chrome_toolbar ? 1 : 0,
-            browser_webview_inset());
+            browser_webview_inset(), media_handoff_applied ? 1 : 0);
 }
 
 /* WPE 1.14 asks the platform backend to acknowledge fullscreen before the
