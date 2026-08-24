@@ -2387,16 +2387,26 @@
                 return false;
             }
 
+            /* BB10_YOUTUBE_COLD_HIDDEN_VIDEO_SELECTION_B267_R14: YouTube can
+             * keep the only cold-watch HTMLVideoElement display:none until
+             * the selected-surface rule restores it.  A -1 best-score floor
+             * rejected every intentionally penalized hidden candidate and
+             * created a closed loop: no selection, therefore no recovery
+             * style, therefore no playing event.  Keep invalid nodes on an
+             * explicit sentinel while still ranking every eligible video,
+             * including a paused hidden candidate. */
+            var videoSelectionIneligibleScore = -1000000;
+
             function videoSelectionScore(video, slot) {
                 var score = 0;
                 var className;
                 var style = null;
                 if (!video || !slot || !nodeConnected(video) ||
                         String(video.nodeName || '').toLowerCase() !== 'video')
-                    return -1;
+                    return videoSelectionIneligibleScore;
                 try {
                     if (!slot.contains(video))
-                        return -1;
+                        return videoSelectionIneligibleScore;
                     /* YouTube may leave the actively playing media element
                      * hidden while it swaps its progressive player surface.
                      * Do not discard that element before the exact scoped
@@ -2408,7 +2418,7 @@
                     if (window.getComputedStyle)
                         style = window.getComputedStyle(video);
                 } catch (ignoreVideoEligibility) {
-                    return -1;
+                    return videoSelectionIneligibleScore;
                 }
                 if (style && style.display === 'none')
                     score -= 120;
@@ -2442,7 +2452,7 @@
             function bestVideoInSlot(slot) {
                 var videos = [];
                 var bestVideo = null;
-                var bestScore = -1;
+                var bestScore = videoSelectionIneligibleScore;
                 try {
                     videos = slot.querySelectorAll(
                         'video.html5-main-video,video');

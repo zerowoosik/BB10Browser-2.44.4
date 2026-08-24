@@ -1931,6 +1931,60 @@ if ($ExpectedBuildId -ge 202) {
                     'without restoring an unconditional display-none reject'
                 )
             }
+            if ($ExpectedBuildId -eq 267) {
+                foreach ($b267ColdHiddenSelectionToken in @(
+                    'BB10_YOUTUBE_COLD_HIDDEN_VIDEO_SELECTION_B267_R14',
+                    'var videoSelectionIneligibleScore = -1000000;',
+                    'return videoSelectionIneligibleScore;'
+                )) {
+                    if ($integrationText.IndexOf(
+                            $b267ColdHiddenSelectionToken,
+                            [StringComparison]::Ordinal) -lt 0) {
+                        throw (
+                            'B267 cold hidden-video selection recovery is ' +
+                            "missing: $b267ColdHiddenSelectionToken"
+                        )
+                    }
+                }
+                if ([regex]::Matches(
+                        $b265VideoScoreText,
+                        [regex]::Escape(
+                            'return videoSelectionIneligibleScore;')).Count -ne 3) {
+                    throw (
+                        'B267 video selection must reserve the ineligible ' +
+                        'sentinel for all three invalid-node exits'
+                    )
+                }
+                $b267BestVideoStart = $integrationText.IndexOf(
+                    'function bestVideoInSlot(slot) {',
+                    [StringComparison]::Ordinal)
+                $b267BestVideoEnd = if ($b267BestVideoStart -ge 0) {
+                    $integrationText.IndexOf(
+                        'function playerSlotScore(slot, requireVisibleViewport) {',
+                        $b267BestVideoStart,
+                        [StringComparison]::Ordinal)
+                } else {
+                    -1
+                }
+                if ($b267BestVideoStart -lt 0 -or
+                        $b267BestVideoEnd -le $b267BestVideoStart) {
+                    throw 'B267 best-video selection block is missing'
+                }
+                $b267BestVideoText = $integrationText.Substring(
+                    $b267BestVideoStart,
+                    $b267BestVideoEnd - $b267BestVideoStart)
+                if ($b267BestVideoText.IndexOf(
+                        'var bestScore = videoSelectionIneligibleScore;',
+                        [StringComparison]::Ordinal) -lt 0 -or
+                        $b267BestVideoText.IndexOf(
+                            'var bestScore = -1;',
+                            [StringComparison]::Ordinal) -ge 0) {
+                    throw (
+                        'B267 best-video selection retains the hidden-video ' +
+                        'negative-score rejection floor'
+                    )
+                }
+            }
 
             $b265VisibilityMarker =
                 'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2'
