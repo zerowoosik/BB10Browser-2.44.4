@@ -2288,7 +2288,8 @@ if ($ExpectedBuildId -ge 202) {
         } else {
             $b266RequiredYouTubeTokens += @(
                 'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
-                'selected-video-only-page-layout-owned-b267-r1',
+                'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3',
+                'selected-inner-video-layer-page-outer-owned-b267-r3',
                 'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
                 "policy: 'youtube-page-controls-only-b267-r1'",
                 'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
@@ -2367,6 +2368,11 @@ if ($ExpectedBuildId -ge 202) {
                 'var selectedVideoScope = playbackScope +',
                 'data-bb10-youtube-player-surface-b263="active"',
                 'data-bb10-youtube-native-video-b263="active"',
+                'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3',
+                "selectedSurfaceScope + ' #player,' +",
+                "selectedSurfaceScope + ' #movie_player,' +",
+                "selectedSurfaceScope + ' .html5-video-container{' +",
+                "'width:100%!important;height:100%!important;' +",
                 "selectedVideoScope + '{' +",
                 'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
                 "object-fit:contain!important;}' +"
@@ -2395,6 +2401,7 @@ if ($ExpectedBuildId -ge 202) {
                 'body[faux-fullscreen=true]',
                 'fullscreenSurfaceScope',
                 'watchScope +',
+                "selectedSurfaceScope + '{' +",
                 'video::-webkit-media-controls',
                 'video::-webkit-media-controls-panel'
             )
@@ -8584,14 +8591,14 @@ if ($ExpectedBuildId -ge 262) {
             'dc1cde2b9ce339a86daa52808e9d522f0dfb5d96719a63bc98134b11db25acb5'
         $splitYouTubeInjectedExpectedBytes = [long]80295
     } elseif ($ExpectedBuildId -eq 267) {
-        $splitIntegrationExpectedBytes = [long]197505
+        $splitIntegrationExpectedBytes = [long]198781
         $splitIntegrationExpectedSha256 =
-            'd0b7587e06a2a0d43f7b8e7b66b46b1140d207414f1e03835d66632cef1a42c8'
+            '6ac9b87f148cfa152ef230a6a5fec5fa5f196b5b3d2123462739489bae2a8f36'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]68841
+        $splitYouTubeOnlyExpectedBytes = [long]70117
         $splitYouTubeOnlyExpectedSha256 =
-            '57f2e28e5c60a904a2f99d7281e755f48ae79b776c0ae0d857cb31b1ab5f637c'
-        $splitYouTubeInjectedExpectedBytes = [long]76563
+            'af8d43b1e2236864cee50ef710cd73480a4acde9d4cb19607a8600ec6b0f82e7'
+        $splitYouTubeInjectedExpectedBytes = [long]77839
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8999,10 +9006,11 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
             'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
             'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
+            'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3',
             'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
             'data-bb10-youtube-controls-owner',
             'data-bb10-youtube-control-host',
-            'selected-video-only-page-layout-owned-b267-r1',
+            'selected-inner-video-layer-page-outer-owned-b267-r3',
             'youtube-page-controls-only-b267-r1',
             'function playerSlotIntersectsViewport(slot) {',
             'function installYouTubePageOwnedControls() {',
