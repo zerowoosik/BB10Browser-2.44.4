@@ -13935,12 +13935,13 @@ static void browser_install_document_start_policy(void)
         "String(location.pathname||'')!=='/watch'||!/^[A-Za-z0-9_-]{3,128}$/.test(vid)||"
         "['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
         "var d=document,tap=window.webkit&&window.webkit.messageHandlers&&"
-        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:4,"
+        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:5,"
         "marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
         "playRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',action:a,stage:'armed',"
         "evidenceMarker:'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
         "trustedTapAvailable:!!tap,trustedTapRequested:false,trustedTapKind:0,"
+        "trustedTapRect:null,trustedTapPoint:null,"
         "postTouchResumeClicked:false,fullscreenActive:false,scrollY:0,playerRect:null,videoRect:null,"
         "layerRects:null,videoComputed:null,beforeAction:null,midAction:null,videoPaused:true,videoControls:false,"
         "fullscreenTarget:'none',fauxFullscreen:false,legacyDisplayingFullscreen:false,"
@@ -13964,7 +13965,8 @@ static void browser_install_document_start_policy(void)
         "String(s.stage||'')+'|now:'+pack(snapshot())+'|before:'+pack(s.beforeAction)+'|mid:'+pack(s.midAction)+"
         "'|actions:'+(s.playClicked?1:0)+','+(s.playRevealClicked?1:0)+','+(s.playRetryClicked?1:0)+','+"
         "(s.controlClicked?1:0)+','+(s.postTouchResumeClicked?1:0)+','+(s.videoControls?1:0)+','+"
-        "(s.trustedTapAvailable?1:0)+','+(s.trustedTapRequested?1:0)+','+Number(s.trustedTapKind||0));}catch(e){}}"
+        "(s.trustedTapAvailable?1:0)+','+(s.trustedTapRequested?1:0)+','+Number(s.trustedTapKind||0)+"
+        "'|tap:'+rr(s.trustedTapRect)+'/'+rr(s.trustedTapPoint));}catch(e){}}"
         "function stage(v){s.stage=v;try{d.documentElement.setAttribute('data-bb10-youtube-acceptance',v);}catch(e){}publish();}"
         "function parent(n){return n&&(n.parentNode||(n.host?n.host:null));}"
         "function player(){try{return d.querySelector('#player-container-id');}catch(e){return null;}}"
@@ -13991,9 +13993,10 @@ static void browser_install_document_start_policy(void)
         "function inside(n,p){var x=n,k=0;while(x&&k++<32){if(x===p)return true;x=parent(x);}return false;}"
         "function visible(n){var r,c;try{r=n.getBoundingClientRect();c=getComputedStyle(n);return r.width>1&&r.height>1&&"
         "c.display!=='none'&&c.visibility!=='hidden'&&Number(c.opacity||1)>0;}catch(e){return false;}}"
-        "function signature(n){var x=n,k=0,t='';while(x&&k++<8){try{t+=' '+String(x.getAttribute&&"
-        "(x.getAttribute('aria-label')||x.getAttribute('title')||x.getAttribute('data-title-no-tooltip'))||'')+"
-        "' '+String(x.id||'')+' '+String(x.className||'');}catch(e){}x=parent(x);}return t.toLowerCase();}"
+        "function signature(n){var t='';try{t=String(n&&n.getAttribute&&"
+        "(n.getAttribute('aria-label')||n.getAttribute('title')||n.getAttribute('data-title-no-tooltip'))||'')+"
+        "' '+String(n&&n.id||'')+' '+String(n&&n.className||'')+' '+String(n&&n.nodeName||'');}catch(e){}"
+        "return t.toLowerCase();}"
         "function owner(n,p){var x=n,k=0,name,role;while(x&&x!==p&&k++<8){name=String(x.nodeName||'').toLowerCase();"
         "try{role=String(x.getAttribute&&x.getAttribute('role')||'').toLowerCase();}catch(e){role='';}"
         "if(typeof x.click==='function'&&(name==='button'||role==='button'||name.indexOf('button')>=0||"
@@ -14003,8 +14006,8 @@ static void browser_install_document_start_policy(void)
         "if(r)return r;}}catch(e){}}return null;}"
         "function pick(kind){var p=player(),found=null,enter='\\uc804\\uccb4\\ud654\\uba74',"
         "exit='\\uc885\\ub8cc',leave='\\ub098\\uac00',small='\\ucd95\\uc18c',mini='\\ucd5c\\uc18c\\ud654',"
-        "play='\\uc7ac\\uc0dd';if(!p)return null;found=walk(p,function(n){var z=signature(n),o=owner(n,p);"
-        "if(!o||!visible(o)||!inside(o,p))return false;if(kind==='play')return z.indexOf('ytp-large-play')>=0||"
+        "play='\\uc7ac\\uc0dd';if(!p)return null;found=walk(p,function(n){var o=owner(n,p),z;"
+        "if(!o||!visible(o)||!inside(o,p))return false;z=signature(o);if(kind==='play')return z.indexOf('ytp-large-play')>=0||"
         "z.indexOf(play)>=0||z.indexOf(' play ')>=0;if(kind==='fullscreen-exit')return"
         "(z.indexOf(enter)>=0||z.indexOf('fullscreen')>=0||z.indexOf('full screen')>=0)&&"
         "(z.indexOf(exit)>=0||z.indexOf(leave)>=0||z.indexOf(small)>=0||z.indexOf(mini)>=0||"
@@ -14013,12 +14016,17 @@ static void browser_install_document_start_policy(void)
         "z.indexOf(exit)<0&&z.indexOf(leave)<0&&z.indexOf(small)<0&&z.indexOf(mini)<0&&"
         "z.indexOf('exit')<0&&z.indexOf('leave')<0&&z.indexOf('minimize')<0;});return found?owner(found,p):null;}"
         "function click(kind){var n=pick(kind);if(!n)return false;try{n.click();return true;}catch(e){return false;}}"
-        "function trustedFullscreenClick(kind){var n=pick(kind),r,x,y,code;if(!n)return false;"
+        "function trustedFullscreenClick(kind){var n=pick(kind),r,x,y,nx,ny,vw,vh,code;if(!n)return false;"
         "if(!tap)return click(kind);try{r=n.getBoundingClientRect();if(!r||r.width<2||r.height<2)return false;"
-        "x=Math.max(0,Math.min(1023,Math.round(r.left+r.width/2)));"
-        "y=Math.max(0,Math.min(1023,Math.round(r.top+r.height/2)));"
+        "vw=Math.max(1,Number(innerWidth||d.documentElement.clientWidth||1));"
+        "vh=Math.max(1,Number(innerHeight||d.documentElement.clientHeight||1));"
+        "x=Math.max(0,Math.min(vw-1,Math.round(r.left+r.width/2)));"
+        "y=Math.max(0,Math.min(vh-1,Math.round(r.top+r.height/2)));"
+        "nx=Math.max(0,Math.min(1023,Math.round(x*1023/vw)));"
+        "ny=Math.max(0,Math.min(1023,Math.round(y*1023/vh)));"
         "code=kind==='fullscreen-exit'?2:1;s.trustedTapRequested=true;s.trustedTapKind=code;"
-        "tap.postMessage((code<<20)|(x<<10)|y);return true;}catch(e){return false;}}"
+        "s.trustedTapRect=rect(n);s.trustedTapPoint=[x,y,nx,ny,Math.round(vw),Math.round(vh)];"
+        "tap.postMessage((code<<20)|(nx<<10)|ny);return true;}catch(e){return false;}}"
         "function reveal(){var p=player();try{if(p&&typeof p.click==='function'){p.click();return true;}}catch(e){}return false;}"
         "function finish(v){sample();stage(v);if(timer){clearInterval(timer);timer=0;}}"
         "function fullscreenClick(kind){reveal();setTimeout(function(){s.controlClicked=trustedFullscreenClick(kind);"
@@ -19756,24 +19764,25 @@ static void webkit_ui_fullscreen_message_cb(void *manager,
 }
 
 #if BB10_BUILD_DIAGNOSTICS
-/* BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1: The Debug-only
+/* BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1 and
+ * BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2: The Debug-only
  * acceptance driver resolves the centre of YouTube's own visible fullscreen
  * button, then asks the same WPE touch path used by a physical finger to tap
  * that coordinate. This supplies a real WebKit user activation for the
  * Fullscreen API without creating a control, calling a media/fullscreen
  * method, or injecting an OS/device event. Release does not register this
- * handler. The packed payload is kind:4 | css-x:10 | css-y:10. */
+ * handler. The packed payload is kind:4 | normalized-x:10 |
+ * normalized-y:10, where each axis spans the current CSS viewport. */
 static void webkit_youtube_acceptance_tap_message_cb(void *manager,
         void *message_value, void *user_data)
 {
     const char *url = g_state.browser_committed_url;
     int payload;
     int kind;
-    int css_x;
-    int css_y;
+    int normalized_x;
+    int normalized_y;
     int web_x;
     int web_y;
-    float scale;
     long long event_ms;
     bool dispatched;
 
@@ -19800,29 +19809,32 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
 
     payload = (int)g_jsc_value_to_int32_fn(message_value);
     kind = (payload >> 20) & 0x0f;
-    css_x = (payload >> 10) & 0x03ff;
-    css_y = payload & 0x03ff;
-    if ((kind != 1 && kind != 2) || css_x < 0 || css_y < 0 ||
-            css_x >= 1024 || css_y >= 1024) {
+    normalized_x = (payload >> 10) & 0x03ff;
+    normalized_y = payload & 0x03ff;
+    if ((kind != 1 && kind != 2) || normalized_x < 0 ||
+            normalized_y < 0 || normalized_x >= 1024 ||
+            normalized_y >= 1024) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=payload kind=%d point=%d,%d",
-                kind, css_x, css_y);
+                kind, normalized_x, normalized_y);
         return;
     }
 
-    scale = g_device_scale_factor > 0.0f ? g_device_scale_factor : 1.0f;
-    web_x = clamp_int((int)(css_x * scale + 0.5f), 0,
-            g_state.browser_view_width - 1);
-    web_y = clamp_int((int)(css_y * scale + 0.5f), 0,
-            g_state.browser_view_height - 1);
+    web_x = clamp_int((int)(((long long)normalized_x *
+                    (g_state.browser_view_width - 1) + 511) / 1023),
+            0, g_state.browser_view_width - 1);
+    web_y = clamp_int((int)(((long long)normalized_y *
+                    (g_state.browser_view_height - 1) + 511) / 1023),
+            0, g_state.browser_view_height - 1);
     event_ms = now_ms();
     dispatched = browser_dispatch_wpe_touch_tap(&g_state, 15,
             web_x, web_y,
             (uint32_t)(event_ms & 0xffffffffu),
             (uint32_t)((event_ms + 32) & 0xffffffffu));
-    app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s css=%d,%d web=%d,%d scale=%.2f control=page-owned",
+    app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2",
             dispatched ? 1 : 0,
             kind == 1 ? "enter" : "exit",
-            css_x, css_y, web_x, web_y, scale);
+            normalized_x, normalized_y, web_x, web_y,
+            g_state.browser_view_width, g_state.browser_view_height);
 }
 #endif
 
