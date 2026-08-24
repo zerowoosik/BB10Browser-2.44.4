@@ -10240,6 +10240,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
+                'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',
                 '#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'playRevealClicked:false,playRetryClicked:false',
@@ -10252,6 +10253,7 @@ if ($ExpectedBuildId -ge 262) {
                 'function computed(n)',
                 'function publish()',
                 'function trustedFullscreenClick(kind)',
+                "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 'function requestPlay()',
                 'function remember(){sample();s.beforeAction=snapshot();publish();}'
             )
@@ -10336,7 +10338,8 @@ if ($ExpectedBuildId -ge 262) {
             'createElement(',
             'dispatchEvent(',
             'TouchEvent(',
-            'MouseEvent('
+            'MouseEvent(',
+            "return typeof n.click==='function'?n:null;"
         )) {
             if ($b266AcceptanceText.IndexOf(
                     $b266AcceptanceForbidden,
@@ -10377,6 +10380,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1',
                 'BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
+                'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )
