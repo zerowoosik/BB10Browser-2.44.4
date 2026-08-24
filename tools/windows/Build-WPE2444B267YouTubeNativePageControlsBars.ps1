@@ -110,13 +110,13 @@ $newControlsCountMarkers =
     $lineEnding +
     "                'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3'," +
     $lineEnding +
-    '                "selectedSurfaceScope + '' #player,'' +",' +
+    '                `"selectedSurfaceScope + '' #player,'' +`",' +
     $lineEnding +
-    '                "selectedSurfaceScope + '' #movie_player,'' +",' +
+    '                `"selectedSurfaceScope + '' #movie_player,'' +`",' +
     $lineEnding +
-    '                "selectedSurfaceScope + '' .html5-video-container{'' +",' +
+    '                `"selectedSurfaceScope + '' .html5-video-container{'' +`",' +
     $lineEnding +
-    '                "''width:100%!important;height:100%!important;'' +",'
+    '                `"''width:100%!important;height:100%!important;'' +`",'
 Replace-Required $oldControlsCountMarker $newControlsCountMarkers
 
 $directory = Split-Path -Parent $generated
