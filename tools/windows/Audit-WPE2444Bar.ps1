@@ -10267,12 +10267,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1295017
+            [long]1295672
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            'a829c59a7b250fc218296a21219c4aca922c0e3a92fa7617a1026efa6f54f2c7'
+            'aef59d96f551a62173c9bff497e5d8f6b017f203fb172691608099d665ea5800'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10339,6 +10339,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',
                 'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
                 'BB10_YOUTUBE_ACCEPTANCE_COARSE_CLOCK_READY_B267_R13',
+                'BB10_YOUTUBE_ACCEPTANCE_NATIVE_SURFACE_READY_B267_R15',
                 'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
                 'BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11',
                 'static void browser_notify_youtube_native_fullscreen_transition(',
@@ -10372,7 +10373,11 @@ if ($ExpectedBuildId -ge 262) {
                 'function waitFullscreenWindow(expected,n,done)',
                 'function activateFullscreen(kind,n,done)',
                 'function ensurePlaying(n,last,stable,done)',
-                'if(s.currentMs>last){stable++;s.playAdvanced=true;}',
+                "v=p.querySelector('video[data-bb10-youtube-native-video-b263=active]');if(v)return v;",
+                'if(n[i].paused===false)return n[i];',
+                'if(s.currentMs>last&&s.currentMs>0)s.playAdvanced=true;stable++;',
+                'playReadyWithoutClock:false',
+                'stable>=6',
                 "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 "s.controlClicked=tap?trustedReveal():reveal()",
                 '(kind != 1 && kind != 2 && kind != 3 && kind != 4)',
@@ -10539,6 +10544,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',
                 'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
                 'BB10_YOUTUBE_ACCEPTANCE_COARSE_CLOCK_READY_B267_R13',
+                'BB10_YOUTUBE_ACCEPTANCE_NATIVE_SURFACE_READY_B267_R15',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )
