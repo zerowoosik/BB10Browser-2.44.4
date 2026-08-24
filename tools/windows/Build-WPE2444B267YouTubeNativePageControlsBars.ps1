@@ -16,7 +16,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = '491933de0fb724db3eee81b4d55bbc812cf747f7'
+$pinnedAppCommit = '0f6cfb1ad6ae506607f28a9d6aef21a0a8f0c8d8'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B267YouTubeNativePageControls.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
@@ -80,7 +80,7 @@ Replace-Required 'BB10_YOUTUBE_INLINE_PLAYBACK_B267_R1' `
 Replace-Required 'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B267_R1' `
     'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1'
 Replace-Required 'stable-route-intersection-native-underlay-b266-r1' `
-    'selected-flow-preserving-layer-page-outer-owned-b267-r5'
+    'selected-flow-inline-page-fullscreen-owned-b267-r6'
 Replace-Required 'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5' `
     'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1'
 Replace-Required 'youtube-page-controls-only-b265-r5' `
@@ -88,7 +88,7 @@ Replace-Required 'youtube-page-controls-only-b265-r5' `
 Replace-Required 'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_B267_R1' `
     'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1'
 Replace-Required 'BB10_YOUTUBE_FULLSCREEN_VIEWPORT_B260_R1' `
-    'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2'
+    'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_VIEWPORT_B267_R6'
 
 $lineEnding = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
 $oldControlsFunctionMarker =
@@ -97,6 +97,10 @@ $newControlsFunctionMarkers =
     "                'function installYouTubePageOwnedControls()'," +
     $lineEnding +
     "                'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1'," +
+    $lineEnding +
+    "                'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2'," +
+    $lineEnding +
+    "                'BB10_YOUTUBE_PAGE_FULLSCREEN_CONTROL_HOST_B267_R6'," +
     $lineEnding +
     "                'function suppressAllPlayerVideoControls()',"
 Replace-Required $oldControlsFunctionMarker $newControlsFunctionMarkers
@@ -107,6 +111,10 @@ $newControlsCountMarkers =
     "                'var selectedSurfaceScope = playbackScope +'," +
     $lineEnding +
     "                'var selectedVideoScope = playbackScope +'," +
+    $lineEnding +
+    "                'var fullscreenRootScope ='," +
+    $lineEnding +
+    "                'var fauxFullscreenBodyScope ='," +
     $lineEnding +
     "                'BB10_YOUTUBE_FLOW_PRESERVING_LAYER_GEOMETRY_B267_R5'," +
     $lineEnding +
