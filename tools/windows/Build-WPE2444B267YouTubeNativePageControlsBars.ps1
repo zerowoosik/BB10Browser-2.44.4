@@ -16,7 +16,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = '0a733d43647bbdb074c9f4790c9cfa8c5290f112'
+$pinnedAppCommit = '6c4204b6b7a82498192f45930e8795add6262099'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B267YouTubeNativePageControls.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
@@ -80,7 +80,7 @@ Replace-Required 'BB10_YOUTUBE_INLINE_PLAYBACK_B267_R1' `
 Replace-Required 'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B267_R1' `
     'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1'
 Replace-Required 'stable-route-intersection-native-underlay-b266-r1' `
-    'selected-inner-video-layer-page-outer-owned-b267-r3'
+    'selected-padding-box-layer-page-outer-owned-b267-r4'
 Replace-Required 'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5' `
     'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1'
 Replace-Required 'youtube-page-controls-only-b265-r5' `
@@ -108,7 +108,7 @@ $newControlsCountMarkers =
     $lineEnding +
     "                'var selectedVideoScope = playbackScope +'," +
     $lineEnding +
-    "                'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3'," +
+    "                'BB10_YOUTUBE_PADDING_BOX_LAYER_GEOMETRY_B267_R4'," +
     $lineEnding +
     '                `"selectedSurfaceScope + '' #player,'' +`",' +
     $lineEnding +
@@ -116,7 +116,9 @@ $newControlsCountMarkers =
     $lineEnding +
     '                `"selectedSurfaceScope + '' .html5-video-container{'' +`",' +
     $lineEnding +
-    '                `"''width:100%!important;height:100%!important;'' +`",'
+    '                `"''right:0!important;bottom:0!important;'' +`",' +
+    $lineEnding +
+    '                `"''width:auto!important;height:auto!important;'' +`",'
 Replace-Required $oldControlsCountMarker $newControlsCountMarkers
 
 $directory = Split-Path -Parent $generated

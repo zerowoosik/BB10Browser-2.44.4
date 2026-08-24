@@ -2288,8 +2288,8 @@ if ($ExpectedBuildId -ge 202) {
         } else {
             $b266RequiredYouTubeTokens += @(
                 'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
-                'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3',
-                'selected-inner-video-layer-page-outer-owned-b267-r3',
+                'BB10_YOUTUBE_PADDING_BOX_LAYER_GEOMETRY_B267_R4',
+                'selected-padding-box-layer-page-outer-owned-b267-r4',
                 'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
                 "policy: 'youtube-page-controls-only-b267-r1'",
                 'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
@@ -2368,11 +2368,12 @@ if ($ExpectedBuildId -ge 202) {
                 'var selectedVideoScope = playbackScope +',
                 'data-bb10-youtube-player-surface-b263="active"',
                 'data-bb10-youtube-native-video-b263="active"',
-                'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3',
+                'BB10_YOUTUBE_PADDING_BOX_LAYER_GEOMETRY_B267_R4',
                 "selectedSurfaceScope + ' #player,' +",
                 "selectedSurfaceScope + ' #movie_player,' +",
                 "selectedSurfaceScope + ' .html5-video-container{' +",
-                "'width:100%!important;height:100%!important;' +",
+                "'right:0!important;bottom:0!important;' +",
+                "'width:auto!important;height:auto!important;' +",
                 "selectedVideoScope + '{' +",
                 'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
                 "object-fit:contain!important;}' +"
@@ -8591,14 +8592,14 @@ if ($ExpectedBuildId -ge 262) {
             'dc1cde2b9ce339a86daa52808e9d522f0dfb5d96719a63bc98134b11db25acb5'
         $splitYouTubeInjectedExpectedBytes = [long]80295
     } elseif ($ExpectedBuildId -eq 267) {
-        $splitIntegrationExpectedBytes = [long]198781
+        $splitIntegrationExpectedBytes = [long]198862
         $splitIntegrationExpectedSha256 =
-            '6ac9b87f148cfa152ef230a6a5fec5fa5f196b5b3d2123462739489bae2a8f36'
+            '1a54ad3fbfbffb670d2867dbea492402c3eca3243aa778f0ab6fbc204cd17de9'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]70117
+        $splitYouTubeOnlyExpectedBytes = [long]70198
         $splitYouTubeOnlyExpectedSha256 =
-            'af8d43b1e2236864cee50ef710cd73480a4acde9d4cb19607a8600ec6b0f82e7'
-        $splitYouTubeInjectedExpectedBytes = [long]77839
+            '9d06a9f21f78c7201d7b4c5c61724846d8194b27d29ebab165f6cc166bff19aa'
+        $splitYouTubeInjectedExpectedBytes = [long]77920
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -9006,11 +9007,11 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1',
             'BB10_YOUTUBE_WEBKIT_CONTROLS_EARLY_SUPPRESSION_B267_R1',
             'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
-            'BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3',
+            'BB10_YOUTUBE_PADDING_BOX_LAYER_GEOMETRY_B267_R4',
             'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
             'data-bb10-youtube-controls-owner',
             'data-bb10-youtube-control-host',
-            'selected-inner-video-layer-page-outer-owned-b267-r3',
+            'selected-padding-box-layer-page-outer-owned-b267-r4',
             'youtube-page-controls-only-b267-r1',
             'function playerSlotIntersectsViewport(slot) {',
             'function installYouTubePageOwnedControls() {',
@@ -10172,9 +10173,9 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaGeneratedBytes = 2748
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
-        if ($b264MainSourceBytes.LongLength -ne 1265579 -or
+        if ($b264MainSourceBytes.LongLength -ne 1267382 -or
                 $b266MainSourceSha256 -cne
-                    'a3c322f5865df9b6d43f18db364f691cf950a643cc4acfa5b1a88bd49746cad3') {
+                    '68db44227a79f270f74ba128386b1be45197479acbc9dc32527cbfbe40fdb66b') {
             throw (
                 'B266 pinned main.c identity mismatch: ' +
                 "bytes=$($b264MainSourceBytes.LongLength) " +
@@ -10212,6 +10213,17 @@ if ($ExpectedBuildId -ge 262) {
             'if(typeof f!==''function''||v!==15000||v>=t||!scope())return n.apply(this,arguments);',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
         )
+        if ($ExpectedBuildId -eq 267) {
+            $b266MainRequiredTokens += @(
+                'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',
+                'playRevealClicked:false,playRetryClicked:false',
+                'postTouchResumeClicked:false',
+                'layerRects:null,videoComputed:null,beforeAction:null',
+                'function computed(n)',
+                'function requestPlay()',
+                's.beforeAction={playerRect:s.playerRect,videoRect:s.videoRect'
+            )
+        }
         foreach ($b266MainRequiredToken in $b266MainRequiredTokens) {
             if ($mainSourceText.IndexOf(
                     $b266MainRequiredToken,
@@ -10327,6 +10339,10 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',
             'event=YOUTUBE_ACCEPTANCE_DRIVER_B266 installed=%d frames=top activation=exact-query controls=page-owned release=absent'
         )
+        if ($ExpectedBuildId -eq 267) {
+            $b266AcceptanceBinaryTokens +=
+                'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1'
+        }
         if ($ExpectedFlavor -eq 'Debug') {
             Assert-FileContainsAsciiPatternsLowMemory `
                 -Path (Join-Path $staging 'BB10Browser44') `
