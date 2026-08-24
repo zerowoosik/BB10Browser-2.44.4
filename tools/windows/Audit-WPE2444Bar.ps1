@@ -10386,7 +10386,7 @@ if ($ExpectedBuildId -ge 262) {
                 "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 "s.controlClicked=tap?trustedReveal():reveal()",
                 '(kind != 1 && kind != 2 && kind != 3 && kind != 4)',
-                '!strstr(url, "bb10_acceptance=touch")',
+                'browser_youtube_acceptance_query_equals(url, "touch")',
                 'function requestPlay()',
                 'function remember(){sample();s.beforeAction=snapshot();publish();}',
                 'button.ytp-large-play-button',
