@@ -3041,22 +3041,23 @@
                     selectedSurfaceScope + ' .html5-video-container{' +
                     'background-color:transparent!important;' +
                     'background-image:none!important;}' +
-                    /* BB10_YOUTUBE_INNER_LAYER_GEOMETRY_B267_R3: leave the
+                    /* BB10_YOUTUBE_PADDING_BOX_LAYER_GEOMETRY_B267_R4: leave the
                      * page-owned #player-container-id at YouTube's measured
                      * inline/fullscreen size, but fill that exact selected
                      * slot with the three internal WebKit player layers. The
-                     * mobile page parks video at top:-height while changing
-                     * sources and, on this WebKit, the inner containing blocks
-                     * can remain 0px high even after the outer slot is 16:9.
-                     * Fixing only descendants avoids the old touch-induced
-                     * outer-slot stretch and never repositions YouTube's
-                     * sibling control host. */
+                     * mobile page gives the outer slot a 56.25% padding box
+                     * with a 0px content height. Percentage child heights
+                     * therefore collapse on this WebKit even while the outer
+                     * border box is a correct 16:9 rectangle. Four explicit
+                     * edges fill that padding box without assigning any size
+                     * to the outer slot or YouTube's sibling control host. */
                     selectedSurfaceScope + ' #player,' +
                     selectedSurfaceScope + ' #movie_player,' +
                     selectedSurfaceScope + ' .html5-video-container{' +
                     'position:absolute!important;' +
-                    'inset:0!important;left:0!important;top:0!important;' +
-                    'width:100%!important;height:100%!important;' +
+                    'left:0!important;top:0!important;' +
+                    'right:0!important;bottom:0!important;' +
+                    'width:auto!important;height:auto!important;' +
                     'margin:0!important;padding:0!important;' +
                     'overflow:hidden!important;transform:none!important;}' +
                     selectedVideoScope + '{' +
@@ -3099,7 +3100,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-inner-video-layer-page-outer-owned-b267-r3';
+                    'selected-padding-box-layer-page-outer-owned-b267-r4';
                 nativeState.youtubeControlsPolicy =
                     'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();
