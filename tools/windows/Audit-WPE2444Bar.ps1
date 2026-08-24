@@ -10212,12 +10212,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1293863
+            [long]1294943
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            '2f36788df43dbe70dcb816267066cfe33c30bffb916c502aac2c83a0e797b23c'
+            'db52a84c2cc79b6399ad14e4b1a3395fa37199fd1c676496c214737dee1b102b'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10282,6 +10282,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',
                 'BB10_YOUTUBE_ACCEPTANCE_ACTION_PLAY_READY_B267_R9',
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',
+                'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
                 'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
                 'BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11',
                 'static void browser_notify_youtube_native_fullscreen_transition(',
@@ -10304,6 +10305,8 @@ if ($ExpectedBuildId -ge 262) {
                 'midAction:null',
                 'function computed(n)',
                 'function label(n)',
+                'function isAutoplay(z)',
+                'function directPlay(p)',
                 'function publish()',
                 'function trustedFullscreenClick(kind)',
                 'function trustedPlay()',
@@ -10319,9 +10322,10 @@ if ($ExpectedBuildId -ge 262) {
                 '!strstr(url, "bb10_acceptance=touch")',
                 'function requestPlay()',
                 'function remember(){sample();s.beforeAction=snapshot();publish();}',
+                'button.ytp-large-play-button',
                 "z.indexOf('autoplay')>=0",
-                'z.indexOf(autoplay)>=0',
-                "z.indexOf('autonav')>=0"
+                "z.indexOf('autonav')>=0",
+                'try{if(fn(n[i]))return n[i];}catch(e){}'
             )
         } else {
             $b266MainRequiredTokens += @(
@@ -10470,6 +10474,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',
                 'BB10_YOUTUBE_ACCEPTANCE_ACTION_PLAY_READY_B267_R9',
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',
+                'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )
