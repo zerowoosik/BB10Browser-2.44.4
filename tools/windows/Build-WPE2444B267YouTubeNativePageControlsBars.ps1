@@ -16,7 +16,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = '303d4ec080f9619e91360d1016b46bb5e7921571'
+$pinnedAppCommit = '931c9ffbaf4206652c2ca29ea7ffc34ec3198898'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B267YouTubeNativePageControls.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
