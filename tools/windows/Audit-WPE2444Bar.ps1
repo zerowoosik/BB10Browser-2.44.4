@@ -10212,12 +10212,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1294943
+            [long]1295017
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            'db52a84c2cc79b6399ad14e4b1a3395fa37199fd1c676496c214737dee1b102b'
+            'a829c59a7b250fc218296a21219c4aca922c0e3a92fa7617a1026efa6f54f2c7'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10283,6 +10283,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_ACTION_PLAY_READY_B267_R9',
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',
                 'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
+                'BB10_YOUTUBE_ACCEPTANCE_COARSE_CLOCK_READY_B267_R13',
                 'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
                 'BB10_YOUTUBE_WPE_FULLSCREEN_EXIT_COMPLETION_B267_R11',
                 'static void browser_notify_youtube_native_fullscreen_transition(',
@@ -10316,6 +10317,7 @@ if ($ExpectedBuildId -ge 262) {
                 'function waitFullscreenWindow(expected,n,done)',
                 'function activateFullscreen(kind,n,done)',
                 'function ensurePlaying(n,last,stable,done)',
+                'if(s.currentMs>last){stable++;s.playAdvanced=true;}',
                 "if(typeof x.click==='function'&&(name==='button'||role==='button'))return x;",
                 "s.controlClicked=tap?trustedReveal():reveal()",
                 '(kind != 1 && kind != 2 && kind != 3 && kind != 4)',
@@ -10344,6 +10346,12 @@ if ($ExpectedBuildId -ge 262) {
                     'wpe_view_backend_dispatch_did_enter_fullscreen',
                     [StringComparison]::Ordinal) -ge 0) {
             throw 'B267 source retains the playback-resetting WPE did-enter dispatch'
+        }
+        if ($ExpectedBuildId -eq 267 -and
+                $mainSourceText.IndexOf(
+                    'else stable=0;',
+                    [StringComparison]::Ordinal) -ge 0) {
+            throw 'B267 acceptance retains the coarse-clock consecutive-sample reset'
         }
         if ([regex]::Matches(
                 $mainSourceText,
@@ -10475,6 +10483,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_ACTION_PLAY_READY_B267_R9',
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_PLAY_TARGET_B267_R11',
                 'BB10_YOUTUBE_ACCEPTANCE_DIRECT_NATIVE_PLAY_TARGET_B267_R12',
+                'BB10_YOUTUBE_ACCEPTANCE_COARSE_CLOCK_READY_B267_R13',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )
