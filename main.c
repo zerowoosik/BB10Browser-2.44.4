@@ -20431,12 +20431,12 @@ static void connect_webkit_load_diagnostics(void *view)
                             NULL);
             }
         }
-        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP registered=%d connected=%d signal_id=%lu scope=debug-exact-query control=page-owned transport=wpe-touch",
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP marker=BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1 registered=%d connected=%d signal_id=%lu scope=debug-exact-query control=page-owned transport=wpe-touch",
                 registered ? 1 : 0,
                 youtube_acceptance_tap_signal_id ? 1 : 0,
                 youtube_acceptance_tap_signal_id);
     } else if (view == g_webkit_view) {
-        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP registered=0 connected=0 reason=api-missing");
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP marker=BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1 registered=0 connected=0 reason=api-missing");
     }
 #endif
     if (view == g_webkit_view && g_gstreamer_dom_media_enabled &&
