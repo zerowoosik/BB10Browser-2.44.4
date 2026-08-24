@@ -8681,14 +8681,14 @@ if ($ExpectedBuildId -ge 262) {
             'dc1cde2b9ce339a86daa52808e9d522f0dfb5d96719a63bc98134b11db25acb5'
         $splitYouTubeInjectedExpectedBytes = [long]80295
     } elseif ($ExpectedBuildId -eq 267) {
-        $splitIntegrationExpectedBytes = [long]212952
+        $splitIntegrationExpectedBytes = [long]213705
         $splitIntegrationExpectedSha256 =
-            'd000d687c8111dedab2d18737d82be00a931c75883889ac9bb6cc9676c2e69b7'
+            '9dff37eb44e196c41cac9fd981932bdf3dfb1c8ee973a01a96ef9cac3a315788'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]84288
+        $splitYouTubeOnlyExpectedBytes = [long]85041
         $splitYouTubeOnlyExpectedSha256 =
-            'f94f9bd2d36c523164973ca6253790f3316db4caf2a84bc9eb141c6750d1fbb9'
-        $splitYouTubeInjectedExpectedBytes = [long]92010
+            '3626c4d727a510797fdae2e35ebadd0bb7dc6fe3dd0646e49962891e36a73655'
+        $splitYouTubeInjectedExpectedBytes = [long]92763
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -9087,6 +9087,7 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeRequiredTokens += @(
             'BB10_YOUTUBE_PLAYING_FRESH_MEDIA_RECOVERY_B265_R1',
             'BB10_YOUTUBE_SELECTED_VIDEO_VISIBILITY_RECOVERY_B265_R2',
+            'BB10_YOUTUBE_COLD_HIDDEN_VIDEO_SELECTION_B267_R14',
             'BB10_YOUTUBE_CANONICAL_OUTER_SURFACE_B265_R3',
             'BB10_YOUTUBE_PLAYBACK_SURFACE_B266_R1',
             'BB10_YOUTUBE_PARTIAL_VIEWPORT_B266_R1',
