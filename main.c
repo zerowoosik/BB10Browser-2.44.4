@@ -13935,14 +13935,15 @@ static void browser_install_document_start_policy(void)
         "String(location.pathname||'')!=='/watch'||!/^[A-Za-z0-9_-]{3,128}$/.test(vid)||"
         "['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
         "var d=document,tap=window.webkit&&window.webkit.messageHandlers&&"
-        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:6,"
+        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:7,"
         "marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
         "playRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',action:a,stage:'armed',"
         "evidenceMarker:'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',"
         "tapTargetMarker:'BB10_YOUTUBE_ACCEPTANCE_SEMANTIC_BUTTON_TARGET_B267_R3',"
+        "tapSequenceMarker:'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
         "trustedTapAvailable:!!tap,trustedTapRequested:false,trustedTapKind:0,"
-        "trustedTapRect:null,trustedTapPoint:null,"
+        "trustedTapRect:null,trustedTapPoint:null,trustedRevealRequested:false,trustedTapCount:0,controlAttempts:0,"
         "postTouchResumeClicked:false,fullscreenActive:false,scrollY:0,playerRect:null,videoRect:null,"
         "layerRects:null,videoComputed:null,beforeAction:null,midAction:null,videoPaused:true,videoControls:false,"
         "fullscreenTarget:'none',fauxFullscreen:false,legacyDisplayingFullscreen:false,"
@@ -13967,6 +13968,7 @@ static void browser_install_document_start_policy(void)
         "'|actions:'+(s.playClicked?1:0)+','+(s.playRevealClicked?1:0)+','+(s.playRetryClicked?1:0)+','+"
         "(s.controlClicked?1:0)+','+(s.postTouchResumeClicked?1:0)+','+(s.videoControls?1:0)+','+"
         "(s.trustedTapAvailable?1:0)+','+(s.trustedTapRequested?1:0)+','+Number(s.trustedTapKind||0)+"
+        "','+(s.trustedRevealRequested?1:0)+','+Number(s.trustedTapCount||0)+','+Number(s.controlAttempts||0)+"
         "'|tap:'+rr(s.trustedTapRect)+'/'+rr(s.trustedTapPoint));}catch(e){}}"
         "function stage(v){s.stage=v;try{d.documentElement.setAttribute('data-bb10-youtube-acceptance',v);}catch(e){}publish();}"
         "function parent(n){return n&&(n.parentNode||(n.host?n.host:null));}"
@@ -14017,33 +14019,41 @@ static void browser_install_document_start_policy(void)
         "z.indexOf(exit)<0&&z.indexOf(leave)<0&&z.indexOf(small)<0&&z.indexOf(mini)<0&&"
         "z.indexOf('exit')<0&&z.indexOf('leave')<0&&z.indexOf('minimize')<0;});return found?owner(found,p):null;}"
         "function click(kind){var n=pick(kind);if(!n)return false;try{n.click();return true;}catch(e){return false;}}"
-        "function trustedFullscreenClick(kind){var n=pick(kind),r,x,y,nx,ny,vw,vh,code;if(!n)return false;"
-        "if(!tap)return click(kind);try{r=n.getBoundingClientRect();if(!r||r.width<2||r.height<2)return false;"
+        "function trustedTapNode(n,code){var r,x,y,nx,ny,vw,vh;if(!n||!tap)return false;"
+        "try{r=n.getBoundingClientRect();if(!r||r.width<2||r.height<2)return false;"
         "vw=Math.max(1,Number(innerWidth||d.documentElement.clientWidth||1));"
         "vh=Math.max(1,Number(innerHeight||d.documentElement.clientHeight||1));"
         "x=Math.max(0,Math.min(vw-1,Math.round(r.left+r.width/2)));"
         "y=Math.max(0,Math.min(vh-1,Math.round(r.top+r.height/2)));"
         "nx=Math.max(0,Math.min(1023,Math.round(x*1023/vw)));"
         "ny=Math.max(0,Math.min(1023,Math.round(y*1023/vh)));"
-        "code=kind==='fullscreen-exit'?2:1;s.trustedTapRequested=true;s.trustedTapKind=code;"
+        "s.trustedTapRequested=true;s.trustedTapKind=code;s.trustedTapCount++;"
         "s.trustedTapRect=rect(n);s.trustedTapPoint=[x,y,nx,ny,Math.round(vw),Math.round(vh)];"
         "tap.postMessage((code<<20)|(nx<<10)|ny);return true;}catch(e){return false;}}"
+        "function trustedFullscreenClick(kind){var n=pick(kind);if(!n)return false;"
+        "if(!tap)return click(kind);return trustedTapNode(n,kind==='fullscreen-exit'?2:1);}"
+        "function trustedReveal(){var p=player();if(!p||!tap)return false;"
+        "s.trustedRevealRequested=true;return trustedTapNode(p,3);}"
         "function reveal(){var p=player();try{if(p&&typeof p.click==='function'){p.click();return true;}}catch(e){}return false;}"
         "function finish(v){sample();stage(v);if(timer){clearInterval(timer);timer=0;}}"
-        "function fullscreenClick(kind){reveal();setTimeout(function(){s.controlClicked=trustedFullscreenClick(kind);"
-        "stage(kind==='fullscreen'?'fullscreen-clicked':'fullscreen-exit-clicked');},350);}"
+        "function fullscreenAttempt(kind,n){s.controlAttempts=n;if(trustedFullscreenClick(kind)){s.controlClicked=true;"
+        "stage(kind==='fullscreen'?'fullscreen-clicked':'fullscreen-exit-clicked');return;}"
+        "if(n>=8){stage(kind==='fullscreen'?'fullscreen-control-missing':'fullscreen-exit-control-missing');return;}"
+        "setTimeout(function(){fullscreenAttempt(kind,n+1);},500);}"
+        "function fullscreenClick(kind){if(!trustedReveal())reveal();"
+        "setTimeout(function(){fullscreenAttempt(kind,1);},650);}"
         "function remember(){sample();s.beforeAction=snapshot();publish();}"
-        "function dispatch(){remember();if(a==='touch'){s.controlClicked=reveal();stage('touch-clicked');"
+        "function dispatch(){remember();if(a==='touch'){s.controlClicked=tap?trustedReveal():reveal();stage('touch-clicked');"
         "setTimeout(function(){var v=video();if(v&&v.paused)s.postTouchResumeClicked=click('play');"
         "setTimeout(function(){finish('touch-final');},2000);},500);return;}if(a==='scroll-small'){window.scrollTo(0,48);"
         "stage('scroll-small-set');setTimeout(function(){finish('scroll-small-final');},2500);return;}"
         "if(a==='scroll-return'){window.scrollTo(0,48);stage('scroll-away-set');setTimeout(function(){sample();"
         "s.midAction=snapshot();publish();window.scrollTo(0,0);"
         "stage('scroll-return-set');setTimeout(function(){finish('scroll-return-final');},2500);},2500);return;}"
-        "fullscreenClick('fullscreen');if(a==='fullscreen'){setTimeout(function(){finish('fullscreen-final');},4500);return;}"
+        "fullscreenClick('fullscreen');if(a==='fullscreen'){setTimeout(function(){finish('fullscreen-final');},7500);return;}"
         "setTimeout(function(){sample();s.midAction=snapshot();publish();fullscreenClick('fullscreen-exit');"
         "setTimeout(function(){finish('fullscreen-exit-final');},"
-        "4500);},4500);}"
+        "7500);},7500);}"
         "function startAction(){stage('play-requested');setTimeout(dispatch,5000);}"
         "function requestPlay(){var v=video();if(!v||!v.paused){startAction();return;}s.playClicked=click('play');"
         "stage('play-first-click');setTimeout(function(){v=video();if(v&&!v.paused){startAction();return;}"
@@ -19765,14 +19775,16 @@ static void webkit_ui_fullscreen_message_cb(void *manager,
 }
 
 #if BB10_BUILD_DIAGNOSTICS
-/* BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1 and
- * BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2: The Debug-only
- * acceptance driver resolves the centre of YouTube's own visible fullscreen
- * button, then asks the same WPE touch path used by a physical finger to tap
- * that coordinate. This supplies a real WebKit user activation for the
- * Fullscreen API without creating a control, calling a media/fullscreen
- * method, or injecting an OS/device event. Release does not register this
- * handler. The packed payload is kind:4 | normalized-x:10 |
+/* BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PAGE_TAP_B267_R1,
+ * BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2 and
+ * BB10_YOUTUBE_ACCEPTANCE_TRUSTED_REVEAL_RETRY_B267_R4: The Debug-only
+ * acceptance driver first taps the centre of YouTube's own player to reveal
+ * its controls, then resolves and taps the centre of YouTube's own semantic
+ * fullscreen button. Both taps use the same WPE touch path as a physical
+ * finger. This supplies real WebKit user activation without creating a
+ * control, calling a media/fullscreen method, or injecting an OS/device
+ * event. Release does not register this handler. The packed payload is
+ * kind:4 | normalized-x:10 |
  * normalized-y:10, where each axis spans the current CSS viewport. */
 static void webkit_youtube_acceptance_tap_message_cb(void *manager,
         void *message_value, void *user_data)
@@ -19795,7 +19807,8 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
         return;
     if (!url || !browser_url_is_youtube_media_document(url) ||
             (!strstr(url, "bb10_acceptance=fullscreen") &&
-             !strstr(url, "bb10_acceptance=fullscreen-exit"))) {
+             !strstr(url, "bb10_acceptance=fullscreen-exit") &&
+             !strstr(url, "bb10_acceptance=touch"))) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=scope");
         return;
     }
@@ -19812,7 +19825,7 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
     kind = (payload >> 20) & 0x0f;
     normalized_x = (payload >> 10) & 0x03ff;
     normalized_y = payload & 0x03ff;
-    if ((kind != 1 && kind != 2) || normalized_x < 0 ||
+    if ((kind != 1 && kind != 2 && kind != 3) || normalized_x < 0 ||
             normalized_y < 0 || normalized_x >= 1024 ||
             normalized_y >= 1024) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP rejected=payload kind=%d point=%d,%d",
@@ -19833,7 +19846,7 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
             (uint32_t)((event_ms + 32) & 0xffffffffu));
     app_log("GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2",
             dispatched ? 1 : 0,
-            kind == 1 ? "enter" : "exit",
+            kind == 1 ? "enter" : (kind == 2 ? "exit" : "reveal"),
             normalized_x, normalized_y, web_x, web_y,
             g_state.browser_view_width, g_state.browser_view_height);
 }
