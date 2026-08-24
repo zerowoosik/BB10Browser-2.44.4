@@ -2388,7 +2388,6 @@ if ($ExpectedBuildId -ge 202) {
                 "'width:auto!important;height:auto!important;' +",
                 'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_VIEWPORT_B267_R6',
                 'BB10_YOUTUBE_NATIVE_EXIT_PSEUDO_GUARD_B267_R8',
-                'BB10_YOUTUBE_NATIVE_EXIT_INLINE_SLOT_REPAIR_B267_R9',
                 "fauxFullscreenBodyScope + ' #player-container-id,' +",
                 "fullscreenRootScope + '#player-container-id{' +",
                 "'width:100vw!important;height:100vh!important;' +",
