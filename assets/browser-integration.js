@@ -1663,6 +1663,9 @@
         var releaseYouTubePageControls = null;
         var youtubeNativeElementFullscreenState = null;
         var youtubeNativeElementFullscreenRouteKey = '';
+        var youtubeNativeExitRepairActive = false;
+        var youtubeLastInlinePlayerHeight = 0;
+        var youtubeNativeExitRepairStyle = null;
 
         function youtubeRealFullscreenElement() {
             return documentRef.fullscreenElement ||
@@ -1683,12 +1686,70 @@
                         youtubeNativeElementFullscreenRouteKey !== routeKey) {
                     youtubeNativeElementFullscreenState = null;
                     youtubeNativeElementFullscreenRouteKey = '';
+                    setYouTubeNativeExitRepair(false);
                 } else {
                     return youtubeNativeElementFullscreenState;
                 }
             }
             return !!(youtubeRealFullscreenElement() ||
                 youtubeFauxFullscreenActive());
+        }
+
+        function setYouTubeNativeExitRepair(active) {
+            var root = documentRef.documentElement;
+            youtubeNativeExitRepairActive = !!active;
+            if (root) {
+                try {
+                    if (youtubeLastInlinePlayerHeight > 1) {
+                        if (youtubeNativeExitRepairActive) {
+                            root.setAttribute(
+                                'data-bb10-youtube-native-exit-repair',
+                                'true');
+                        } else {
+                            root.removeAttribute(
+                                'data-bb10-youtube-native-exit-repair');
+                        }
+                    } else {
+                        root.removeAttribute(
+                            'data-bb10-youtube-native-exit-repair');
+                    }
+                } catch (ignoreRepairMarker) {}
+            }
+            if (!youtubeNativeExitRepairStyle)
+                return;
+            if (!youtubeNativeExitRepairActive ||
+                    youtubeLastInlinePlayerHeight <= 1) {
+                youtubeNativeExitRepairStyle.textContent = '';
+                return;
+            }
+            var inlineHeight = Math.max(2, Math.min(4096,
+                Math.round(youtubeLastInlinePlayerHeight))) + 'px';
+            var repairScope =
+                'html[data-bb10-youtube-playback-route="active"]' +
+                '[data-bb10-youtube-player-fullscreen="false"]' +
+                '[data-bb10-youtube-native-exit-repair="true"] ';
+            /* BB10_YOUTUBE_NATIVE_EXIT_INLINE_SLOT_REPAIR_B267_R9:
+             * after an authoritative native leave, old WebKit can retain
+             * only its :-webkit-full-screen used geometry. Restore the last
+             * page-owned inline slot height while that stale pseudo state
+             * remains. The style is emptied as soon as WebKit clears the
+             * element or the route changes; no control or fullscreen method
+             * is touched. */
+            var repairDeclaration =
+                'position:relative!important;inset:auto!important;' +
+                'left:auto!important;top:auto!important;' +
+                'right:auto!important;bottom:auto!important;' +
+                'width:100%!important;height:' + inlineHeight +
+                    '!important;' +
+                'min-width:0!important;min-height:0!important;' +
+                'max-width:100%!important;max-height:' + inlineHeight +
+                    '!important;' +
+                'margin:0!important;padding:0!important;' +
+                'overflow:hidden!important;transform:none!important;' +
+                'z-index:auto!important;';
+            youtubeNativeExitRepairStyle.textContent =
+                repairScope + '#player-container-id{' +
+                repairDeclaration + '}';
         }
 
         /* BB10_YOUTUBE_PLAYBACK_IDENTITY_B263_R1: keep this exact parser in
@@ -1858,6 +1919,10 @@
                 state.active = active === 1;
                 state.nativeElementActive =
                     youtubeNativeElementFullscreenState;
+                state.nativeExitRepairActive =
+                    youtubeNativeExitRepairActive;
+                state.lastInlinePlayerHeight =
+                    youtubeLastInlinePlayerHeight;
                 if (refreshYouTubePlaybackSurfacePolicy)
                     refreshYouTubePlaybackSurfacePolicy(
                         'fullscreen-state');
@@ -1883,6 +1948,7 @@
                 if (!youtubeRealFullscreenElement()) {
                     youtubeNativeElementFullscreenState = null;
                     youtubeNativeElementFullscreenRouteKey = '';
+                    setYouTubeNativeExitRepair(false);
                 }
                 publish();
             }
@@ -1894,8 +1960,12 @@
                 youtubeNativeElementFullscreenRouteKey =
                     youtubePlaybackIdentity().key;
                 realFullscreenWasActive = nativeActive;
-                if (!nativeActive)
+                if (nativeActive) {
+                    setYouTubeNativeExitRepair(false);
+                } else {
+                    setYouTubeNativeExitRepair(true);
                     clearStaleFauxFullscreen();
+                }
                 publish();
                 if (nativeActive)
                     return;
@@ -1918,6 +1988,7 @@
                         return;
                     }
                     realFullscreenWasActive = true;
+                    setYouTubeNativeExitRepair(false);
                     fullscreenTransitionGeneration++;
                     publish();
                     return;
@@ -1935,6 +2006,7 @@
                         return;
                     }
                     clearStaleFauxFullscreen();
+                    setYouTubeNativeExitRepair(false);
                     publish();
                 }, 180);
                 publish();
@@ -2632,6 +2704,24 @@
                 state.playerSlot = slot ?
                     String(slot.id || slot.nodeName || 'present').toLowerCase() :
                     'missing';
+                if (!fullscreen && slot &&
+                        youtubeNativeElementFullscreenState !== false &&
+                        !youtubeNativeExitRepairActive &&
+                        routeKind !== 'shorts') {
+                    try {
+                        var inlineRect = slot.getBoundingClientRect();
+                        var inlineHeight = Math.round(inlineRect.height);
+                        var currentViewportHeight = Math.max(1,
+                            window.innerHeight ||
+                            documentRef.documentElement.clientHeight || 1);
+                        if (inlineRect.width > 1 && inlineHeight > 1 &&
+                                inlineHeight < inlineRect.width * 0.75 &&
+                                inlineHeight < currentViewportHeight - 2) {
+                            youtubeLastInlinePlayerHeight = inlineHeight;
+                            setYouTubeNativeExitRepair(false);
+                        }
+                    } catch (ignoreInlineGeometry) {}
+                }
                 writeRootMarkers(identity, viewport, fullscreen, reason);
                 return state;
             }
@@ -3253,6 +3343,15 @@
                 if (!appendEarly(nativeGeometryStyle)) {
                     setTimeout(function () {
                         appendEarly(nativeGeometryStyle);
+                    }, 0);
+                }
+                youtubeNativeExitRepairStyle =
+                    documentRef.createElement('style');
+                youtubeNativeExitRepairStyle.id =
+                    '__bb10_youtube_native_exit_repair';
+                if (!appendEarly(youtubeNativeExitRepairStyle)) {
+                    setTimeout(function () {
+                        appendEarly(youtubeNativeExitRepairStyle);
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
