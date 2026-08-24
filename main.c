@@ -444,6 +444,7 @@ typedef void (*WPEViewBackendAddActivityStateFn)(void *backend, uint32_t flags);
 typedef bool (*WPEViewBackendFullscreenHandlerFn)(void *userdata, bool enable);
 typedef void (*WPEViewBackendSetFullscreenHandlerFn)(void *backend,
         WPEViewBackendFullscreenHandlerFn handler, void *userdata);
+typedef void (*WPEViewBackendDispatchFullscreenFn)(void *backend);
 typedef void (*WPEViewBackendDispatchPointerEventFn)(void *backend, struct wpe_input_pointer_event *event);
 typedef void (*WPEViewBackendDispatchAxisEventFn)(void *backend, struct wpe_input_axis_event *event);
 typedef void (*WPEViewBackendDispatchTouchEventFn)(void *backend, struct wpe_input_touch_event *event);
@@ -1418,6 +1419,10 @@ static WPEViewBackendAddActivityStateFn g_wpe_view_backend_remove_activity_state
 static WPEViewBackendDispatchSetSizeFn g_wpe_view_backend_dispatch_set_size_fn;
 static WPEViewBackendDispatchSetDeviceScaleFactorFn
     g_wpe_view_backend_dispatch_set_device_scale_factor_fn;
+static WPEViewBackendDispatchFullscreenFn
+    g_wpe_view_backend_dispatch_did_enter_fullscreen_fn;
+static WPEViewBackendDispatchFullscreenFn
+    g_wpe_view_backend_dispatch_did_exit_fullscreen_fn;
 static WPEViewBackendDispatchPointerEventFn g_wpe_view_backend_dispatch_pointer_event_fn;
 static WPEViewBackendDispatchAxisEventFn g_wpe_view_backend_dispatch_axis_event_fn;
 static WPEViewBackendDispatchTouchEventFn g_wpe_view_backend_dispatch_touch_event_fn;
@@ -19063,20 +19068,56 @@ static void browser_notify_youtube_native_fullscreen_transition(
             route_allowed ? 1 : 0, reason ? reason : "webkit-signal");
 }
 
-/* WPE 1.14 asks the platform backend to acknowledge fullscreen before the
- * WebKitWebView can update its FullscreenState or emit the public GLib
- * signals. The Site View is already a fixed 720x720 Screen child, so the
- * platform operation is deliberately an acknowledgement with no resize. */
+/* BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10: libwpe's platform
+ * fullscreen handler and its did-enter/did-exit client dispatches are two
+ * separate halves of one transition. The BB10 Site View is already a fixed
+ * 720x720 Screen child, so the platform operation completes without a
+ * resize. Dispatch its completion on the next default-context iteration,
+ * after WPEWebKit's setFullScreen() caller has returned from this handler and
+ * updated its own state. Without this completion WebCore leaves the element
+ * in its fullscreen top layer after the public leave-fullscreen signal. */
+static gboolean bb10_wpe_fullscreen_completion_cb(gpointer user_data)
+{
+    int transition = GPOINTER_TO_INT(user_data);
+    bool enable = transition == 1;
+    WPEViewBackendDispatchFullscreenFn completion_fn = enable ?
+        g_wpe_view_backend_dispatch_did_enter_fullscreen_fn :
+        g_wpe_view_backend_dispatch_did_exit_fullscreen_fn;
+    void *backend = g_wpe_view_backend;
+
+    if (!backend || !completion_fn || (transition != 1 && transition != 2)) {
+        app_log("GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch enable=%d applied=0 backend=%p fn=%p reason=unavailable marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
+                enable ? 1 : 0, backend, (void *)completion_fn);
+        return G_SOURCE_REMOVE;
+    }
+
+    completion_fn(backend);
+    app_log("GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch enable=%d applied=1 backend=%p marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
+            enable ? 1 : 0, backend);
+    return G_SOURCE_REMOVE;
+}
+
 static bool bb10_wpe_fullscreen_handler(void *userdata, bool enable)
 {
     app_state_t *state = (app_state_t *)userdata;
+    WPEViewBackendDispatchFullscreenFn completion_fn = enable ?
+        g_wpe_view_backend_dispatch_did_enter_fullscreen_fn :
+        g_wpe_view_backend_dispatch_did_exit_fullscreen_fn;
+    guint source_id = 0;
 
-    app_log("GATE10_WPE_FULLSCREEN_HANDLER enable=%d ready=%d action=ack-no-resize size=%dx%d",
+    if (g_wpe_view_backend && completion_fn) {
+        source_id = g_timeout_add(0,
+                bb10_wpe_fullscreen_completion_cb,
+                GINT_TO_POINTER(enable ? 1 : 2));
+    }
+
+    app_log("GATE10_WPE_FULLSCREEN_HANDLER enable=%d ready=%d action=ack-no-resize+deferred-client-completion size=%dx%d scheduled=%d source_id=%u marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
             enable ? 1 : 0,
             state && state->browser_ready ? 1 : 0,
             state ? state->browser_view_width : 0,
-            state ? state->browser_view_height : 0);
-    return true;
+            state ? state->browser_view_height : 0,
+            source_id ? 1 : 0, source_id);
+    return source_id != 0;
 }
 
 /* The renderer initially creates every WPE target at a transient Site-sized
@@ -20858,6 +20899,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     WPEViewBackendAddActivityStateFn wpe_view_backend_add_activity_state_fn = NULL;
     WPEViewBackendSetFullscreenHandlerFn
         wpe_view_backend_set_fullscreen_handler_fn = NULL;
+    WPEViewBackendDispatchFullscreenFn
+        wpe_view_backend_dispatch_did_enter_fullscreen_fn = NULL;
+    WPEViewBackendDispatchFullscreenFn
+        wpe_view_backend_dispatch_did_exit_fullscreen_fn = NULL;
     WPEViewBackendDispatchPointerEventFn wpe_view_backend_dispatch_pointer_event_fn = NULL;
     WPEViewBackendDispatchAxisEventFn wpe_view_backend_dispatch_axis_event_fn = NULL;
     WPEViewBackendDispatchTouchEventFn wpe_view_backend_dispatch_touch_event_fn = NULL;
@@ -20926,6 +20971,12 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_set_fullscreen_handler_fn,
             WPEViewBackendSetFullscreenHandlerFn,
             "wpe_view_backend_set_fullscreen_handler");
+    LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_dispatch_did_enter_fullscreen_fn,
+            WPEViewBackendDispatchFullscreenFn,
+            "wpe_view_backend_dispatch_did_enter_fullscreen");
+    LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_dispatch_did_exit_fullscreen_fn,
+            WPEViewBackendDispatchFullscreenFn,
+            "wpe_view_backend_dispatch_did_exit_fullscreen");
     LOAD_LOCAL_WPE_SYMBOL(wpe_view_backend_dispatch_pointer_event_fn,
             WPEViewBackendDispatchPointerEventFn,
             "wpe_view_backend_dispatch_pointer_event");
@@ -21002,6 +21053,10 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
     g_wpe_view_backend_dispatch_set_size_fn = wpe_view_backend_dispatch_set_size_fn;
     g_wpe_view_backend_dispatch_set_device_scale_factor_fn =
         wpe_view_backend_dispatch_set_device_scale_factor_fn;
+    g_wpe_view_backend_dispatch_did_enter_fullscreen_fn =
+        wpe_view_backend_dispatch_did_enter_fullscreen_fn;
+    g_wpe_view_backend_dispatch_did_exit_fullscreen_fn =
+        wpe_view_backend_dispatch_did_exit_fullscreen_fn;
     g_wpe_view_backend_dispatch_pointer_event_fn = wpe_view_backend_dispatch_pointer_event_fn;
     g_wpe_view_backend_dispatch_axis_event_fn = wpe_view_backend_dispatch_axis_event_fn;
     g_wpe_view_backend_dispatch_touch_event_fn = wpe_view_backend_dispatch_touch_event_fn;
@@ -21339,7 +21394,7 @@ static bool run_wpe_local_html_smoke(app_state_t *state, void *webkit_handle, vo
 
     wpe_view_backend_set_fullscreen_handler_fn(g_wpe_view_backend,
             bb10_wpe_fullscreen_handler, state);
-    app_log("GATE10_WPE_FULLSCREEN_HANDLER installed=1 backend=%p policy=ack-no-resize-once",
+    app_log("GATE10_WPE_FULLSCREEN_HANDLER installed=1 backend=%p policy=ack-no-resize+deferred-client-completion marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10",
             g_wpe_view_backend);
 
     wpe_view_backend_dispatch_set_device_scale_factor_fn(g_wpe_view_backend,

@@ -1591,6 +1591,16 @@ if ($ExpectedBuildId -ge 260) {
             'GATE10_UI_FULLSCREEN_STATE_SYNC registered='
         )
 }
+if ($ExpectedBuildId -ge 267) {
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'wpe_view_backend_dispatch_did_enter_fullscreen',
+            'wpe_view_backend_dispatch_did_exit_fullscreen',
+            'BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10',
+            'GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch'
+        )
+}
 if ($ExpectedBuildId -ge 202) {
     if ($ExpectedBuildId -ge 263 -and $ExpectedBuildId -le 265) {
         if ($ExpectedBuildId -ne 263 -and
@@ -10197,12 +10207,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1290644
+            [long]1293663
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            '4e37192da915db486fc3c10be459a1f7ba3130dfefb1394d1d1a742183f472fe'
+            '2c30d5c99b4af4e855c4bb242e78e4a6c59d230093e7bea41ed434c2066508e8'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10267,7 +10277,13 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',
                 'BB10_YOUTUBE_ACCEPTANCE_ACTION_PLAY_READY_B267_R9',
                 'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
+                'BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10',
                 'static void browser_notify_youtube_native_fullscreen_transition(',
+                'static gboolean bb10_wpe_fullscreen_completion_cb(',
+                'wpe_view_backend_dispatch_did_enter_fullscreen',
+                'wpe_view_backend_dispatch_did_exit_fullscreen',
+                'g_timeout_add(0,',
+                'GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch enable=%d applied=1 backend=%p marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10',
                 'GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only',
                 '#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
@@ -10410,8 +10426,10 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
         )
         if ($ExpectedBuildId -eq 267) {
-            $b266ReleaseGateLogs +=
-                'GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only'
+            $b266ReleaseGateLogs += @(
+                'GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only',
+                'GATE10_WPE_FULLSCREEN_COMPLETION_B267 phase=dispatch enable=%d applied=1 backend=%p marker=BB10_YOUTUBE_WPE_FULLSCREEN_COMPLETION_B267_R10'
+            )
         }
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
