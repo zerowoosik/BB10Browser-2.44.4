@@ -2298,7 +2298,9 @@ if ($ExpectedBuildId -ge 202) {
                 'function suppressAllPlayerVideoControls() {',
                 'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
                 'BB10_YOUTUBE_FULLSCREEN_STATE_SYNC_B267_R1',
-                'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1'
+                'BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1',
+                'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
+                'BB10_YOUTUBE_NATIVE_EXIT_PSEUDO_GUARD_B267_R8'
             )
         }
         foreach ($b266RequiredYouTubeToken in $b266RequiredYouTubeTokens) {
@@ -2381,6 +2383,7 @@ if ($ExpectedBuildId -ge 202) {
                 "'right:0!important;bottom:0!important;' +",
                 "'width:auto!important;height:auto!important;' +",
                 'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_VIEWPORT_B267_R6',
+                'BB10_YOUTUBE_NATIVE_EXIT_PSEUDO_GUARD_B267_R8',
                 "fauxFullscreenBodyScope + ' #player-container-id,' +",
                 "fullscreenRootScope + '#player-container-id{' +",
                 "'width:100vw!important;height:100vh!important;' +",
@@ -2499,6 +2502,9 @@ if ($ExpectedBuildId -ge 202) {
                 'var realFullscreenWasActive = false;',
                 'var fullscreenTransitionGeneration = 0;',
                 'function handleFullscreenChange() {',
+                'state.observeNativeTransition = function (active) {',
+                'function settleNativeExit(exitGeneration) {',
+                'youtubeNativeElementFullscreenState !== false',
                 'if (!realFullscreenWasActive) {',
                 'fullscreenTransitionGeneration !== exitGeneration',
                 "body.removeAttribute('faux-fullscreen');",
@@ -8602,14 +8608,14 @@ if ($ExpectedBuildId -ge 262) {
             'dc1cde2b9ce339a86daa52808e9d522f0dfb5d96719a63bc98134b11db25acb5'
         $splitYouTubeInjectedExpectedBytes = [long]80295
     } elseif ($ExpectedBuildId -eq 267) {
-        $splitIntegrationExpectedBytes = [long]204666
+        $splitIntegrationExpectedBytes = [long]207910
         $splitIntegrationExpectedSha256 =
-            '6a7af7eba85a27f6cc4d8c3b5ca09095c2865467fcc461a3880a51d44cb63436'
+            'f34f7cb8d10c74078f9d8afb154417fb1806d01f0239f395bc301e6d6bab5d4e'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]76002
+        $splitYouTubeOnlyExpectedBytes = [long]79246
         $splitYouTubeOnlyExpectedSha256 =
-            '114bd698dcc5dc256d1629ba3e6484b03297d3e08e60dbf6478f244c35d36b55'
-        $splitYouTubeInjectedExpectedBytes = [long]83724
+            'acb283e39e4f7e0cac98ec296186146c4a3547a71a307fa7bfead9c7d8f8b596'
+        $splitYouTubeInjectedExpectedBytes = [long]86968
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -9019,8 +9025,10 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1',
             'BB10_YOUTUBE_FLOW_PRESERVING_LAYER_GEOMETRY_B267_R5',
             'BB10_YOUTUBE_PAGE_OWNED_FULLSCREEN_VIEWPORT_B267_R6',
-            'BB10_YOUTUBE_PAGE_FULLSCREEN_CONTROL_HOST_B267_R6',
-            'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
+                'BB10_YOUTUBE_PAGE_FULLSCREEN_CONTROL_HOST_B267_R6',
+                'BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2',
+                'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
+                'BB10_YOUTUBE_NATIVE_EXIT_PSEUDO_GUARD_B267_R8',
             'data-bb10-youtube-controls-owner',
             'data-bb10-youtube-control-host',
             'selected-flow-inline-page-fullscreen-owned-b267-r6',
@@ -10184,12 +10192,12 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 267) {
-            [long]1288010
+            [long]1290339
         } else {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 267) {
-            '6e04a66ba626204ae5b215def4f1c01e52303786c0fcb85f27fd663d54da8929'
+            '366d9a2f7ef2ccf129817104feff489d6d91593d3357a78fc7b0139a2a3d58db'
         } else {
             'bf0178524d72872ec36ec1717426d7a9965949e21dbef1b95dd6856a875f71fc'
         }
@@ -10251,6 +10259,10 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_RETRY_B267_R7',
+                'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',
+                'BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8',
+                'static void browser_notify_youtube_native_fullscreen_transition(',
+                'GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only',
                 '#define YOUTUBE_ACCEPTANCE_TAP_MESSAGE_HANDLER "bb10YouTubeAcceptanceTap"',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2',
                 'playRevealClicked:false,playRetryClicked:false',
@@ -10391,6 +10403,10 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
         )
+        if ($ExpectedBuildId -eq 267) {
+            $b266ReleaseGateLogs +=
+                'GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only'
+        }
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns $b266ReleaseGateLogs
@@ -10410,6 +10426,7 @@ if ($ExpectedBuildId -ge 262) {
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',
                 'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',
                 'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_RETRY_B267_R7',
+                'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',
                 'bb10YouTubeAcceptanceTap',
                 'GATE10_YOUTUBE_ACCEPTANCE_TAP dispatched=%d kind=%s normalized=%d,%d web=%d,%d view=%dx%d control=page-owned marker=BB10_YOUTUBE_ACCEPTANCE_NORMALIZED_PAGE_TAP_B267_R2'
             )

@@ -1661,6 +1661,8 @@
         var refreshYouTubeFullscreenState = null;
         var scheduleYouTubePageControls = null;
         var releaseYouTubePageControls = null;
+        var youtubeNativeElementFullscreenState = null;
+        var youtubeNativeElementFullscreenRouteKey = '';
 
         function youtubeRealFullscreenElement() {
             return documentRef.fullscreenElement ||
@@ -1675,6 +1677,16 @@
         }
 
         function youtubeFullscreenActive() {
+            if (youtubeNativeElementFullscreenState !== null) {
+                var routeKey = youtubePlaybackIdentity().key;
+                if (youtubeNativeElementFullscreenRouteKey &&
+                        youtubeNativeElementFullscreenRouteKey !== routeKey) {
+                    youtubeNativeElementFullscreenState = null;
+                    youtubeNativeElementFullscreenRouteKey = '';
+                } else {
+                    return youtubeNativeElementFullscreenState;
+                }
+            }
             return !!(youtubeRealFullscreenElement() ||
                 youtubeFauxFullscreenActive());
         }
@@ -1811,7 +1823,11 @@
          * sole owner. BB10_YOUTUBE_STALE_FAUX_EXIT_B267_R1 only clears a
          * leftover faux-fullscreen bit after an observed real WebKit
          * fullscreen element has exited; pure faux-fullscreen remains entirely
-         * page-owned. */
+         * page-owned. BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8 adds
+         * the WebKitWebView's actual enter/leave signal as a narrow state
+         * witness. It never requests or exits fullscreen; it only prevents a
+         * stale WebKit fullscreenElement/faux bit from keeping this app's
+         * YouTube-only geometry repair active after YouTube's own exit tap. */
         function installYouTubeFullscreenStateSync() {
             if (!isYouTubeHost || window.top !== window ||
                     window.__bb10YouTubeFullscreenState)
@@ -1819,10 +1835,11 @@
             var handler = window.webkit && window.webkit.messageHandlers &&
                 window.webkit.messageHandlers.bb10FullscreenState;
             var state = {
-                version: 1,
+                version: 2,
                 installed: !!handler,
                 active: false,
-                source: 'youtube-document-state-only',
+                nativeElementActive: null,
+                source: 'youtube-page-state-plus-native-signal-witness',
                 javascriptPlaybackBridge: false
             };
             var observer = null;
@@ -1839,6 +1856,8 @@
             function publish() {
                 var active = currentState() ? 1 : 0;
                 state.active = active === 1;
+                state.nativeElementActive =
+                    youtubeNativeElementFullscreenState;
                 if (refreshYouTubePlaybackSurfacePolicy)
                     refreshYouTubePlaybackSurfacePolicy(
                         'fullscreen-state');
@@ -1850,9 +1869,54 @@
                 try { handler.postMessage(active); } catch (ignorePost) {}
             }
 
+            function clearStaleFauxFullscreen() {
+                var body = documentRef.body;
+                if (body && body.getAttribute('faux-fullscreen') === 'true')
+                    body.removeAttribute('faux-fullscreen');
+            }
+
+            function settleNativeExit(exitGeneration) {
+                if (fullscreenTransitionGeneration !== exitGeneration ||
+                        youtubeNativeElementFullscreenState !== false)
+                    return;
+                clearStaleFauxFullscreen();
+                if (!youtubeRealFullscreenElement()) {
+                    youtubeNativeElementFullscreenState = null;
+                    youtubeNativeElementFullscreenRouteKey = '';
+                }
+                publish();
+            }
+
+            state.observeNativeTransition = function (active) {
+                var nativeActive = !!active;
+                var transitionGeneration = ++fullscreenTransitionGeneration;
+                youtubeNativeElementFullscreenState = nativeActive;
+                youtubeNativeElementFullscreenRouteKey =
+                    youtubePlaybackIdentity().key;
+                realFullscreenWasActive = nativeActive;
+                if (!nativeActive)
+                    clearStaleFauxFullscreen();
+                publish();
+                if (nativeActive)
+                    return;
+                window.setTimeout(function () {
+                    settleNativeExit(transitionGeneration);
+                }, 0);
+                window.setTimeout(function () {
+                    settleNativeExit(transitionGeneration);
+                }, 180);
+                window.setTimeout(function () {
+                    settleNativeExit(transitionGeneration);
+                }, 600);
+            };
+
             function handleFullscreenChange() {
                 var fullscreenElement = youtubeRealFullscreenElement();
                 if (fullscreenElement) {
+                    if (youtubeNativeElementFullscreenState === false) {
+                        publish();
+                        return;
+                    }
                     realFullscreenWasActive = true;
                     fullscreenTransitionGeneration++;
                     publish();
@@ -1870,10 +1934,7 @@
                         publish();
                         return;
                     }
-                    var body = documentRef.body;
-                    if (body && body.getAttribute('faux-fullscreen') ===
-                            'true')
-                        body.removeAttribute('faux-fullscreen');
+                    clearStaleFauxFullscreen();
                     publish();
                 }, 180);
                 publish();
@@ -2530,8 +2591,7 @@
                 var routeKind = identity.kind;
                 var routeKey = identity.key;
                 var routeActive = routeKind !== 'inactive';
-                var realFullscreen = !!youtubeRealFullscreenElement();
-                var fauxFullscreen = youtubeFauxFullscreenActive();
+                var effectiveFullscreen = youtubeFullscreenActive();
                 var slot = null;
                 var viewport = 'hidden';
                 var fullscreen = false;
@@ -2550,7 +2610,7 @@
                     clearFreshMediaGate();
                     lastPlaybackVideo = null;
                 } else if (awaitingFreshMedia) {
-                    slot = findPlayerSlot(!realFullscreen);
+                    slot = findPlayerSlot(!effectiveFullscreen);
                     if (freshMediaCandidateReady(routeKey,
                             bestVideoInSlot(slot)))
                         clearFreshMediaGate();
@@ -2559,7 +2619,7 @@
                 }
                 syncNavigationPendingState();
                 fullscreen = routeActive && !state.navigationPending &&
-                    (realFullscreen || fauxFullscreen);
+                    effectiveFullscreen;
                 if (fullscreen) {
                     slot = findPlayerSlot(false);
                     if (selectPlayerSurface(slot))
@@ -3093,16 +3153,21 @@
                     'margin:0!important;padding:0!important;' +
                     'overflow:hidden!important;transform:none!important;' +
                     'z-index:2147483000!important;}' +
-                    playbackScope +
+                    /* BB10_YOUTUBE_NATIVE_EXIT_PSEUDO_GUARD_B267_R8: an old
+                     * WebKit can retain :-webkit-full-screen after its native
+                     * leave signal. Gate the pseudo-class repair with the
+                     * synchronized root bit so stale engine state cannot pin
+                     * the page over the restored inline native plane. */
+                    fullscreenRootScope +
                         '#player-container-id:-webkit-full-screen,' +
-                    playbackScope +
+                    fullscreenRootScope +
                         '#player-container-id #player:-webkit-full-screen,' +
-                    playbackScope +
+                    fullscreenRootScope +
                         '#player-container-id #movie_player:-webkit-full-screen,' +
-                    playbackScope + '#player-container-id:fullscreen,' +
-                    playbackScope +
+                    fullscreenRootScope + '#player-container-id:fullscreen,' +
+                    fullscreenRootScope +
                         '#player-container-id #player:fullscreen,' +
-                    playbackScope +
+                    fullscreenRootScope +
                         '#player-container-id #movie_player:fullscreen{' +
                     'position:fixed!important;inset:0!important;' +
                     'left:0!important;top:0!important;' +

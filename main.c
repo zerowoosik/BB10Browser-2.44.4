@@ -13954,7 +13954,7 @@ static void browser_install_document_start_policy(void)
         "String(location.pathname||'')!=='/watch'||!/^[A-Za-z0-9_-]{3,128}$/.test(vid)||"
         "['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
         "var d=document,tap=window.webkit&&window.webkit.messageHandlers&&"
-        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:10,"
+        "window.webkit.messageHandlers.bb10YouTubeAcceptanceTap,s={version:11,"
         "marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
         "playRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',action:a,stage:'armed',"
         "evidenceMarker:'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',"
@@ -13963,11 +13963,12 @@ static void browser_install_document_start_policy(void)
         "fullscreenWaitMarker:'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_STATE_WAIT_B267_R5',"
         "playReadyMarker:'BB10_YOUTUBE_ACCEPTANCE_TRUSTED_PLAY_READY_B267_R6',"
         "fullscreenRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_FULLSCREEN_RETRY_B267_R7',"
+        "nativeExitWitnessMarker:'BB10_YOUTUBE_ACCEPTANCE_NATIVE_EXIT_WITNESS_B267_R8',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
         "trustedTapAvailable:!!tap,trustedTapRequested:false,trustedTapKind:0,"
         "trustedTapRect:null,trustedTapPoint:null,trustedRevealRequested:false,trustedTapCount:0,controlAttempts:0,"
         "playAttempts:0,playPolls:0,playStableSamples:0,playAdvanced:false,fullscreenActionAttempts:0,"
-        "postTouchResumeClicked:false,fullscreenActive:false,scrollY:0,playerRect:null,videoRect:null,"
+        "postTouchResumeClicked:false,fullscreenActive:false,nativeFullscreenActive:null,scrollY:0,playerRect:null,videoRect:null,"
         "layerRects:null,videoComputed:null,beforeAction:null,midAction:null,videoPaused:true,videoControls:false,"
         "fullscreenTarget:'none',fauxFullscreen:false,legacyDisplayingFullscreen:false,"
         "currentMs:0,samples:0,error:''},ticks=0,timer=0;"
@@ -13978,12 +13979,13 @@ static void browser_install_document_start_policy(void)
         "'|l:'+lr(v.layerRects)+'|c:'+String(c.position||'-')+','+String(c.left||'-')+','+String(c.top||'-')+','+"
         "String(c.right||'-')+','+String(c.bottom||'-')+','+String(c.width||'-')+','+String(c.height||'-')+','+"
         "String(c.display||'-')+','+String(c.visibility||'-')+','+String(c.opacity||'-')+'|q:'+(v.videoPaused?1:0)+"
-        "','+Number(v.currentMs||0)+','+(v.fullscreenActive?1:0)+','+Number(v.scrollY||0)+'|f:'+"
+        "','+Number(v.currentMs||0)+','+(v.fullscreenActive?1:0)+','+Number(v.scrollY||0)+','+"
+        "(v.nativeFullscreenActive===null?2:(v.nativeFullscreenActive?1:0))+'|f:'+"
         "String(v.fullscreenTarget||'none').replace(/[^A-Za-z0-9_.#-]/g,'_')+','+"
         "(v.fauxFullscreen?1:0)+','+(v.legacyDisplayingFullscreen?1:0):'-';}"
         "function snapshot(){return{playerRect:s.playerRect,videoRect:s.videoRect,layerRects:s.layerRects,"
         "videoComputed:s.videoComputed,videoPaused:s.videoPaused,currentMs:s.currentMs,"
-        "fullscreenActive:s.fullscreenActive,scrollY:s.scrollY,fullscreenTarget:s.fullscreenTarget,"
+        "fullscreenActive:s.fullscreenActive,nativeFullscreenActive:s.nativeFullscreenActive,scrollY:s.scrollY,fullscreenTarget:s.fullscreenTarget,"
         "fauxFullscreen:s.fauxFullscreen,legacyDisplayingFullscreen:s.legacyDisplayingFullscreen};}"
         "function publish(){var r=d.documentElement;if(!r)return;try{r.setAttribute("
         "'data-bb10-youtube-acceptance-metrics','BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1|stage:'+"
@@ -14006,7 +14008,7 @@ static void browser_install_document_start_policy(void)
         "width:String(c.width||''),height:String(c.height||''),display:String(c.display||''),"
         "visibility:String(c.visibility||''),opacity:String(c.opacity||''),transform:String(c.transform||'')}:null;"
         "}catch(e){return null;}}"
-        "function sample(){var p=player(),v=video(),b=d.body,inner=null,f=null;s.samples++;s.scrollY=Math.round(window.pageYOffset||"
+        "function sample(){var p=player(),v=video(),b=d.body,inner=null,f=null,nf=null;s.samples++;s.scrollY=Math.round(window.pageYOffset||"
         "(d.scrollingElement&&d.scrollingElement.scrollTop)||0);s.playerRect=rect(player());s.videoRect=rect(v);"
         "try{inner=p?{surface:rect(p),player:rect(p.querySelector('#player')),movie:rect(p.querySelector('#movie_player')),"
         "container:rect(p.querySelector('.html5-video-container'))}:null;}catch(e){inner=null;}s.layerRects=inner;"
@@ -14015,7 +14017,10 @@ static void browser_install_document_start_policy(void)
         "s.currentMs=v?Math.round(Number(v.currentTime||0)*1000):0;f=d.fullscreenElement||"
         "d.webkitFullscreenElement||d.webkitCurrentFullScreenElement||null;s.fauxFullscreen=!!(b&&"
         "b.getAttribute('faux-fullscreen')==='true');s.legacyDisplayingFullscreen=!!(v&&v.webkitDisplayingFullscreen);"
-        "s.fullscreenActive=!!(f||s.fauxFullscreen||s.legacyDisplayingFullscreen);s.fullscreenTarget=f?"
+        "try{nf=window.__bb10YouTubeFullscreenState||null;}catch(e){nf=null;}s.nativeFullscreenActive=nf&&"
+        "typeof nf.nativeElementActive==='boolean'?nf.nativeElementActive:null;s.fullscreenActive="
+        "s.nativeFullscreenActive===false?false:(s.nativeFullscreenActive===true?true:"
+        "!!(f||s.fauxFullscreen||s.legacyDisplayingFullscreen));s.fullscreenTarget=f?"
         "String(f.nodeName||'node').toLowerCase()+'#'+String(f.id||'none'):(s.fauxFullscreen?'body#faux':"
         "(s.legacyDisplayingFullscreen?'video#legacy':'none'));}"
         "function inside(n,p){var x=n,k=0;while(x&&k++<32){if(x===p)return true;x=parent(x);}return false;}"
@@ -19025,6 +19030,36 @@ static void browser_set_element_fullscreen(app_state_t *state, bool active,
             browser_webview_inset(), media_handoff_applied ? 1 : 0);
 }
 
+/* BB10_YOUTUBE_NATIVE_FULLSCREEN_EXIT_SYNC_B267_R8: WebKit's public leave
+ * signal is authoritative even when this old engine leaves
+ * document.webkitFullscreenElement stale after its default handler. Relay
+ * only that observed boolean to the already-installed YouTube state witness;
+ * the script does not invoke a media or fullscreen method and creates no UI. */
+static void browser_notify_youtube_native_fullscreen_transition(
+        app_state_t *state, bool active, const char *reason)
+{
+    const char *script = active ?
+        "window.__bb10YouTubeFullscreenState&&"
+        "window.__bb10YouTubeFullscreenState.observeNativeTransition&&"
+        "window.__bb10YouTubeFullscreenState.observeNativeTransition(true)" :
+        "window.__bb10YouTubeFullscreenState&&"
+        "window.__bb10YouTubeFullscreenState.observeNativeTransition&&"
+        "window.__bb10YouTubeFullscreenState.observeNativeTransition(false)";
+    bool route_allowed = state &&
+        browser_url_is_youtube_native_playback_route(
+                state->browser_committed_url);
+    bool dispatched = route_allowed && g_webkit_view &&
+        g_webkit_web_view_run_javascript_fn;
+
+    if (dispatched) {
+        g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
+                NULL, NULL, NULL);
+    }
+    app_log("GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only",
+            active ? 1 : 0, dispatched ? 1 : 0,
+            route_allowed ? 1 : 0, reason ? reason : "webkit-signal");
+}
+
 /* WPE 1.14 asks the platform backend to acknowledge fullscreen before the
  * WebKitWebView can update its FullscreenState or emit the public GLib
  * signals. The Site View is already a fixed 720x720 Screen child, so the
@@ -20394,8 +20429,11 @@ static void *webkit_create_cb(void *web_view, void *navigation_action,
 static int webkit_enter_fullscreen_cb(void *web_view, void *user_data)
 {
     (void)user_data;
-    if (web_view == g_webkit_view)
+    if (web_view == g_webkit_view) {
         browser_set_element_fullscreen(&g_state, true, "enter-fullscreen");
+        browser_notify_youtube_native_fullscreen_transition(
+                &g_state, true, "enter-fullscreen");
+    }
 
     /* FALSE lets WebKit's default handler complete the element transition. */
     return 0;
@@ -20404,8 +20442,11 @@ static int webkit_enter_fullscreen_cb(void *web_view, void *user_data)
 static int webkit_leave_fullscreen_cb(void *web_view, void *user_data)
 {
     (void)user_data;
-    if (web_view == g_webkit_view)
+    if (web_view == g_webkit_view) {
         browser_set_element_fullscreen(&g_state, false, "leave-fullscreen");
+        browser_notify_youtube_native_fullscreen_transition(
+                &g_state, false, "leave-fullscreen");
+    }
 
     /* FALSE lets WebKit's default handler complete the element transition. */
     return 0;
