@@ -10514,7 +10514,6 @@ if ($ExpectedBuildId -ge 262) {
                     'BB10_YOUTUBE_ACCEPTANCE_SHORTS_PLAYBACK_B268_R1',
                     '#define YOUTUBE_ACCEPTANCE_SCROLL_MESSAGE_HANDLER "bb10YouTubeAcceptanceScroll"',
                     'function nativeScrollBurst(delta,n,done)',
-                    "if(route==='shorts'&&a!=='shorts-play')return;",
                     '(scroll_play_only || shorts_play_only) && kind != 4',
                     'trustedTapAvailable:!!tap,nativeScrollAvailable:!!scroll,nativeScrollRequests:0,trustedTapRequested:false,trustedTapKind:0'
                 )
@@ -10529,6 +10528,9 @@ if ($ExpectedBuildId -ge 262) {
                         'function waitShortsId(original,returning,n,done)',
                         'browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)'
                     )
+                } else {
+                    $b266MainRequiredTokens +=
+                        "if(route==='shorts'&&a!=='shorts-play')return;"
                 }
             } else {
                 $b266MainRequiredTokens += @(
