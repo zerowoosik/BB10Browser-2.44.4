@@ -20,7 +20,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = '4a23345340a751207c16a9c6cf3bfff81a51e739'
+$pinnedAppCommit = '5c74b89f6aa52a7eb1e9f6a06be1aad3c1c6aaac'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B269YouTubeShortsViewportSwipe.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
@@ -121,6 +121,8 @@ $newControlsFunctionMarkers =
     $lineEnding +
     "                'BB10_YOUTUBE_SHORTS_CAROUSEL_BACKGROUND_CLEAR_B269_R1'," +
     $lineEnding +
+    "                'BB10_YOUTUBE_SHORTS_FULL_HOLE_B269_R2'," +
+    $lineEnding +
     "                'function suppressAllPlayerVideoControls()',"
 Replace-Required $oldControlsFunctionMarker $newControlsFunctionMarkers
 
@@ -142,6 +144,8 @@ $newControlsCountMarkers =
     "                'BB10_YOUTUBE_FLOW_PRESERVING_LAYER_GEOMETRY_B267_R5'," +
     $lineEnding +
     "                '.ytShortsCarouselCarouselItem.carousel-item'," +
+    $lineEnding +
+    "                'object-fit:fill!important;'," +
     $lineEnding +
     '                `"selectedFlowSurfaceScope + '' #player{'' +`",' +
     $lineEnding +
