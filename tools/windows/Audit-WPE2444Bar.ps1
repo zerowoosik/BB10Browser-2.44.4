@@ -10863,7 +10863,8 @@ if ($ExpectedBuildId -ge 262) {
                     $b266AcceptanceBinaryTokens += @(
                         'BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
                         'shorts-next-playing-hold',
-                        'GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
+                        'GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 phase=begin direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d cadence_ms=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2',
+                        'GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 phase=end direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d cadence_ms=%d elapsed_ms=%lld transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2',
                         'GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B269 phase=shorts-swipe dispatched=%d delta_y=%d session=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1'
                     )
                 }
