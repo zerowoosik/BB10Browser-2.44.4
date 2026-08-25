@@ -8744,14 +8744,14 @@ if ($ExpectedBuildId -ge 262) {
             '8572d76bb9e1d62a21b0375bbab8d56202d8f5c6effbce7616632382f35f01c9'
         $splitYouTubeInjectedExpectedBytes = [long]93489
     } elseif ($ExpectedBuildId -eq 269) {
-        $splitIntegrationExpectedBytes = [long]228854
+        $splitIntegrationExpectedBytes = [long]228872
         $splitIntegrationExpectedSha256 =
-            '8e2b446f91af8e88aa28655a84c6043ce516bc4853e217dacf15be7d2dd73050'
+            '7a43c079d061459e3025883d67f978803d872f5a9fd8e4833ad225413d53b210'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]100190
+        $splitYouTubeOnlyExpectedBytes = [long]100208
         $splitYouTubeOnlyExpectedSha256 =
-            '2479a315ac49d801f1d6d106657a10c7dd5a635783abb6d36de0131e00a3e069'
-        $splitYouTubeInjectedExpectedBytes = [long]107912
+            'a337a4c0a51d32f2c4aeeb4de0c21b9830f55cf7622e5e1f73d243053dcc549c'
+        $splitYouTubeInjectedExpectedBytes = [long]107930
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
