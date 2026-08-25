@@ -3188,6 +3188,10 @@
                     'html[data-bb10-youtube-playback-route="active"] ';
                 var selectedSurfaceScope = playbackScope +
                     '[data-bb10-youtube-player-surface-b263="active"]';
+                var selectedFlowSurfaceScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    ':not([data-bb10-youtube-playback-kind="shorts"]) ' +
+                    '[data-bb10-youtube-player-surface-b263="active"]';
                 var selectedVideoScope = playbackScope +
                     'video[data-bb10-youtube-native-video-b263="active"]';
                 var fullscreenRootScope =
@@ -3216,7 +3220,13 @@
                      * working B254 flow policy did. Only the two internal
                      * media layers fill its padding box; the outer player and
                      * YouTube's sibling control host remain page-owned. */
-                    selectedSurfaceScope + ' #player{' +
+                    /* BB10_YOUTUBE_SHORTS_PAGE_HEIGHT_OWNERSHIP_B268_R1:
+                     * YouTube's Shorts page removes the watch padding box and
+                     * owns #player as a full-height vertical viewport. The
+                     * watch-only height:auto repair collapsed that box to
+                     * zero because all of its children are absolute. Leave
+                     * Shorts height/position entirely page-owned. */
+                    selectedFlowSurfaceScope + ' #player{' +
                     'position:relative!important;' +
                     'inset:auto!important;' +
                     'left:auto!important;top:auto!important;' +
@@ -3365,7 +3375,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-flow-inline-page-fullscreen-owned-b267-r6';
+                    'selected-flow-inline-page-fullscreen-shorts-owned-b268-r1';
                 nativeState.youtubeControlsPolicy =
                     'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();
