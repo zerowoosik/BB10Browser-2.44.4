@@ -176,7 +176,7 @@
 #define CONTENT_FILTER_STRONG_RULES_FILE "assets/content-blocker-firstparty.json"
 #define CONTENT_FILTER_STRONG_IDENTIFIER "bb10browser-firstparty-20260802-v1"
 #define NAVER_TELEMETRY_FILTER_RULES_FILE "assets/naver-telemetry-blocker.json"
-#define NAVER_TELEMETRY_FILTER_IDENTIFIER "bb10browser-naver-telemetry-20260825-v2"
+#define NAVER_TELEMETRY_FILTER_IDENTIFIER "bb10browser-naver-telemetry-20260805-v1"
 #define CONTENT_FILTER_USER_FILE LOG_DIR "/content-filter-user.txt"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"

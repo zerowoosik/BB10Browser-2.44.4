@@ -11,8 +11,9 @@ Set-StrictMode -Version Latest
 
 # B270 keeps the audited B269 YouTube/Telegram/Slack compatibility lineage
 # byte-frozen and changes only the pinned app source: remove the failed JSC
-# sampling-profiler path, align fallback prepaint tiers with production, and
-# block Naver's scoped nudge SDK alongside the existing telemetry scripts.
+# sampling-profiler path and align fallback prepaint tiers with production.
+# A narrow Naver nudge-SDK candidate was device-tested and intentionally
+# rejected, so the previously validated site filter remains byte-identical.
 $b269Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B269YouTubeShortsViewportSwipeBars.ps1'
 $expectedB269LineageSha256 =

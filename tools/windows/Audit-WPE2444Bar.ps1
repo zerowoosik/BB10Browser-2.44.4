@@ -10388,7 +10388,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 270) {
-            '465daf6cd448d06f7f21306d2817355b3536e9d71ca915f351c47c09c328cb3a'
+            'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
             '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
         } elseif ($ExpectedBuildId -eq 268) {
@@ -11786,22 +11786,11 @@ if ($ExpectedBuildId -ge 200) {
                 throw "Packaged B193 Naver telemetry filter is missing: $expectedNaverTelemetryPattern"
             }
         }
-        if ($ExpectedBuildId -ge 270 -and
-                -not $naverTelemetryFilterText.Contains(
-                    'ngage-nudge-sdk\\.io\\.naver\\.com')) {
-            throw 'Packaged B270+ Naver filter must block the homepage nudge SDK'
-        }
-        $expectedNaverTelemetryIdentifier =
-            if ($ExpectedBuildId -ge 270) {
-                'bb10browser-naver-telemetry-20260825-v2'
-            } else {
-                'bb10browser-naver-telemetry-20260805-v1'
-            }
         Assert-FileContainsAsciiPatternsLowMemory `
             -Path (Join-Path $staging 'BB10Browser44') `
             -Patterns @(
                 'naver-telemetry-filter',
-                $expectedNaverTelemetryIdentifier
+                'bb10browser-naver-telemetry-20260805-v1'
             )
         if (-not $mainSourceText.Contains(
                     'NAVER_TELEMETRY_FILTER_RULES_FILE') -or
