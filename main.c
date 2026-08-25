@@ -20433,28 +20433,100 @@ static bool g_youtube_acceptance_shorts_cycle_active;
 static bool g_youtube_acceptance_shorts_cycle_returned;
 static long long g_youtube_acceptance_shorts_cycle_deadline_ms;
 static void *g_youtube_acceptance_shorts_cycle_backend;
+#define YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_STEPS 8
+#define YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CADENCE_MS 24
+static unsigned int g_youtube_acceptance_shorts_swipe_source_id;
+static void *g_youtube_acceptance_shorts_swipe_backend;
+static unsigned int
+    g_youtube_acceptance_shorts_swipe_navigation_generation;
+static int g_youtube_acceptance_shorts_swipe_delta_y;
+static int g_youtube_acceptance_shorts_swipe_x;
+static int g_youtube_acceptance_shorts_swipe_start_y;
+static int g_youtube_acceptance_shorts_swipe_end_y;
+static int g_youtube_acceptance_shorts_swipe_step;
+static long long g_youtube_acceptance_shorts_swipe_started_ms;
+
+static gboolean browser_youtube_acceptance_shorts_swipe_tick(void *data)
+{
+    const int touch_id = 16;
+    int web_y;
+    uint32_t event_time;
+
+    (void)data;
+    if (!g_youtube_acceptance_shorts_swipe_source_id)
+        return FALSE;
+    if (g_youtube_acceptance_shorts_swipe_backend != g_wpe_view_backend ||
+            g_youtube_acceptance_shorts_swipe_navigation_generation !=
+                g_browser_navigation_generation ||
+            !g_state.browser_navigator_active ||
+            g_state.browser_engine_parked ||
+            g_state.browser_page_suspended) {
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 phase=aborted direction=%s step=%d marker=BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2",
+                g_youtube_acceptance_shorts_swipe_delta_y < 0 ?
+                    "next" : "previous",
+                g_youtube_acceptance_shorts_swipe_step);
+        g_youtube_acceptance_shorts_swipe_source_id = 0;
+        g_youtube_acceptance_shorts_swipe_backend = NULL;
+        return FALSE;
+    }
+
+    event_time = (uint32_t)(now_ms() & 0xffffffffu);
+    if (g_youtube_acceptance_shorts_swipe_step <
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_STEPS) {
+        g_youtube_acceptance_shorts_swipe_step++;
+        web_y = g_youtube_acceptance_shorts_swipe_start_y +
+            (g_youtube_acceptance_shorts_swipe_end_y -
+             g_youtube_acceptance_shorts_swipe_start_y) *
+            g_youtube_acceptance_shorts_swipe_step /
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_STEPS;
+        (void)browser_dispatch_wpe_touch(
+                WPE_INPUT_TOUCH_EVENT_TYPE_MOTION, touch_id,
+                g_youtube_acceptance_shorts_swipe_x, web_y, event_time);
+        return TRUE;
+    }
+
+    (void)browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
+            touch_id, g_youtube_acceptance_shorts_swipe_x,
+            g_youtube_acceptance_shorts_swipe_end_y, event_time);
+    app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 phase=end direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d cadence_ms=%d elapsed_ms=%lld transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2",
+            g_youtube_acceptance_shorts_swipe_delta_y < 0 ?
+                "next" : "previous",
+            g_youtube_acceptance_shorts_swipe_delta_y,
+            g_youtube_acceptance_shorts_swipe_x,
+            g_youtube_acceptance_shorts_swipe_start_y,
+            g_youtube_acceptance_shorts_swipe_x,
+            g_youtube_acceptance_shorts_swipe_end_y,
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_STEPS,
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CADENCE_MS,
+            now_ms() - g_youtube_acceptance_shorts_swipe_started_ms);
+    g_youtube_acceptance_shorts_swipe_source_id = 0;
+    g_youtube_acceptance_shorts_swipe_backend = NULL;
+    return FALSE;
+}
 
 /* BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1: Debug-only bounded
  * proof for the page-owned Shorts gesture. The JavaScript driver can request
  * exactly one 320px upward swipe and one return swipe; each is delivered as a
- * native WPE TouchEvent sequence, matching the production physical-touch
- * transport without exposing arbitrary coordinates or a general input API. */
+ * native WPE TouchEvent sequence at real 24ms intervals, matching production
+ * physical-touch timing without exposing arbitrary coordinates or a general
+ * input API. BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2 prevents a
+ * synchronous zero-duration synthetic gesture from being ignored by the
+ * YouTube carousel. */
 static bool browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)
 {
     void *backend = g_wpe_view_backend;
     unsigned int navigation_generation = g_browser_navigation_generation;
     const int touch_id = 16;
-    const int steps = 8;
     int web_x;
     int start_y;
     int end_y;
-    int step;
     uint32_t event_time;
 
     if ((delta_y != -320 && delta_y != 320) || !backend ||
             !g_wpe_view_backend_dispatch_touch_event_fn ||
             g_state.browser_view_width <= 0 ||
-            g_state.browser_view_height < 10)
+            g_state.browser_view_height < 10 ||
+            g_youtube_acceptance_shorts_swipe_source_id)
         return false;
     web_x = g_state.browser_view_width / 2;
     start_y = delta_y < 0 ?
@@ -20464,35 +20536,44 @@ static bool browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)
         g_state.browser_view_height / 5 :
         g_state.browser_view_height * 4 / 5;
     event_time = (uint32_t)(now_ms() & 0xffffffffu);
+    g_youtube_acceptance_shorts_swipe_backend = backend;
+    g_youtube_acceptance_shorts_swipe_navigation_generation =
+        navigation_generation;
+    g_youtube_acceptance_shorts_swipe_delta_y = delta_y;
+    g_youtube_acceptance_shorts_swipe_x = web_x;
+    g_youtube_acceptance_shorts_swipe_start_y = start_y;
+    g_youtube_acceptance_shorts_swipe_end_y = end_y;
+    g_youtube_acceptance_shorts_swipe_step = 0;
+    g_youtube_acceptance_shorts_swipe_started_ms = now_ms();
     browser_publish_scroll_motion(0);
     if (!browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_DOWN,
-                touch_id, web_x, start_y, event_time))
+                touch_id, web_x, start_y, event_time)) {
+        g_youtube_acceptance_shorts_swipe_backend = NULL;
         return false;
-    for (step = 1; step <= steps; ++step) {
-        int web_y = start_y + (end_y - start_y) * step / steps;
-
-        if (backend != g_wpe_view_backend ||
-                navigation_generation != g_browser_navigation_generation ||
-                !g_state.browser_navigator_active ||
-                g_state.browser_engine_parked ||
-                g_state.browser_page_suspended)
-            return true;
-        browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
-                touch_id, web_x, web_y,
-                event_time + (uint32_t)(step * 24));
     }
-    if (backend == g_wpe_view_backend &&
-            navigation_generation == g_browser_navigation_generation &&
-            g_state.browser_navigator_active &&
-            !g_state.browser_engine_parked &&
-            !g_state.browser_page_suspended) {
-        browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
-                touch_id, web_x, end_y,
-                event_time + (uint32_t)((steps + 1) * 24));
+    if (backend != g_wpe_view_backend ||
+            navigation_generation != g_browser_navigation_generation ||
+            !g_state.browser_navigator_active ||
+            g_state.browser_engine_parked ||
+            g_state.browser_page_suspended) {
+        g_youtube_acceptance_shorts_swipe_backend = NULL;
+        return true;
     }
-    app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1",
+    g_youtube_acceptance_shorts_swipe_source_id = g_timeout_add(
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CADENCE_MS,
+            browser_youtube_acceptance_shorts_swipe_tick, NULL);
+    if (!g_youtube_acceptance_shorts_swipe_source_id) {
+        (void)browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
+                touch_id, web_x, start_y,
+                (uint32_t)(now_ms() & 0xffffffffu));
+        g_youtube_acceptance_shorts_swipe_backend = NULL;
+        return false;
+    }
+    app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 phase=begin direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d cadence_ms=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2",
             delta_y < 0 ? "next" : "previous", delta_y,
-            web_x, start_y, web_x, end_y, steps);
+            web_x, start_y, web_x, end_y,
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_STEPS,
+            YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CADENCE_MS);
     return true;
 }
 

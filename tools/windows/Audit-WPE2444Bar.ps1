@@ -10355,7 +10355,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 269) {
-            [long]1328931
+            [long]1333062
         } elseif ($ExpectedBuildId -eq 268) {
             [long]1309282
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10364,7 +10364,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 269) {
-            '39c67b8fd3fe46c41d408ca35806ea7f736c7ec2558ef099065b31d7914bdb18'
+            'f55df0e7d7ff12bdb9849a9974af8a2ff52c744f41188aa75225fc8a50719853'
         } elseif ($ExpectedBuildId -eq 268) {
             '84acc1260b2c6419972cace5dd694774982dbb1caee0e52ed455ffa63385b218'
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10529,11 +10529,14 @@ if ($ExpectedBuildId -ge 262) {
                         'BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
                         'BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1',
                         'BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
+                        'BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2',
                         'youtube_identity.kind == YOUTUBE_PLAYBACK_SHORTS',
                         'shorts_raw_vertical',
                         "if(route==='shorts'&&['shorts-play','shorts-swipe-cycle'].indexOf(a)<0)return;",
                         'function waitShortsId(original,returning,n,done)',
                         'browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)',
+                        'browser_youtube_acceptance_shorts_swipe_tick(void *data)',
+                        '#define YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CADENCE_MS 24',
                         'browser_media_native_rebind_shorts_first_post(',
                         'g_media_native_shorts_rebind_pending',
                         'generation <= g_media_native_geometry_slot_generation_floor',
@@ -10815,8 +10818,10 @@ if ($ExpectedBuildId -ge 262) {
             'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1'
         )
         if ($ExpectedBuildId -eq 269) {
-            $b266AcceptanceBinaryTokens +=
-                'event=YOUTUBE_ACCEPTANCE_DRIVER_B269 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned watch-scroll=wpe-axis shorts-swipe=wpe-touch release=absent'
+            $b266AcceptanceBinaryTokens += @(
+                'event=YOUTUBE_ACCEPTANCE_DRIVER_B269 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned watch-scroll=wpe-axis shorts-swipe=wpe-touch release=absent',
+                'BB10_YOUTUBE_ACCEPTANCE_TIMED_SHORTS_SWIPE_B269_R2'
+            )
         } elseif ($ExpectedBuildId -eq 268) {
             $b266AcceptanceBinaryTokens +=
                 'event=YOUTUBE_ACCEPTANCE_DRIVER_B268 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned scroll=wpe-axis release=absent'
