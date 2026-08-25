@@ -126,8 +126,6 @@ $newControlsCountMarkers =
     $lineEnding +
     "                'var selectedFlowSurfaceScope ='," +
     $lineEnding +
-    "                ':not([data-bb10-youtube-playback-kind=`"shorts`"]) '," +
-    $lineEnding +
     "                'var selectedVideoScope = playbackScope +'," +
     $lineEnding +
     "                'var fullscreenRootScope ='," +
