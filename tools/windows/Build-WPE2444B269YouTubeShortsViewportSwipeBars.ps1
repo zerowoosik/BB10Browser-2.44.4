@@ -20,7 +20,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = 'ab23006bb9cc7475cdd2dd9a80d7ecc9e093b0f2'
+$pinnedAppCommit = 'bdb68be84ea90aa5f521514a4cc99b7c556bcd27'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B269YouTubeShortsViewportSwipe.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
@@ -83,9 +83,9 @@ Replace-Required `
 # The B269 asset retains B267 page-owned controls/fullscreen and B268 fresh
 # native-plane scroll following. It clears only the decorative Shorts item
 # poster; the decoder aspect-contains the native plane in the visible viewport.
-# Vertical swipes remain raw TouchEvents first, with YouTube's existing hidden
-# accessibility navigation buttons used only when its carousel leaves the exact
-# Shorts ID unchanged.
+# A clearly vertical raw TouchEvent slide is claimed before the incompatible
+# carousel recognizer, then mapped to YouTube's existing hidden accessibility
+# previous/next button; taps and non-vertical gestures remain page-owned.
 Replace-Required 'BB10_YOUTUBE_PLAYBACK_SURFACE_B269_R1' `
     'BB10_YOUTUBE_PLAYBACK_SURFACE_B266_R1'
 Replace-Required 'BB10_YOUTUBE_PARTIAL_VIEWPORT_B269_R1' `
@@ -125,7 +125,7 @@ $newControlsFunctionMarkers =
     $lineEnding +
     "                'BB10_YOUTUBE_SHORTS_FULL_HOLE_B269_R2'," +
     $lineEnding +
-    "                'BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3'," +
+    "                'BB10_YOUTUBE_SHORTS_PAGE_NAV_GESTURE_B269_R4'," +
     $lineEnding +
     "                'function installYouTubeShortsPageNavigationFallback()'," +
     $lineEnding +
@@ -133,7 +133,9 @@ $newControlsFunctionMarkers =
     $lineEnding +
     "                '.ytShortsCarouselShortsA11yNavButton'," +
     $lineEnding +
-    "                'raw-swipe-first-youtube-a11y-nav-fallback'," +
+    "                'clear-vertical-swipe-youtube-a11y-nav-command'," +
+    $lineEnding +
+    "                'function stopIncompatiblePageGesture(event)'," +
     $lineEnding +
     "                'function suppressAllPlayerVideoControls()',"
 Replace-Required $oldControlsFunctionMarker $newControlsFunctionMarkers
