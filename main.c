@@ -14165,11 +14165,12 @@ static void browser_install_document_start_policy(void)
         "waitShortsId(s.initialVideoId,false,0,function(changed){if(!changed){finish('shorts-next-timeout');return;}"
         "s.nextVideoId=shortsId();stage('shorts-next-observed');ensurePlaying(0,-1,0,function(nextPlaying){"
         "if(!nextPlaying){finish('shorts-next-playback-timeout');return;}sample();s.midAction=snapshot();publish();"
-        "stage('shorts-previous-requested');if(!nativeScrollStep(320)){finish('shorts-previous-unavailable');return;}"
+        "stage('shorts-next-playing-hold');setTimeout(function(){stage('shorts-previous-requested');"
+        "if(!nativeScrollStep(320)){finish('shorts-previous-unavailable');return;}"
         "waitShortsId(s.initialVideoId,true,0,function(returned){if(!returned){finish('shorts-previous-timeout');return;}"
         "s.shortsReturned=true;stage('shorts-previous-observed');ensurePlaying(0,-1,0,function(previousPlaying){"
         "setTimeout(function(){finish(previousPlaying?'shorts-swipe-cycle-final':'shorts-return-playback-timeout');},"
-        "previousPlaying?1500:0);});});});});return;}"
+        "previousPlaying?1500:0);});});},3000);});});return;}"
         "if(a==='touch'){s.controlClicked=tap?trustedReveal():reveal();stage('touch-clicked');"
         "setTimeout(function(){var v=video();if(v&&v.paused)s.postTouchResumeClicked=click('play');"
         "setTimeout(function(){finish('touch-final');},2000);},500);return;}if(a==='scroll-small'){"
@@ -20442,14 +20443,14 @@ static void webkit_youtube_acceptance_scroll_message_cb(void *manager,
             if (dispatched && delta_y == -320) {
                 g_youtube_acceptance_shorts_cycle_active = true;
                 g_youtube_acceptance_shorts_cycle_deadline_ms =
-                    now_ms() + 20000;
+                    now_ms() + 30000;
                 g_youtube_acceptance_shorts_cycle_backend =
                     g_wpe_view_backend;
                 g_youtube_acceptance_shorts_cycle_returned = false;
             } else if (delta_y == 320) {
                 g_youtube_acceptance_shorts_cycle_returned = true;
                 g_youtube_acceptance_shorts_cycle_deadline_ms =
-                    now_ms() + 20000;
+                    now_ms() + 30000;
             }
             app_log("GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B269 phase=shorts-swipe dispatched=%d delta_y=%d session=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1",
                     dispatched ? 1 : 0, delta_y,
