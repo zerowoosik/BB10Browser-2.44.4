@@ -3194,6 +3194,9 @@
                     '[data-bb10-youtube-player-surface-b263="active"]';
                 var selectedVideoScope = playbackScope +
                     'video[data-bb10-youtube-native-video-b263="active"]';
+                var shortsCarouselScope =
+                    'html[data-bb10-youtube-playback-route="active"]' +
+                    '[data-bb10-youtube-playback-kind="shorts"] ';
                 var fullscreenRootScope =
                     'html[data-bb10-youtube-playback-route="active"]' +
                     '[data-bb10-youtube-player-fullscreen="true"] ';
@@ -3201,6 +3204,17 @@
                     'html[data-bb10-youtube-playback-route="active"] ' +
                     'body[faux-fullscreen=true]';
                 nativeGeometryStyle.textContent =
+                    /* BB10_YOUTUBE_SHORTS_CAROUSEL_BACKGROUND_CLEAR_B269_R1:
+                     * Shorts paints a cover-sized poster on the carousel item
+                     * behind the real video. Once the native media plane is
+                     * aspect-contained in the visible viewport that poster
+                     * looks like a second stretched frame above/below or at
+                     * the sides. Keep the page's controls and carousel intact;
+                     * clear only that decorative item background. */
+                    shortsCarouselScope +
+                        '.ytShortsCarouselCarouselItem.carousel-item{' +
+                    'background-image:none!important;' +
+                    'background-color:#000!important;}' +
                     /* BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1: expose only
                      * the selected native-video surface. YouTube keeps sole
                      * ownership of the outer slot height, control host,
@@ -3375,7 +3389,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-flow-inline-page-fullscreen-shorts-owned-b268-r1';
+                    'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1';
                 nativeState.youtubeControlsPolicy =
                     'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();

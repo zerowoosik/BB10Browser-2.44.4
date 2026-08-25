@@ -1395,6 +1395,9 @@ static void browser_restore_chrome_window(const char *reason);
 static void browser_set_element_fullscreen(app_state_t *state, bool active,
         const char *reason);
 #if BB10_BUILD_DIAGNOSTICS
+static bool browser_dispatch_wpe_touch(
+        enum wpe_input_touch_event_type type, int touch_id,
+        int web_x, int web_y, uint32_t event_time);
 static bool browser_dispatch_wpe_touch_tap(app_state_t *state, int touch_id,
         int web_x, int web_y, uint32_t down_time, uint32_t up_time);
 #endif
@@ -13956,7 +13959,8 @@ static void browser_install_document_start_policy(void)
     /* BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1: Debug-only and inert unless an
      * exact bb10_acceptance query value is present on a validated YouTube
      * watch or Shorts URL. It clicks only controls/elements owned by the page;
-     * B268 scroll actions request the browser's real WPE axis path. It never
+     * B268 watch-scroll actions request the browser's real WPE axis path;
+     * B269 Shorts cycle requests the bounded native WPE touch path. It never
      * creates a player/control or replaces/calls a media/fullscreen method.
      * Release does not contain this script. */
     static const char *youtube_acceptance_driver_script =
@@ -13971,10 +13975,10 @@ static void browser_install_document_start_policy(void)
         "else{m=path.match(/^\\/shorts\\/([^/]+)\\/?$/);vid=m&&/^[A-Za-z0-9_-]{3,128}$/.test(m[1])?m[1]:'';"
         "if(vid)route='shorts';}if(!route)return;"
         "if(route==='watch'&&['touch','scroll-small','scroll-return','fullscreen','fullscreen-exit'].indexOf(a)<0)return;"
-        "if(route==='shorts'&&a!=='shorts-play')return;"
+        "if(route==='shorts'&&['shorts-play','shorts-swipe-cycle'].indexOf(a)<0)return;"
         "var d=document,handlers=window.webkit&&window.webkit.messageHandlers,"
         "tap=handlers&&handlers.bb10YouTubeAcceptanceTap,"
-        "scroll=handlers&&handlers.bb10YouTubeAcceptanceScroll,s={version:14,routeKind:route,"
+        "scroll=handlers&&handlers.bb10YouTubeAcceptanceScroll,s={version:15,routeKind:route,"
         "marker:'BB10_YOUTUBE_ACCEPTANCE_DRIVER_B266_R1',"
         "playRetryMarker:'BB10_YOUTUBE_ACCEPTANCE_PLAY_RETRY_B267_R1',action:a,stage:'armed',"
         "evidenceMarker:'BB10_YOUTUBE_ACCEPTANCE_DOM_EVIDENCE_B267_R1',"
@@ -13991,6 +13995,7 @@ static void browser_install_document_start_policy(void)
         "nativeSurfaceReadyMarker:'BB10_YOUTUBE_ACCEPTANCE_NATIVE_SURFACE_READY_B267_R15',"
         "nativeScrollMarker:'BB10_YOUTUBE_ACCEPTANCE_NATIVE_AXIS_SCROLL_B268_R1',"
         "shortsMarker:'BB10_YOUTUBE_ACCEPTANCE_SHORTS_PLAYBACK_B268_R1',"
+        "shortsSwipeMarker:'BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',"
         "playClicked:false,playRevealClicked:false,playRetryClicked:false,controlClicked:false,"
         "trustedTapAvailable:!!tap,nativeScrollAvailable:!!scroll,nativeScrollRequests:0,trustedTapRequested:false,trustedTapKind:0,"
         "trustedTapRect:null,trustedTapPoint:null,trustedRevealRequested:false,trustedTapCount:0,controlAttempts:0,"
@@ -13999,7 +14004,8 @@ static void browser_install_document_start_policy(void)
         "postTouchResumeClicked:false,fullscreenActive:false,nativeFullscreenActive:null,scrollY:0,playerRect:null,videoRect:null,"
         "layerRects:null,videoComputed:null,beforeAction:null,midAction:null,videoPaused:true,videoControls:false,"
         "fullscreenTarget:'none',fauxFullscreen:false,legacyDisplayingFullscreen:false,"
-        "currentMs:0,samples:0,error:''},ticks=0,timer=0;"
+        "currentMs:0,currentVideoId:vid,initialVideoId:'',nextVideoId:'',shortsReturned:false,"
+        "samples:0,error:''},ticks=0,timer=0;"
         "window.__bb10YouTubeAcceptance=s;"
         "function rr(v){return v&&v.join?v.join(','):'-';}"
         "function lr(v){return v?[rr(v.surface),rr(v.player),rr(v.movie),rr(v.container)].join('/'):'-';}"
@@ -14025,8 +14031,12 @@ static void browser_install_document_start_policy(void)
         "Number(s.playAttempts||0)+','+Number(s.playPolls||0)+','+Number(s.playStableSamples||0)+','+"
         "(s.playAdvanced?1:0)+','+Number(s.fullscreenActionAttempts||0)+','+"
         "(s.nativeScrollAvailable?1:0)+','+Number(s.nativeScrollRequests||0)+"
-        "'|tap:'+rr(s.trustedTapRect)+'/'+rr(s.trustedTapPoint));}catch(e){}}"
+        "'|tap:'+rr(s.trustedTapRect)+'/'+rr(s.trustedTapPoint)+'|shorts:'+"
+        "String(s.initialVideoId||'-')+','+String(s.nextVideoId||'-')+','+"
+        "String(s.currentVideoId||'-')+','+(s.shortsReturned?1:0));}catch(e){}}"
         "function stage(v){s.stage=v;try{d.documentElement.setAttribute('data-bb10-youtube-acceptance',v);}catch(e){}publish();}"
+        "function shortsId(){var z=String(location.pathname||'').match(/^\\/shorts\\/([^/]+)\\/?$/);"
+        "return z&&/^[A-Za-z0-9_-]{3,128}$/.test(z[1])?z[1]:'';}"
         "function parent(n){return n&&(n.parentNode||(n.host?n.host:null));}"
         "function player(){try{return d.querySelector('[data-bb10-youtube-player-surface-b263=active],#player-container-id');}catch(e){return null;}}"
         "function video(){var p=player(),v=null,n=[],i;try{if(!p)return null;"
@@ -14044,7 +14054,7 @@ static void browser_install_document_start_policy(void)
         "(d.scrollingElement&&d.scrollingElement.scrollTop)||0);s.playerRect=rect(player());s.videoRect=rect(v);"
         "try{inner=p?{surface:rect(p),player:rect(p.querySelector('#player')),movie:rect(p.querySelector('#movie_player')),"
         "container:rect(p.querySelector('.html5-video-container'))}:null;}catch(e){inner=null;}s.layerRects=inner;"
-        "s.videoComputed=computed(v);"
+        "s.videoComputed=computed(v);if(route==='shorts')s.currentVideoId=shortsId();"
         "s.videoPaused=v?!!v.paused:true;s.videoControls=v?!!(v.controls||v.hasAttribute('controls')):false;"
         "try{s.selectedVideoActive=!!(v&&v.getAttribute('data-bb10-youtube-native-video-b263')==='active');}"
         "catch(e){s.selectedVideoActive=false;}"
@@ -14127,6 +14137,9 @@ static void browser_install_document_start_policy(void)
         "function nativeScrollBurst(delta,n,done){if(n>=8){setTimeout(function(){done(true);},350);return;}"
         "if(!nativeScrollStep(delta)){done(false);return;}stage('native-scroll-motion-'+String(n+1));"
         "setTimeout(function(){nativeScrollBurst(delta,n+1,done);},120);}"
+        "function waitShortsId(original,returning,n,done){sample();var current=s.currentVideoId||shortsId();"
+        "if(current&&(returning?current===original:current!==original)){done(true);return;}"
+        "if(n>=48){done(false);return;}setTimeout(function(){waitShortsId(original,returning,n+1,done);},250);}"
         "function finish(v){sample();stage(v);if(timer){clearInterval(timer);timer=0;}}"
         "function fullscreenAttempt(kind,n,done){s.controlAttempts=n;sample();if(trustedFullscreenClick(kind)){"
         "s.controlClicked=true;stage(kind==='fullscreen'?'fullscreen-clicked':'fullscreen-exit-clicked');done(true);return;}"
@@ -14146,7 +14159,18 @@ static void browser_install_document_start_policy(void)
         "activateFullscreen(kind,n+1,done);},700);});});}"
         "function remember(){sample();s.beforeAction=snapshot();publish();}"
         "function dispatch(){remember();if(a==='shorts-play'){stage('shorts-playing');"
-        "setTimeout(function(){finish('shorts-play-final');},2500);return;}if(a==='touch'){s.controlClicked=tap?trustedReveal():reveal();stage('touch-clicked');"
+        "setTimeout(function(){finish('shorts-play-final');},2500);return;}"
+        "if(a==='shorts-swipe-cycle'){s.initialVideoId=shortsId()||vid;stage('shorts-next-requested');"
+        "if(!nativeScrollStep(-320)){finish('shorts-next-unavailable');return;}"
+        "waitShortsId(s.initialVideoId,false,0,function(changed){if(!changed){finish('shorts-next-timeout');return;}"
+        "s.nextVideoId=shortsId();stage('shorts-next-observed');ensurePlaying(0,-1,0,function(nextPlaying){"
+        "if(!nextPlaying){finish('shorts-next-playback-timeout');return;}sample();s.midAction=snapshot();publish();"
+        "stage('shorts-previous-requested');if(!nativeScrollStep(320)){finish('shorts-previous-unavailable');return;}"
+        "waitShortsId(s.initialVideoId,true,0,function(returned){if(!returned){finish('shorts-previous-timeout');return;}"
+        "s.shortsReturned=true;stage('shorts-previous-observed');ensurePlaying(0,-1,0,function(previousPlaying){"
+        "setTimeout(function(){finish(previousPlaying?'shorts-swipe-cycle-final':'shorts-return-playback-timeout');},"
+        "previousPlaying?1500:0);});});});});return;}"
+        "if(a==='touch'){s.controlClicked=tap?trustedReveal():reveal();stage('touch-clicked');"
         "setTimeout(function(){var v=video();if(v&&v.paused)s.postTouchResumeClicked=click('play');"
         "setTimeout(function(){finish('touch-final');},2000);},500);return;}if(a==='scroll-small'){"
         "nativeScrollBurst(-24,0,function(ok){if(!ok){finish('native-scroll-unavailable');return;}"
@@ -15101,7 +15125,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_script_unref_fn(content);
         }
         startup_timing_log(
-                "event=YOUTUBE_ACCEPTANCE_DRIVER_B268 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned scroll=wpe-axis release=absent",
+                "event=YOUTUBE_ACCEPTANCE_DRIVER_B269 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned watch-scroll=wpe-axis shorts-swipe=wpe-touch release=absent",
                 content ? 1 : 0);
     }
 #endif
@@ -17012,6 +17036,7 @@ static bool browser_media_geometry_record_valid(
 static void browser_media_poll_webcore_geometry(void)
 {
     BB10QNXMediaGeometryRecord record;
+    youtube_playback_identity_t youtube_identity;
     screen_window_t selected;
     int destination_y;
     int destination_width;
@@ -17026,6 +17051,7 @@ static void browser_media_poll_webcore_geometry(void)
     bool mapped_fullscreen;
     bool youtube_document;
     bool youtube_playback;
+    static long long shorts_viewport_last_log_ms;
     ssize_t bytes;
 
     if (g_gstreamer_dom_media_enabled || g_media_geometry_fd < 0)
@@ -17040,8 +17066,8 @@ static void browser_media_poll_webcore_geometry(void)
         return;
     youtube_document = browser_url_is_youtube_document_host(
             g_state.browser_committed_url);
-    youtube_playback = browser_url_is_youtube_native_playback_route(
-            g_state.browser_committed_url);
+    youtube_playback = browser_url_youtube_playback_identity(
+            g_state.browser_committed_url, &youtube_identity);
     selected = browser_media_find_webcore_window(record.windowId);
     /* SCREEN_EVENT_CREATE and the shmem publication are independent event
      * streams.  Preserve an unknown YouTube record for re-evaluation instead
@@ -17094,13 +17120,54 @@ static void browser_media_poll_webcore_geometry(void)
     if (mapped_bottom > destination_y + destination_height)
         mapped_bottom = destination_y + destination_height;
 
+    mapped_fullscreen = record.x <= 0 && record.y <= 0 &&
+        record.width >= record.viewportWidth &&
+        record.height >= record.viewportHeight;
+    /* BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1: old WebKit can keep
+     * publishing the 16:9 watch-video layer even though YouTube has already
+     * promoted its Shorts carousel to the complete visible web viewport.
+     * Feeding that stale 16:9 slot to the native aspect fitter contains a
+     * portrait frame twice and leaves only a narrow 228x405 picture. For an
+     * active, non-fullscreen Shorts route, use the complete visible webview as
+     * the outer contain slot. The existing decoder-source aspect fitter then
+     * selects height for portrait media and width for landscape media without
+     * cropping or stretching. A genuine full-viewport compositor record needs
+     * no override, and element fullscreen remains entirely page-owned. */
+    if (youtube_playback &&
+            youtube_identity.kind == YOUTUBE_PLAYBACK_SHORTS &&
+            record.visible && !mapped_fullscreen &&
+            !g_element_fullscreen_active) {
+        int compositor_x = (int)mapped_left;
+        int compositor_y = (int)mapped_top;
+        int compositor_width = mapped_right > mapped_left ?
+            (int)(mapped_right - mapped_left) : 0;
+        int compositor_height = mapped_bottom > mapped_top ?
+            (int)(mapped_bottom - mapped_top) : 0;
+        long long log_now = now_ms();
+
+        mapped_left = 0;
+        mapped_top = destination_y;
+        mapped_right = destination_width;
+        mapped_bottom = destination_y + destination_height;
+        if (g_state.screen_height > destination_y &&
+                mapped_bottom > g_state.screen_height)
+            mapped_bottom = g_state.screen_height;
+        if (shorts_viewport_last_log_ms <= 0 ||
+                log_now - shorts_viewport_last_log_ms >= 1000) {
+            shorts_viewport_last_log_ms = log_now;
+            app_log("GATE10_YOUTUBE_SHORTS_VIEWPORT_B269 compositor_slot=%d,%d/%dx%d viewport_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned marker=BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1",
+                    compositor_x, compositor_y,
+                    compositor_width, compositor_height,
+                    mapped_left, mapped_top,
+                    mapped_right - mapped_left,
+                    mapped_bottom - mapped_top);
+        }
+    }
+
     mapped_width = mapped_right > mapped_left ?
         (int)(mapped_right - mapped_left) : 0;
     mapped_height = mapped_bottom > mapped_top ?
         (int)(mapped_bottom - mapped_top) : 0;
-    mapped_fullscreen = record.x <= 0 && record.y <= 0 &&
-        record.width >= record.viewportWidth &&
-        record.height >= record.viewportHeight;
     mapped_visible = record.visible &&
         mapped_width >= 2 && mapped_height >= 2;
     if (g_media_native_non_youtube_wait_fresh_geometry) {
@@ -20230,6 +20297,72 @@ static bool browser_youtube_acceptance_query_equals(const char *url,
  * diagnostic message from becoming a general page or device input bridge. */
 static unsigned int g_youtube_acceptance_scroll_settle_source_id;
 static long long g_youtube_acceptance_scroll_settle_due_ms;
+static bool g_youtube_acceptance_shorts_cycle_active;
+static bool g_youtube_acceptance_shorts_cycle_returned;
+static long long g_youtube_acceptance_shorts_cycle_deadline_ms;
+static void *g_youtube_acceptance_shorts_cycle_backend;
+
+/* BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1: Debug-only bounded
+ * proof for the page-owned Shorts gesture. The JavaScript driver can request
+ * exactly one 320px upward swipe and one return swipe; each is delivered as a
+ * native WPE TouchEvent sequence, matching the production physical-touch
+ * transport without exposing arbitrary coordinates or a general input API. */
+static bool browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)
+{
+    void *backend = g_wpe_view_backend;
+    unsigned int navigation_generation = g_browser_navigation_generation;
+    const int touch_id = 16;
+    const int steps = 8;
+    int web_x;
+    int start_y;
+    int end_y;
+    int step;
+    uint32_t event_time;
+
+    if ((delta_y != -320 && delta_y != 320) || !backend ||
+            !g_wpe_view_backend_dispatch_touch_event_fn ||
+            g_state.browser_view_width <= 0 ||
+            g_state.browser_view_height < 10)
+        return false;
+    web_x = g_state.browser_view_width / 2;
+    start_y = delta_y < 0 ?
+        g_state.browser_view_height * 4 / 5 :
+        g_state.browser_view_height / 5;
+    end_y = delta_y < 0 ?
+        g_state.browser_view_height / 5 :
+        g_state.browser_view_height * 4 / 5;
+    event_time = (uint32_t)(now_ms() & 0xffffffffu);
+    browser_publish_scroll_motion(0);
+    if (!browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_DOWN,
+                touch_id, web_x, start_y, event_time))
+        return false;
+    for (step = 1; step <= steps; ++step) {
+        int web_y = start_y + (end_y - start_y) * step / steps;
+
+        if (backend != g_wpe_view_backend ||
+                navigation_generation != g_browser_navigation_generation ||
+                !g_state.browser_navigator_active ||
+                g_state.browser_engine_parked ||
+                g_state.browser_page_suspended)
+            return true;
+        browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_MOTION,
+                touch_id, web_x, web_y,
+                event_time + (uint32_t)(step * 24));
+    }
+    if (backend == g_wpe_view_backend &&
+            navigation_generation == g_browser_navigation_generation &&
+            g_state.browser_navigator_active &&
+            !g_state.browser_engine_parked &&
+            !g_state.browser_page_suspended) {
+        browser_dispatch_wpe_touch(WPE_INPUT_TOUCH_EVENT_TYPE_UP,
+                touch_id, web_x, end_y,
+                event_time + (uint32_t)((steps + 1) * 24));
+    }
+    app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1",
+            delta_y < 0 ? "next" : "previous", delta_y,
+            web_x, start_y, web_x, end_y, steps);
+    return true;
+}
 
 static gboolean browser_youtube_acceptance_scroll_settle_cb(void *data)
 {
@@ -20254,6 +20387,8 @@ static void webkit_youtube_acceptance_scroll_message_cb(void *manager,
     long long event_ms;
     bool scroll_small;
     bool scroll_return;
+    bool shorts_swipe_cycle;
+    bool shorts_swipe_session;
     bool dispatched;
     youtube_playback_identity_t identity;
 
@@ -20267,10 +20402,26 @@ static void webkit_youtube_acceptance_scroll_message_cb(void *manager,
             "scroll-small");
     scroll_return = browser_youtube_acceptance_query_equals(url,
             "scroll-return");
+    shorts_swipe_cycle = browser_youtube_acceptance_query_equals(url,
+            "shorts-swipe-cycle");
+    if (g_youtube_acceptance_shorts_cycle_active &&
+            (now_ms() > g_youtube_acceptance_shorts_cycle_deadline_ms ||
+             g_youtube_acceptance_shorts_cycle_backend !=
+                g_wpe_view_backend)) {
+        g_youtube_acceptance_shorts_cycle_active = false;
+        g_youtube_acceptance_shorts_cycle_returned = false;
+        g_youtube_acceptance_shorts_cycle_deadline_ms = 0;
+        g_youtube_acceptance_shorts_cycle_backend = NULL;
+    }
+    shorts_swipe_session =
+        g_youtube_acceptance_shorts_cycle_active &&
+        !g_youtube_acceptance_shorts_cycle_returned;
     if (!url || !browser_url_is_youtube_media_document(url) ||
             !browser_url_youtube_playback_identity(url, &identity) ||
-            identity.kind != YOUTUBE_PLAYBACK_WATCH ||
-            (!scroll_small && !scroll_return)) {
+            !((identity.kind == YOUTUBE_PLAYBACK_WATCH &&
+                    (scroll_small || scroll_return)) ||
+              (identity.kind == YOUTUBE_PLAYBACK_SHORTS &&
+                    (shorts_swipe_cycle || shorts_swipe_session)))) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B268 rejected=scope");
         return;
     }
@@ -20283,6 +20434,32 @@ static void webkit_youtube_acceptance_scroll_message_cb(void *manager,
         return;
     }
     delta_y = (int)g_jsc_value_to_int32_fn(message_value);
+    if (identity.kind == YOUTUBE_PLAYBACK_SHORTS) {
+        if ((delta_y == -320 && shorts_swipe_cycle) ||
+                (delta_y == 320 && shorts_swipe_session)) {
+            dispatched =
+                browser_youtube_acceptance_dispatch_shorts_swipe(delta_y);
+            if (dispatched && delta_y == -320) {
+                g_youtube_acceptance_shorts_cycle_active = true;
+                g_youtube_acceptance_shorts_cycle_deadline_ms =
+                    now_ms() + 20000;
+                g_youtube_acceptance_shorts_cycle_backend =
+                    g_wpe_view_backend;
+                g_youtube_acceptance_shorts_cycle_returned = false;
+            } else if (delta_y == 320) {
+                g_youtube_acceptance_shorts_cycle_returned = true;
+                g_youtube_acceptance_shorts_cycle_deadline_ms =
+                    now_ms() + 20000;
+            }
+            app_log("GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B269 phase=shorts-swipe dispatched=%d delta_y=%d session=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1",
+                    dispatched ? 1 : 0, delta_y,
+                    g_youtube_acceptance_shorts_cycle_active ? 1 : 0);
+            return;
+        }
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B269 rejected=shorts-payload delta_y=%d session=%d",
+                delta_y, shorts_swipe_session ? 1 : 0);
+        return;
+    }
     if ((delta_y != -24 && delta_y != 24) ||
             (scroll_small && delta_y != -24)) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B268 rejected=payload delta_y=%d",
@@ -20337,11 +20514,23 @@ static void webkit_youtube_acceptance_tap_message_cb(void *manager,
             !g_jsc_value_is_number_fn(message_value) ||
             !g_jsc_value_to_int32_fn)
         return;
+    if (g_youtube_acceptance_shorts_cycle_active &&
+            (now_ms() > g_youtube_acceptance_shorts_cycle_deadline_ms ||
+             g_youtube_acceptance_shorts_cycle_backend !=
+                g_wpe_view_backend)) {
+        g_youtube_acceptance_shorts_cycle_active = false;
+        g_youtube_acceptance_shorts_cycle_returned = false;
+        g_youtube_acceptance_shorts_cycle_deadline_ms = 0;
+        g_youtube_acceptance_shorts_cycle_backend = NULL;
+    }
     scroll_play_only =
         browser_youtube_acceptance_query_equals(url, "scroll-small") ||
         browser_youtube_acceptance_query_equals(url, "scroll-return");
     shorts_play_only =
-        browser_youtube_acceptance_query_equals(url, "shorts-play");
+        browser_youtube_acceptance_query_equals(url, "shorts-play") ||
+        browser_youtube_acceptance_query_equals(url,
+            "shorts-swipe-cycle") ||
+        g_youtube_acceptance_shorts_cycle_active;
     scope_allowed = scroll_play_only || shorts_play_only ||
         browser_youtube_acceptance_query_equals(url, "fullscreen") ||
         browser_youtube_acceptance_query_equals(url, "fullscreen-exit") ||
@@ -21050,8 +21239,13 @@ static void connect_webkit_load_diagnostics(void *view)
                 registered ? 1 : 0,
                 youtube_acceptance_scroll_signal_id ? 1 : 0,
                 youtube_acceptance_scroll_signal_id);
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1 registered=%d connected=%d signal_id=%lu scope=debug-exact-query deltas=-320,+320 transport=wpe-touch release=absent",
+                registered ? 1 : 0,
+                youtube_acceptance_scroll_signal_id ? 1 : 0,
+                youtube_acceptance_scroll_signal_id);
     } else if (view == g_webkit_view) {
         app_log("GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B268 marker=BB10_YOUTUBE_ACCEPTANCE_NATIVE_AXIS_SCROLL_B268_R1 registered=0 connected=0 reason=api-missing");
+        app_log("GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1 registered=0 connected=0 reason=api-missing");
     }
 #endif
     if (view == g_webkit_view && g_gstreamer_dom_media_enabled &&
@@ -26802,8 +26996,10 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         int absolute_x;
         int absolute_y;
         bool axis_just_decided = false;
+        bool shorts_raw_vertical = false;
         long long motion_ms;
         long long sample_ms;
+        youtube_playback_identity_t touch_identity;
 
         if (!state->browser_touch_active) {
             return false;
@@ -26899,8 +27095,21 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                     g_touch_horizontal_axis_min_px);
         }
 
+        /* BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1: YouTube advances
+         * its Shorts carousel from a vertical TouchEvent gesture. Converting
+         * that gesture to a wheel/axis scroll moves neither the transform nor
+         * the selected video. Preserve the page's own next/previous behavior
+         * by handing only validated Shorts vertical gestures to libwpe's raw
+         * touch path; ordinary pages keep the smooth browser scroll path. */
+        shorts_raw_vertical =
+            state->browser_touch_axis == BROWSER_TOUCH_AXIS_VERTICAL &&
+            browser_url_youtube_playback_identity(
+                state->browser_committed_url, &touch_identity) &&
+            touch_identity.kind == YOUTUBE_PLAYBACK_SHORTS;
+
         if (axis_just_decided &&
                 state->browser_touch_axis == BROWSER_TOUCH_AXIS_VERTICAL &&
+                !shorts_raw_vertical &&
                 !state->browser_touch_chrome_direction_decided) {
             state->browser_touch_chrome_direction_decided = true;
             if (total_y > 0) {
@@ -26912,11 +27121,12 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             }
         }
 
-        /* Horizontal mobile carousels consume Touch Events, not wheel-axis
-         * events. Once direction is unambiguous, replay the origin and then
-         * continue this gesture through libwpe's native touch API. Vertical
-         * scrolling stays on the proven smooth-axis path. */
-        if (state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL &&
+        /* Mobile carousels consume Touch Events, not wheel-axis events. Once
+         * direction is unambiguous, replay the origin and then continue this
+         * gesture through libwpe's native touch API. This covers horizontal
+         * carousels globally and vertical gestures only on YouTube Shorts. */
+        if ((state->browser_touch_axis == BROWSER_TOUCH_AXIS_HORIZONTAL ||
+                    shorts_raw_vertical) &&
                 g_wpe_view_backend_dispatch_touch_event_fn) {
             if (!state->browser_horizontal_touch_dispatched) {
                 state->browser_scroll_transport =
@@ -26947,10 +27157,17 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
                 state->browser_scroll_pending_x = 0;
                 state->browser_scroll_pending_y = 0;
                 state->browser_scroll_pending_time = 0;
-                app_log("GATE9_HORIZONTAL_TOUCH_BEGIN id=%d origin=%d,%d",
-                        state->browser_horizontal_touch_id,
-                        state->browser_touch_start_x,
-                        state->browser_touch_start_y);
+                if (shorts_raw_vertical) {
+                    app_log("GATE9_YOUTUBE_SHORTS_TOUCH_BEGIN id=%d origin=%d,%d axis=vertical transport=wpe-touch marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1",
+                            state->browser_horizontal_touch_id,
+                            state->browser_touch_start_x,
+                            state->browser_touch_start_y);
+                } else {
+                    app_log("GATE9_HORIZONTAL_TOUCH_BEGIN id=%d origin=%d,%d",
+                            state->browser_horizontal_touch_id,
+                            state->browser_touch_start_x,
+                            state->browser_touch_start_y);
+                }
             }
             /* Naver's carousel runs this path on the WebProcess main thread.
              * Raw QNX MOVE can arrive much faster than one display frame and
@@ -27013,6 +27230,8 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
         int release_total_x;
         int release_total_y;
         bool forgiving_tap;
+        bool shorts_raw_vertical = false;
+        youtube_playback_identity_t touch_identity;
 
         if (!state->browser_touch_active) {
             return false;
@@ -27022,6 +27241,11 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             web_y = state->browser_touch_last_y;
         }
         if (state->browser_horizontal_touch_dispatched) {
+            shorts_raw_vertical =
+                state->browser_touch_axis == BROWSER_TOUCH_AXIS_VERTICAL &&
+                browser_url_youtube_playback_identity(
+                    state->browser_committed_url, &touch_identity) &&
+                touch_identity.kind == YOUTUBE_PLAYBACK_SHORTS;
             browser_end_raw_touch_sequence(state, web_x, web_y, event_time);
             browser_touch_highlight_clear(0);
             state->browser_scroll_transport = BROWSER_SCROLL_TRANSPORT_NONE;
@@ -27038,11 +27262,19 @@ static bool browser_dispatch_content_touch(app_state_t *state, int screen_event_
             state->browser_scroll_pending_time = 0;
             state->browser_last_web_x = web_x;
             state->browser_last_web_y = web_y;
-            app_log("GATE9_HORIZONTAL_TOUCH_END id=%d web=%d,%d moves_dispatched=%u moves_coalesced=%u interval_ms=%d",
-                    state->browser_horizontal_touch_id, web_x, web_y,
-                    state->browser_horizontal_moves_dispatched,
-                    state->browser_horizontal_moves_coalesced,
-                    g_touch_dispatch_ms);
+            if (shorts_raw_vertical) {
+                app_log("GATE9_YOUTUBE_SHORTS_TOUCH_END id=%d web=%d,%d axis=vertical moves_dispatched=%u moves_coalesced=%u interval_ms=%d marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1",
+                        state->browser_horizontal_touch_id, web_x, web_y,
+                        state->browser_horizontal_moves_dispatched,
+                        state->browser_horizontal_moves_coalesced,
+                        g_touch_dispatch_ms);
+            } else {
+                app_log("GATE9_HORIZONTAL_TOUCH_END id=%d web=%d,%d moves_dispatched=%u moves_coalesced=%u interval_ms=%d",
+                        state->browser_horizontal_touch_id, web_x, web_y,
+                        state->browser_horizontal_moves_dispatched,
+                        state->browser_horizontal_moves_coalesced,
+                        g_touch_dispatch_ms);
+            }
             state->browser_horizontal_last_dispatch_ms = 0;
             state->browser_horizontal_pending_time = 0;
             state->browser_horizontal_moves_dispatched = 0;

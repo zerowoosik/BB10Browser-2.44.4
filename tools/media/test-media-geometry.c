@@ -42,9 +42,15 @@ int main(void)
             BB10_MEDIA_ASPECT_FIT_HEIGHT, 0, 157, 720, 405);
     expect_fit(10, 20, 720, 405, 1920, 1080,
             BB10_MEDIA_ASPECT_UNCHANGED, 10, 20, 720, 405);
+    /* B269 visible Shorts slot excludes the 36px browser strip. Portrait
+     * fills its 684px height; landscape fills its complete 720px width. */
+    expect_fit(0, 36, 720, 684, 360, 640,
+            BB10_MEDIA_ASPECT_FIT_WIDTH, 167, 36, 385, 684);
+    expect_fit(0, 36, 720, 684, 1280, 720,
+            BB10_MEDIA_ASPECT_FIT_HEIGHT, 0, 175, 720, 405);
     assert(bb10_media_fit_contain(0, 0, 720, 720, 0, 720,
                 &x, &y, &width, &height) == BB10_MEDIA_ASPECT_INVALID);
     assert(x == 11 && y == 12 && width == 13 && height == 14);
-    puts("BB10_MEDIA_GEOMETRY_TEST_OK cases=5");
+    puts("BB10_MEDIA_GEOMETRY_TEST_OK cases=7 marker=BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1");
     return 0;
 }
