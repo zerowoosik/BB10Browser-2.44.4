@@ -961,11 +961,10 @@ function Get-ProcessAttributionSummary {
 
     $finalPhaseMap = $phaseMaps.ToArray() |
         Where-Object { $_.phase -ceq 'final' } | Select-Object -Last 1
-    $finalPhaseSiteWebPids = if ($null -ne $finalPhaseMap) {
-        @($finalPhaseMap.site_web_pids)
-    }
-    else {
-        @()
+    [int64[]]$finalPhaseSiteWebPids = @()
+    if ($null -ne $finalPhaseMap) {
+        $finalPhaseSiteWebPids = [int64[]]@(
+            $finalPhaseMap.site_web_pids)
     }
     if ($null -ne $finalPhaseMap -and
             $finalPhaseSiteWebPids.Count -eq 1 -and
