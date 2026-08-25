@@ -2380,7 +2380,7 @@ if ($ExpectedBuildId -ge 202) {
                 $b266RequiredYouTubeTokens += @(
                     'BB10_YOUTUBE_SHORTS_PAGE_HEIGHT_OWNERSHIP_B268_R1',
                     $(if ($ExpectedBuildId -eq 269) {
-                        'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1'
+                        'selected-flow-inline-page-fullscreen-shorts-intrinsic-visible-contain-swipe-b269-r2'
                     } else {
                         'selected-flow-inline-page-fullscreen-shorts-owned-b268-r1'
                     })
@@ -9196,7 +9196,7 @@ if ($ExpectedBuildId -ge 262) {
                     'BB10_YOUTUBE_SHORTS_CAROUSEL_BACKGROUND_CLEAR_B269_R1',
                     'BB10_YOUTUBE_SHORTS_FULL_HOLE_B269_R2',
                     'BB10_YOUTUBE_SHORTS_PAGE_NAV_GESTURE_B269_R4',
-                    'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1',
+                    'selected-flow-inline-page-fullscreen-shorts-intrinsic-visible-contain-swipe-b269-r2',
                     'var shortsCarouselScope =',
                     '.ytShortsCarouselCarouselItem.carousel-item',
                     'function installYouTubeShortsPageNavigationFallback() {',
@@ -10536,7 +10536,10 @@ if ($ExpectedBuildId -ge 262) {
                 )
                 if ($ExpectedBuildId -eq 269) {
                     $b266MainRequiredTokens += @(
-                        'BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1',
+                        'BB10_YOUTUBE_SHORTS_INTRINSIC_VISIBLE_CONTAIN_B269_R2',
+                        'bb10_media_visible_slot_height(',
+                        'record.visible && !g_element_fullscreen_active',
+                        'mapped_fullscreen = false;',
                         'BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
                         'BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1',
                         'BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
@@ -10575,6 +10578,40 @@ if ($ExpectedBuildId -ge 262) {
                     $b266MainRequiredToken,
                     [StringComparison]::Ordinal) -lt 0) {
                 throw "B266 main source is missing: $b266MainRequiredToken"
+            }
+        }
+        if ($ExpectedBuildId -eq 269) {
+            $b269GeometrySourceText = Get-PinnedAppSourceText `
+                -GitPath 'media_geometry.h'
+            $b269GeometryTestText = Get-PinnedAppSourceText `
+                -GitPath 'tools/media/test-media-geometry.c'
+            foreach ($b269VisibleSlotToken in @(
+                'static inline int bb10_media_visible_slot_height(',
+                'slot_bottom = (long long)slot_y + slot_height;',
+                'return screen_height - slot_y;',
+                'bb10_media_visible_slot_height(36, 720, 720) == 684',
+                'bb10_media_visible_slot_height(0, 720, 720) == 720',
+                'bb10_media_visible_slot_height(36, 720, 768) == 720'
+            )) {
+                if ($b269GeometrySourceText.IndexOf(
+                        $b269VisibleSlotToken,
+                        [StringComparison]::Ordinal) -lt 0 -and
+                        $b269GeometryTestText.IndexOf(
+                        $b269VisibleSlotToken,
+                        [StringComparison]::Ordinal) -lt 0) {
+                    throw "B269 visible intrinsic slot contract is missing: $b269VisibleSlotToken"
+                }
+            }
+            foreach ($b269VisibleSlotForbidden in @(
+                'record.visible && !mapped_fullscreen &&',
+                'BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1',
+                'viewport_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned'
+            )) {
+                if ($mainSourceText.IndexOf(
+                        $b269VisibleSlotForbidden,
+                        [StringComparison]::Ordinal) -ge 0) {
+                    throw "B269 source retains the clipped/full-viewport sizing bug: $b269VisibleSlotForbidden"
+                }
             }
         }
         if (($ExpectedBuildId -eq 267 -or $ExpectedBuildId -eq 268 -or
@@ -10800,7 +10837,7 @@ if ($ExpectedBuildId -ge 262) {
             )
             if ($ExpectedBuildId -eq 269) {
                 $b266ReleaseGateLogs += @(
-                    'GATE10_YOUTUBE_SHORTS_VIEWPORT_B269 compositor_slot=%d,%d/%dx%d viewport_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned marker=BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1',
+                    'GATE10_YOUTUBE_SHORTS_VIEWPORT_B269 compositor_slot=%d,%d/%dx%d visible_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned record_full_viewport=%d screen_height=%d marker=BB10_YOUTUBE_SHORTS_INTRINSIC_VISIBLE_CONTAIN_B269_R2',
                     'GATE9_YOUTUBE_SHORTS_TOUCH_BEGIN id=%d origin=%d,%d axis=vertical transport=wpe-touch marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
                     'GATE9_YOUTUBE_SHORTS_TOUCH_END id=%d web=%d,%d axis=vertical moves_dispatched=%u moves_coalesced=%u interval_ms=%d marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
                     'GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=expired marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1',

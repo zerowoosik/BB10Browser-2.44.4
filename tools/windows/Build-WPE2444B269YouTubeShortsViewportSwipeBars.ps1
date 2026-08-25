@@ -95,7 +95,7 @@ Replace-Required 'BB10_YOUTUBE_INLINE_PLAYBACK_B269_R1' `
 Replace-Required 'BB10_YOUTUBE_STABLE_PAGE_GEOMETRY_B269_R1' `
     'BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1'
 Replace-Required 'stable-route-intersection-native-underlay-b266-r1' `
-    'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1'
+    'selected-flow-inline-page-fullscreen-shorts-intrinsic-visible-contain-swipe-b269-r2'
 Replace-Required 'BB10_YOUTUBE_PAGE_CONTROLS_B265_R5' `
     'BB10_YOUTUBE_PAGE_CONTROLS_B267_R1'
 Replace-Required 'youtube-page-controls-only-b265-r5' `

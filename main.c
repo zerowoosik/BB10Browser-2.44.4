@@ -17150,44 +17150,50 @@ static void browser_media_poll_webcore_geometry(void)
     mapped_fullscreen = record.x <= 0 && record.y <= 0 &&
         record.width >= record.viewportWidth &&
         record.height >= record.viewportHeight;
-    /* BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1: old WebKit can keep
+    /* BB10_YOUTUBE_SHORTS_INTRINSIC_VISIBLE_CONTAIN_B269_R2: old WebKit can keep
      * publishing the 16:9 watch-video layer even though YouTube has already
      * promoted its Shorts carousel to the complete visible web viewport.
      * Feeding that stale 16:9 slot to the native aspect fitter contains a
      * portrait frame twice and leaves only a narrow 228x405 picture. For an
-     * active, non-fullscreen Shorts route, use the complete visible webview as
-     * the outer contain slot. The existing decoder-source aspect fitter then
-     * selects height for portrait media and width for landscape media without
-     * cropping or stretching. A genuine full-viewport compositor record needs
-     * no override, and element fullscreen remains entirely page-owned. */
+     * active, non-fullscreen Shorts route, use the physically visible part of
+     * the translated WebView as the outer contain slot. A full CSS viewport
+     * record is not physical fullscreen when the 36px browser chrome offsets
+     * the 720px Site buffer: its bottom is clipped by the display. The
+     * decoder-reported source dimensions then select height for portrait,
+     * width for landscape, or equal axes for square media without cropping or
+     * stretching. Element fullscreen remains entirely page-owned. */
     if (youtube_playback &&
             youtube_identity.kind == YOUTUBE_PLAYBACK_SHORTS &&
-            record.visible && !mapped_fullscreen &&
-            !g_element_fullscreen_active) {
+            record.visible && !g_element_fullscreen_active) {
         int compositor_x = (int)mapped_left;
         int compositor_y = (int)mapped_top;
         int compositor_width = mapped_right > mapped_left ?
             (int)(mapped_right - mapped_left) : 0;
         int compositor_height = mapped_bottom > mapped_top ?
             (int)(mapped_bottom - mapped_top) : 0;
+        int visible_destination_height = bb10_media_visible_slot_height(
+                destination_y, destination_height, g_state.screen_height);
+        bool record_full_viewport = mapped_fullscreen;
         long long log_now = now_ms();
 
-        mapped_left = 0;
-        mapped_top = destination_y;
-        mapped_right = destination_width;
-        mapped_bottom = destination_y + destination_height;
-        if (g_state.screen_height > destination_y &&
-                mapped_bottom > g_state.screen_height)
-            mapped_bottom = g_state.screen_height;
-        if (shorts_viewport_last_log_ms <= 0 ||
-                log_now - shorts_viewport_last_log_ms >= 1000) {
-            shorts_viewport_last_log_ms = log_now;
-            app_log("GATE10_YOUTUBE_SHORTS_VIEWPORT_B269 compositor_slot=%d,%d/%dx%d viewport_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned marker=BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1",
-                    compositor_x, compositor_y,
-                    compositor_width, compositor_height,
-                    mapped_left, mapped_top,
-                    mapped_right - mapped_left,
-                    mapped_bottom - mapped_top);
+        if (visible_destination_height >= 2) {
+            mapped_left = 0;
+            mapped_top = destination_y;
+            mapped_right = destination_width;
+            mapped_bottom = destination_y + visible_destination_height;
+            mapped_fullscreen = false;
+            if (shorts_viewport_last_log_ms <= 0 ||
+                    log_now - shorts_viewport_last_log_ms >= 1000) {
+                shorts_viewport_last_log_ms = log_now;
+                app_log("GATE10_YOUTUBE_SHORTS_VIEWPORT_B269 compositor_slot=%d,%d/%dx%d visible_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned record_full_viewport=%d screen_height=%d marker=BB10_YOUTUBE_SHORTS_INTRINSIC_VISIBLE_CONTAIN_B269_R2",
+                        compositor_x, compositor_y,
+                        compositor_width, compositor_height,
+                        mapped_left, mapped_top,
+                        mapped_right - mapped_left,
+                        mapped_bottom - mapped_top,
+                        record_full_viewport ? 1 : 0,
+                        g_state.screen_height);
+            }
         }
     }
 
@@ -17515,9 +17521,8 @@ static bool browser_media_native_rebind_shorts_first_post(
         g_state.browser_webview_destination_height :
         (g_state.screen_height > 0 ? g_state.screen_height :
          BROWSER_DEFAULT_VIEW_WIDTH);
-    if (g_state.screen_height > destination_y &&
-            destination_y + destination_height > g_state.screen_height)
-        destination_height = g_state.screen_height - destination_y;
+    destination_height = bb10_media_visible_slot_height(destination_y,
+            destination_height, g_state.screen_height);
     if (destination_width < 2 || destination_height < 2)
         return false;
     snprintf(identifier, sizeof(identifier), "%s",

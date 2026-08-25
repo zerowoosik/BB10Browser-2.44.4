@@ -8,6 +8,29 @@ typedef enum {
     BB10_MEDIA_ASPECT_FIT_HEIGHT
 } bb10_media_aspect_fit_t;
 
+/* A translated WebView keeps its full native buffer height so page pixels are
+ * never rescaled when the compact browser chrome is visible.  The physical
+ * display clips the bottom of that buffer.  Native video must use the clipped
+ * visible height as its outer contain slot, otherwise a square or portrait
+ * frame can extend below the display even though its internal aspect math is
+ * correct. */
+static inline int bb10_media_visible_slot_height(
+        int slot_y, int slot_height, int screen_height)
+{
+    long long slot_bottom;
+
+    if (slot_y < 0 || slot_height <= 0)
+        return 0;
+    if (screen_height <= 0)
+        return slot_height;
+    if (slot_y >= screen_height)
+        return 0;
+    slot_bottom = (long long)slot_y + slot_height;
+    if (slot_bottom > screen_height)
+        return screen_height - slot_y;
+    return slot_height;
+}
+
 /* Fit a decoded video frame inside the DOM-requested Screen rectangle without
  * cropping or stretching. The caller retains ownership of the outer slot; the
  * returned rectangle is centered within it. Keeping this arithmetic free of

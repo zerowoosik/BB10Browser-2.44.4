@@ -3689,7 +3689,7 @@
                     }, 0);
                 }
                 nativeState.youtubeGeometryPolicy =
-                    'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1';
+                    'selected-flow-inline-page-fullscreen-shorts-intrinsic-visible-contain-swipe-b269-r2';
                 nativeState.youtubeControlsPolicy =
                     'youtube-page-controls-only-b267-r1';
                 installYouTubePageOwnedControls();
