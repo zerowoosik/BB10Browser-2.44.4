@@ -10254,6 +10254,8 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B263_HIDE reason=%s contract=%s',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=physical-hidden reason=%s sequence_floor=%u v8_state=%d',
+            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=invalid-after-trust-hidden sequence_floor=%u',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=regressive-after-trust-hidden publication=%u published_ms=%lld previous_ms=%lld sequence_floor=%u',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=ambiguous-after-trust-hidden publication=%u published_ms=%lld sequence_floor=%u',
@@ -10266,20 +10268,6 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
         )
-        if ($ExpectedBuildId -eq 268) {
-            $b266ReleaseGateLogs += @(
-                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=physical-follow reason=%s sequence_floor=%u v8_state=%d grace_ms=%d marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
-                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d watchdog_armed=%d marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
-                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=fresh geometry_ns=%llu floor_ns=%llu marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
-                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=boundary-noop-preserved offset_y=%.3f floor_y=%.3f marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
-                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=watchdog-hidden grace_ms=%d geometry_ns=%llu floor_ns=%llu marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1'
-            )
-        } else {
-            $b266ReleaseGateLogs += @(
-                'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=physical-hidden reason=%s sequence_floor=%u v8_state=%d',
-                'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d'
-            )
-        }
         foreach ($b264ReleaseGateLog in $b264ReleaseGateLogs) {
             if ($mainSourceText.IndexOf(
                     $b264ReleaseGateLog,
@@ -10689,8 +10677,6 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B263_HIDE reason=%s contract=%s',
-            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=physical-hidden reason=%s sequence_floor=%u v8_state=%d',
-            'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=invalid-after-trust-hidden sequence_floor=%u',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=regressive-after-trust-hidden publication=%u published_ms=%lld previous_ms=%lld sequence_floor=%u',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=ambiguous-after-trust-hidden publication=%u published_ms=%lld sequence_floor=%u',
@@ -10702,6 +10688,20 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
         )
+        if ($ExpectedBuildId -eq 268) {
+            $b266ReleaseGateLogs += @(
+                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=physical-follow reason=%s sequence_floor=%u v8_state=%d grace_ms=%d marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
+                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d watchdog_armed=%d marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
+                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=fresh geometry_ns=%llu floor_ns=%llu marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
+                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=boundary-noop-preserved offset_y=%.3f floor_y=%.3f marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
+                'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=watchdog-hidden grace_ms=%d geometry_ns=%llu floor_ns=%llu marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1'
+            )
+        } else {
+            $b266ReleaseGateLogs += @(
+                'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=physical-hidden reason=%s sequence_floor=%u v8_state=%d',
+                'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLL state=idle-recheck-begin-epoch reason=%s sequence_floor=%u v8_state=%d scrollbar_suppressed=%d'
+            )
+        }
         if ($ExpectedBuildId -eq 267 -or $ExpectedBuildId -eq 268) {
             $b266ReleaseGateLogs += @(
                 'GATE10_YOUTUBE_FULLSCREEN_NATIVE_SYNC_B267 active=%d dispatched=%d route_allowed=%d reason=%s action=state-witness-only',
