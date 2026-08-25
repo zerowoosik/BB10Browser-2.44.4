@@ -3358,6 +3358,17 @@
                     'width:100%!important;height:100%!important;' +
                     'background:transparent!important;' +
                     'transform:none!important;object-fit:contain!important;}' +
+                    /* BB10_YOUTUBE_SHORTS_FULL_HOLE_B269_R2: WebCore has no
+                     * decoder dimensions for the external mm-renderer plane
+                     * and keeps a 16:9 natural-size media hole even when the
+                     * Shorts element itself is 480x480. Fill only the
+                     * transparent compositor hole on Shorts. The app places
+                     * the real native window with decoder-derived contain
+                     * geometry, so picture pixels remain unstretched while
+                     * YouTube's controls continue to paint above the hole. */
+                    shortsCarouselScope +
+                        'video[data-bb10-youtube-native-video-b263="active"]{' +
+                    'object-fit:fill!important;}' +
                     /* BB10_YOUTUBE_WEBKIT_SHADOW_CONTROL_CSS_REMOVED_B267_R2:
                      * Q20 WebKit can apply display:none from its legacy media
                      * control pseudo-element selector to the video host after
