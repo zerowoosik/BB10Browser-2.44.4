@@ -20,7 +20,7 @@ $b266Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B266YouTubePageControlsScrollFullscreenBars.ps1'
 $expectedB266LineageSha256 =
     '97e09df607a5466d071f3b4a79ea1d416192896f803d533085a8e575ac118511'
-$pinnedAppCommit = 'ca3cd745f9df671b08d4996f4fe4f0fe0f255031'
+$pinnedAppCommit = '122b68402f3dd375a01b7e2da06c2a8e2503a6cb'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B269YouTubeShortsViewportSwipe.generated.ps1'
 $nestedGenerated = Join-Path $AppRoot `
