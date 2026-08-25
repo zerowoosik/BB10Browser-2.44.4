@@ -2499,7 +2499,7 @@ if ($ExpectedBuildId -ge 202) {
                         'BB10_YOUTUBE_SHORTS_CAROUSEL_BACKGROUND_CLEAR_B269_R1',
                         'var shortsCarouselScope =',
                         '.ytShortsCarouselCarouselItem.carousel-item',
-                        'background-color:#000!important;'
+                        'background-color:transparent!important;'
                     )
                 }
             } else {
@@ -8741,14 +8741,14 @@ if ($ExpectedBuildId -ge 262) {
             '8572d76bb9e1d62a21b0375bbab8d56202d8f5c6effbce7616632382f35f01c9'
         $splitYouTubeInjectedExpectedBytes = [long]93489
     } elseif ($ExpectedBuildId -eq 269) {
-        $splitIntegrationExpectedBytes = [long]215387
+        $splitIntegrationExpectedBytes = [long]215554
         $splitIntegrationExpectedSha256 =
-            '37d3eca99623edb311eb3061ebc34c0b98b8956909f11a5d9c3928cb4e68ac37'
+            'f65bb730a7d63fbc96b2dd64a18d757fa199e625b48d2ca46e9272376225842e'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]86723
+        $splitYouTubeOnlyExpectedBytes = [long]86890
         $splitYouTubeOnlyExpectedSha256 =
-            '93a4a6bba94833a8072a2e835d03577647abcb490bb37a7b1ca4a34dc7ed356b'
-        $splitYouTubeInjectedExpectedBytes = [long]94445
+            '91085370274ae3b855fac6150f8684d2b36d19a9810c6b9629f6fc2a7e9c7e7d'
+        $splitYouTubeInjectedExpectedBytes = [long]94612
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +

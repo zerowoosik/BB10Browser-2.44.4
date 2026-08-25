@@ -3210,11 +3210,13 @@
                      * aspect-contained in the visible viewport that poster
                      * looks like a second stretched frame above/below or at
                      * the sides. Keep the page's controls and carousel intact;
-                     * clear only that decorative item background. */
+                     * clear only that decorative item background and leave
+                     * its backing transparent so the enlarged native plane is
+                     * not re-masked to the stale 16:9 compositor hole. */
                     shortsCarouselScope +
                         '.ytShortsCarouselCarouselItem.carousel-item{' +
                     'background-image:none!important;' +
-                    'background-color:#000!important;}' +
+                    'background-color:transparent!important;}' +
                     /* BB10_YOUTUBE_PAGE_LAYOUT_OWNERSHIP_B267_R1: expose only
                      * the selected native-video surface. YouTube keeps sole
                      * ownership of the outer slot height, control host,
