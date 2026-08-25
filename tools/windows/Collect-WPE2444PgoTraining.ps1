@@ -2548,7 +2548,6 @@ function New-RunSettings {
         'interaction-metrics' = 'off'
         'memory-pressure-trace' = 'off'
         'jsc-compile-report' = 'off'
-        'sampling-profiler' = 'off'
         'jsc-jit' = if ($JitPolicy -ceq 'hot-baseline') {
             'baseline'
         }

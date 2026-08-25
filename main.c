@@ -176,7 +176,7 @@
 #define CONTENT_FILTER_STRONG_RULES_FILE "assets/content-blocker-firstparty.json"
 #define CONTENT_FILTER_STRONG_IDENTIFIER "bb10browser-firstparty-20260802-v1"
 #define NAVER_TELEMETRY_FILTER_RULES_FILE "assets/naver-telemetry-blocker.json"
-#define NAVER_TELEMETRY_FILTER_IDENTIFIER "bb10browser-naver-telemetry-20260805-v1"
+#define NAVER_TELEMETRY_FILTER_IDENTIFIER "bb10browser-naver-telemetry-20260825-v2"
 #define CONTENT_FILTER_USER_FILE LOG_DIR "/content-filter-user.txt"
 #define WEBFONT_FILTER_RULES_FILE "assets/webfont-blocker.json"
 #define WEBFONT_FILTER_IDENTIFIER "bb10browser-webfont-v2"
@@ -2304,7 +2304,6 @@ static bool build_diagnostic_profile_lookup(const char *key,
         "mimalloc-collect",
         "network-trace",
         "performance-probe",
-        "sampling-profiler",
         "slack-captcha-probe",
         "slow-script-telemetry",
         "startup-timing",
@@ -5094,34 +5093,6 @@ static void configure_wpe_child_environment(void)
                 report_source ? report_source : "default-off");
     }
     {
-        /* b136: JSC sampling profiler switch. The engine carries
-         * ENABLE_SAMPLING_PROFILER since the sampling-profiler-v1 lineage but
-         * the runtime default stays off. With a path set, every VM registers
-         * an atexit dump (VM.cpp registerForReportAtExit), so the report
-         * survives the SIGTERM-driven harness stop as long as the WebProcess
-         * leaves through exit(). Output lands in
-         * /dev/shmem/JSCSampilingProfile-*.txt (the filename typo is
-         * upstream's). Diagnostic only - never ship enabled. */
-        char profiler_buf[16];
-        const char *profiler_source = NULL;
-        bool profiler_on = false;
-
-        if (read_config_text(LOG_DIR "/sampling-profiler.txt",
-                    "data/sampling-profiler.txt",
-                    profiler_buf, sizeof(profiler_buf), &profiler_source))
-            profiler_on = browser_text_is_true(profiler_buf);
-        if (profiler_on) {
-            setenv("JSC_useSamplingProfiler", "true", 1);
-            setenv("JSC_samplingProfilerPath", "/dev/shmem", 1);
-        } else {
-            unsetenv("JSC_useSamplingProfiler");
-            unsetenv("JSC_samplingProfilerPath");
-        }
-        app_log("GATE8_SAMPLING_PROFILER enabled=%d path=/dev/shmem source=%s",
-                profiler_on ? 1 : 0,
-                profiler_source ? profiler_source : "default-off");
-    }
-    {
         /*
          * Keep GC controls explicit and reversible for Worker A/B tests, but
          * preserve JSC's platform defaults unless the operator selects on/off
@@ -6677,9 +6648,9 @@ static void configure_wpe_child_environment(void)
         char prepaint_max_buf[32];
         const char *prepaint_mid_source = NULL;
         const char *prepaint_max_source = NULL;
-        long prepaint_viewports = 3;
-        long prepaint_viewports_mid = 6;
-        long prepaint_viewports_max = 10;
+        long prepaint_viewports = 2;
+        long prepaint_viewports_mid = 4;
+        long prepaint_viewports_max = 6;
         static char prepaint_env[16];
         static char prepaint_mid_env[16];
         static char prepaint_max_env[16];
@@ -6726,9 +6697,9 @@ static void configure_wpe_child_environment(void)
         app_log("GATE9_IDLE_PREPAINT viewports=%ld/%ld/%ld interval_ms=50-fixed sources=%s,%s,%s policy=post-load-adaptive-extent-bounded-work",
                 prepaint_viewports, prepaint_viewports_mid,
                 prepaint_viewports_max,
-                prepaint_source ? prepaint_source : "default-3",
-                prepaint_mid_source ? prepaint_mid_source : "default-6",
-                prepaint_max_source ? prepaint_max_source : "default-10");
+                prepaint_source ? prepaint_source : "default-2",
+                prepaint_mid_source ? prepaint_mid_source : "default-4",
+                prepaint_max_source ? prepaint_max_source : "default-6");
     }
     {
         char retention_buf[32];
@@ -9434,7 +9405,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
         { "ram-http-cache", "on" },
         { "ram-http-cache-model", "web-browser" },
         { "ram-http-cache-persist", "off" },
-        { "sampling-profiler", "off" },
         { "settling-page-animation-frame-ms", "16" },
         { "slack-captcha-probe", "off" },
         { "slack-ua", "supported-safari" },

@@ -1786,7 +1786,6 @@ try {
                 'interaction-metrics',
                 'memory-pressure-trace',
                 'jsc-compile-report',
-                'sampling-profiler',
                 'startup-smoke',
                 'nettle-benchmark',
                 'gl-repro')) {

@@ -22,5 +22,13 @@
       "if-domain": ["*naver.com"]
     },
     "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://ngage-nudge-sdk\\.io\\.naver\\.com/",
+      "resource-type": ["script", "raw"],
+      "if-domain": ["*naver.com"]
+    },
+    "action": { "type": "block" }
   }
 ]
