@@ -8744,14 +8744,14 @@ if ($ExpectedBuildId -ge 262) {
             '8572d76bb9e1d62a21b0375bbab8d56202d8f5c6effbce7616632382f35f01c9'
         $splitYouTubeInjectedExpectedBytes = [long]93489
     } elseif ($ExpectedBuildId -eq 269) {
-        $splitIntegrationExpectedBytes = [long]216339
+        $splitIntegrationExpectedBytes = [long]228666
         $splitIntegrationExpectedSha256 =
-            '6f353243ca17c7dcdfd407f55b159ddcc56bf177178123881b7b0f2a555f4f24'
+            'e93ae65bbaf32c2ced4b59d620802bd106c19b6d6c85a61307a5292c46b3eadd'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]87675
+        $splitYouTubeOnlyExpectedBytes = [long]100002
         $splitYouTubeOnlyExpectedSha256 =
-            '97c34284c69ed4d243eb75e6cd85f48bbf78f2731fb9879d5187314956390217'
-        $splitYouTubeInjectedExpectedBytes = [long]95397
+            '4f3bdd1c5ab3be0b209d17d230dd5c4e2f666da0c8fd0a3867202dfa89327ae7'
+        $splitYouTubeInjectedExpectedBytes = [long]107724
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -9195,9 +9195,17 @@ if ($ExpectedBuildId -ge 262) {
                 $splitYouTubeRequiredTokens += @(
                     'BB10_YOUTUBE_SHORTS_CAROUSEL_BACKGROUND_CLEAR_B269_R1',
                     'BB10_YOUTUBE_SHORTS_FULL_HOLE_B269_R2',
+                    'BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3',
                     'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1',
                     'var shortsCarouselScope =',
-                    '.ytShortsCarouselCarouselItem.carousel-item'
+                    '.ytShortsCarouselCarouselItem.carousel-item',
+                    'function installYouTubeShortsPageNavigationFallback() {',
+                    'raw-swipe-first-youtube-a11y-nav-fallback',
+                    '.ytShortsCarouselShortsA11yNavButton',
+                    'identity.videoId !== originalVideoId',
+                    'data-bb10-youtube-shorts-swipe-owner',
+                    'installYouTubeShortsPageNavigationFallback();',
+                    'button.click();'
                 )
             } else {
                 $splitYouTubeRequiredTokens +=

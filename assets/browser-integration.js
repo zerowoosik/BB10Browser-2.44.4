@@ -1831,6 +1831,287 @@
             return youtubePlaybackIdentity().kind;
         }
 
+        /* BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3: current YouTube
+         * mobile exposes its own previous/next Shorts commands as the two
+         * buttons in .ytShortsCarouselShortsA11yNav. Old WPE receives and
+         * forwards a real vertical touch sequence, but the current carousel
+         * sometimes ignores that sequence even though page touch listeners
+         * still observe it. Preserve YouTube's ownership: first allow the
+         * untouched page gesture to navigate; only when the exact Shorts ID
+         * remains unchanged after the settle window click YouTube's existing
+         * previous/next accessibility button. This creates no control,
+         * intercepts no event, changes no URL directly, and never calls a
+         * media or fullscreen method. */
+        function installYouTubeShortsPageNavigationFallback() {
+            if (!isYouTubeHost || window.top !== window ||
+                    window.__bb10YouTubeShortsSwipeFallback)
+                return;
+
+            var MARKER = 'BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3';
+            var BUTTON_SELECTOR =
+                '.ytShortsCarouselShortsA11yNavButton';
+            var MIN_VERTICAL_DISTANCE = 80;
+            var VERTICAL_DOMINANCE = 1.25;
+            var FALLBACK_DELAY_MS = 700;
+            var tracking = null;
+            var swipeGeneration = 0;
+            var navigationSignalGeneration = 0;
+            var state = {
+                version: 1,
+                marker: MARKER,
+                policy: 'raw-swipe-first-youtube-a11y-nav-fallback',
+                installed: true,
+                owner: 'youtube-existing-a11y-nav-button',
+                stage: 'idle',
+                direction: 'none',
+                routeKey: '',
+                candidates: 0,
+                nativeNavigations: 0,
+                fallbackAttempts: 0,
+                fallbackClicks: 0,
+                fallbackNavigations: 0,
+                blockedButtons: 0,
+                buttonCount: 0,
+                lastButtonIndex: -1,
+                controlsCreated: 0,
+                mediaMethodCalls: 0,
+                fullscreenMethodCalls: 0
+            };
+            window.__bb10YouTubeShortsSwipeFallback = state;
+
+            function publish(stage) {
+                var root = documentRef.documentElement;
+                state.stage = stage;
+                if (!root)
+                    return;
+                try {
+                    root.setAttribute(
+                        'data-bb10-youtube-shorts-swipe-fallback', stage);
+                    root.setAttribute(
+                        'data-bb10-youtube-shorts-swipe-marker', MARKER);
+                    root.setAttribute(
+                        'data-bb10-youtube-shorts-swipe-direction',
+                        state.direction);
+                    root.setAttribute(
+                        'data-bb10-youtube-shorts-swipe-counts',
+                        String(state.candidates) + ',' +
+                        String(state.nativeNavigations) + ',' +
+                        String(state.fallbackAttempts) + ',' +
+                        String(state.fallbackClicks) + ',' +
+                        String(state.fallbackNavigations));
+                    root.setAttribute(
+                        'data-bb10-youtube-shorts-swipe-owner',
+                        state.owner);
+                } catch (ignorePublish) {}
+            }
+
+            function touchWithIdentifier(list, identifier) {
+                if (!list)
+                    return null;
+                for (var index = 0; index < list.length; index++) {
+                    if (identifier === null ||
+                            typeof list[index].identifier === 'undefined' ||
+                            list[index].identifier === identifier)
+                        return list[index];
+                }
+                return null;
+            }
+
+            function cancelTracking(stage) {
+                tracking = null;
+                swipeGeneration++;
+                publish(stage);
+            }
+
+            function currentButtons() {
+                try {
+                    return documentRef.querySelectorAll(BUTTON_SELECTOR);
+                } catch (ignoreButtons) {
+                    return [];
+                }
+            }
+
+            function buttonDisabled(button) {
+                try {
+                    return !button || button.disabled === true ||
+                        button.hasAttribute('disabled') ||
+                        button.getAttribute('aria-disabled') === 'true';
+                } catch (ignoreDisabled) {
+                    return true;
+                }
+            }
+
+            function observeNavigation(originalVideoId, generation,
+                    fallbackClicked, attempt) {
+                if (generation !== swipeGeneration)
+                    return;
+                var identity = youtubePlaybackIdentity();
+                state.routeKey = identity.key;
+                if (identity.kind === 'shorts' && identity.videoId &&
+                        identity.videoId !== originalVideoId) {
+                    if (fallbackClicked)
+                        state.fallbackNavigations++;
+                    else
+                        state.nativeNavigations++;
+                    publish(fallbackClicked ?
+                        'fallback-navigation-observed' :
+                        'page-navigation-observed');
+                    return;
+                }
+                if (!fallbackClicked || attempt >= 5) {
+                    publish(fallbackClicked ?
+                        'fallback-navigation-timeout' :
+                        'page-navigation-pending');
+                    return;
+                }
+                window.setTimeout(function () {
+                    observeNavigation(originalVideoId, generation, true,
+                        attempt + 1);
+                }, attempt < 2 ? 180 : 360);
+            }
+
+            function usePageNavigationFallback(originalVideoId, direction,
+                    generation, signalGeneration, signalWaits) {
+                if (generation !== swipeGeneration)
+                    return;
+                var identity = youtubePlaybackIdentity();
+                state.routeKey = identity.key;
+                if (identity.kind !== 'shorts' || !identity.videoId ||
+                        identity.videoId !== originalVideoId) {
+                    state.nativeNavigations++;
+                    publish('page-navigation-observed');
+                    return;
+                }
+                if (navigationSignalGeneration !== signalGeneration &&
+                        signalWaits < 2) {
+                    publish('page-navigation-settling');
+                    window.setTimeout(function () {
+                        usePageNavigationFallback(originalVideoId, direction,
+                            generation, navigationSignalGeneration,
+                            signalWaits + 1);
+                    }, 400);
+                    return;
+                }
+
+                state.fallbackAttempts++;
+                var buttons = currentButtons();
+                state.buttonCount = Number(buttons.length || 0);
+                var buttonIndex = direction === 'next' ? 1 : 0;
+                state.lastButtonIndex = buttonIndex;
+                var button = buttons.length > buttonIndex ?
+                    buttons[buttonIndex] : null;
+                if (buttonDisabled(button) ||
+                        typeof button.click !== 'function') {
+                    state.blockedButtons++;
+                    publish(button ? 'youtube-button-disabled' :
+                        'youtube-button-missing');
+                    return;
+                }
+                try {
+                    button.click();
+                    state.fallbackClicks++;
+                    publish('youtube-button-click-' + direction);
+                    window.setTimeout(function () {
+                        observeNavigation(originalVideoId, generation, true,
+                            0);
+                    }, 120);
+                } catch (ignoreClick) {
+                    publish('youtube-button-click-error');
+                }
+            }
+
+            function onTouchStart(event) {
+                var identity = youtubePlaybackIdentity();
+                if (identity.kind !== 'shorts' || !identity.videoId ||
+                        !event.touches || event.touches.length !== 1) {
+                    tracking = null;
+                    return;
+                }
+                swipeGeneration++;
+                var touch = event.touches[0];
+                tracking = {
+                    identifier: typeof touch.identifier === 'undefined' ?
+                        null : touch.identifier,
+                    startX: Number(touch.clientX || 0),
+                    startY: Number(touch.clientY || 0),
+                    currentX: Number(touch.clientX || 0),
+                    currentY: Number(touch.clientY || 0),
+                    videoId: identity.videoId,
+                    routeKey: identity.key
+                };
+                state.routeKey = identity.key;
+                publish('tracking');
+            }
+
+            function onTouchMove(event) {
+                if (!tracking)
+                    return;
+                var touch = touchWithIdentifier(event.touches,
+                    tracking.identifier);
+                if (!touch)
+                    return;
+                tracking.currentX = Number(touch.clientX || 0);
+                tracking.currentY = Number(touch.clientY || 0);
+            }
+
+            function onTouchEnd(event) {
+                if (!tracking)
+                    return;
+                var completed = tracking;
+                var touch = touchWithIdentifier(event.changedTouches,
+                    completed.identifier);
+                tracking = null;
+                if (touch) {
+                    completed.currentX = Number(touch.clientX || 0);
+                    completed.currentY = Number(touch.clientY || 0);
+                }
+                var deltaX = completed.currentX - completed.startX;
+                var deltaY = completed.currentY - completed.startY;
+                if (Math.abs(deltaY) < MIN_VERTICAL_DISTANCE ||
+                        Math.abs(deltaY) <
+                            Math.abs(deltaX) * VERTICAL_DOMINANCE) {
+                    publish('gesture-ignored');
+                    return;
+                }
+                var identity = youtubePlaybackIdentity();
+                if (identity.kind !== 'shorts' ||
+                        identity.videoId !== completed.videoId) {
+                    state.nativeNavigations++;
+                    publish('page-navigation-observed');
+                    return;
+                }
+                var direction = deltaY < 0 ? 'next' : 'previous';
+                var generation = ++swipeGeneration;
+                var signalGeneration = navigationSignalGeneration;
+                state.direction = direction;
+                state.candidates++;
+                publish('waiting-for-youtube-' + direction);
+                window.setTimeout(function () {
+                    usePageNavigationFallback(completed.videoId, direction,
+                        generation, signalGeneration, 0);
+                }, FALLBACK_DELAY_MS);
+            }
+
+            function onTouchCancel() {
+                if (tracking)
+                    cancelTracking('gesture-cancelled');
+            }
+
+            function navigationSignalled() {
+                navigationSignalGeneration++;
+            }
+
+            documentRef.addEventListener('touchstart', onTouchStart, true);
+            documentRef.addEventListener('touchmove', onTouchMove, true);
+            documentRef.addEventListener('touchend', onTouchEnd, true);
+            documentRef.addEventListener('touchcancel', onTouchCancel, true);
+            documentRef.addEventListener('yt-navigate-start',
+                navigationSignalled, true);
+            window.addEventListener('popstate', navigationSignalled, false);
+            window.addEventListener('hashchange', navigationSignalled, false);
+            publish('idle');
+        }
+
         /* BB10_YOUTUBE_PROGRESSIVE_DOCUMENT_START_R2: this gate must run
          * before the GStreamer/WebCore fast return below. B245 placed the
          * same mutation after that return, so it was present in the BAR but
@@ -2841,6 +3122,7 @@
         }
 
         installYouTubeFullscreenStateSync();
+        installYouTubeShortsPageNavigationFallback();
 
         /* E10 uses WebCore's ordinary GStreamer HTMLMediaElement backend.
          * Do not disable MSE, rewrite video geometry, replace media methods,
