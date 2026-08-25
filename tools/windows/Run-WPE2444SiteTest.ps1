@@ -1006,18 +1006,25 @@ function Get-ProcessAttributionSummary {
                 total_seconds = [double]$record.total_seconds
             })
     }
-    $uiCpu = [double](($attributedCpu.ToArray() |
-        Where-Object { $_.role -ceq 'ui' } |
-        Measure-Object total_seconds -Sum).Sum)
-    $networkCpu = [double](($attributedCpu.ToArray() |
-        Where-Object { $_.role -ceq 'network' } |
-        Measure-Object total_seconds -Sum).Sum)
-    $webCpu = [double](($attributedCpu.ToArray() |
-        Where-Object { $_.role -ceq 'web' } |
-        Measure-Object total_seconds -Sum).Sum)
-    $siteWebCpu = [double](($attributedCpu.ToArray() |
-        Where-Object { $_.pid -in $siteWebPids } |
-        Measure-Object total_seconds -Sum).Sum)
+    $uiCpu = 0.0
+    $networkCpu = 0.0
+    $webCpu = 0.0
+    $siteWebCpu = 0.0
+    foreach ($record in @($attributedCpu.ToArray())) {
+        $totalSeconds = [double]$record.total_seconds
+        if ($record.role -ceq 'ui') {
+            $uiCpu += $totalSeconds
+        }
+        elseif ($record.role -ceq 'network') {
+            $networkCpu += $totalSeconds
+        }
+        elseif ($record.role -ceq 'web') {
+            $webCpu += $totalSeconds
+        }
+        if ($record.pid -in $siteWebPids) {
+            $siteWebCpu += $totalSeconds
+        }
+    }
     $auxiliaryWebCpu = [Math]::Max(0.0, $webCpu - $siteWebCpu)
     $browserCpu = $uiCpu + $webCpu + $networkCpu
 
@@ -1167,6 +1174,18 @@ if ($AttributionSelfTest) {
                 }).Count -ne 1) {
         throw 'Attribution self-test incomplete CPU acceptance mismatch'
     }
+    $emptyCpu = [pscustomobject]@{ Records = @(); Errors = @() }
+    $emptyCpuSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $fixtureLifecycle -CpuEvidence $emptyCpu `
+        -FinalInventory $fixtureInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    if ($emptyCpuSummary.complete -or
+            @($emptyCpuSummary.failure_reasons | Where-Object {
+                    $_ -ceq 'final-cpu-row-missing:ui:100'
+                }).Count -ne 1 -or
+            [double]$emptyCpuSummary.cpu_seconds.browser_total -ne 0.0) {
+        throw 'Attribution self-test empty CPU acceptance mismatch'
+    }
     $missingCachedCpu = Convert-CpuUsageEvidence `
         -Lines @($fixtureCpuLines | Where-Object {
                 $_ -cnotmatch '^102,'
@@ -1225,7 +1244,7 @@ if ($AttributionSelfTest) {
                 }).Count -ne 1) {
         throw 'Attribution self-test stopped UI acceptance mismatch'
     }
-    "WPE2444_SITE_TEST_ATTRIBUTION_SELF_TEST_OK inventory=$($fixtureInventory.Count) cpu=$($fixtureCpu.Records.Count) phases=$($fixtureSummary.phase_pid_map.Count) negative_cases=5"
+    "WPE2444_SITE_TEST_ATTRIBUTION_SELF_TEST_OK inventory=$($fixtureInventory.Count) cpu=$($fixtureCpu.Records.Count) phases=$($fixtureSummary.phase_pid_map.Count) negative_cases=6"
     return
 }
 
