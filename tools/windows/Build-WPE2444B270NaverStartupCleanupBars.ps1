@@ -18,7 +18,7 @@ $b269Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B269YouTubeShortsViewportSwipeBars.ps1'
 $expectedB269LineageSha256 =
     '2bccff792ee6f129d465ddc18694df33b2a7e4d22e3b144f739e56d57f44cdc0'
-$pinnedAppCommit = '2f4a36303cac580a55fc1ea90672f0a859046fe3'
+$pinnedAppCommit = '419dbee6a206b00be367cbc2c78c8ee36575d04e'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B270NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
