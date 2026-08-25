@@ -10355,7 +10355,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 269) {
-            [long]1322739
+            [long]1328931
         } elseif ($ExpectedBuildId -eq 268) {
             [long]1309282
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10364,7 +10364,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 269) {
-            'dedfc0ad7788ee7b2b346fda0b35e9adbef95a805c7feff0870b9c7c64ea87a3'
+            '39c67b8fd3fe46c41d408ca35806ea7f736c7ec2558ef099065b31d7914bdb18'
         } elseif ($ExpectedBuildId -eq 268) {
             '84acc1260b2c6419972cace5dd694774982dbb1caee0e52ed455ffa63385b218'
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10389,7 +10389,6 @@ if ($ExpectedBuildId -ge 262) {
             'scroll=v8-unseen-open,trusted-offset-clipped,wait-fresh-invalid-regressive+',
             'resume=slot-generation+window-sequence+monotonic-order|',
             'non-youtube-transition=fresh-replay-fence|',
-            'first-post=diagnostic-slot-lifetime,visibility-gate=none|',
             'MEDIA_NATIVE_SCROLLBAR_UNSEEN = 0,',
             'MEDIA_NATIVE_SCROLLBAR_TRUSTED,',
             'MEDIA_NATIVE_SCROLLBAR_WAIT_FRESH',
@@ -10412,18 +10411,21 @@ if ($ExpectedBuildId -ge 262) {
         )
         if ($ExpectedBuildId -eq 269) {
             $b266MainRequiredTokens += @(
+                'first-post=diagnostic-general+shorts-id-change-rebind|',
                 'physical-follow-preserve-v8+fresh-geometry-watchdog-180ms+',
                 'idle-recheck-begin-epoch|',
                 'event=YOUTUBE_ACCEPTANCE_DRIVER_B269 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned watch-scroll=wpe-axis shorts-swipe=wpe-touch release=absent'
             )
         } elseif ($ExpectedBuildId -eq 268) {
             $b266MainRequiredTokens += @(
+                'first-post=diagnostic-slot-lifetime,visibility-gate=none|',
                 'physical-follow-preserve-v8+fresh-geometry-watchdog-180ms+',
                 'idle-recheck-begin-epoch|',
                 'event=YOUTUBE_ACCEPTANCE_DRIVER_B268 installed=%d frames=top activation=exact-query routes=watch+shorts controls=page-owned scroll=wpe-axis release=absent'
             )
         } else {
             $b266MainRequiredTokens += @(
+                'first-post=diagnostic-slot-lifetime,visibility-gate=none|',
                 'physical-hide-preserve-v8+idle-recheck-begin-epoch|',
                 'event=YOUTUBE_ACCEPTANCE_DRIVER_B266 installed=%d frames=top activation=exact-query controls=page-owned release=absent'
             )
@@ -10525,12 +10527,17 @@ if ($ExpectedBuildId -ge 262) {
                     $b266MainRequiredTokens += @(
                         'BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1',
                         'BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
+                        'BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1',
                         'BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
                         'youtube_identity.kind == YOUTUBE_PLAYBACK_SHORTS',
                         'shorts_raw_vertical',
                         "if(route==='shorts'&&['shorts-play','shorts-swipe-cycle'].indexOf(a)<0)return;",
                         'function waitShortsId(original,returning,n,done)',
                         'browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)',
+                        'browser_media_native_rebind_shorts_first_post(',
+                        'g_media_native_shorts_rebind_pending',
+                        'generation <= g_media_native_geometry_slot_generation_floor',
+                        'youtube-shorts-first-post-rebind',
                         "stage('shorts-next-playing-hold');setTimeout(function(){stage('shorts-previous-requested');",
                         'now_ms() + 30000'
                     )
@@ -10749,7 +10756,6 @@ if ($ExpectedBuildId -ge 262) {
 
         $b266ReleaseGateLogs = @(
             'GATE10_MEDIA_FAIL_CLOSED_B263 enabled=%d contract=%s',
-            'GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B263_HIDE reason=%s contract=%s',
             'GATE10_MEDIA_FAIL_CLOSED_B264_SCROLLBAR state=invalid-after-trust-hidden sequence_floor=%u',
@@ -10763,6 +10769,13 @@ if ($ExpectedBuildId -ge 262) {
             'GATE10_WEBCORE_MEDIA_WINDOW_REGISTER window=%p id=%s slot=%d generation=%llu selected=%d first_post=%d duplicate=0 visibility_gate=none policy=b264',
             'GATE10_MEDIA_BRIDGE registered=0 connected=0 backend=webcore-qnx-mmrenderer geometry=texturemapper-shmem javascript_playback_bridge=off'
         )
+        if ($ExpectedBuildId -eq 269) {
+            $b266ReleaseGateLogs +=
+                'GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-general+shorts-id-change-rebind contract=%s'
+        } else {
+            $b266ReleaseGateLogs +=
+                'GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s'
+        }
         if ($ExpectedBuildId -eq 268 -or $ExpectedBuildId -eq 269) {
             $b266ReleaseGateLogs += @(
                 'GATE10_MEDIA_SCROLL_FOLLOW_B268 state=physical-follow reason=%s sequence_floor=%u v8_state=%d grace_ms=%d marker=BB10_YOUTUBE_PHYSICAL_SCROLL_NATIVE_FOLLOW_B268_R1',
@@ -10775,7 +10788,10 @@ if ($ExpectedBuildId -ge 262) {
                 $b266ReleaseGateLogs += @(
                     'GATE10_YOUTUBE_SHORTS_VIEWPORT_B269 compositor_slot=%d,%d/%dx%d viewport_slot=%lld,%lld/%lldx%lld source_aspect=decoder-owned marker=BB10_YOUTUBE_SHORTS_VIEWPORT_CONTAIN_B269_R1',
                     'GATE9_YOUTUBE_SHORTS_TOUCH_BEGIN id=%d origin=%d,%d axis=vertical transport=wpe-touch marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
-                    'GATE9_YOUTUBE_SHORTS_TOUCH_END id=%d web=%d,%d axis=vertical moves_dispatched=%u moves_coalesced=%u interval_ms=%d marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1'
+                    'GATE9_YOUTUBE_SHORTS_TOUCH_END id=%d web=%d,%d axis=vertical moves_dispatched=%u moves_coalesced=%u interval_ms=%d marker=BB10_YOUTUBE_SHORTS_RAW_VERTICAL_SWIPE_B269_R1',
+                    'GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=expired marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1',
+                    'GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=apply-failed window=%p id=%s generation=%llu marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1',
+                    'GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=accepted applied=%d window=%p id=%s generation=%llu floor=%llu slot=%d,%d/%dx%d aspect_resolved=%d marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1'
                 )
             }
         } else {

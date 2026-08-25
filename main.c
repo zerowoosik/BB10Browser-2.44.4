@@ -1234,9 +1234,11 @@ static long long g_media_screen_aspect_probe_due_ms;
  * TextureMapper geometry decides whether any of the player remains onscreen.
  * Physical input keeps the last valid plane visible while post-input
  * compositor publications move and clip it. A bounded watchdog still closes
- * the plane if WebCore stops publishing geometry. Screen POST is lifetime
- * diagnostics only: QNX reports the child window's first post, not decoded
- * video frames. */
+ * the plane if WebCore stops publishing geometry. Screen POST remains
+ * lifetime diagnostics except for a bounded Shorts-to-Shorts identity
+ * replacement: the first post of a newer registered media generation may
+ * rebind the already validated full Shorts viewport when WebCore publishes no
+ * new geometry record for its unchanged 480x480 layer. */
 #define MEDIA_NATIVE_SCROLLBAR_POLL_MS 40
 #define MEDIA_NATIVE_SCROLL_FOLLOW_GRACE_MS 180
 static const char g_media_native_fail_closed_contract[] =
@@ -1249,7 +1251,7 @@ static const char g_media_native_fail_closed_contract[] =
     "idle-recheck-begin-epoch|"
     "resume=slot-generation+window-sequence+monotonic-order|"
     "non-youtube-transition=fresh-replay-fence|"
-    "first-post=diagnostic-slot-lifetime,visibility-gate=none|"
+    "first-post=diagnostic-general+shorts-id-change-rebind|"
     "fullscreen=trusted-slot-snapshot-promote+same-slot-restore+"
     "fullrect-refresh-allowed+fallback-fresh";
 typedef enum {
@@ -1269,6 +1271,9 @@ static unsigned int g_media_native_geometry_sequence_floor;
 static char g_media_native_geometry_window_id_floor[
     BB10_QNX_MEDIA_WINDOW_ID_MAX];
 static uint64_t g_media_native_geometry_slot_generation_floor;
+static bool g_media_native_shorts_rebind_pending;
+static long long g_media_native_shorts_rebind_deadline_ms;
+static char g_media_native_shorts_rebind_video_id[129];
 static bool g_media_native_non_youtube_wait_fresh_geometry;
 static int g_media_scrollbar_state_fd = -1;
 static long long g_media_native_scrollbar_poll_due_ms;
@@ -16044,6 +16049,8 @@ static bool browser_media_apply_screen_window(const char *reason)
     int aspect_width = 0;
     int aspect_height = 0;
     bool deferred_placeholder = false;
+    bool shorts_first_post_rebind = reason &&
+        strcmp(reason, "youtube-shorts-first-post-rebind") == 0;
     bb10_media_aspect_fit_t aspect_fit = BB10_MEDIA_ASPECT_INVALID;
     const char *aspect_name = "unavailable";
 
@@ -16071,7 +16078,8 @@ static bool browser_media_apply_screen_window(const char *reason)
          * that placeholder; a genuinely square video is then still allowed. */
         deferred_placeholder = aspect_width == 720 && aspect_height == 720 &&
             slot_size[0] > 0 && slot_size[1] > 0 &&
-            slot_size[0] != slot_size[1] &&
+            (slot_size[0] != slot_size[1] ||
+             shorts_first_post_rebind) &&
             g_media_screen_aspect_probe_count < 10;
         g_media_screen_aspect_resolved = aspect_width > 0 &&
             aspect_height > 0 && !deferred_placeholder;
@@ -16557,7 +16565,7 @@ static void browser_media_native_gate_reset(const char *reason)
     g_media_geometry_observed_sequence = 0;
     g_media_geometry_observed_window_id[0] = '\0';
     g_media_geometry_observed_monotonic_ns = 0;
-    app_log("GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-slot-lifetime contract=%s",
+    app_log("GATE10_MEDIA_FAIL_CLOSED_B264_RESET reason=%s youtube=%d route_allowed=%d sequence_floor=%u scrollbar=%s first_posts=diagnostic-general+shorts-id-change-rebind contract=%s",
             reason ? reason : "unknown",
             browser_url_is_youtube_document_host(
                 g_state.browser_committed_url) ? 1 : 0,
@@ -16581,9 +16589,22 @@ static void browser_media_native_route_transition(const char *old_url,
     bool identity_changed = old_valid != new_valid ||
         (old_valid && !browser_youtube_playback_identity_equal(
             &old_identity, &new_identity));
+    bool shorts_to_shorts = old_valid && new_valid &&
+        old_identity.kind == YOUTUBE_PLAYBACK_SHORTS &&
+        new_identity.kind == YOUTUBE_PLAYBACK_SHORTS;
 
     if (identity_changed) {
         browser_media_native_gate_reset(reason);
+        g_media_native_shorts_rebind_pending = shorts_to_shorts;
+        g_media_native_shorts_rebind_deadline_ms = shorts_to_shorts ?
+            now_ms() + 30000 : 0;
+        if (shorts_to_shorts) {
+            snprintf(g_media_native_shorts_rebind_video_id,
+                    sizeof(g_media_native_shorts_rebind_video_id), "%s",
+                    new_identity.video_id);
+        } else {
+            g_media_native_shorts_rebind_video_id[0] = '\0';
+        }
         g_media_native_non_youtube_wait_fresh_geometry =
             old_valid && !new_youtube_document;
         app_log("GATE10_MEDIA_FAIL_CLOSED_B263_IDENTITY changed=1 old_kind=%d new_kind=%d reason=%s",
@@ -16932,6 +16953,11 @@ static void browser_media_native_accept_geometry_record(
     if (!visible || !g_media_native_wait_fresh_geometry)
         return;
     g_media_native_wait_fresh_geometry = false;
+    if (g_media_native_shorts_rebind_pending) {
+        g_media_native_shorts_rebind_pending = false;
+        g_media_native_shorts_rebind_deadline_ms = 0;
+        g_media_native_shorts_rebind_video_id[0] = '\0';
+    }
     app_log("GATE10_MEDIA_FAIL_CLOSED_B263_FRESH accepted=1 sequence=%u floor=%u timestamp_ns=%llu fullscreen=%d",
             record->sequence, g_media_native_geometry_sequence_floor,
             (unsigned long long)record->monotonicNanoseconds,
@@ -17440,6 +17466,110 @@ static void browser_media_screen_metrics_close(screen_window_t window)
 }
 #endif
 
+static bool browser_media_native_rebind_shorts_first_post(
+        screen_window_t window, int index)
+{
+    youtube_playback_identity_t identity;
+    uint64_t generation;
+    uint64_t accepted_ns;
+    long long now;
+    int destination_y;
+    int destination_width;
+    int destination_height;
+    bool applied;
+    char identifier[BB10_QNX_MEDIA_WINDOW_ID_MAX];
+
+    if (!g_media_native_shorts_rebind_pending || !window || index < 0 ||
+            index >= MEDIA_WINDOW_SLOT_COUNT)
+        return false;
+    now = now_ms();
+    if (now > g_media_native_shorts_rebind_deadline_ms) {
+        app_log("GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=expired marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1");
+        g_media_native_shorts_rebind_pending = false;
+        g_media_native_shorts_rebind_deadline_ms = 0;
+        g_media_native_shorts_rebind_video_id[0] = '\0';
+        return false;
+    }
+    if (!g_media_native_wait_fresh_geometry ||
+            !g_state.browser_navigator_active ||
+            g_state.browser_page_suspended ||
+            g_state.browser_engine_parked ||
+            g_element_fullscreen_active ||
+            !browser_url_youtube_playback_identity(
+                g_state.browser_committed_url, &identity) ||
+            identity.kind != YOUTUBE_PLAYBACK_SHORTS ||
+            strcmp(identity.video_id,
+                g_media_native_shorts_rebind_video_id) != 0)
+        return false;
+    generation = g_webcore_media_windows[index].generation;
+    if (!generation ||
+            generation <= g_media_native_geometry_slot_generation_floor ||
+            g_webcore_media_windows[index].window != window ||
+            !g_webcore_media_windows[index].identifier[0])
+        return false;
+
+    destination_y = g_state.browser_webview_destination_y;
+    destination_width = g_state.screen_width > 0 ?
+        g_state.screen_width : BROWSER_DEFAULT_VIEW_WIDTH;
+    destination_height = g_state.browser_webview_destination_height > 0 ?
+        g_state.browser_webview_destination_height :
+        (g_state.screen_height > 0 ? g_state.screen_height :
+         BROWSER_DEFAULT_VIEW_WIDTH);
+    if (g_state.screen_height > destination_y &&
+            destination_y + destination_height > g_state.screen_height)
+        destination_height = g_state.screen_height - destination_y;
+    if (destination_width < 2 || destination_height < 2)
+        return false;
+    snprintf(identifier, sizeof(identifier), "%s",
+            g_webcore_media_windows[index].identifier);
+
+    g_media_screen_window = window;
+    g_media_screen_is_webcore = true;
+    g_media_screen_x = 0;
+    g_media_screen_y = destination_y;
+    g_media_screen_width = destination_width;
+    g_media_screen_height = destination_height;
+    g_media_screen_visible = true;
+    g_media_screen_fullscreen = false;
+    g_media_screen_aspect_resolved = false;
+    g_media_screen_aspect_probe_count = 0;
+    g_media_screen_aspect_probe_due_ms = now + 100;
+    browser_media_hide_other_webcore_windows(window);
+    applied = browser_media_apply_screen_window(
+            "youtube-shorts-first-post-rebind");
+    if (!applied || !g_media_screen_window) {
+        browser_media_hide_webcore_window(window);
+        g_media_screen_window = NULL;
+        g_media_screen_is_webcore = false;
+        g_media_screen_visible = false;
+        app_log("GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=apply-failed window=%p id=%s generation=%llu marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1",
+                (void *)window, identifier,
+                (unsigned long long)generation);
+        return false;
+    }
+
+    accepted_ns = browser_media_monotonic_nanoseconds();
+    if (accepted_ns != UINT64_MAX)
+        g_media_native_last_accepted_geometry_ns = accepted_ns;
+    g_media_native_wait_fresh_geometry = false;
+    g_media_geometry_sequence = 0;
+    snprintf(g_media_geometry_window_id,
+            sizeof(g_media_geometry_window_id), "%s", identifier);
+    g_media_geometry_slot_generation = generation;
+    g_media_native_shorts_rebind_pending = false;
+    g_media_native_shorts_rebind_deadline_ms = 0;
+    g_media_native_shorts_rebind_video_id[0] = '\0';
+    app_log("GATE10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269 state=accepted applied=%d window=%p id=%s generation=%llu floor=%llu slot=%d,%d/%dx%d aspect_resolved=%d marker=BB10_YOUTUBE_SHORTS_FIRST_POST_REBIND_B269_R1",
+            applied ? 1 : 0, (void *)window, identifier,
+            (unsigned long long)generation,
+            (unsigned long long)
+                g_media_native_geometry_slot_generation_floor,
+            g_media_screen_x, g_media_screen_y,
+            g_media_screen_width, g_media_screen_height,
+            g_media_screen_aspect_resolved ? 1 : 0);
+    return applied;
+}
+
 static void browser_media_screen_post_observe(screen_window_t window)
 {
     int index = browser_media_webcore_window_slot_index(window);
@@ -17454,6 +17584,7 @@ static void browser_media_screen_post_observe(screen_window_t window)
     app_log("GATE10_MEDIA_FIRST_POST_B264 window=%p slot=%d action=diagnostic-slot-lifetime visibility_gate=none",
             (void *)window, index);
 #endif
+    (void)browser_media_native_rebind_shorts_first_post(window, index);
 }
 
 static bool browser_media_register_screen_window(screen_window_t window)
