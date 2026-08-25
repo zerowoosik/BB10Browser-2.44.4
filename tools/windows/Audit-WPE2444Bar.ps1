@@ -10355,7 +10355,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 269) {
-            [long]1322664
+            [long]1322739
         } elseif ($ExpectedBuildId -eq 268) {
             [long]1309282
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10364,7 +10364,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 269) {
-            '952bfc42e3fb19ce2e99f6fd22ffd6c60d2901fbe55d63f7f5fea8aba9c39296'
+            'dedfc0ad7788ee7b2b346fda0b35e9adbef95a805c7feff0870b9c7c64ea87a3'
         } elseif ($ExpectedBuildId -eq 268) {
             '84acc1260b2c6419972cace5dd694774982dbb1caee0e52ed455ffa63385b218'
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10530,7 +10530,9 @@ if ($ExpectedBuildId -ge 262) {
                         'shorts_raw_vertical',
                         "if(route==='shorts'&&['shorts-play','shorts-swipe-cycle'].indexOf(a)<0)return;",
                         'function waitShortsId(original,returning,n,done)',
-                        'browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)'
+                        'browser_youtube_acceptance_dispatch_shorts_swipe(int delta_y)',
+                        "stage('shorts-next-playing-hold');setTimeout(function(){stage('shorts-previous-requested');",
+                        'now_ms() + 30000'
                     )
                 } else {
                     $b266MainRequiredTokens +=
@@ -10839,6 +10841,7 @@ if ($ExpectedBuildId -ge 262) {
                 if ($ExpectedBuildId -eq 269) {
                     $b266AcceptanceBinaryTokens += @(
                         'BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
+                        'shorts-next-playing-hold',
                         'GATE10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_B269 direction=%s delta_y=%d start=%d,%d end=%d,%d steps=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1',
                         'GATE10_YOUTUBE_ACCEPTANCE_SCROLL_B269 phase=shorts-swipe dispatched=%d delta_y=%d session=%d transport=wpe-touch marker=BB10_YOUTUBE_ACCEPTANCE_SHORTS_SWIPE_CYCLE_B269_R1'
                     )
