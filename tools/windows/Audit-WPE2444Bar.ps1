@@ -8744,14 +8744,14 @@ if ($ExpectedBuildId -ge 262) {
             '8572d76bb9e1d62a21b0375bbab8d56202d8f5c6effbce7616632382f35f01c9'
         $splitYouTubeInjectedExpectedBytes = [long]93489
     } elseif ($ExpectedBuildId -eq 269) {
-        $splitIntegrationExpectedBytes = [long]228666
+        $splitIntegrationExpectedBytes = [long]228854
         $splitIntegrationExpectedSha256 =
-            'e93ae65bbaf32c2ced4b59d620802bd106c19b6d6c85a61307a5292c46b3eadd'
+            '8e2b446f91af8e88aa28655a84c6043ce516bc4853e217dacf15be7d2dd73050'
         $splitLegacyMediaExpectedRemovedBytes = [long]50542
-        $splitYouTubeOnlyExpectedBytes = [long]100002
+        $splitYouTubeOnlyExpectedBytes = [long]100190
         $splitYouTubeOnlyExpectedSha256 =
-            '4f3bdd1c5ab3be0b209d17d230dd5c4e2f666da0c8fd0a3867202dfa89327ae7'
-        $splitYouTubeInjectedExpectedBytes = [long]107724
+            '2479a315ac49d801f1d6d106657a10c7dd5a635783abb6d36de0131e00a3e069'
+        $splitYouTubeInjectedExpectedBytes = [long]107912
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -9195,13 +9195,16 @@ if ($ExpectedBuildId -ge 262) {
                 $splitYouTubeRequiredTokens += @(
                     'BB10_YOUTUBE_SHORTS_CAROUSEL_BACKGROUND_CLEAR_B269_R1',
                     'BB10_YOUTUBE_SHORTS_FULL_HOLE_B269_R2',
-                    'BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3',
+                    'BB10_YOUTUBE_SHORTS_PAGE_NAV_GESTURE_B269_R4',
                     'selected-flow-inline-page-fullscreen-shorts-contain-swipe-b269-r1',
                     'var shortsCarouselScope =',
                     '.ytShortsCarouselCarouselItem.carousel-item',
                     'function installYouTubeShortsPageNavigationFallback() {',
-                    'raw-swipe-first-youtube-a11y-nav-fallback',
+                    'clear-vertical-swipe-youtube-a11y-nav-command',
                     '.ytShortsCarouselShortsA11yNavButton',
+                    'var CLAIM_VERTICAL_DISTANCE = 12;',
+                    'function stopIncompatiblePageGesture(event) {',
+                    'event.stopImmediatePropagation();',
                     'identity.videoId !== originalVideoId',
                     'data-bb10-youtube-shorts-swipe-owner',
                     'installYouTubeShortsPageNavigationFallback();',

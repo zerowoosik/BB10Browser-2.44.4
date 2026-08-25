@@ -1831,35 +1831,34 @@
             return youtubePlaybackIdentity().kind;
         }
 
-        /* BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3: current YouTube
+        /* BB10_YOUTUBE_SHORTS_PAGE_NAV_GESTURE_B269_R4: current YouTube
          * mobile exposes its own previous/next Shorts commands as the two
          * buttons in .ytShortsCarouselShortsA11yNav. Old WPE receives and
          * forwards a real vertical touch sequence, but the current carousel
-         * sometimes ignores that sequence even though page touch listeners
-         * still observe it. Preserve YouTube's ownership: first allow the
-         * untouched page gesture to navigate; only when the exact Shorts ID
-         * remains unchanged after the settle window click YouTube's existing
-         * previous/next accessibility button. This creates no control,
-         * intercepts no event, changes no URL directly, and never calls a
-         * media or fullscreen method. */
+         * either ignores it or can resolve the return direction to an
+         * unrelated feed item. Once a clearly vertical slide is established,
+         * stop only that gesture before YouTube's incompatible recognizer and
+         * invoke YouTube's existing previous/next accessibility button. Taps
+         * and non-vertical gestures remain untouched. This creates no control,
+         * changes no URL directly, and never calls a media or fullscreen
+         * method. */
         function installYouTubeShortsPageNavigationFallback() {
             if (!isYouTubeHost || window.top !== window ||
                     window.__bb10YouTubeShortsSwipeFallback)
                 return;
 
-            var MARKER = 'BB10_YOUTUBE_SHORTS_PAGE_NAV_FALLBACK_B269_R3';
+            var MARKER = 'BB10_YOUTUBE_SHORTS_PAGE_NAV_GESTURE_B269_R4';
             var BUTTON_SELECTOR =
                 '.ytShortsCarouselShortsA11yNavButton';
             var MIN_VERTICAL_DISTANCE = 80;
+            var CLAIM_VERTICAL_DISTANCE = 12;
             var VERTICAL_DOMINANCE = 1.25;
-            var FALLBACK_DELAY_MS = 700;
             var tracking = null;
             var swipeGeneration = 0;
-            var navigationSignalGeneration = 0;
             var state = {
                 version: 1,
                 marker: MARKER,
-                policy: 'raw-swipe-first-youtube-a11y-nav-fallback',
+                policy: 'clear-vertical-swipe-youtube-a11y-nav-command',
                 installed: true,
                 owner: 'youtube-existing-a11y-nav-button',
                 stage: 'idle',
@@ -1941,6 +1940,16 @@
                 }
             }
 
+            function stopIncompatiblePageGesture(event) {
+                try { event.preventDefault(); } catch (ignoreDefault) {}
+                try {
+                    if (typeof event.stopImmediatePropagation === 'function')
+                        event.stopImmediatePropagation();
+                    else
+                        event.stopPropagation();
+                } catch (ignorePropagation) {}
+            }
+
             function observeNavigation(originalVideoId, generation,
                     fallbackClicked, attempt) {
                 if (generation !== swipeGeneration)
@@ -1970,8 +1979,8 @@
                 }, attempt < 2 ? 180 : 360);
             }
 
-            function usePageNavigationFallback(originalVideoId, direction,
-                    generation, signalGeneration, signalWaits) {
+            function usePageNavigationCommand(originalVideoId, direction,
+                    generation) {
                 if (generation !== swipeGeneration)
                     return;
                 var identity = youtubePlaybackIdentity();
@@ -1980,16 +1989,6 @@
                         identity.videoId !== originalVideoId) {
                     state.nativeNavigations++;
                     publish('page-navigation-observed');
-                    return;
-                }
-                if (navigationSignalGeneration !== signalGeneration &&
-                        signalWaits < 2) {
-                    publish('page-navigation-settling');
-                    window.setTimeout(function () {
-                        usePageNavigationFallback(originalVideoId, direction,
-                            generation, navigationSignalGeneration,
-                            signalWaits + 1);
-                    }, 400);
                     return;
                 }
 
@@ -2037,7 +2036,8 @@
                     currentX: Number(touch.clientX || 0),
                     currentY: Number(touch.clientY || 0),
                     videoId: identity.videoId,
-                    routeKey: identity.key
+                    routeKey: identity.key,
+                    claimed: false
                 };
                 state.routeKey = identity.key;
                 publish('tracking');
@@ -2052,6 +2052,18 @@
                     return;
                 tracking.currentX = Number(touch.clientX || 0);
                 tracking.currentY = Number(touch.clientY || 0);
+                var deltaX = tracking.currentX - tracking.startX;
+                var deltaY = tracking.currentY - tracking.startY;
+                if (!tracking.claimed &&
+                        Math.abs(deltaY) >= CLAIM_VERTICAL_DISTANCE &&
+                        Math.abs(deltaY) >=
+                            Math.abs(deltaX) * VERTICAL_DOMINANCE) {
+                    tracking.claimed = true;
+                    state.direction = deltaY < 0 ? 'next' : 'previous';
+                    publish('gesture-claimed-' + state.direction);
+                }
+                if (tracking.claimed)
+                    stopIncompatiblePageGesture(event);
             }
 
             function onTouchEnd(event) {
@@ -2067,6 +2079,8 @@
                 }
                 var deltaX = completed.currentX - completed.startX;
                 var deltaY = completed.currentY - completed.startY;
+                if (completed.claimed)
+                    stopIncompatiblePageGesture(event);
                 if (Math.abs(deltaY) < MIN_VERTICAL_DISTANCE ||
                         Math.abs(deltaY) <
                             Math.abs(deltaX) * VERTICAL_DOMINANCE) {
@@ -2082,33 +2096,24 @@
                 }
                 var direction = deltaY < 0 ? 'next' : 'previous';
                 var generation = ++swipeGeneration;
-                var signalGeneration = navigationSignalGeneration;
                 state.direction = direction;
                 state.candidates++;
-                publish('waiting-for-youtube-' + direction);
-                window.setTimeout(function () {
-                    usePageNavigationFallback(completed.videoId, direction,
-                        generation, signalGeneration, 0);
-                }, FALLBACK_DELAY_MS);
+                publish('youtube-command-' + direction);
+                usePageNavigationCommand(completed.videoId, direction,
+                    generation);
             }
 
-            function onTouchCancel() {
+            function onTouchCancel(event) {
+                if (tracking && tracking.claimed)
+                    stopIncompatiblePageGesture(event);
                 if (tracking)
                     cancelTracking('gesture-cancelled');
-            }
-
-            function navigationSignalled() {
-                navigationSignalGeneration++;
             }
 
             documentRef.addEventListener('touchstart', onTouchStart, true);
             documentRef.addEventListener('touchmove', onTouchMove, true);
             documentRef.addEventListener('touchend', onTouchEnd, true);
             documentRef.addEventListener('touchcancel', onTouchCancel, true);
-            documentRef.addEventListener('yt-navigate-start',
-                navigationSignalled, true);
-            window.addEventListener('popstate', navigationSignalled, false);
-            window.addEventListener('hashchange', navigationSignalled, false);
             publish('idle');
         }
 
