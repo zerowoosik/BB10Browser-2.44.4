@@ -961,9 +961,15 @@ function Get-ProcessAttributionSummary {
 
     $finalPhaseMap = $phaseMaps.ToArray() |
         Where-Object { $_.phase -ceq 'final' } | Select-Object -Last 1
+    $finalPhaseSiteWebPids = if ($null -ne $finalPhaseMap) {
+        @($finalPhaseMap.site_web_pids)
+    }
+    else {
+        @()
+    }
     if ($null -ne $finalPhaseMap -and
-            $finalPhaseMap.site_web_pids.Count -eq 1 -and
-            $finalPhaseMap.site_web_pids[0] -notin $siteWebPids) {
+            $finalPhaseSiteWebPids.Count -eq 1 -and
+            $finalPhaseSiteWebPids[0] -notin $siteWebPids) {
         $errors.Add('final-site-web-not-mapped-to-navigation')
     }
 
