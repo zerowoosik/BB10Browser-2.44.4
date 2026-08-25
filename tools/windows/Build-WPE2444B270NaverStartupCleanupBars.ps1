@@ -17,7 +17,7 @@ $b269Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B269YouTubeShortsViewportSwipeBars.ps1'
 $expectedB269LineageSha256 =
     '2bccff792ee6f129d465ddc18694df33b2a7e4d22e3b144f739e56d57f44cdc0'
-$pinnedAppCommit = '2e89400328bf318eaf19d7af9b9c1f7dbf73aa64'
+$pinnedAppCommit = '2f4a36303cac580a55fc1ea90672f0a859046fe3'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B270NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
@@ -79,6 +79,18 @@ Replace-Required '[ValidateRange(269, 269)]' '[ValidateRange(270, 270)]'
 Replace-Required '[int]$PackageBuildId = 269,' `
     '[int]$PackageBuildId = 270,'
 Replace-Required 'PackageBuildId = 269' 'PackageBuildId = 270'
+$settingsIdentityTransform = @'
+Replace-Required `
+    'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95' `
+    'c5a4ba730f7db71184eb5a072555153139fa1ffe56982d6ecf5b3584cd086886'
+Replace-Required 'ExpectedSettingsBytes = 4802' `
+    'ExpectedSettingsBytes = 4780'
+
+# The B269 asset retains B267 page-owned controls/fullscreen and B268 fresh
+'@
+Replace-Required `
+    '# The B269 asset retains B267 page-owned controls/fullscreen and B268 fresh' `
+    $settingsIdentityTransform
 
 # These are transformation anchors created when the frozen B266 packager
 # renames its own contract labels. The packaged source continues to require
