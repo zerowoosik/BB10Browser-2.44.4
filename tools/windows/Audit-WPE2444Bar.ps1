@@ -10366,7 +10366,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -eq 269) {
-            [long]1333062
+            [long]1333468
         } elseif ($ExpectedBuildId -eq 268) {
             [long]1309282
         } elseif ($ExpectedBuildId -eq 267) {
@@ -10375,7 +10375,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -eq 269) {
-            'f55df0e7d7ff12bdb9849a9974af8a2ff52c744f41188aa75225fc8a50719853'
+            '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
         } elseif ($ExpectedBuildId -eq 268) {
             '84acc1260b2c6419972cace5dd694774982dbb1caee0e52ed455ffa63385b218'
         } elseif ($ExpectedBuildId -eq 267) {
