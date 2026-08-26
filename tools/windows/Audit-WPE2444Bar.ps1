@@ -7981,6 +7981,18 @@ if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
+if ($ExpectedBuildId -ge 272) {
+    foreach ($visualReadyRaceToken in @(
+        'BB10_BACKEND_VISUAL_READY_RACE_V5',
+        'ready_at_frame_start=%d ready_during_frame=%d'
+    )) {
+        if ($backendText -notmatch [regex]::Escape($visualReadyRaceToken)) {
+            throw (
+                'Packaged B272+ backend is missing the generation-safe ' +
+                "visual-ready frame race contract: $visualReadyRaceToken")
+        }
+    }
+}
 if ($ExpectedBuildId -ge 198 -and
         $backendText -notmatch 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V5') {
     throw 'Packaged B198 backend must bound direct-scroll GPU queue depth'
