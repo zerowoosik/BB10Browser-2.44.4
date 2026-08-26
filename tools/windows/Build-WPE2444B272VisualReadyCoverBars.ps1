@@ -12,13 +12,13 @@ Set-StrictMode -Version Latest
 # B272 is a conservative successor to the device-proven B270/E33 pair.
 # Settings, backend, common/site, YouTube, and Telegram assets stay
 # byte-identical to B270. main.c only adds a static native loading skeleton,
-# a 4ms loading-time BPS wait, and a short head-only font-preload observer;
-# the proven generation-matched frame/ACK reveal contract remains unchanged.
+# plus a short head-only font-preload observer. The B270 16ms main-loop policy
+# and proven generation-matched frame/ACK reveal contract remain unchanged.
 $b270Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B270NaverStartupCleanupBars.ps1'
 $expectedB270LineageSha256 =
     '89e892fada77335a02732f99f7de19cc6e4f9c45b90ea198de03a790b4618f54'
-$pinnedAppCommit = '4b0d93b83c24225b9848fd29c6d1e6aa419a93fe'
+$pinnedAppCommit = 'a25f096c24554f765d161007a9e8dfd898dc3acd'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B272NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
@@ -79,7 +79,7 @@ Replace-Required `
     'lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+B266+B267+B268+B269' `
     ('lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+' +
      'B266+B267+B268+B269+B270 ' +
-     'app_delta=native-skeleton-loading-scheduler-v7')
+     'app_delta=native-skeleton-bounded-font-observer-v8')
 
 [IO.File]::WriteAllText(
     $generated, $text, [Text.UTF8Encoding]::new($false))
