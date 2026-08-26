@@ -29570,14 +29570,8 @@ int main(int argc, char *argv[])
             break;
 
         for (;;) {
-            /* BB10_LOADING_BPS_WAIT_B272_R1: during navigation, cap the
-             * native wait so GLib/WebKit callbacks are serviced promptly.
-             * Idle and post-load behavior retain the proven 16ms policy. */
-            int maximum_wait_ms =
-                g_state.browser_load_in_progress ? 4 : 16;
             int wait_ms = events_processed == 0 ?
-                browser_pending_input_wait_ms(&g_state,
-                    maximum_wait_ms) : 0;
+                browser_pending_input_wait_ms(&g_state, 16) : 0;
 
             if (bps_get_event(&event, wait_ms) != BPS_SUCCESS) {
                 app_log("bps_get_event failed");

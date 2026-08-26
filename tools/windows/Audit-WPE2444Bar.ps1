@@ -10404,7 +10404,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 272) {
-            [long]1335370
+            [long]1335019
         } elseif ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
@@ -10417,7 +10417,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 272) {
-            'ed934df563d030c59d33b574f146e1ea796f8f62ef51d5f378e191801e026d74'
+            'a350fade737c26d1c6443af2ddb68d4ab81e26b0ef777a6fef10cc4a93b71b73'
         } elseif ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
@@ -10489,12 +10489,18 @@ if ($ExpectedBuildId -ge 262) {
         }
         if ($ExpectedBuildId -ge 272) {
             $b266MainRequiredTokens += @(
-                'BB10_LOADING_BPS_WAIT_B272_R1',
                 'BB10_NATIVE_LOADING_SKELETON_B272_R1',
                 'BB10_FONT_PRELOAD_HEAD_OBSERVER_B272_R1',
-                'window.__bb10FontPreloadHeadV1=1;',
-                'g_state.browser_load_in_progress ? 4 : 16'
+                'window.__bb10FontPreloadHeadV1=1;'
             )
+            if ($mainSourceText.IndexOf(
+                    'BB10_LOADING_BPS_WAIT_B272_R1',
+                    [StringComparison]::Ordinal) -ge 0 -or
+                    $mainSourceText.IndexOf(
+                    'g_state.browser_load_in_progress ? 4 : 16',
+                    [StringComparison]::Ordinal) -ge 0) {
+                throw 'B272 main source must omit the rejected 4ms loading poll'
+            }
         }
         if ($ExpectedBuildId -eq 267 -or $ExpectedBuildId -eq 268 -or
                 $ExpectedBuildId -ge 269) {
