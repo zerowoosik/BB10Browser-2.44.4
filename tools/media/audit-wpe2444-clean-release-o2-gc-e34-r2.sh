@@ -14,7 +14,7 @@ build_plan_steps=${BB10_WPE2444_E34_BUILD_PLAN_STEPS:-unknown}
 if [[ $mode != graph && $mode != full ]] \
         || [[ ! -d $source_root || ! -d $build_root \
             || ! -d $artifact_root || ! -d $parent_artifact_root ]]; then
-    echo 'usage: audit-wpe2444-clean-release-o2-gc-e34-r1.sh graph|full SOURCE BUILD ARTIFACT PARENT_ARTIFACT [EXPECTED_ENGINE_SHA256]' >&2
+    echo 'usage: audit-wpe2444-clean-release-o2-gc-e34-r2.sh graph|full SOURCE BUILD ARTIFACT PARENT_ARTIFACT [EXPECTED_ENGINE_SHA256]' >&2
     exit 64
 fi
 if [[ -n $expected_engine_sha \
@@ -192,7 +192,7 @@ commands_sha=$(sha256sum "$commands" | awk '{ print $1 }')
 compile_commands_sha=$(sha256sum "$compile_commands" | awk '{ print $1 }')
 link_commands_sha=$(sha256sum "$link_commands" | awk '{ print $1 }')
 {
-    echo schema=wpe2444-e34-clean-release-o2-gc-graph-audit-r1
+    echo schema=wpe2444-e34-clean-release-o2-gc-graph-audit-r2
     echo compile_total="$compile_total"
     echo c_total="$c_total"
     echo cxx_total="$cxx_total"
@@ -216,8 +216,16 @@ fi
 
 post_plan="$artifact_root/e34-post-build-plan.txt"
 ninja -C "$build_root" -n > "$post_plan"
-grep -Fq 'ninja: no work to do.' "$post_plan"
-test "$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$post_plan" || true)" -eq 0
+post_plan_steps=$(grep -Ec '^\[[0-9]+/[0-9]+\]' "$post_plan" || true)
+# WebKit 2.44's WebCoreBindings phony target is a known always-run generator.
+# A settled tree therefore reports the same 524-step conservative dry-run used
+# by the established E21+ engine audits. The native-media source object must
+# not be among those generated-binding dependents.
+test "$post_plan_steps" -eq 524
+grep -Fq 'Generate bindings (WebCoreBindings)' "$post_plan"
+grep -Fq 'libWPEWebKit-2.0.so.1.3.5' "$post_plan"
+! grep -Fq 'platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp.o' \
+    "$post_plan"
 
 test -s "$engine"
 test -s "$parent_engine"
@@ -330,6 +338,9 @@ needed_count=$(wc -l < "$artifact_root/e34-candidate-needed.txt")
     echo c_total="$c_total"
     echo cxx_total="$cxx_total"
     echo final_link_total="$link_total"
+    echo post_build_plan_steps="$post_plan_steps"
+    echo post_build_dirty_policy=generated-bindings-known-always-run
+    echo post_build_native_media_object_dirty=false
     echo build_parallelism="$build_parallelism"
     echo build_plan_steps="$build_plan_steps"
     echo build_elapsed_seconds="$build_elapsed_seconds"
@@ -349,4 +360,5 @@ needed_count=$(wc -l < "$artifact_root/e34-candidate-needed.txt")
 
 echo WPE2444_E34_CLEAN_RELEASE_O2_GC_FULL_AUDIT_OK=1 \
     engine_sha256="$engine_sha" engine_size_bytes="$engine_size" \
-    compile_total="$compile_total" final_link_total="$link_total"
+    compile_total="$compile_total" final_link_total="$link_total" \
+    post_build_plan_steps="$post_plan_steps"

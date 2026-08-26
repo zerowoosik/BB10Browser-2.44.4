@@ -15,11 +15,11 @@ $image =
 $patchPath = Join-Path $AppRoot `
     'tools\media\patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
 $auditPath = Join-Path $AppRoot `
-    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r1.sh'
+    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
 $patchSha256 =
     'e5d114cf4922ba326a419095dd79850c0c17d5087b0b0f9d9ee6ad01e76c6bf6'
 $auditSha256 =
-    '0e46236e4cd886fbfe4b31c06ee8478b1105ac9daf5a41045aa0174e97855a99'
+    'd43bf4af68c7a961519ffa392c63cb224d5290d54db6adad6e6e714c0b80fe94'
 $policySha256 =
     '176367c96d61800a236d9925ef4623b092cbd7ac34b0fd7da94609bc7731bbdb'
 $parentEngineSha256 =
@@ -27,10 +27,11 @@ $parentEngineSha256 =
 $runtimeTreeSha256 =
     'daa82f60e0a88f9dfec8e78f87d3eb8b67c015ed2dbcf2a073dd9e621355cacd'
 $scope = 'wpe2444-e34-clean-release-o2-gc-r1'
-$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r1'
+$inputScope = 'wpe2444-e34-immutable-inputs-r2'
+$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r2'
 $inputPatchName = 'patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
-$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r1.sh'
-$inputMarkerName = '.bb10-e34-immutable-inputs-r1'
+$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
+$inputMarkerName = '.bb10-e34-immutable-inputs-r2'
 $forbiddenMountToken = 'type=' + 'bind'
 $inputSeedName = 'bb10browser-2444-e34-input-seed-' + $PID + '-' +
     ([Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -111,7 +112,8 @@ function Test-E34InputVolume {
     }
     $inspection = @($inspectionText | ConvertFrom-Json)
     if ($inspection.Count -ne 1 -or
-            "$($inspection[0].Labels.'bb10browser.scope')" -cne $scope -or
+            "$($inspection[0].Labels.'bb10browser.scope')" -cne
+                $inputScope -or
             "$($inspection[0].Labels.'bb10browser.role')" -cne 'inputs' -or
             "$($inspection[0].Labels.'bb10browser.patch-sha256')" -cne
                 $patchSha256 -or
@@ -131,7 +133,7 @@ test -s "$patch"
 test -s "$audit"
 test "$(find /inputs -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 3
 test -z "$(find /inputs -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
-grep -Fxq schema=wpe2444-e34-immutable-inputs-r1 "$marker"
+grep -Fxq schema=wpe2444-e34-immutable-inputs-r2 "$marker"
 grep -Fxq role=inputs "$marker"
 grep -Fxq source=windows-docker-cp-normalized "$marker"
 grep -Fxq "patch_name=@@PATCH_NAME@@" "$marker"
@@ -167,7 +169,7 @@ echo WPE2444_E34_IMMUTABLE_INPUTS_OK=1 \
 function New-E34InputVolume {
     Invoke-Docker @(
         'volume', 'create',
-        '--label', "bb10browser.scope=$scope",
+        '--label', "bb10browser.scope=$inputScope",
         '--label', 'bb10browser.role=inputs',
         '--label', "bb10browser.patch-sha256=$patchSha256",
         '--label', "bb10browser.audit-sha256=$auditSha256",
@@ -193,7 +195,7 @@ test "$(sha256sum "$patch" | awk '{ print $1 }')" = '@@PATCH_SHA@@'
 test "$(sha256sum "$audit" | awk '{ print $1 }')" = '@@AUDIT_SHA@@'
 rm -f -- "$raw_patch" "$raw_audit"
 cat > "$marker" <<EOF
-schema=wpe2444-e34-immutable-inputs-r1
+schema=wpe2444-e34-immutable-inputs-r2
 role=inputs
 source=windows-docker-cp-normalized
 patch_name=@@PATCH_NAME@@
@@ -318,7 +320,7 @@ audit=/tmp/e34.audit.sh
 engine=/parent-artifacts/bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5
 marker=/inputs/@@INPUT_MARKER@@
 test -s "$marker"
-grep -Fxq schema=wpe2444-e34-immutable-inputs-r1 "$marker"
+grep -Fxq schema=wpe2444-e34-immutable-inputs-r2 "$marker"
 grep -Fxq "patch_sha256=@@PATCH_SHA@@" "$marker"
 grep -Fxq "audit_sha256=@@AUDIT_SHA@@" "$marker"
 grep -Fxq status=sealed "$marker"

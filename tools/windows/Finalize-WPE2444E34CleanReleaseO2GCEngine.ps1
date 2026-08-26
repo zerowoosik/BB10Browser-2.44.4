@@ -13,13 +13,13 @@ $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $auditPath = Join-Path $AppRoot `
-    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r1.sh'
+    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
 $patchPath = Join-Path $AppRoot `
     'tools\media\patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
 $patchSha256 =
     'e5d114cf4922ba326a419095dd79850c0c17d5087b0b0f9d9ee6ad01e76c6bf6'
 $auditSha256 =
-    '0e46236e4cd886fbfe4b31c06ee8478b1105ac9daf5a41045aa0174e97855a99'
+    'd43bf4af68c7a961519ffa392c63cb224d5290d54db6adad6e6e714c0b80fe94'
 $parentEngineSha256 =
     '459a904ae8ce8e519786f97925dc6986b9afaac0e0499c03a0cc860372d60069'
 $sourceVolume = 'bb10browser-2444-source-e34-clean-release-o2-gc-r1'
@@ -28,11 +28,13 @@ $artifactVolume = 'bb10browser-2444-artifacts-e34-clean-release-o2-gc-r1'
 $parentArtifactVolume =
     'bb10browser-2444-artifacts-e33-qnx-native-media-intermediate-hole-r1'
 $toolchainVolume = 'bb10browser-2444-toolchain-r1'
-$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r1'
+$toolsVolume = 'bb10browser-2444-tools-e9-qnx-native-media-log2-r1'
+$depsVolume = 'bb10browser-2444-deps-e12-gstreamer-gl-feasibility-r1'
+$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r2'
 $inputPatchName = 'patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
-$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r1.sh'
-$inputMarkerName = '.bb10-e34-immutable-inputs-r1'
-$scope = 'wpe2444-e34-clean-release-o2-gc-r1'
+$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
+$inputMarkerName = '.bb10-e34-immutable-inputs-r2'
+$inputScope = 'wpe2444-e34-immutable-inputs-r2'
 $forbiddenMountToken = 'type=' + 'bind'
 
 function ConvertTo-NormalizedUtf8 {
@@ -92,6 +94,8 @@ foreach ($volume in @(
         $artifactVolume,
         $parentArtifactVolume,
         $toolchainVolume,
+        $toolsVolume,
+        $depsVolume,
         $inputVolume)) {
     if ($volume -notin $names) {
         throw "Missing E34 finalization volume: $volume"
@@ -102,7 +106,8 @@ $inputInspectionText = (@(& $docker volume inspect $inputVolume) -join "`n")
 if ($LASTEXITCODE -ne 0) { throw 'Could not inspect E34 input volume' }
 $inputInspection = @($inputInspectionText | ConvertFrom-Json)
 if ($inputInspection.Count -ne 1 -or
-        "$($inputInspection[0].Labels.'bb10browser.scope')" -cne $scope -or
+        "$($inputInspection[0].Labels.'bb10browser.scope')" -cne
+            $inputScope -or
         "$($inputInspection[0].Labels.'bb10browser.role')" -cne 'inputs' -or
         "$($inputInspection[0].Labels.'bb10browser.patch-sha256')" -cne
             $patchSha256 -or
@@ -118,13 +123,13 @@ engine=/artifacts/bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5
 parent=/parent-artifacts/bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5
 manifest=/artifacts/bootstrap/E34_CLEAN_RELEASE_O2_GC_ENGINE_MANIFEST.txt
 complete=/artifacts/bootstrap/E34_CLEAN_RELEASE_O2_GC_COMPLETE.sha256
-input_marker=/inputs/.bb10-e34-immutable-inputs-r1
+input_marker=/inputs/.bb10-e34-immutable-inputs-r2
 input_patch=/inputs/patch-wpe2444-clean-release-o2-gc-e34-r1.sh
-input_audit=/inputs/audit-wpe2444-clean-release-o2-gc-e34-r1.sh
+input_audit=/inputs/audit-wpe2444-clean-release-o2-gc-e34-r2.sh
 test -s "$input_marker"
 test -s "$input_patch"
 test -s "$input_audit"
-grep -Fxq schema=wpe2444-e34-immutable-inputs-r1 "$input_marker"
+grep -Fxq schema=wpe2444-e34-immutable-inputs-r2 "$input_marker"
 grep -Fxq patch_sha256=@@PATCH_SHA@@ "$input_marker"
 grep -Fxq audit_sha256=@@AUDIT_SHA@@ "$input_marker"
 grep -Fxq status=sealed "$input_marker"
@@ -239,6 +244,8 @@ $encodedFullAudit = [Convert]::ToBase64String(
     --mount "type=volume,src=$artifactVolume,dst=/artifacts" `
     --mount `
         "type=volume,src=$parentArtifactVolume,dst=/parent-artifacts,readonly" `
+    --mount "type=volume,src=$toolsVolume,dst=/project,readonly" `
     --mount "type=volume,src=$toolchainVolume,dst=/toolchain,readonly" `
+    --mount "type=volume,src=$depsVolume,dst=/deps,readonly" `
     $image bash -lc "printf %s $encodedFullAudit|base64 -d|bash"
 if ($LASTEXITCODE -ne 0) { throw 'E34 full engine finalization failed' }
