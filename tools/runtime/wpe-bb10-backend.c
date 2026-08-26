@@ -40,7 +40,6 @@
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V5"
 #define BB10_BACKEND_SCROLL_STATE_V9_MARKER "BB10_BACKEND_SCROLL_STATE_V9"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
-#define BB10_BACKEND_SURFACE_EVIDENCE_V5_MARKER "BB10_BACKEND_SURFACE_EVIDENCE_V5"
 #define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 #define BB10_RENDERER_HOST_CLIENT_MAX 16
@@ -92,7 +91,6 @@ typedef struct {
     int surface_ack_fd;
     int64_t surface_ack_next_open_ms;
     unsigned int surface_ack_generation;
-    unsigned int surface_evidence_generation;
     char surface_ack_file[128];
     int direct_scroll_active;
     struct timespec direct_scroll_started;
@@ -355,16 +353,14 @@ static int bb10_read_load_state(BB10RendererTargetEGL* target,
     return 1;
 }
 
-static int bb10_write_surface_record(BB10RendererTargetEGL* target,
-        unsigned int generation, const struct timespec* now, char kind)
+static int bb10_write_surface_ack(BB10RendererTargetEGL* target,
+        unsigned int generation, const struct timespec* now)
 {
     char record[96];
     int length;
     int64_t now_ms;
 
-    if (!target || !generation || !now ||
-            (kind != 'P' && kind != 'V') ||
-            !target->surface_ack_file[0])
+    if (!target || !generation || !now || !target->surface_ack_file[0])
         return 0;
     now_ms = (int64_t)now->tv_sec * 1000 + now->tv_nsec / 1000000;
     if (target->surface_ack_fd < 0 &&
@@ -380,9 +376,8 @@ static int bb10_write_surface_record(BB10RendererTargetEGL* target,
     if (target->surface_ack_fd < 0)
         return 0;
 
-    length = snprintf(record, sizeof(record), "V2 %c %u %llu %u\n",
-            kind, generation, (unsigned long long)target->frame_count,
-            generation);
+    length = snprintf(record, sizeof(record), "V1 %u %llu %u\n",
+            generation, (unsigned long long)target->frame_count, generation);
     if (length <= 0 || length >= (int)sizeof(record) ||
             pwrite(target->surface_ack_fd, record, (size_t)length, 0) != length ||
             ftruncate(target->surface_ack_fd, (off_t)length) != 0) {
@@ -390,35 +385,16 @@ static int bb10_write_surface_record(BB10RendererTargetEGL* target,
         close(target->surface_ack_fd);
         target->surface_ack_fd = -1;
         target->surface_ack_next_open_ms = now_ms + 1000;
-        bb10_log("surface-record write failed kind=%c generation=%u errno=%d %s",
-                kind, generation, saved_errno, strerror(saved_errno));
+        bb10_log("surface-ack write failed generation=%u errno=%d %s",
+                generation, saved_errno, strerror(saved_errno));
         return 0;
     }
 
-    if (kind == 'V') {
-        target->surface_ack_generation = generation;
-        bb10_log("surface-ack generation=%u frame=%llu marker=%s",
-                generation, (unsigned long long)target->frame_count,
-                BB10_BACKEND_SURFACE_ACK_V4_MARKER);
-    } else if (target->surface_evidence_generation != generation) {
-        target->surface_evidence_generation = generation;
-        bb10_log("surface-evidence generation=%u frame=%llu marker=%s",
-                generation, (unsigned long long)target->frame_count,
-                BB10_BACKEND_SURFACE_EVIDENCE_V5_MARKER);
-    }
+    target->surface_ack_generation = generation;
+    bb10_log("surface-ack generation=%u frame=%llu marker=%s",
+            generation, (unsigned long long)target->frame_count,
+            BB10_BACKEND_SURFACE_ACK_V4_MARKER);
     return 1;
-}
-
-static int bb10_write_surface_ack(BB10RendererTargetEGL* target,
-        unsigned int generation, const struct timespec* now)
-{
-    return bb10_write_surface_record(target, generation, now, 'V');
-}
-
-static int bb10_write_surface_evidence(BB10RendererTargetEGL* target,
-        unsigned int generation, const struct timespec* now)
-{
-    return bb10_write_surface_record(target, generation, now, 'P');
 }
 
 static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
@@ -438,21 +414,6 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         return;
     have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
             &generation);
-    /* The UI process can reveal a generation-checked completed frame without
-     * waiting for another renderer callback. Reconcile that external Screen
-     * change before the next navigation decision so surface_ready=0 still
-     * hides the child fail-closed. */
-    if (!target->window_visible) {
-        int actual_visible = 0;
-        if (screen_get_window_property_iv(target->screen_window,
-                    SCREEN_PROPERTY_VISIBLE, &actual_visible) == 0 &&
-                actual_visible) {
-            target->window_visible = 1;
-            bb10_log("deferred-visible externally-restored window=%p generation=%u marker=%s",
-                    (void*)target->screen_window, generation,
-                    BB10_BACKEND_SURFACE_EVIDENCE_V5_MARKER);
-        }
-    }
     rendered_ready = target->frame_started_surface_ready &&
         target->frame_started_generation == generation;
     if (have_state && !surface_ready) {
@@ -480,22 +441,8 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
             }
         }
         target->saw_surface_not_ready = 1;
-        /* frame_rendered is completion evidence even while the Screen child
-         * stays hidden. Publish only a same-generation frame. The UI consumes
-         * it only after the page-owned double-rAF visual-ready gate, allowing
-         * an already-finished skeleton frame to be revealed safely. */
-        if (generation &&
-                target->frame_started_generation == generation)
-            bb10_write_surface_evidence(target, generation, now);
         return;
     }
-    /* Readiness can be published after frame_will_render but before this
-     * completion callback. Preserve that same-generation finished frame as
-     * hidden evidence; the UI still performs the double-rAF gate and Screen
-     * visibility readback before retiring its cover. */
-    if (have_state && surface_ready && !rendered_ready && generation &&
-            target->frame_started_generation == generation)
-        bb10_write_surface_evidence(target, generation, now);
     if (target->window_visible) {
         if (have_state && surface_ready && rendered_ready && generation &&
                 generation != target->surface_ack_generation)
@@ -855,7 +802,6 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     egl_target->surface_ack_fd = -1;
     egl_target->surface_ack_next_open_ms = 0;
     egl_target->surface_ack_generation = 0;
-    egl_target->surface_evidence_generation = 0;
     egl_target->defer_visibility =
         bb10_env_int("BB10_WPE_DEFER_WINDOW_VISIBILITY", 0) ? 1 : 0;
     {
@@ -881,12 +827,11 @@ static void* bb10_renderer_target_egl_create(struct wpe_renderer_backend_egl_tar
     if (egl_target->min_frame_interval_ms > 600)
         egl_target->min_frame_interval_ms = 600;
 
-    bb10_trace("renderer target created markers=%s,%s,%s,%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s surface_ack=%s",
+    bb10_trace("renderer target created markers=%s,%s,%s,%s,%s host_fd=%d target=%p min_frame_ms=%d pacing_file=%s surface_ack=%s",
             BB10_BACKEND_RAM_PACING_MARKER,
             BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER,
             BB10_BACKEND_SCROLL_STATE_V9_MARKER,
             BB10_BACKEND_SURFACE_ACK_V4_MARKER,
-            BB10_BACKEND_SURFACE_EVIDENCE_V5_MARKER,
             BB10_BACKEND_MULTI_VIEW_CHROME_MARKER, host_fd, (void*)target,
             egl_target->min_frame_interval_ms, egl_target->pacing_file,
             egl_target->surface_ack_file[0] ?
