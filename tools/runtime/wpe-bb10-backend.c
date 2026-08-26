@@ -40,7 +40,6 @@
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V5"
 #define BB10_BACKEND_SCROLL_STATE_V9_MARKER "BB10_BACKEND_SCROLL_STATE_V9"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
-#define BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER "BB10_BACKEND_ALPHA_READY_PAINT_V8"
 #define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 #define BB10_RENDERER_HOST_CLIENT_MAX 16
@@ -407,7 +406,6 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     int have_state;
     int show = 0;
     int rendered_ready;
-    int ready_published_during_frame;
     const char* reason = NULL;
     int64_t hidden_ms;
 
@@ -416,15 +414,8 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         return;
     have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
             &generation);
-    /* The body probe posts readiness and dirties the same render cycle. The
-     * completed frame is valid when readiness was present at frame start or
-     * arrived during that frame, but only for the identical navigation. */
-    ready_published_during_frame = have_state && surface_ready &&
-        !target->frame_started_surface_ready &&
+    rendered_ready = target->frame_started_surface_ready &&
         target->frame_started_generation == generation;
-    rendered_ready = target->frame_started_generation == generation &&
-        (target->frame_started_surface_ready ||
-         ready_published_during_frame);
     if (have_state && !surface_ready) {
         /* A renderer target can survive a top-level navigation.  WebKit may
          * clear that already-visible child window to its uninitialised black
@@ -433,20 +424,19 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
          * publishes surface_ready=0.  The white parent remains visible until
          * the document-start paint gate publishes a real ready frame. */
         if (target->window_visible) {
-            int alpha = 0;
+            int visible = 0;
             if (screen_set_window_property_iv(target->screen_window,
-                        SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha) == 0) {
+                        SCREEN_PROPERTY_VISIBLE, &visible) == 0) {
                 if (target->screen_context)
                     screen_flush_context(target->screen_context, 0);
                 target->window_visible = 0;
                 target->visibility_started = *now;
                 target->initial_load_generation = generation;
-                bb10_log("deferred-visible hidden window=%p reason=navigation-surface-not-ready gate=global-alpha alpha=0 generation=%u frames=%llu marker=%s",
+                bb10_log("deferred-visible hidden window=%p reason=navigation-surface-not-ready generation=%u frames=%llu",
                         (void*)target->screen_window, generation,
-                        (unsigned long long)target->frame_count,
-                        BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER);
+                        (unsigned long long)target->frame_count);
             } else {
-                bb10_log("deferred-visible alpha-hide failed window=%p errno=%d %s",
+                bb10_log("deferred-visible hide failed window=%p errno=%d %s",
                         (void*)target->screen_window, errno, strerror(errno));
             }
         }
@@ -475,24 +465,21 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         reason = "20s-no-state-fallback";
     }
     if (show) {
-        int alpha = 255;
+        int visible = 1;
         if (screen_set_window_property_iv(target->screen_window,
-                    SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha) != 0) {
-            bb10_log("deferred-visible alpha-show failed window=%p errno=%d %s",
+                    SCREEN_PROPERTY_VISIBLE, &visible) != 0) {
+            bb10_log("deferred-visible failed window=%p errno=%d %s",
                     (void*)target->screen_window, errno, strerror(errno));
             return;
         }
         if (target->screen_context)
             screen_flush_context(target->screen_context, 0);
         target->window_visible = 1;
-        bb10_log("deferred-visible shown window=%p reason=%s gate=global-alpha alpha=255 hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d ready_at_frame_start=%d ready_during_frame=%d frames=%llu marker=%s",
+        bb10_log("deferred-visible shown window=%p reason=%s hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d frames=%llu",
                 (void*)target->screen_window, reason ? reason : "unknown",
                 (long long)hidden_ms, generation,
                 target->initial_load_generation, load_ready, surface_ready,
-                target->frame_started_surface_ready ? 1 : 0,
-                ready_published_during_frame ? 1 : 0,
-                (unsigned long long)target->frame_count,
-                BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER);
+                (unsigned long long)target->frame_count);
         if (have_state && surface_ready && rendered_ready && generation)
             bb10_write_surface_ack(target, generation, now);
     }
@@ -895,7 +882,6 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     int position[2];
     int source_size[2];
     int visible;
-    int reveal_alpha;
     int zorder = 50;
     char group_id[96];
     const char* requested_group = getenv("BB10_WPE_WINDOW_GROUP");
@@ -939,12 +925,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
         transparency = SCREEN_TRANSPARENCY_SOURCE_COLOR;
         hole_composition = "source-color";
     }
-    /* Keep the EGL target visible to Screen so WebKit continues producing
-     * intermediate frames. Global alpha hides those frames behind the native
-     * white parent until a generation-matched ready frame completes. */
-    visible = 1;
-    target->window_visible = target->defer_visibility ? 0 : 1;
-    reveal_alpha = target->window_visible ? 255 : 0;
+    visible = target->defer_visibility ? 0 : 1;
+    target->window_visible = visible;
     {
         int initial_load_ready = 0;
         target->initial_surface_ready = 0;
@@ -1110,13 +1092,6 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
         goto fail;
     }
 
-    if (screen_set_window_property_iv(target->screen_window,
-                SCREEN_PROPERTY_GLOBAL_ALPHA, &reveal_alpha) != 0) {
-        bb10_log("SCREEN_PROPERTY_GLOBAL_ALPHA failed alpha=%d errno=%d %s",
-                reveal_alpha, errno, strerror(errno));
-        fail_step = "global-alpha";
-        goto fail;
-    }
     if (screen_set_window_property_iv(target->screen_window, SCREEN_PROPERTY_VISIBLE, &visible) != 0) {
         bb10_log("SCREEN_PROPERTY_VISIBLE failed errno=%d %s", errno, strerror(errno));
         fail_step = "visible";
@@ -1128,10 +1103,8 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
             target->is_chrome ? "chrome" : "site",
             position[0], position[1], size[0], size[1],
             source_size[0], source_size[1], size[0], size[1], fallback_group);
-    bb10_trace("GATE6_WINDOW_VISIBLE visible=%d reveal_alpha=%d zorder=%d window=%p native_window=%p marker=%s",
-            visible, reveal_alpha, zorder, (void*)target->screen_window,
-            (void*)target->native_window,
-            BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER);
+    bb10_trace("GATE6_WINDOW_VISIBLE visible=%d zorder=%d window=%p native_window=%p",
+            visible, zorder, (void*)target->screen_window, (void*)target->native_window);
     if (!target->is_chrome)
         bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgba8888 transparency=%s reference_color=%08x site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1",
                 hole_composition, reference_color);
@@ -1225,8 +1198,6 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
         int position[2] = { target->x, target->y };
         int chrome_zorder = 150;
         int chrome_visible = 1;
-        int chrome_alpha = 255;
-        int chrome_alpha_rc = 0;
         const char* chrome_id = "BB10Browser44-ChromeView";
         if (scale_pct < 100)
             scale_pct = 100;
@@ -1264,17 +1235,11 @@ static void bb10_renderer_target_egl_resize(void* data, uint32_t width, uint32_t
                         (int)strlen(chrome_id), chrome_id) != 0)
                 bb10_log("resize chrome id failed errno=%d %s",
                         errno, strerror(errno));
-            chrome_alpha_rc = screen_set_window_property_iv(
-                    target->screen_window, SCREEN_PROPERTY_GLOBAL_ALPHA,
-                    &chrome_alpha);
-            if (chrome_alpha_rc != 0)
-                bb10_log("resize chrome alpha failed errno=%d %s",
-                        errno, strerror(errno));
             if (screen_set_window_property_iv(target->screen_window,
                         SCREEN_PROPERTY_VISIBLE, &chrome_visible) != 0)
                 bb10_log("resize chrome visible failed errno=%d %s",
                         errno, strerror(errno));
-            else if (chrome_alpha_rc == 0)
+            else
                 target->window_visible = 1;
             if (target->screen_context)
                 screen_flush_context(target->screen_context, 0);

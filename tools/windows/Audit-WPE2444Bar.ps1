@@ -7982,15 +7982,12 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
 if ($ExpectedBuildId -ge 272) {
-    if ($backendText -notmatch 'BB10_BACKEND_ALPHA_READY_PAINT_V8' -or
-            $backendText -notmatch
-                'ready_at_frame_start=%d ready_during_frame=%d') {
-        throw 'Packaged B272 backend must combine the zero-alpha render gate with generation-safe ready-frame evidence'
-    }
-    if ($browserCommonText -notmatch
-            'BB10_BROWSER_COMMON_READY_PAINT_B272_R6') {
-        throw 'Packaged B272 common document-start asset must retain the body paint probe'
-    }
+    Assert-FileContainsAsciiPatternsLowMemory `
+        -Path (Join-Path $staging 'BB10Browser44') `
+        -Patterns @(
+            'BB10_NATIVE_LOADING_SKELETON_B272_R1',
+            'BB10_FONT_PRELOAD_HEAD_OBSERVER_B272_R1'
+        )
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
         -Patterns @(
@@ -7999,8 +7996,12 @@ if ($ExpectedBuildId -ge 272) {
             'BB10_LOADING_COVER_COMPLETED_FRAME_REUSE_B272_R2'
         ) -MustBeAbsent
     if ($backendText -match 'BB10_BACKEND_SURFACE_EVIDENCE_V5' -or
-            $backendText -match 'BB10_BACKEND_VISUAL_READY_PAINT_V6') {
-        throw 'Packaged B272 backend must omit rejected pre-ready evidence and readiness-race paths'
+            $backendText -match 'BB10_BACKEND_VISUAL_READY_PAINT_V6' -or
+            $backendText -match 'BB10_BACKEND_ALPHA_GATED_RENDER_V7' -or
+            $backendText -match 'BB10_BACKEND_ALPHA_READY_PAINT_V8' -or
+            $browserCommonText -match
+                'BB10_BROWSER_COMMON_READY_PAINT_B272') {
+        throw 'Packaged B272 must omit rejected early renderer exposure paths'
     }
 }
 if ($ExpectedBuildId -ge 198 -and
@@ -8713,16 +8714,9 @@ if ($ExpectedBuildId -eq 261) {
 }
 if ($ExpectedBuildId -ge 262) {
     $splitBuildLabel = "B$ExpectedBuildId"
-    $splitCommonExpectedBytes = if ($ExpectedBuildId -ge 272) {
-        [long]8149
-    } else {
-        [long]7722
-    }
-    $splitCommonExpectedSha256 = if ($ExpectedBuildId -ge 272) {
-        'e8a7de7ca07eba4873f901d4666a17f7756ff216cca4cb79c035a2d9e401defa'
-    } else {
+    $splitCommonExpectedBytes = [long]7722
+    $splitCommonExpectedSha256 =
         '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
-    }
     if ($ExpectedBuildId -eq 262) {
         $splitIntegrationExpectedBytes = [long]164561
         $splitIntegrationExpectedSha256 =
@@ -10409,7 +10403,9 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaGeneratedBytes = 2748
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
-        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 272) {
+            [long]1335370
+        } elseif ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
             [long]1333468
@@ -10420,7 +10416,9 @@ if ($ExpectedBuildId -ge 262) {
         } else {
             [long]1268938
         }
-        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 272) {
+            'ed934df563d030c59d33b574f146e1ea796f8f62ef51d5f378e191801e026d74'
+        } elseif ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
             '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
@@ -10487,6 +10485,15 @@ if ($ExpectedBuildId -ge 262) {
                 'first-post=diagnostic-slot-lifetime,visibility-gate=none|',
                 'physical-hide-preserve-v8+idle-recheck-begin-epoch|',
                 'event=YOUTUBE_ACCEPTANCE_DRIVER_B266 installed=%d frames=top activation=exact-query controls=page-owned release=absent'
+            )
+        }
+        if ($ExpectedBuildId -ge 272) {
+            $b266MainRequiredTokens += @(
+                'BB10_LOADING_BPS_WAIT_B272_R1',
+                'BB10_NATIVE_LOADING_SKELETON_B272_R1',
+                'BB10_FONT_PRELOAD_HEAD_OBSERVER_B272_R1',
+                'window.__bb10FontPreloadHeadV1=1;',
+                'g_state.browser_load_in_progress ? 4 : 16'
             )
         }
         if ($ExpectedBuildId -eq 267 -or $ExpectedBuildId -eq 268 -or
