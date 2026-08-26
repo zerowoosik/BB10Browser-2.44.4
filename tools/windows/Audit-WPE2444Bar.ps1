@@ -7984,7 +7984,18 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
 if ($ExpectedBuildId -ge 272) {
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
-        -Patterns @('BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1')
+        -Patterns @('BB10_LOADING_COVER_COMPLETED_FRAME_REUSE_B272_R2')
+    foreach ($surfaceEvidenceToken in @(
+        'BB10_BACKEND_SURFACE_EVIDENCE_V5',
+        'surface-evidence generation=%u frame=%llu marker=%s',
+        'V2 %c %u %llu %u'
+    )) {
+        if ($backendText -notmatch [regex]::Escape($surfaceEvidenceToken)) {
+            throw (
+                'Packaged B272+ backend is missing completed hidden-frame ' +
+                "evidence contract: $surfaceEvidenceToken")
+        }
+    }
 }
 if ($ExpectedBuildId -ge 198 -and
         $backendText -notmatch 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V5') {
@@ -10382,7 +10393,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
         $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 272) {
-            [long]1333775
+            [long]1333923
         } elseif ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
@@ -10395,7 +10406,7 @@ if ($ExpectedBuildId -ge 262) {
             [long]1268938
         }
         $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 272) {
-            'ee598f3356f9d2b96eb01d7df0f75163802745e665a2f782c375f4254a54d21d'
+            '3fcdea37052ee67cbc9d6d693ccd5f9c51f4baf396747f1885636c8e07ae2cfa'
         } elseif ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {

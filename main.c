@@ -3201,6 +3201,8 @@ static bool browser_url_uses_internal_scroll_web_app(const char *url);
 static void browser_reset_internal_webapp_scrollbar(const char *url,
         const char *reason);
 static void browser_force_repaint(const char *reason);
+static int browser_restore_web_windows(app_state_t *state,
+        const char *reason);
 static int browser_governor_suspend_mb(void);
 static void configure_native_keep_awake(void);
 static void browser_reset_screen_magnifier(app_state_t *state, const char *reason);
@@ -9778,19 +9780,21 @@ static void browser_reset_loading_ready_push(void)
 }
 
 static bool browser_read_surface_ack(unsigned int *generation_out,
-        unsigned long long *frame_out)
+        unsigned long long *frame_out, bool *pre_ready_out)
 {
     char buffer[96] = { 0 };
     char verify[96] = { 0 };
     unsigned int generation_begin = 0;
     unsigned int generation_end = 0;
     unsigned long long frame = 0;
+    char kind = 'V';
     char trailing = '\0';
     ssize_t count;
     ssize_t verify_count;
     int fields;
 
-    if (g_wpe_surface_ack_fd < 0 || !generation_out || !frame_out)
+    if (g_wpe_surface_ack_fd < 0 || !generation_out || !frame_out ||
+            !pre_ready_out)
         return false;
     count = pread(g_wpe_surface_ack_fd, buffer, sizeof(buffer) - 1, 0);
     verify_count = pread(g_wpe_surface_ack_fd, verify, sizeof(verify) - 1, 0);
@@ -9799,47 +9803,28 @@ static bool browser_read_surface_ack(unsigned int *generation_out,
         return false;
     buffer[count] = '\0';
     /* QNX libc deliberately leaves %n untouched even after all preceding
-     * fields parse successfully.  A whitespace-skipping trailing %c gives
-     * the same strict-tail check: valid whitespace/EOF returns three fields,
-     * while any non-whitespace suffix produces a fourth field and is rejected. */
-    fields = sscanf(buffer, "V1 %u %llu %u %c", &generation_begin,
-            &frame, &generation_end, &trailing);
-    if (fields != 3 || !generation_begin ||
+     * fields parse successfully. A whitespace-skipping trailing %c provides
+     * the same strict-tail check for both schemas. V1 means the backend made
+     * the child visible; V2 P is a same-generation frame completed while the
+     * child remained hidden, and V2 V is the explicit visible ACK. */
+    if (strncmp(buffer, "V2 ", 3) == 0) {
+        fields = sscanf(buffer, "V2 %c %u %llu %u %c", &kind,
+                &generation_begin, &frame, &generation_end, &trailing);
+        if (fields != 4 || (kind != 'P' && kind != 'V'))
+            return false;
+    } else {
+        fields = sscanf(buffer, "V1 %u %llu %u %c", &generation_begin,
+                &frame, &generation_end, &trailing);
+        if (fields != 3)
+            return false;
+    }
+    if (!generation_begin || !frame ||
             generation_begin != generation_end)
         return false;
     *generation_out = generation_begin;
     *frame_out = frame;
+    *pre_ready_out = kind == 'P';
     return true;
-}
-
-/* The page-owned readiness probe can complete while the hidden Site child is
- * idle, leaving no later renderer frame for the backend's presentation ACK.
- * Dispatching the current size asks WebKit for that handoff frame. The BB10
- * renderer's unchanged-size guard returns before touching any QNX Screen
- * geometry, so this avoids the retained-tile rebuild caused by a real resize. */
-static void browser_request_loading_cover_frame(const char *reason)
-{
-    if (!g_wpe_view_backend ||
-            !g_wpe_view_backend_dispatch_set_size_fn ||
-            g_state.browser_engine_parked ||
-            g_state.browser_view_width <= 0 ||
-            g_state.browser_view_height <= 0) {
-        app_log("GATE0_LOADING_COVER_SAME_SIZE_FRAME_SKIP marker=BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1 reason=%s backend=%p dispatch=%p parked=%d size=%dx%d",
-                reason ? reason : "unknown",
-                (void *)g_wpe_view_backend,
-                (void *)g_wpe_view_backend_dispatch_set_size_fn,
-                g_state.browser_engine_parked ? 1 : 0,
-                g_state.browser_view_width,
-                g_state.browser_view_height);
-        return;
-    }
-    app_log("GATE0_LOADING_COVER_SAME_SIZE_FRAME_WAKE marker=BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1 reason=%s size=%dx%d",
-            reason ? reason : "unknown",
-            g_state.browser_view_width,
-            g_state.browser_view_height);
-    g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
-            (uint32_t)g_state.browser_view_width,
-            (uint32_t)g_state.browser_view_height);
 }
 
 static void browser_request_loading_cover_retire(const char *reason,
@@ -9862,10 +9847,10 @@ static void browser_request_loading_cover_retire(const char *reason,
     }
     if (g_loading_cover_retire_pending)
         browser_reset_loading_cover_retire();
-    /* The hidden QNX child can suspend rAF and stop producing frames. A
-     * single same-zoom invalidation guarantees a post-readiness frame for
-     * the backend to present and acknowledge; the cover stays opaque while
-     * that work happens. */
+    /* The hidden QNX child can stop producing frames after the page-owned
+     * double-rAF readiness gate. Arm the handshake so either a normal
+     * post-ready presentation ACK or a same-generation completed hidden
+     * frame can retire the cover; both paths remain generation-checked. */
     g_loading_cover_retire_pending = true;
     g_loading_cover_retire_navigation_generation =
         g_browser_navigation_generation;
@@ -9882,7 +9867,6 @@ static void browser_request_loading_cover_retire(const char *reason,
             g_loading_cover_retire_reason, paint_signal,
             g_loading_cover_retire_navigation_generation,
             g_loading_cover_retire_cover_generation);
-    browser_request_loading_cover_frame("loading-cover-surface-ack");
     browser_force_repaint("loading-cover-surface-ack");
 }
 
@@ -9890,6 +9874,7 @@ static void browser_finish_loading_cover_retire(void)
 {
     unsigned int ack_generation = 0;
     unsigned long long ack_frame = 0;
+    bool ack_pre_ready = false;
     long long now;
 
     if (!g_loading_cover_retire_pending)
@@ -9902,14 +9887,13 @@ static void browser_finish_loading_cover_retire(void)
         browser_reset_loading_cover_retire();
         return;
     }
-    if (!browser_read_surface_ack(&ack_generation, &ack_frame) ||
+    if (!browser_read_surface_ack(&ack_generation, &ack_frame,
+                &ack_pre_ready) ||
             ack_generation != g_loading_cover_retire_navigation_generation) {
         now = now_ms();
         if (g_loading_cover_retire_repaint_count < 5 &&
                 (g_loading_cover_retire_last_repaint_ms <= 0 ||
                  now - g_loading_cover_retire_last_repaint_ms >= 500)) {
-            browser_request_loading_cover_frame(
-                    "loading-cover-surface-ack-retry");
             browser_force_repaint("loading-cover-surface-ack-retry");
             g_loading_cover_retire_last_repaint_ms = now;
             g_loading_cover_retire_repaint_count++;
@@ -9917,19 +9901,42 @@ static void browser_finish_loading_cover_retire(void)
         return;
     }
 
+    if (ack_pre_ready) {
+        int restored = browser_restore_web_windows(&g_state,
+                "loading-cover-completed-frame-reuse");
+        if (restored <= 0) {
+            now = now_ms();
+            if (g_loading_cover_retire_repaint_count < 5 &&
+                    (g_loading_cover_retire_last_repaint_ms <= 0 ||
+                     now - g_loading_cover_retire_last_repaint_ms >= 500)) {
+                app_log("GATE0_LOADING_COVER_COMPLETED_FRAME_WAIT generation=%u frame=%llu tracked=%d",
+                        ack_generation, ack_frame,
+                        g_state.browser_web_window_count);
+                browser_force_repaint(
+                        "loading-cover-completed-frame-window-wait");
+                g_loading_cover_retire_last_repaint_ms = now;
+                g_loading_cover_retire_repaint_count++;
+            }
+            return;
+        }
+        app_log("GATE0_LOADING_COVER_COMPLETED_FRAME_REUSE marker=BB10_LOADING_COVER_COMPLETED_FRAME_REUSE_B272_R2 generation=%u frame=%llu restored=%d",
+                ack_generation, ack_frame, restored);
+    }
+
     now = now_ms();
     g_loading_cover_visible = false;
     g_loading_cover_retired = true;
     g_loading_cover_retire_pending = false;
     browser_mark_native_overlay_dirty();
-    app_log("GATE0_LOADING_COVER_HIDE reason=%s paint_signal=%ld ack_generation=%u ack_frame=%llu ack_wait_ms=%lld cover_ms=%lld",
+    app_log("GATE0_LOADING_COVER_HIDE reason=%s paint_signal=%ld ack_generation=%u ack_frame=%llu ack_wait_ms=%lld cover_ms=%lld ack_state=%s",
             g_loading_cover_retire_reason,
             g_loading_cover_retire_paint_signal,
             ack_generation, ack_frame,
             g_loading_cover_retire_started_ms > 0 ?
                 now - g_loading_cover_retire_started_ms : -1,
             g_loading_cover_started_ms > 0 ?
-                now - g_loading_cover_started_ms : -1);
+                now - g_loading_cover_started_ms : -1,
+            ack_pre_ready ? "completed-hidden-frame" : "backend-visible");
     browser_reset_loading_cover_retire();
     browser_reset_loading_ready_push();
 }
@@ -19110,10 +19117,10 @@ static void browser_force_repaint(const char *reason)
     /* A zoom nudge used to wake the compositor here.  On a 150%-zoomed long
      * page that invalidates layout and every retained tile, so foregrounding
      * after a long screen-off can look frozen while the entire page is
-     * rebuilt. Same-size dispatch is reserved for the loading-cover handoff,
-     * where the renderer's unchanged-size guard avoids all QNX Screen
-     * geometry writes. Foreground restoration reasserts only activity and
-     * Screen composition so the retained frame returns without extra work. */
+     * rebuilt. Same-size set-size dispatch is ignored when dimensions are
+     * unchanged and does not guarantee a WebKit frame. Foreground restoration
+     * reasserts only activity and Screen composition so the retained frame
+     * returns without extra work. */
     g_state.browser_webview_destination_dirty = true;
     if (g_state.browser_navigator_active &&
             g_state.browser_webview_reassert_due_ms <= 0) {
@@ -19139,7 +19146,7 @@ static void browser_force_repaint(const char *reason)
  * WPE, coalesce the paired ACTIVE/COVER_EXIT burst, and reattach once after
  * APS has resumed the child. The destination helper then performs its own
  * bounded late-window checks without repeating a full compositor wake. */
-static void browser_restore_web_windows(app_state_t *state, const char *reason)
+static int browser_restore_web_windows(app_state_t *state, const char *reason)
 {
     /* Navigator lifecycle events must not override the progressive paint
      * gate and re-expose a black WPE child during navigation. */
@@ -19149,7 +19156,7 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
     int i;
 
     if (!state)
-        return;
+        return 0;
 
     for (i = 0; i < state->browser_web_window_count; ++i) {
         screen_window_t window = state->browser_web_windows[i];
@@ -19180,7 +19187,8 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
                 &visible_after);
         screen_get_window_property_iv(window, SCREEN_PROPERTY_ZORDER,
                 &zorder_after);
-        if (zorder_rc == 0 && visible_rc == 0)
+        if (zorder_rc == 0 && visible_rc == 0 &&
+                visible_after == visible)
             restored++;
         app_log("GATE9_NAVIGATOR_WINDOW_RESTORE reason=%s window=%p visible=%d->%d rc=%d zorder=%d->%d rc=%d idle_mode=%d idle_rc=%d errno=%d",
                 reason ? reason : "unknown", (void *)window,
@@ -19213,6 +19221,7 @@ static void browser_restore_web_windows(app_state_t *state, const char *reason)
     state->browser_webview_destination_dirty = true;
     state->browser_webview_reassert_due_ms = now_ms() + 16;
     state->browser_webview_reassert_pass = 0;
+    return restored;
 }
 
 static void browser_restore_chrome_window(const char *reason)
