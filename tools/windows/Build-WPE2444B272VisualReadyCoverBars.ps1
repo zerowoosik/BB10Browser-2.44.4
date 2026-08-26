@@ -11,13 +11,13 @@ Set-StrictMode -Version Latest
 
 # B272 is an app-runtime-only successor to the device-proven B270/E33 pair.
 # Settings and the YouTube/Telegram/Slack assets stay byte-identical. The only
-# functional delta is the generation-safe backend handling of a visual-ready
-# publication that races frame_will_render for the same completed frame.
+# functional delta requests a same-size WebKit handoff frame after visual-ready;
+# the existing backend guard skips every unchanged QNX Screen geometry write.
 $b270Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B270NaverStartupCleanupBars.ps1'
 $expectedB270LineageSha256 =
     '89e892fada77335a02732f99f7de19cc6e4f9c45b90ea198de03a790b4618f54'
-$pinnedAppCommit = 'f436b1e8ff3944be38ab676619062995d0020f46'
+$pinnedAppCommit = '3ad6196795b0b635ce2aad8579de7f35cf7ffd40'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B272NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
@@ -78,7 +78,7 @@ Replace-Required `
     'lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+B266+B267+B268+B269' `
     ('lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+' +
      'B266+B267+B268+B269+B270 ' +
-     'app_delta=generation-safe-visual-ready-frame-race-v1')
+     'app_delta=visual-ready-same-size-frame-wake-v1')
 
 [IO.File]::WriteAllText(
     $generated, $text, [Text.UTF8Encoding]::new($false))
