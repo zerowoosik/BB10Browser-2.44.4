@@ -9812,60 +9812,6 @@ static bool browser_read_surface_ack(unsigned int *generation_out,
     return true;
 }
 
-/* A hidden Screen child can let requestAnimationFrame callbacks run without
- * committing an EGL frame. Keep one nearly-transparent, input-inert pixel in
- * the document until the backend acknowledges a post-readiness frame. This
- * touches no site controls or media nodes and is removed immediately on ACK. */
-static void browser_request_loading_cover_paint_probe(const char *reason)
-{
-    static const char script[] =
-        "(function(){'use strict';var d=document,p="
-        "d.getElementById('__bb10_loading_paint_probe'),h="
-        "d.documentElement||d.body;if(!h)return;if(p&&p.parentNode)"
-        "p.parentNode.removeChild(p);p=d.createElement('i');"
-        "p.id='__bb10_loading_paint_probe';"
-        "p.setAttribute('aria-hidden','true');p.style.cssText="
-        "'position:fixed!important;right:0!important;bottom:0!important;"
-        "display:block!important;width:1px!important;height:1px!important;"
-        "margin:0!important;padding:0!important;border:0!important;"
-        "background:#fff!important;opacity:.01!important;"
-        "pointer-events:none!important;z-index:2147483647!important;"
-        "-webkit-transform:translateZ(0)!important;"
-        "transform:translateZ(0)!important';h.appendChild(p);"
-        "if(window.requestAnimationFrame)requestAnimationFrame(function(){"
-        "if(p&&p.parentNode)p.style.setProperty('opacity','.02','important');"
-        "});setTimeout(function(){if(p&&p.parentNode)"
-        "p.parentNode.removeChild(p);},10000);}());";
-
-    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn ||
-            g_state.browser_engine_parked) {
-        app_log("GATE0_LOADING_COVER_PAINT_PROBE_SKIP marker=BB10_LOADING_COVER_PAINT_PROBE_B272_R3 reason=%s view=%p run_js=%p parked=%d",
-                reason ? reason : "unknown", g_webkit_view,
-                (void *)g_webkit_web_view_run_javascript_fn,
-                g_state.browser_engine_parked ? 1 : 0);
-        return;
-    }
-    g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
-            NULL, NULL, NULL);
-    app_log("GATE0_LOADING_COVER_PAINT_PROBE_DISPATCH marker=BB10_LOADING_COVER_PAINT_PROBE_B272_R3 reason=%s",
-            reason ? reason : "unknown");
-}
-
-static void browser_clear_loading_cover_paint_probe(const char *reason)
-{
-    static const char script[] =
-        "(function(){var p=document.getElementById("
-        "'__bb10_loading_paint_probe');if(p&&p.parentNode)"
-        "p.parentNode.removeChild(p);}());";
-
-    if (!g_webkit_view || !g_webkit_web_view_run_javascript_fn)
-        return;
-    g_webkit_web_view_run_javascript_fn(g_webkit_view, script,
-            NULL, NULL, NULL);
-    app_log("GATE0_LOADING_COVER_PAINT_PROBE_CLEAR marker=BB10_LOADING_COVER_PAINT_PROBE_B272_R3 reason=%s",
-            reason ? reason : "unknown");
-}
-
 static void browser_request_loading_cover_retire(const char *reason,
         long paint_signal)
 {
@@ -9886,9 +9832,10 @@ static void browser_request_loading_cover_retire(const char *reason,
     }
     if (g_loading_cover_retire_pending)
         browser_reset_loading_cover_retire();
-    /* The hidden QNX child can suspend normal paint commits after the
-     * page-owned double-rAF readiness gate. Keep a one-pixel paint probe until
-     * the generation-checked backend ACK; the cover stays opaque throughout. */
+    /* The hidden QNX child can suspend rAF and stop producing frames. A
+     * single same-zoom invalidation guarantees a post-readiness frame for
+     * the backend to present and acknowledge; the cover stays opaque while
+     * that work happens. */
     g_loading_cover_retire_pending = true;
     g_loading_cover_retire_navigation_generation =
         g_browser_navigation_generation;
@@ -9905,8 +9852,6 @@ static void browser_request_loading_cover_retire(const char *reason,
             g_loading_cover_retire_reason, paint_signal,
             g_loading_cover_retire_navigation_generation,
             g_loading_cover_retire_cover_generation);
-    browser_request_loading_cover_paint_probe(
-            "loading-cover-surface-ack");
     browser_force_repaint("loading-cover-surface-ack");
 }
 
@@ -9932,8 +9877,6 @@ static void browser_finish_loading_cover_retire(void)
         if (g_loading_cover_retire_repaint_count < 5 &&
                 (g_loading_cover_retire_last_repaint_ms <= 0 ||
                  now - g_loading_cover_retire_last_repaint_ms >= 500)) {
-            browser_request_loading_cover_paint_probe(
-                    "loading-cover-surface-ack-retry");
             browser_force_repaint("loading-cover-surface-ack-retry");
             g_loading_cover_retire_last_repaint_ms = now;
             g_loading_cover_retire_repaint_count++;
@@ -9954,14 +9897,12 @@ static void browser_finish_loading_cover_retire(void)
                 now - g_loading_cover_retire_started_ms : -1,
             g_loading_cover_started_ms > 0 ?
                 now - g_loading_cover_started_ms : -1);
-    browser_clear_loading_cover_paint_probe("surface-ack");
     browser_reset_loading_cover_retire();
     browser_reset_loading_ready_push();
 }
 
 static void browser_show_navigation_cover(const char *reason)
 {
-    browser_clear_loading_cover_paint_probe("navigation-cover");
     browser_reset_loading_cover_retire();
     browser_reset_loading_ready_push();
     g_loading_cover_visible = true;

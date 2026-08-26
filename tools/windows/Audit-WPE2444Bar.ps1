@@ -7982,12 +7982,19 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
 if ($ExpectedBuildId -ge 272) {
-    Assert-FileContainsAsciiPatternsLowMemory `
-        -Path (Join-Path $staging 'BB10Browser44') `
-        -Patterns @('BB10_LOADING_COVER_PAINT_PROBE_B272_R3')
+    if ($backendText -notmatch 'BB10_BACKEND_VISUAL_READY_PAINT_V6' -or
+            $backendText -notmatch
+                'ready_at_frame_start=%d ready_during_frame=%d') {
+        throw 'Packaged B272 backend must accept and report the generation-safe document-start ready-paint frame'
+    }
+    if ($browserCommonText -notmatch
+            'BB10_BROWSER_COMMON_READY_PAINT_B272_R4') {
+        throw 'Packaged B272 common document-start asset must retain the visual-ready paint probe'
+    }
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
         -Patterns @(
+            'BB10_LOADING_COVER_PAINT_PROBE_B272_R3',
             'BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1',
             'BB10_LOADING_COVER_COMPLETED_FRAME_REUSE_B272_R2'
         ) -MustBeAbsent
@@ -8705,6 +8712,16 @@ if ($ExpectedBuildId -eq 261) {
 }
 if ($ExpectedBuildId -ge 262) {
     $splitBuildLabel = "B$ExpectedBuildId"
+    $splitCommonExpectedBytes = if ($ExpectedBuildId -ge 272) {
+        [long]8056
+    } else {
+        [long]7722
+    }
+    $splitCommonExpectedSha256 = if ($ExpectedBuildId -ge 272) {
+        '763ba69b06bb3eaaef7faa9f783c3b7cf4a98abbd249c710e702c5b8e6dca219'
+    } else {
+        '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
+    }
     if ($ExpectedBuildId -eq 262) {
         $splitIntegrationExpectedBytes = [long]164561
         $splitIntegrationExpectedSha256 =
@@ -8776,7 +8793,8 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeOnlyExpectedBytes = [long]100208
         $splitYouTubeOnlyExpectedSha256 =
             'a337a4c0a51d32f2c4aeeb4de0c21b9830f55cf7622e5e1f73d243053dcc549c'
-        $splitYouTubeInjectedExpectedBytes = [long]107930
+        $splitYouTubeInjectedExpectedBytes =
+            $splitCommonExpectedBytes + [long]100208
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8787,9 +8805,8 @@ if ($ExpectedBuildId -ge 262) {
         [pscustomobject]@{
             Name = 'browser-common.js'
             Path = Join-Path $staging 'assets\browser-common.js'
-            Bytes = [long]7722
-            Sha256 =
-                '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
+            Bytes = $splitCommonExpectedBytes
+            Sha256 = $splitCommonExpectedSha256
         },
         [pscustomobject]@{
             Name = 'browser-site-compat.js'
@@ -8824,7 +8841,7 @@ if ($ExpectedBuildId -ge 262) {
             )
         }
     }
-    if ($browserCommonByteCount -ne 7722 -or
+    if ($browserCommonByteCount -ne $splitCommonExpectedBytes -or
             $browserSiteCompatByteCount -ne 2289) {
         throw (
             "$splitBuildLabel split document-start decoded byte counts mismatch: " +
@@ -8852,6 +8869,10 @@ if ($ExpectedBuildId -ge 262) {
         'window.__bb10WebCoreNativeMedia = nativeState;',
         'window.__bb10NativeMediaBridge = nativeState;'
     )
+    if ($ExpectedBuildId -ge 272) {
+        $b262CommonRequiredTokens +=
+            'BB10_BROWSER_COMMON_READY_PAINT_B272_R4'
+    }
     foreach ($b262CommonRequiredToken in $b262CommonRequiredTokens) {
         $b262CommonRequiredTokenCount = [regex]::Matches(
             $browserCommonText,
@@ -9341,8 +9362,9 @@ if ($ExpectedBuildId -ge 262) {
     $b262YouTubeInjectedBytes =
         $browserCommonByteCount + $b262YouTubeOnlyByteCount
     $b261NativeChromeInjectedBytes = [long]43032
-    if ($b262GeneralInjectedBytes -ne 7722 -or
-            $b262SiteInjectedBytes -ne 10011 -or
+    if ($b262GeneralInjectedBytes -ne $splitCommonExpectedBytes -or
+            $b262SiteInjectedBytes -ne
+                ($splitCommonExpectedBytes + [long]2289) -or
             $b262YouTubeInjectedBytes -ne
                 $splitYouTubeInjectedExpectedBytes -or
             $b262GeneralInjectedBytes -ge $b261NativeChromeInjectedBytes -or
@@ -10390,9 +10412,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaGeneratedBytes = 2748
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
-        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 272) {
-            [long]1335106
-        } elseif ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
             [long]1333468
@@ -10403,9 +10423,7 @@ if ($ExpectedBuildId -ge 262) {
         } else {
             [long]1268938
         }
-        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 272) {
-            '69f40096c03fd56ac898382249fc79657922ab0a4a29ef71a37bb1ef55120b7a'
-        } elseif ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
             '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
