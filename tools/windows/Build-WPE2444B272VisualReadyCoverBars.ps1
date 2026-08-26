@@ -10,14 +10,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 # B272 is an app-runtime-only successor to the device-proven B270/E33 pair.
-# Settings and the YouTube/Telegram/Slack assets stay byte-identical. The only
-# functional delta holds an input-inert one-pixel paint probe after the existing
-# page-owned double-rAF gate until the backend's normal frame ACK arrives.
+# Settings and the YouTube/Telegram/Slack specialized assets stay byte-identical.
+# The common document-start gate adds a two-second, input-inert one-pixel paint
+# probe; the backend accepts only its generation-matched completed frame.
 $b270Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B270NaverStartupCleanupBars.ps1'
 $expectedB270LineageSha256 =
     '89e892fada77335a02732f99f7de19cc6e4f9c45b90ea198de03a790b4618f54'
-$pinnedAppCommit = 'cc5ebfd0dfbf1dc2df88aba19a2da542ce19e5d7'
+$pinnedAppCommit = '5deb774363f41c93bc4ca72d7bc2a7234f450f2c'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B272NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
@@ -78,7 +78,7 @@ Replace-Required `
     'lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+B266+B267+B268+B269' `
     ('lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+' +
      'B266+B267+B268+B269+B270 ' +
-     'app_delta=visual-ready-paint-probe-v3')
+     'app_delta=document-start-ready-paint-v4')
 
 [IO.File]::WriteAllText(
     $generated, $text, [Text.UTF8Encoding]::new($false))
