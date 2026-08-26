@@ -10,14 +10,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 # B272 is an app-runtime-only successor to the device-proven B270/E33 pair.
-# Settings, app logic, and all site assets stay byte-identical to B270. The
-# backend keeps the renderer active behind zero global alpha, then reveals only
-# a generation-matched frame after the existing document-start readiness gate.
+# Settings, app logic, and specialized site assets stay byte-identical to B270.
+# A body-scoped one-pixel ready paint runs behind zero global alpha; the backend
+# reveals only that generation-matched completed frame.
 $b270Lineage = Join-Path $AppRoot `
     'tools\windows\Build-WPE2444B270NaverStartupCleanupBars.ps1'
 $expectedB270LineageSha256 =
     '89e892fada77335a02732f99f7de19cc6e4f9c45b90ea198de03a790b4618f54'
-$pinnedAppCommit = 'a3724ff3d3688df8702cdab96e3561d4720f3ffa'
+$pinnedAppCommit = 'c08402ad262eff434c972b8c043d8ccefe87703c'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B272NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
@@ -78,7 +78,7 @@ Replace-Required `
     'lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+B266+B267+B268+B269' `
     ('lineage=B253/E33+B259+B260+B261+B262+B263+B264+B265+' +
      'B266+B267+B268+B269+B270 ' +
-     'app_delta=screen-alpha-gated-render-v5')
+     'app_delta=alpha-body-ready-paint-v6')
 
 [IO.File]::WriteAllText(
     $generated, $text, [Text.UTF8Encoding]::new($false))
