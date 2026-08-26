@@ -87,9 +87,9 @@ Replace-Required '[int]$PackageBuildId = 270,' `
     '[int]$PackageBuildId = 271,'
 Replace-Required 'PackageBuildId = 270' 'PackageBuildId = 271'
 
-# Preserve the exact B270 application markers. B271 does not rename or edit
-# browser-integration.js; its only functional delta is the engine artifact.
-Replace-Required "(`$anchor + '_B271_R1')" "(`$anchor + '_B270_R1')"
+# B271 is only the temporary transformation identity. The frozen B269 logic
+# still maps these audit anchors back to the exact B266/B267/B269 application
+# markers present in B270's pinned browser-integration.js.
 
 $settingsTransformAnchor = "`$settingsIdentityTransform = @'"
 $engineArtifactTransform = @'
