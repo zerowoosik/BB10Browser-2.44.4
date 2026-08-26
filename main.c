@@ -1078,7 +1078,6 @@ static long long g_loading_cover_started_ms;
 static long long g_loading_paint_last_probe_ms;
 static int g_loading_paint_probe_interval_ms = 2000;
 static unsigned int g_loading_cover_generation;
-static unsigned int g_loading_skeleton_presented_generation;
 static bool g_loading_ready_handler_registered;
 static bool g_loading_ready_push_received;
 static unsigned int g_loading_ready_navigation_generation;
@@ -14222,19 +14221,16 @@ static void browser_install_document_start_policy(void)
         "addEventListener('wheel',update,true);addEventListener('scroll',update,true);addEventListener('resize',update,false);"
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',update,false);update();})();";
     static const char *font_preload_script =
-        "(function(){'use strict';if(window.__bb10FontPreloadHeadV1)return;window.__bb10FontPreloadHeadV1=1;"
+        "(function(){'use strict';"
         "function isFontPreload(n){if(!n||String(n.tagName).toLowerCase()!=='link')return false;"
         "var r=String(n.rel||'').toLowerCase(),a=String(n.getAttribute('as')||'').toLowerCase(),h=String(n.href||'').toLowerCase();"
         "return r.indexOf('preload')>=0&&(a==='font'||/\\.(woff2?|ttf|otf)([?#]|$)/.test(h));}"
         "function drop(n){if(isFontPreload(n)&&n.parentNode)n.parentNode.removeChild(n);"
         "if(n&&n.querySelectorAll){var q=n.querySelectorAll(\"link[rel~='preload'][as='font'],link[rel~='preload'][href$='.woff'],link[rel~='preload'][href$='.woff2']\");"
         "for(var i=0;i<q.length;i++)if(q[i].parentNode)q[i].parentNode.removeChild(q[i]);}}"
-        "var o=null,w=null;function start(){var h=document.head;if(!h)return false;if(o)return true;drop(h);"
-        "o=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++)for(var j=0;j<ms[i].addedNodes.length;j++)drop(ms[i].addedNodes[j]);});"
-        "o.observe(h,{childList:true,subtree:true});return true;}if(!start()){var p=document.documentElement||document;"
-        "w=new MutationObserver(function(){if(start()){w.disconnect();w=null;}});w.observe(p,{childList:true,subtree:p===document});}"
-        "function stop(){try{if(o)o.disconnect();if(w)w.disconnect();}catch(e){}}"
-        "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){if(!o)start();setTimeout(stop,100);});setTimeout(stop,1000);})();";
+        "drop(document);var o=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++)for(var j=0;j<ms[i].addedNodes.length;j++)drop(ms[i].addedNodes[j]);});"
+        "o.observe(document,{childList:true,subtree:true});function stop(){try{o.disconnect();}catch(e){}}"
+        "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){setTimeout(stop,500);});setTimeout(stop,3000);})();";
     static const char *naver_preconnect_script =
         "(function(){'use strict';if(!/(^|\\.)naver\\.com$/i.test(location.hostname))return;"
         "if(window.__bb10_preconnect)return;window.__bb10_preconnect=1;"
@@ -15617,7 +15613,7 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_DOCUMENT_START_POLICY enabled=1 font=MalgunGothic motion=site-default font_preload=head-only-100ms marker=BB10_FONT_PRELOAD_HEAD_OBSERVER_B272_R1 source=%s",
+        app_log("GATE6_DOCUMENT_START_POLICY enabled=1 font=MalgunGothic motion=site-default font_preload=remove source=%s",
                 policy_source ? policy_source : "default-on");
     } else {
         app_log("GATE6_DOCUMENT_START_POLICY enabled=0 source=%s",
@@ -24129,45 +24125,6 @@ static void draw_browser_top_tab(const app_state_t *state)
     }
 }
 
-/* BB10_NATIVE_LOADING_SKELETON_B272_R1: show useful structure immediately
- * without waiting for WebKit or continuously animating the old GPU. The real
- * page still replaces this only after the existing generation-safe ACK. */
-static void draw_loading_cover_skeleton(const app_state_t *state)
-{
-    int top_inset = 0;
-    int top;
-    int content_width;
-
-    if (!state || !state->browser_load_in_progress ||
-            state->screen_width < 240 || state->screen_height < 420)
-        return;
-    if (!g_web_address_bar_enabled && state->browser_top_tab_visible) {
-        top_inset = state->url_editing ? BROWSER_URL_EDIT_HEIGHT :
-            state->browser_top_tab_reveal_px;
-    }
-    top = state->screen_height - top_inset - 58;
-    content_width = state->screen_width - 48;
-    if (top < 360 || content_width < 192)
-        return;
-
-    draw_rounded_solid_rect(24, top - 44, 44, 44,
-            0.90f, 0.92f, 0.94f);
-    draw_rounded_solid_rect(84, top - 15, content_width / 3, 12,
-            0.89f, 0.91f, 0.93f);
-    draw_rounded_solid_rect(84, top - 39, content_width / 5, 9,
-            0.94f, 0.95f, 0.96f);
-    draw_rounded_solid_rect(24, top - 190, content_width, 112,
-            0.94f, 0.95f, 0.96f);
-    draw_rounded_solid_rect(24, top - 221, content_width * 3 / 4, 11,
-            0.89f, 0.91f, 0.93f);
-    draw_rounded_solid_rect(24, top - 246, content_width / 2, 9,
-            0.94f, 0.95f, 0.96f);
-    draw_rounded_solid_rect(24, top - 345,
-            (content_width - 16) / 2, 72, 0.94f, 0.95f, 0.96f);
-    draw_rounded_solid_rect(40 + (content_width - 16) / 2, top - 345,
-            (content_width - 16) / 2, 72, 0.94f, 0.95f, 0.96f);
-}
-
 /* Keep one native progress indicator visible over the white navigation cover.
  * Its endpoint centre is the centre of the 2px line; at the physical top edge
  * Screen clips the upper half of the 32px circle by design. */
@@ -24333,8 +24290,6 @@ static void render_status(const app_state_t *state, bool render_chrome)
         glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         bbutil_native_gpu_command_checkpoint();
-        if (!g_loading_cover_failed && !state->browser_engine_parked)
-            draw_loading_cover_skeleton(state);
         if (!bbutil_chrome_overlay_available() || g_web_address_bar_enabled)
             draw_loading_cover_progress(state);
         /* Normal navigation deliberately remains a clean white canvas. Only
@@ -24353,18 +24308,6 @@ static void render_status(const app_state_t *state, bool render_chrome)
             draw_hangul_input_indicator(state);
         }
         bbutil_swap();
-        if (!g_loading_cover_failed && !state->browser_engine_parked &&
-                g_loading_skeleton_presented_generation !=
-                    g_loading_cover_generation) {
-            long long presented_ms = now_ms();
-            g_loading_skeleton_presented_generation =
-                g_loading_cover_generation;
-            app_log("GATE0_LOADING_SKELETON_PRESENT generation=%u latency_ms=%lld progress=%d marker=BB10_NATIVE_LOADING_SKELETON_B272_R1",
-                    g_loading_cover_generation,
-                    g_loading_cover_started_ms > 0 ?
-                        presented_ms - g_loading_cover_started_ms : -1,
-                    state->browser_load_progress_pct);
-        }
         g_native_parent_surface_transparent = false;
         if (render_chrome)
             render_native_chrome_overlay_or_rearm(state);

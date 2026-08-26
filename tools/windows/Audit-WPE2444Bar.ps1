@@ -7981,29 +7981,6 @@ if ($RequireE2PgoGenerate -or $RequireE3PgoUse) {
 if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
-if ($ExpectedBuildId -ge 272) {
-    Assert-FileContainsAsciiPatternsLowMemory `
-        -Path (Join-Path $staging 'BB10Browser44') `
-        -Patterns @(
-            'BB10_NATIVE_LOADING_SKELETON_B272_R1',
-            'BB10_FONT_PRELOAD_HEAD_OBSERVER_B272_R1'
-        )
-    Assert-FileContainsAsciiPatternsLowMemory `
-        -Path (Join-Path $staging 'BB10Browser44') `
-        -Patterns @(
-            'BB10_LOADING_COVER_PAINT_PROBE_B272_R3',
-            'BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1',
-            'BB10_LOADING_COVER_COMPLETED_FRAME_REUSE_B272_R2'
-        ) -MustBeAbsent
-    if ($backendText -match 'BB10_BACKEND_SURFACE_EVIDENCE_V5' -or
-            $backendText -match 'BB10_BACKEND_VISUAL_READY_PAINT_V6' -or
-            $backendText -match 'BB10_BACKEND_ALPHA_GATED_RENDER_V7' -or
-            $backendText -match 'BB10_BACKEND_ALPHA_READY_PAINT_V8' -or
-            $browserCommonText -match
-                'BB10_BROWSER_COMMON_READY_PAINT_B272') {
-        throw 'Packaged B272 must omit rejected early renderer exposure paths'
-    }
-}
 if ($ExpectedBuildId -ge 198 -and
         $backendText -notmatch 'BB10_BACKEND_DIRECT_SCROLL_FENCE_V5') {
     throw 'Packaged B198 backend must bound direct-scroll GPU queue depth'
@@ -8714,9 +8691,6 @@ if ($ExpectedBuildId -eq 261) {
 }
 if ($ExpectedBuildId -ge 262) {
     $splitBuildLabel = "B$ExpectedBuildId"
-    $splitCommonExpectedBytes = [long]7722
-    $splitCommonExpectedSha256 =
-        '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
     if ($ExpectedBuildId -eq 262) {
         $splitIntegrationExpectedBytes = [long]164561
         $splitIntegrationExpectedSha256 =
@@ -8788,8 +8762,7 @@ if ($ExpectedBuildId -ge 262) {
         $splitYouTubeOnlyExpectedBytes = [long]100208
         $splitYouTubeOnlyExpectedSha256 =
             'a337a4c0a51d32f2c4aeeb4de0c21b9830f55cf7622e5e1f73d243053dcc549c'
-        $splitYouTubeInjectedExpectedBytes =
-            $splitCommonExpectedBytes + [long]100208
+        $splitYouTubeInjectedExpectedBytes = [long]107930
     } else {
         throw (
             'Split production audit is fail-closed for an unknown build: ' +
@@ -8800,8 +8773,9 @@ if ($ExpectedBuildId -ge 262) {
         [pscustomobject]@{
             Name = 'browser-common.js'
             Path = Join-Path $staging 'assets\browser-common.js'
-            Bytes = $splitCommonExpectedBytes
-            Sha256 = $splitCommonExpectedSha256
+            Bytes = [long]7722
+            Sha256 =
+                '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
         },
         [pscustomobject]@{
             Name = 'browser-site-compat.js'
@@ -8836,7 +8810,7 @@ if ($ExpectedBuildId -ge 262) {
             )
         }
     }
-    if ($browserCommonByteCount -ne $splitCommonExpectedBytes -or
+    if ($browserCommonByteCount -ne 7722 -or
             $browserSiteCompatByteCount -ne 2289) {
         throw (
             "$splitBuildLabel split document-start decoded byte counts mismatch: " +
@@ -9353,9 +9327,8 @@ if ($ExpectedBuildId -ge 262) {
     $b262YouTubeInjectedBytes =
         $browserCommonByteCount + $b262YouTubeOnlyByteCount
     $b261NativeChromeInjectedBytes = [long]43032
-    if ($b262GeneralInjectedBytes -ne $splitCommonExpectedBytes -or
-            $b262SiteInjectedBytes -ne
-                ($splitCommonExpectedBytes + [long]2289) -or
+    if ($b262GeneralInjectedBytes -ne 7722 -or
+            $b262SiteInjectedBytes -ne 10011 -or
             $b262YouTubeInjectedBytes -ne
                 $splitYouTubeInjectedExpectedBytes -or
             $b262GeneralInjectedBytes -ge $b261NativeChromeInjectedBytes -or
@@ -10403,9 +10376,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaGeneratedBytes = 2748
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
-        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 272) {
-            [long]1335019
-        } elseif ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
             [long]1333468
@@ -10416,9 +10387,7 @@ if ($ExpectedBuildId -ge 262) {
         } else {
             [long]1268938
         }
-        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 272) {
-            'a350fade737c26d1c6443af2ddb68d4ab81e26b0ef777a6fef10cc4a93b71b73'
-        } elseif ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
             '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
@@ -10486,21 +10455,6 @@ if ($ExpectedBuildId -ge 262) {
                 'physical-hide-preserve-v8+idle-recheck-begin-epoch|',
                 'event=YOUTUBE_ACCEPTANCE_DRIVER_B266 installed=%d frames=top activation=exact-query controls=page-owned release=absent'
             )
-        }
-        if ($ExpectedBuildId -ge 272) {
-            $b266MainRequiredTokens += @(
-                'BB10_NATIVE_LOADING_SKELETON_B272_R1',
-                'BB10_FONT_PRELOAD_HEAD_OBSERVER_B272_R1',
-                'window.__bb10FontPreloadHeadV1=1;'
-            )
-            if ($mainSourceText.IndexOf(
-                    'BB10_LOADING_BPS_WAIT_B272_R1',
-                    [StringComparison]::Ordinal) -ge 0 -or
-                    $mainSourceText.IndexOf(
-                    'g_state.browser_load_in_progress ? 4 : 16',
-                    [StringComparison]::Ordinal) -ge 0) {
-                throw 'B272 main source must omit the rejected 4ms loading poll'
-            }
         }
         if ($ExpectedBuildId -eq 267 -or $ExpectedBuildId -eq 268 -or
                 $ExpectedBuildId -ge 269) {
