@@ -240,7 +240,7 @@ $encodedFullAudit = [Convert]::ToBase64String(
     --tmpfs '/tmp:rw,nosuid,nodev,size=67108864' `
     --mount "type=volume,src=$inputVolume,dst=/inputs,readonly" `
     --mount "type=volume,src=$sourceVolume,dst=/source,readonly" `
-    --mount "type=volume,src=$buildVolume,dst=/build,readonly" `
+    --mount "type=volume,src=$buildVolume,dst=/build" `
     --mount "type=volume,src=$artifactVolume,dst=/artifacts" `
     --mount `
         "type=volume,src=$parentArtifactVolume,dst=/parent-artifacts,readonly" `
