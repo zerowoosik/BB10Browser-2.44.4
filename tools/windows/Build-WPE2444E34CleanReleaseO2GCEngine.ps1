@@ -15,11 +15,11 @@ $image =
 $patchPath = Join-Path $AppRoot `
     'tools\media\patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
 $auditPath = Join-Path $AppRoot `
-    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
+    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r3.sh'
 $patchSha256 =
     'e5d114cf4922ba326a419095dd79850c0c17d5087b0b0f9d9ee6ad01e76c6bf6'
 $auditSha256 =
-    'd43bf4af68c7a961519ffa392c63cb224d5290d54db6adad6e6e714c0b80fe94'
+    'a3e233c431899397cc0e72c08d01304b8e48c02be6c2fd8b8301c7162df2dc2d'
 $policySha256 =
     '176367c96d61800a236d9925ef4623b092cbd7ac34b0fd7da94609bc7731bbdb'
 $parentEngineSha256 =
@@ -27,11 +27,11 @@ $parentEngineSha256 =
 $runtimeTreeSha256 =
     'daa82f60e0a88f9dfec8e78f87d3eb8b67c015ed2dbcf2a073dd9e621355cacd'
 $scope = 'wpe2444-e34-clean-release-o2-gc-r1'
-$inputScope = 'wpe2444-e34-immutable-inputs-r2'
-$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r2'
+$inputScope = 'wpe2444-e34-immutable-inputs-r3'
+$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r3'
 $inputPatchName = 'patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
-$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
-$inputMarkerName = '.bb10-e34-immutable-inputs-r2'
+$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r3.sh'
+$inputMarkerName = '.bb10-e34-immutable-inputs-r3'
 $forbiddenMountToken = 'type=' + 'bind'
 $inputSeedName = 'bb10browser-2444-e34-input-seed-' + $PID + '-' +
     ([Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -133,7 +133,7 @@ test -s "$patch"
 test -s "$audit"
 test "$(find /inputs -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 3
 test -z "$(find /inputs -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
-grep -Fxq schema=wpe2444-e34-immutable-inputs-r2 "$marker"
+grep -Fxq schema=wpe2444-e34-immutable-inputs-r3 "$marker"
 grep -Fxq role=inputs "$marker"
 grep -Fxq source=windows-docker-cp-normalized "$marker"
 grep -Fxq "patch_name=@@PATCH_NAME@@" "$marker"
@@ -195,7 +195,7 @@ test "$(sha256sum "$patch" | awk '{ print $1 }')" = '@@PATCH_SHA@@'
 test "$(sha256sum "$audit" | awk '{ print $1 }')" = '@@AUDIT_SHA@@'
 rm -f -- "$raw_patch" "$raw_audit"
 cat > "$marker" <<EOF
-schema=wpe2444-e34-immutable-inputs-r2
+schema=wpe2444-e34-immutable-inputs-r3
 role=inputs
 source=windows-docker-cp-normalized
 patch_name=@@PATCH_NAME@@
@@ -320,7 +320,7 @@ audit=/tmp/e34.audit.sh
 engine=/parent-artifacts/bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5
 marker=/inputs/@@INPUT_MARKER@@
 test -s "$marker"
-grep -Fxq schema=wpe2444-e34-immutable-inputs-r2 "$marker"
+grep -Fxq schema=wpe2444-e34-immutable-inputs-r3 "$marker"
 grep -Fxq "patch_sha256=@@PATCH_SHA@@" "$marker"
 grep -Fxq "audit_sha256=@@AUDIT_SHA@@" "$marker"
 grep -Fxq status=sealed "$marker"

@@ -14,7 +14,7 @@ build_plan_steps=${BB10_WPE2444_E34_BUILD_PLAN_STEPS:-unknown}
 if [[ $mode != graph && $mode != full ]] \
         || [[ ! -d $source_root || ! -d $build_root \
             || ! -d $artifact_root || ! -d $parent_artifact_root ]]; then
-    echo 'usage: audit-wpe2444-clean-release-o2-gc-e34-r2.sh graph|full SOURCE BUILD ARTIFACT PARENT_ARTIFACT [EXPECTED_ENGINE_SHA256]' >&2
+    echo 'usage: audit-wpe2444-clean-release-o2-gc-e34-r3.sh graph|full SOURCE BUILD ARTIFACT PARENT_ARTIFACT [EXPECTED_ENGINE_SHA256]' >&2
     exit 64
 fi
 if [[ -n $expected_engine_sha \
@@ -192,7 +192,7 @@ commands_sha=$(sha256sum "$commands" | awk '{ print $1 }')
 compile_commands_sha=$(sha256sum "$compile_commands" | awk '{ print $1 }')
 link_commands_sha=$(sha256sum "$link_commands" | awk '{ print $1 }')
 {
-    echo schema=wpe2444-e34-clean-release-o2-gc-graph-audit-r2
+    echo schema=wpe2444-e34-clean-release-o2-gc-graph-audit-r3
     echo compile_total="$compile_total"
     echo c_total="$c_total"
     echo cxx_total="$cxx_total"
@@ -239,12 +239,76 @@ fi
 engine_size=$(stat -c %s "$engine")
 file "$engine" | grep -Fq 'ELF 32-bit LSB shared object, ARM'
 
+threaded_source="$source_root/Source/WebKit/Shared/CoordinatedGraphics/threadedcompositor/ThreadedCompositor.cpp"
+media_source="$source_root/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp"
+media_header="$source_root/Source/WebCore/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.h"
+mapper_source="$source_root/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp"
+test "$(sha256sum "$threaded_source" | awk '{ print $1 }')" = \
+    751320766a1a05bc54c3b65c23edcf96a0236d771b2d029d1f53fbf5fa701254
+test "$(sha256sum "$media_source" | awk '{ print $1 }')" = \
+    7f01c9c56fe9b76473192502958d0580f8d04dee325bb80e262dd1189ceaed31
+test "$(sha256sum "$media_header" | awk '{ print $1 }')" = \
+    252ace5424ea3fae995f5f29e31b7004d4f2aa16346fc90cbcc57f032d566085
+test "$(sha256sum "$mapper_source" | awk '{ print $1 }')" = \
+    d6999a4a668314fbddc3d37097d72c6c33c6f2d06b19df03bda468ddcf82dc73
+
+mapfile -t threaded_unified_sources < <(grep -RFl --include='UnifiedSource-*.cpp' \
+    'ThreadedCompositor.cpp' \
+    "$build_root/DerivedSources/WebKit/unified-sources")
+test "${#threaded_unified_sources[@]}" -eq 1
+threaded_unified_source=${threaded_unified_sources[0]}
+threaded_object="$build_root/Source/WebKit/CMakeFiles/WebKit.dir/__/__/DerivedSources/WebKit/unified-sources/$(basename "$threaded_unified_source").o"
+media_object="$build_root/Source/WebCore/CMakeFiles/WebCore.dir/platform/graphics/holepunch/MediaPlayerPrivateHolePunch.cpp.o"
+mapper_object="$build_root/Source/WebCore/CMakeFiles/WebCore.dir/platform/graphics/texmap/TextureMapper.cpp.o"
+test -s "$threaded_object"
+test -s "$media_object"
+test -s "$mapper_object"
+
+# -fdata-sections/--gc-sections intentionally discards unreferenced diagnostic
+# contract strings. Prove the exact E26/E30/E31/E32/E33 sources were compiled,
+# are direct final-link graph inputs, and that their live behavior symbols made
+# the engine instead of requiring dead marker data to survive the linker.
+grep -aFq BB10_WPE2444_QNX_NATIVE_MEDIA_ALPHA_CLEAR_E32_R1 \
+    "$threaded_object"
+grep -aFq BB10_WPE2444_QNX_NATIVE_MEDIA_INTERMEDIATE_HOLE_E33_R1 \
+    "$mapper_object"
+for marker in \
+    BB10_WPE2444_QNX_MEDIA_EOS_LIFETIME_E31_R1 \
+    BB10_WPE2444_QNX_MEDIA_RECREATE_E30_R1 \
+    BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1; do
+    grep -aFq "$marker" "$media_object"
+done
+
+link_query="$artifact_root/e34-engine-link-query.txt"
+ninja -C "$build_root" -t query "$engine_rel" > "$link_query"
+threaded_object_rel=${threaded_object#"$build_root/"}
+media_object_rel=${media_object#"$build_root/"}
+mapper_object_rel=${mapper_object#"$build_root/"}
+grep -Fq "$threaded_object_rel" "$link_query"
+grep -Fq "$media_object_rel" "$link_query"
+grep -Fq "$mapper_object_rel" "$link_query"
+
+engine_symbols="$artifact_root/e34-engine-defined-demangled.txt"
+nm -C --defined-only "$engine" > "$engine_symbols"
+for symbol in \
+    'guard variable for WebKit::bb10QNXNativeMediaAlphaClearEnabled()::enabled' \
+    'WebKit::bb10QNXNativeMediaAlphaClearEnabled()::enabled' \
+    'WebKit::ThreadedCompositor::renderLayerTree()' \
+    'WebCore::MediaPlayerPrivateHolePunch::recreateRendererAfterEnd()' \
+    'WebCore::MediaPlayerPrivateHolePunch::pollRenderer()' \
+    'WebCore::MediaPlayerPrivateHolePunch::play()' \
+    'WebCore::MediaPlayerPrivateHolePunch::supportsAcceleratedRendering() const' \
+    'WebCore::MediaPlayerPrivateHolePunch::shouldIgnoreIntrinsicSize()'; do
+    grep -Fq "$symbol" "$engine_symbols"
+done
 grep -aFq BB10_WPE2444_QNX_NATIVE_MEDIA_INTERMEDIATE_HOLE_E33_R1 "$engine"
-grep -aFq BB10_WPE2444_QNX_NATIVE_MEDIA_ALPHA_CLEAR_E32_R1 "$engine"
-grep -aFq BB10_WPE2444_QNX_MEDIA_EOS_LIFETIME_E31_R1 "$engine"
-grep -aFq BB10_WPE2444_QNX_MEDIA_RECREATE_E30_R1 "$engine"
-grep -aFq BB10_WPE2444_QNX_NATIVE_UNDERLAY_E26_R1 "$engine"
+grep -aFq BB10_WPE_QNX_NATIVE_MEDIA_ALPHA_CLEAR "$engine"
 grep -aFq BB10_WPE_MEDIA_CODEC_POLICY "$engine"
+
+threaded_object_sha=$(sha256sum "$threaded_object" | awk '{ print $1 }')
+media_object_sha=$(sha256sum "$media_object" | awk '{ print $1 }')
+mapper_object_sha=$(sha256sum "$mapper_object" | awk '{ print $1 }')
+link_query_sha=$(sha256sum "$link_query" | awk '{ print $1 }')
 
 abi=arm-blackberry-qnx8eabi
 $abi-readelf -d "$parent_engine" \
@@ -341,6 +405,12 @@ needed_count=$(wc -l < "$artifact_root/e34-candidate-needed.txt")
     echo post_build_plan_steps="$post_plan_steps"
     echo post_build_dirty_policy=generated-bindings-known-always-run
     echo post_build_native_media_object_dirty=false
+    echo retained_media_contract=source-hash,object-marker,link-graph,live-symbol
+    echo link_gc_dead_contract_markers=allowed
+    echo threaded_compositor_object_sha256="$threaded_object_sha"
+    echo media_player_object_sha256="$media_object_sha"
+    echo texture_mapper_object_sha256="$mapper_object_sha"
+    echo engine_link_query_sha256="$link_query_sha"
     echo build_parallelism="$build_parallelism"
     echo build_plan_steps="$build_plan_steps"
     echo build_elapsed_seconds="$build_elapsed_seconds"

@@ -13,13 +13,13 @@ $docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 $image =
     'sha256:c7a8fea7c2ab9df8991041e81e188c2f4a36e393cbaf4119a363b3f79744f5ba'
 $auditPath = Join-Path $AppRoot `
-    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
+    'tools\media\audit-wpe2444-clean-release-o2-gc-e34-r3.sh'
 $patchPath = Join-Path $AppRoot `
     'tools\media\patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
 $patchSha256 =
     'e5d114cf4922ba326a419095dd79850c0c17d5087b0b0f9d9ee6ad01e76c6bf6'
 $auditSha256 =
-    'd43bf4af68c7a961519ffa392c63cb224d5290d54db6adad6e6e714c0b80fe94'
+    'a3e233c431899397cc0e72c08d01304b8e48c02be6c2fd8b8301c7162df2dc2d'
 $parentEngineSha256 =
     '459a904ae8ce8e519786f97925dc6986b9afaac0e0499c03a0cc860372d60069'
 $sourceVolume = 'bb10browser-2444-source-e34-clean-release-o2-gc-r1'
@@ -30,11 +30,11 @@ $parentArtifactVolume =
 $toolchainVolume = 'bb10browser-2444-toolchain-r1'
 $toolsVolume = 'bb10browser-2444-tools-e9-qnx-native-media-log2-r1'
 $depsVolume = 'bb10browser-2444-deps-e12-gstreamer-gl-feasibility-r1'
-$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r2'
+$inputVolume = 'bb10browser-2444-inputs-e34-clean-release-o2-gc-r3'
 $inputPatchName = 'patch-wpe2444-clean-release-o2-gc-e34-r1.sh'
-$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r2.sh'
-$inputMarkerName = '.bb10-e34-immutable-inputs-r2'
-$inputScope = 'wpe2444-e34-immutable-inputs-r2'
+$inputAuditName = 'audit-wpe2444-clean-release-o2-gc-e34-r3.sh'
+$inputMarkerName = '.bb10-e34-immutable-inputs-r3'
+$inputScope = 'wpe2444-e34-immutable-inputs-r3'
 $forbiddenMountToken = 'type=' + 'bind'
 
 function ConvertTo-NormalizedUtf8 {
@@ -123,13 +123,13 @@ engine=/artifacts/bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5
 parent=/parent-artifacts/bootstrap/install/lib/libWPEWebKit-2.0.so.1.3.5
 manifest=/artifacts/bootstrap/E34_CLEAN_RELEASE_O2_GC_ENGINE_MANIFEST.txt
 complete=/artifacts/bootstrap/E34_CLEAN_RELEASE_O2_GC_COMPLETE.sha256
-input_marker=/inputs/.bb10-e34-immutable-inputs-r2
+input_marker=/inputs/.bb10-e34-immutable-inputs-r3
 input_patch=/inputs/patch-wpe2444-clean-release-o2-gc-e34-r1.sh
-input_audit=/inputs/audit-wpe2444-clean-release-o2-gc-e34-r2.sh
+input_audit=/inputs/audit-wpe2444-clean-release-o2-gc-e34-r3.sh
 test -s "$input_marker"
 test -s "$input_patch"
 test -s "$input_audit"
-grep -Fxq schema=wpe2444-e34-immutable-inputs-r2 "$input_marker"
+grep -Fxq schema=wpe2444-e34-immutable-inputs-r3 "$input_marker"
 grep -Fxq patch_sha256=@@PATCH_SHA@@ "$input_marker"
 grep -Fxq audit_sha256=@@AUDIT_SHA@@ "$input_marker"
 grep -Fxq status=sealed "$input_marker"
