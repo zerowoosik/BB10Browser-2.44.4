@@ -7982,14 +7982,14 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
 if ($ExpectedBuildId -ge 272) {
-    if ($backendText -notmatch 'BB10_BACKEND_VISUAL_READY_PAINT_V6' -or
+    if ($backendText -notmatch 'BB10_BACKEND_ALPHA_GATED_RENDER_V7' -or
             $backendText -notmatch
-                'ready_at_frame_start=%d ready_during_frame=%d') {
-        throw 'Packaged B272 backend must accept and report the generation-safe document-start ready-paint frame'
+                'gate=global-alpha alpha=255') {
+        throw 'Packaged B272 backend must render behind a zero-alpha gate and reveal only a generation-safe frame'
     }
-    if ($browserCommonText -notmatch
+    if ($browserCommonText -match
             'BB10_BROWSER_COMMON_READY_PAINT_B272_R4') {
-        throw 'Packaged B272 common document-start asset must retain the visual-ready paint probe'
+        throw 'Packaged B272 common document-start asset must omit the rejected page paint probe'
     }
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
@@ -7998,8 +7998,9 @@ if ($ExpectedBuildId -ge 272) {
             'BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1',
             'BB10_LOADING_COVER_COMPLETED_FRAME_REUSE_B272_R2'
         ) -MustBeAbsent
-    if ($backendText -match 'BB10_BACKEND_SURFACE_EVIDENCE_V5') {
-        throw 'Packaged B272 backend must omit the rejected pre-ready frame evidence path'
+    if ($backendText -match 'BB10_BACKEND_SURFACE_EVIDENCE_V5' -or
+            $backendText -match 'BB10_BACKEND_VISUAL_READY_PAINT_V6') {
+        throw 'Packaged B272 backend must omit rejected pre-ready evidence and readiness-race paths'
     }
 }
 if ($ExpectedBuildId -ge 198 -and
@@ -8712,16 +8713,9 @@ if ($ExpectedBuildId -eq 261) {
 }
 if ($ExpectedBuildId -ge 262) {
     $splitBuildLabel = "B$ExpectedBuildId"
-    $splitCommonExpectedBytes = if ($ExpectedBuildId -ge 272) {
-        [long]8056
-    } else {
-        [long]7722
-    }
-    $splitCommonExpectedSha256 = if ($ExpectedBuildId -ge 272) {
-        '763ba69b06bb3eaaef7faa9f783c3b7cf4a98abbd249c710e702c5b8e6dca219'
-    } else {
+    $splitCommonExpectedBytes = [long]7722
+    $splitCommonExpectedSha256 =
         '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
-    }
     if ($ExpectedBuildId -eq 262) {
         $splitIntegrationExpectedBytes = [long]164561
         $splitIntegrationExpectedSha256 =
@@ -8869,10 +8863,6 @@ if ($ExpectedBuildId -ge 262) {
         'window.__bb10WebCoreNativeMedia = nativeState;',
         'window.__bb10NativeMediaBridge = nativeState;'
     )
-    if ($ExpectedBuildId -ge 272) {
-        $b262CommonRequiredTokens +=
-            'BB10_BROWSER_COMMON_READY_PAINT_B272_R4'
-    }
     foreach ($b262CommonRequiredToken in $b262CommonRequiredTokens) {
         $b262CommonRequiredTokenCount = [regex]::Matches(
             $browserCommonText,
