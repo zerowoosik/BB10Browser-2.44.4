@@ -82,6 +82,10 @@ Replace-Required 'E33_EXPORT' 'E34_EXPORT' 6
 Replace-Required 'e33-export' 'e34-export' 3
 Replace-Required 'Export-E33Artifacts' 'Export-E34Artifacts' 2
 Replace-Required 'e33-engine-dynamic' 'e34-engine-dynamic' 8
+Replace-Required 'e33-unstripped-engine-dynamic' `
+    'e34-unstripped-engine-dynamic'
+Replace-Required 'e33-staged-engine-dynamic' `
+    'e34-staged-engine-dynamic'
 Replace-Required 'E33QnxNativeMediaIntermediateHoleR1' `
     'E34CleanReleaseO2GCR1'
 Replace-Required 'bb10browser44-e33-' 'bb10browser44-e34-'
