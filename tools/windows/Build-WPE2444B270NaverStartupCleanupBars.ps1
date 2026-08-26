@@ -111,6 +111,11 @@ Replace-Required 'B269 YouTube Shorts viewport/swipe BAR build failed' `
     'B270 Naver startup cleanup BAR build failed'
 Replace-Required 'B269_STATIC_VALID=1' 'B270_STATIC_VALID=1'
 
+$generatedDirectory = Split-Path -Parent $generated
+if (-not (Test-Path -LiteralPath $generatedDirectory -PathType Container)) {
+    New-Item -ItemType Directory -Path $generatedDirectory -Force |
+        Out-Null
+}
 [IO.File]::WriteAllText(
     $generated, $text, [Text.UTF8Encoding]::new($false))
 $tokens = $null
