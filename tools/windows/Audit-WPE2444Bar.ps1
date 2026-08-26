@@ -7982,14 +7982,14 @@ if ($backendText -notmatch 'BB10_BACKEND_SURFACE_ACK_V4') {
     throw 'Packaged BB10 WPE backend must acknowledge a presented navigation frame before removing the white cover'
 }
 if ($ExpectedBuildId -ge 272) {
-    if ($backendText -notmatch 'BB10_BACKEND_ALPHA_GATED_RENDER_V7' -or
+    if ($backendText -notmatch 'BB10_BACKEND_ALPHA_READY_PAINT_V8' -or
             $backendText -notmatch
-                'gate=global-alpha alpha=255') {
-        throw 'Packaged B272 backend must render behind a zero-alpha gate and reveal only a generation-safe frame'
+                'ready_at_frame_start=%d ready_during_frame=%d') {
+        throw 'Packaged B272 backend must combine the zero-alpha render gate with generation-safe ready-frame evidence'
     }
-    if ($browserCommonText -match
-            'BB10_BROWSER_COMMON_READY_PAINT_B272_R4') {
-        throw 'Packaged B272 common document-start asset must omit the rejected page paint probe'
+    if ($browserCommonText -notmatch
+            'BB10_BROWSER_COMMON_READY_PAINT_B272_R6') {
+        throw 'Packaged B272 common document-start asset must retain the body paint probe'
     }
     Assert-FileContainsAsciiPatternsLowMemory `
         -Path (Join-Path $staging 'BB10Browser44') `
@@ -8713,9 +8713,16 @@ if ($ExpectedBuildId -eq 261) {
 }
 if ($ExpectedBuildId -ge 262) {
     $splitBuildLabel = "B$ExpectedBuildId"
-    $splitCommonExpectedBytes = [long]7722
-    $splitCommonExpectedSha256 =
+    $splitCommonExpectedBytes = if ($ExpectedBuildId -ge 272) {
+        [long]8149
+    } else {
+        [long]7722
+    }
+    $splitCommonExpectedSha256 = if ($ExpectedBuildId -ge 272) {
+        'e8a7de7ca07eba4873f901d4666a17f7756ff216cca4cb79c035a2d9e401defa'
+    } else {
         '47c54bb72a32026b31e5dd476d3a7bff9f9d6093357a2e41ac8ae0d2985dcdc6'
+    }
     if ($ExpectedBuildId -eq 262) {
         $splitIntegrationExpectedBytes = [long]164561
         $splitIntegrationExpectedSha256 =

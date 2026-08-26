@@ -13,9 +13,8 @@
         return false;
     }
 
-    /* BB10_BROWSER_COMMON_PROGRESSIVE_WHITE_B262_R1: keep the inexpensive
-     * visual-readiness bootstrap on every top-level document without making
-     * ordinary pages parse the YouTube compatibility bundle. */
+    /* BB10_BROWSER_COMMON_PROGRESSIVE_WHITE_B262_R1
+     * BB10_BROWSER_COMMON_READY_PAINT_B272_R6 */
     (function installProgressiveWhiteBootstrap() {
         if (documentRef.getElementById('__bb10_progressive_white'))
             return;
@@ -37,6 +36,21 @@
         var loadingReadyBinding = null;
         var sentLoadingReadyTokens = Object.create(null);
         window.__bb10ProgressiveWhite = state;
+
+        function installPaintProbe() {
+            var probe = documentRef.createElement('div'), root =
+                documentRef.body || documentRef.documentElement;
+            if (!root) return; probe.id = '__bb10_p';
+            probe.style.cssText =
+                'position:fixed;right:0;bottom:0;width:1px;height:1px;' +
+                'background:#fff;opacity:.01;pointer-events:none;' +
+                'transform:translateZ(0)';
+            root.appendChild(probe);
+            void probe.offsetWidth; probe.style.opacity = '.02';
+            setTimeout(function () {
+                if (probe.parentNode) probe.parentNode.removeChild(probe);
+            }, 2000);
+        }
 
         function postLoadingReady() {
             if (!state.ready || !loadingReadyBinding)
@@ -61,9 +75,6 @@
             } catch (ignorePost) {}
         }
 
-        /* Native binds the committed navigation after document-start. If the
-         * visual gate already completed, binding publishes immediately;
-         * otherwise finishReady publishes it. Each opaque token is one-shot. */
         window.__bb10BindLoadingReady = function (
                 navigationGeneration, coverGeneration, token) {
             loadingReadyBinding = {
@@ -72,6 +83,7 @@
                 token: String(token)
             };
             postLoadingReady();
+            if (state.ready) installPaintProbe();
             return true;
         };
 
@@ -112,6 +124,7 @@
                 observer = null;
             }
             postLoadingReady();
+            installPaintProbe();
         }
 
         function markReady(reason) {

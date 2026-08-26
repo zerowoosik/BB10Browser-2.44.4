@@ -40,7 +40,7 @@
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V5"
 #define BB10_BACKEND_SCROLL_STATE_V9_MARKER "BB10_BACKEND_SCROLL_STATE_V9"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
-#define BB10_BACKEND_ALPHA_GATED_RENDER_V7_MARKER "BB10_BACKEND_ALPHA_GATED_RENDER_V7"
+#define BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER "BB10_BACKEND_ALPHA_READY_PAINT_V8"
 #define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 #define BB10_RENDERER_HOST_CLIENT_MAX 16
@@ -407,6 +407,7 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     int have_state;
     int show = 0;
     int rendered_ready;
+    int ready_published_during_frame;
     const char* reason = NULL;
     int64_t hidden_ms;
 
@@ -415,8 +416,15 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         return;
     have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
             &generation);
-    rendered_ready = target->frame_started_surface_ready &&
+    /* The body probe posts readiness and dirties the same render cycle. The
+     * completed frame is valid when readiness was present at frame start or
+     * arrived during that frame, but only for the identical navigation. */
+    ready_published_during_frame = have_state && surface_ready &&
+        !target->frame_started_surface_ready &&
         target->frame_started_generation == generation;
+    rendered_ready = target->frame_started_generation == generation &&
+        (target->frame_started_surface_ready ||
+         ready_published_during_frame);
     if (have_state && !surface_ready) {
         /* A renderer target can survive a top-level navigation.  WebKit may
          * clear that already-visible child window to its uninitialised black
@@ -436,7 +444,7 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
                 bb10_log("deferred-visible hidden window=%p reason=navigation-surface-not-ready gate=global-alpha alpha=0 generation=%u frames=%llu marker=%s",
                         (void*)target->screen_window, generation,
                         (unsigned long long)target->frame_count,
-                        BB10_BACKEND_ALPHA_GATED_RENDER_V7_MARKER);
+                        BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER);
             } else {
                 bb10_log("deferred-visible alpha-hide failed window=%p errno=%d %s",
                         (void*)target->screen_window, errno, strerror(errno));
@@ -477,12 +485,14 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         if (target->screen_context)
             screen_flush_context(target->screen_context, 0);
         target->window_visible = 1;
-        bb10_log("deferred-visible shown window=%p reason=%s gate=global-alpha alpha=255 hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d frames=%llu marker=%s",
+        bb10_log("deferred-visible shown window=%p reason=%s gate=global-alpha alpha=255 hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d ready_at_frame_start=%d ready_during_frame=%d frames=%llu marker=%s",
                 (void*)target->screen_window, reason ? reason : "unknown",
                 (long long)hidden_ms, generation,
                 target->initial_load_generation, load_ready, surface_ready,
+                target->frame_started_surface_ready ? 1 : 0,
+                ready_published_during_frame ? 1 : 0,
                 (unsigned long long)target->frame_count,
-                BB10_BACKEND_ALPHA_GATED_RENDER_V7_MARKER);
+                BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER);
         if (have_state && surface_ready && rendered_ready && generation)
             bb10_write_surface_ack(target, generation, now);
     }
@@ -1121,7 +1131,7 @@ static void bb10_renderer_target_egl_initialize(void* data, void* backend_data, 
     bb10_trace("GATE6_WINDOW_VISIBLE visible=%d reveal_alpha=%d zorder=%d window=%p native_window=%p marker=%s",
             visible, reveal_alpha, zorder, (void*)target->screen_window,
             (void*)target->native_window,
-            BB10_BACKEND_ALPHA_GATED_RENDER_V7_MARKER);
+            BB10_BACKEND_ALPHA_READY_PAINT_V8_MARKER);
     if (!target->is_chrome)
         bb10_trace("GATE10_NATIVE_MEDIA_SITE_COMPOSITION format=rgba8888 transparency=%s reference_color=%08x site_zorder=50 media_zorder=40 contract=BB10_WPE_NATIVE_MEDIA_UNDERLAY_E26_R1",
                 hole_composition, reference_color);
