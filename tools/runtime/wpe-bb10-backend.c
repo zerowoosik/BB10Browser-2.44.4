@@ -40,7 +40,6 @@
 #define BB10_BACKEND_DIRECT_SCROLL_FENCE_MARKER "BB10_BACKEND_DIRECT_SCROLL_FENCE_V5"
 #define BB10_BACKEND_SCROLL_STATE_V9_MARKER "BB10_BACKEND_SCROLL_STATE_V9"
 #define BB10_BACKEND_SURFACE_ACK_V4_MARKER "BB10_BACKEND_SURFACE_ACK_V4"
-#define BB10_BACKEND_VISUAL_READY_RACE_V5_MARKER "BB10_BACKEND_VISUAL_READY_RACE_V5"
 #define BB10_BACKEND_MULTI_VIEW_CHROME_MARKER "BB10_BACKEND_MULTI_VIEW_CHROME_V2"
 #define BB10_BACKEND_DEFAULT_PACING_FILE "/dev/shmem/bb10browser-pacing.txt"
 #define BB10_RENDERER_HOST_CLIENT_MAX 16
@@ -407,7 +406,6 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
     int have_state;
     int show = 0;
     int rendered_ready;
-    int ready_published_during_frame;
     const char* reason = NULL;
     int64_t hidden_ms;
 
@@ -416,22 +414,8 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         return;
     have_state = bb10_read_load_state(target, &load_ready, &surface_ready,
             &generation);
-    /* B262's surface-ready publication is already paint-gated by a
-     * page-owned visual node and two requestAnimationFrame callbacks. The
-     * UI-process publication can race the renderer callback for that same
-     * frame: frame_will_render observes surface_ready=0, then frame_rendered
-     * observes surface_ready=1. Requiring readiness at frame start discards
-     * that proven frame and can leave the opaque cover up until an unrelated
-     * later animation. Accept the completed frame when its navigation
-     * generation still matches; generation changes and surface_ready=0 stay
-     * fail-closed, so an old or uninitialised navigation buffer is never
-     * exposed. */
-    ready_published_during_frame = have_state && surface_ready &&
-        !target->frame_started_surface_ready &&
+    rendered_ready = target->frame_started_surface_ready &&
         target->frame_started_generation == generation;
-    rendered_ready = target->frame_started_generation == generation &&
-        (target->frame_started_surface_ready ||
-         ready_published_during_frame);
     if (have_state && !surface_ready) {
         /* A renderer target can survive a top-level navigation.  WebKit may
          * clear that already-visible child window to its uninitialised black
@@ -491,14 +475,11 @@ static void bb10_renderer_target_maybe_show(BB10RendererTargetEGL* target,
         if (target->screen_context)
             screen_flush_context(target->screen_context, 0);
         target->window_visible = 1;
-        bb10_log("deferred-visible shown window=%p reason=%s hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d ready_at_frame_start=%d ready_during_frame=%d frames=%llu marker=%s",
+        bb10_log("deferred-visible shown window=%p reason=%s hidden_ms=%lld generation=%u initial_generation=%u load_ready=%d surface_ready=%d frames=%llu",
                 (void*)target->screen_window, reason ? reason : "unknown",
                 (long long)hidden_ms, generation,
                 target->initial_load_generation, load_ready, surface_ready,
-                target->frame_started_surface_ready ? 1 : 0,
-                ready_published_during_frame ? 1 : 0,
-                (unsigned long long)target->frame_count,
-                BB10_BACKEND_VISUAL_READY_RACE_V5_MARKER);
+                (unsigned long long)target->frame_count);
         if (have_state && surface_ready && rendered_ready && generation)
             bb10_write_surface_ack(target, generation, now);
     }

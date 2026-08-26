@@ -9812,6 +9812,36 @@ static bool browser_read_surface_ack(unsigned int *generation_out,
     return true;
 }
 
+/* The page-owned readiness probe can complete while the hidden Site child is
+ * idle, leaving no later renderer frame for the backend's presentation ACK.
+ * Dispatching the current size asks WebKit for that handoff frame. The BB10
+ * renderer's unchanged-size guard returns before touching any QNX Screen
+ * geometry, so this avoids the retained-tile rebuild caused by a real resize. */
+static void browser_request_loading_cover_frame(const char *reason)
+{
+    if (!g_wpe_view_backend ||
+            !g_wpe_view_backend_dispatch_set_size_fn ||
+            g_state.browser_engine_parked ||
+            g_state.browser_view_width <= 0 ||
+            g_state.browser_view_height <= 0) {
+        app_log("GATE0_LOADING_COVER_SAME_SIZE_FRAME_SKIP marker=BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1 reason=%s backend=%p dispatch=%p parked=%d size=%dx%d",
+                reason ? reason : "unknown",
+                (void *)g_wpe_view_backend,
+                (void *)g_wpe_view_backend_dispatch_set_size_fn,
+                g_state.browser_engine_parked ? 1 : 0,
+                g_state.browser_view_width,
+                g_state.browser_view_height);
+        return;
+    }
+    app_log("GATE0_LOADING_COVER_SAME_SIZE_FRAME_WAKE marker=BB10_LOADING_COVER_SAME_SIZE_FRAME_WAKE_B272_R1 reason=%s size=%dx%d",
+            reason ? reason : "unknown",
+            g_state.browser_view_width,
+            g_state.browser_view_height);
+    g_wpe_view_backend_dispatch_set_size_fn(g_wpe_view_backend,
+            (uint32_t)g_state.browser_view_width,
+            (uint32_t)g_state.browser_view_height);
+}
+
 static void browser_request_loading_cover_retire(const char *reason,
         long paint_signal)
 {
@@ -9852,6 +9882,7 @@ static void browser_request_loading_cover_retire(const char *reason,
             g_loading_cover_retire_reason, paint_signal,
             g_loading_cover_retire_navigation_generation,
             g_loading_cover_retire_cover_generation);
+    browser_request_loading_cover_frame("loading-cover-surface-ack");
     browser_force_repaint("loading-cover-surface-ack");
 }
 
@@ -9877,6 +9908,8 @@ static void browser_finish_loading_cover_retire(void)
         if (g_loading_cover_retire_repaint_count < 5 &&
                 (g_loading_cover_retire_last_repaint_ms <= 0 ||
                  now - g_loading_cover_retire_last_repaint_ms >= 500)) {
+            browser_request_loading_cover_frame(
+                    "loading-cover-surface-ack-retry");
             browser_force_repaint("loading-cover-surface-ack-retry");
             g_loading_cover_retire_last_repaint_ms = now;
             g_loading_cover_retire_repaint_count++;
@@ -19077,10 +19110,10 @@ static void browser_force_repaint(const char *reason)
     /* A zoom nudge used to wake the compositor here.  On a 150%-zoomed long
      * page that invalidates layout and every retained tile, so foregrounding
      * after a long screen-off can look frozen while the entire page is
-     * rebuilt. Same-size backend dispatch is not a harmless wake either: the
-     * BB10 renderer target rewrites BUFFER_SIZE, SOURCE_SIZE and destination
-     * SIZE on every resize callback. Reassert only activity and Screen
-     * composition so the retained frame returns without a resize cascade. */
+     * rebuilt. Same-size dispatch is reserved for the loading-cover handoff,
+     * where the renderer's unchanged-size guard avoids all QNX Screen
+     * geometry writes. Foreground restoration reasserts only activity and
+     * Screen composition so the retained frame returns without extra work. */
     g_state.browser_webview_destination_dirty = true;
     if (g_state.browser_navigator_active &&
             g_state.browser_webview_reassert_due_ms <= 0) {
