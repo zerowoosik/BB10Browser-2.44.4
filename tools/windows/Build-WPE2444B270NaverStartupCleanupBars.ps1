@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release', 'Both')]
     [string]$BuildFlavor = 'Both',
-    [string]$AppRoot = 'C:\bb10dev\BB10Browser44-E30',
+    [string]$AppRoot = 'C:\bb10dev\BB10Browser44',
     [string]$B233Root = 'C:\bb10dev\BB10Browser44-E10',
     [switch]$ValidateOnly
 )

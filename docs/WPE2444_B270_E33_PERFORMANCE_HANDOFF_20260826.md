@@ -12,6 +12,12 @@
 > 근거일 뿐 다시 실행하지 않는다. 거절된 E34/B271 전용 도구는 최종 main에서
 > 제거했다.
 
+> 최종 저장소 정합성: Mac과 Windows의 유일한 작업 브랜치는 `main`이며,
+> Windows 활성 경로는 `C:\bb10dev\BB10Browser44`다. 아래에 남은 E30 및
+> `codex/e28-youtube-mse` 표기는 당시 실행 이력을 설명하는 역사 자료이며
+> 현재 빌드 대상으로 사용하지 않는다. 최종 B270 진입 스크립트의 기본
+> `AppRoot`도 활성 `main` 경로로 교정했다.
+
 ## 1. 새 세션이 가장 먼저 할 일
 
 다음 파일을 순서대로 전부 읽는다.
@@ -21,10 +27,9 @@
 3. `/Users/zerowoo6/blackberry/dev/BB10Browser_2444/AGENTS.md`
 4. 이 문서
 
-그 뒤 아래 세 작업 트리의 상태를 읽기만 하고 비교한다.
+그 뒤 아래 두 저장소의 상태를 읽기만 하고 비교한다.
 
 ```bash
-git -C /Users/zerowoo6/blackberry/dev/BB10Browser44/.codex-worktrees/e28-youtube status --branch --short
 git -C /Users/zerowoo6/blackberry/dev/BB10Browser44 status --branch --short
 git -C /Users/zerowoo6/blackberry/dev/BB10Browser_2444 status --branch --short
 ```
@@ -43,45 +48,38 @@ git -C /Users/zerowoo6/blackberry/dev/BB10Browser_2444 status --branch --short
 - Slack CAPTCHA 분석은 사용자가 나중에 별도로 보기로 했으므로 이번 성능 작업 범위에서 제외한다.
 - 사용자가 GitHub `origin` push는 직접 한다. Codex는 `origin`에 push하지 않는다.
 
-이번 세션에서 수행한 것은 진단과 read-only 교차검증뿐이다. 소스, Docker 볼륨, BAR, 기기는 변경하지 않았다.
+2026-08-27 closeout에서는 E34 후보를 실기기 비교한 뒤 폐기했고, 최종
+B270 Debug/Release를 다시 설치했다. 런타임 소스는 B270 기준에서 변경하지
+않았으며, 최종 정리는 빌드 진입점과 문서·폐기 후보 도구에만 한정했다.
 
 ## 3. 작업 경로와 연결
 
 ### 3.1 앱 작업 트리
 
-현재 성능/미디어 계보를 담고 있는 작업 트리:
+현재 성능/미디어 계보를 담고 있는 유일한 앱 작업 트리:
 
 ```text
-/Users/zerowoo6/blackberry/dev/BB10Browser44/.codex-worktrees/e28-youtube
+/Users/zerowoo6/blackberry/dev/BB10Browser44
 ```
 
 상태:
 
 ```text
-branch: codex/e28-youtube-mse
-HEAD:   3066d22509e46061b31edbd792af2c36f7c64ded
-origin/codex/e28-youtube-mse 대비 ahead 121
-win/codex/e28-youtube-mse와 HEAD 일치
-```
-
-현재 이 작업 트리의 `win` remote는 다음 특수 Windows 작업 폴더를 가리킨다.
-
-```text
-WOOSIK@192.168.0.9:C:/bb10dev/BB10Browser44-E30
-```
-
-`winlan`은 `C:/bb10dev/BB10Browser44`를 가리킨다. 현재 B270/E33 빌드 스크립트는 기본적으로 `BB10Browser44-E30`을 사용하므로, remote를 임의로 바꾸지 말고 먼저 빌드 계보를 확인한다.
-
-앱 기본 작업 트리:
-
-```text
-/Users/zerowoo6/blackberry/dev/BB10Browser44
 branch: main
-HEAD: ba124e34008ce3c0c5fe1fc4e6a5305bd4d5d387
-untracked: .codex-worktrees/
+Mac/Windows HEAD: 동일해야 함
+origin/main: 사용자가 직접 push할 때까지 과거 공개 상태 유지
 ```
 
-기본 작업 트리는 B270 작업보다 오래된 상태다. 성능 작업을 기본 작업 트리에서 새로 시작하지 않는다.
+이 작업 트리의 `win` remote는 Windows 활성 저장소를 가리킨다.
+
+```text
+WOOSIK@192.168.0.9:C:/bb10dev/BB10Browser44
+```
+
+별도 `winlan` remote와 E30 작업 브랜치는 제거했다. 최종 B270 진입
+스크립트는 기본적으로 `C:\bb10dev\BB10Browser44`를 사용한다. 과거 계보
+스크립트에 남은 E10/E23/E30 기본값은 재현용 역사 자료이므로 일괄 치환하지
+말고, 최종 빌드는 B270 진입점에서 수행한다.
 
 ### 3.2 엔진 도구 저장소
 
