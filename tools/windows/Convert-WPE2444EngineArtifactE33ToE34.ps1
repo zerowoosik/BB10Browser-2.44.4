@@ -69,6 +69,11 @@ if ($Mode -ceq 'WrapperSource') {
 # The generated B253/B271 package logic is otherwise byte-derived from B270.
 # These exact-count edits switch only the immutable engine artifact and its
 # audit/provenance labels. The E33 media behavior remains the E34 parent.
+Replace-Required `
+    'wpe2444-e33-qnx-native-media-intermediate-hole-engine-r1' `
+    'wpe2444-e34-clean-release-o2-gc-engine-r1'
+Replace-Required 'e33-qnx-native-media-intermediate-hole-bar-r1' `
+    'e34-clean-release-o2-gc-bar-r1'
 Replace-Required 'e33-qnx-native-media-intermediate-hole-r1' `
     'e34-clean-release-o2-gc-r1' 5
 Replace-Required 'E33_QNX_NATIVE_MEDIA_INTERMEDIATE_HOLE_R1' `
