@@ -9345,9 +9345,6 @@ static bool browser_live_benchmark_profile_is_clean(void)
     static const char *const gpu_direct_scroll_fence_values[] = {
         "0", "4", "8"
     };
-    static const char *const loading_main_loop_wait_values[] = {
-        "4", "16"
-    };
     static const struct {
         const char *key;
         const char *value;
@@ -9497,11 +9494,7 @@ static bool browser_live_benchmark_profile_is_clean(void)
             !browser_live_benchmark_setting_is_one_of(
                 "gpu-direct-scroll-fence", gpu_direct_scroll_fence_values,
                 sizeof(gpu_direct_scroll_fence_values) /
-                    sizeof(gpu_direct_scroll_fence_values[0])) ||
-            !browser_live_benchmark_setting_is_one_of(
-                "loading-main-loop-wait-ms", loading_main_loop_wait_values,
-                sizeof(loading_main_loop_wait_values) /
-                    sizeof(loading_main_loop_wait_values[0]))) {
+                    sizeof(gpu_direct_scroll_fence_values[0]))) {
         return false;
     }
     if (!browser_live_benchmark_setting_is_one_of(
@@ -26933,42 +26926,6 @@ static void browser_finish_scroll_settle_if_idle(app_state_t *state)
     browser_publish_scroll_motion(0);
 }
 
-/* During a visible navigation, do not let the native BPS wait hold the UI
- * thread for a full 16 ms while WebKit has GLib work ready to be pumped.
- * This is deliberately scoped to browser_load_in_progress: interaction,
- * scrolling, media playback, and the post-load idle cadence keep their
- * established scheduling contracts. The 16 ms setting is the exact runtime
- * rollback used by the same-binary A/B harness. */
-static int browser_loading_main_loop_wait_ms(void)
-{
-    static bool initialized;
-    static int wait_ms = 16;
-    char buffer[24];
-    const char *source_path = NULL;
-
-    if (initialized)
-        return wait_ms;
-    initialized = true;
-    if (read_config_text(LOG_DIR "/loading-main-loop-wait-ms.txt",
-                "data/loading-main-loop-wait-ms.txt", buffer,
-                sizeof(buffer), &source_path)) {
-        char *end = NULL;
-        long parsed = strtol(buffer, &end, 10);
-
-        if (end != buffer && *end == '\0' && parsed >= 2 && parsed <= 16) {
-            wait_ms = (int)parsed;
-        } else {
-            app_log("GATE9_LOADING_MAIN_LOOP_WAIT_INVALID raw=%s source=%s fallback=16",
-                    buffer, source_path ? source_path : "unknown");
-        }
-    }
-    app_log("GATE9_LOADING_MAIN_LOOP_WAIT wait_ms=%d idle_ms=16 scope=load-in-progress interaction_budget=unchanged source=%s",
-            wait_ms, source_path ? source_path : "default-16");
-    startup_timing_log("event=LOADING_MAIN_LOOP_WAIT wait_ms=%d idle_ms=16 scope=load-in-progress source=%s",
-            wait_ms, source_path ? source_path : "default-16");
-    return wait_ms;
-}
-
 static int browser_pending_input_wait_ms(const app_state_t *state,
         int maximum_wait_ms)
 {
@@ -26983,12 +26940,6 @@ static int browser_pending_input_wait_ms(const app_state_t *state,
         return 0;
     now = now_ms();
     wait_ms = maximum_wait_ms;
-    if (state->browser_load_in_progress) {
-        int loading_wait_ms = browser_loading_main_loop_wait_ms();
-
-        if (loading_wait_ms < wait_ms)
-            wait_ms = loading_wait_ms;
-    }
     if (state->browser_trackpad_scroll_active) {
         due = state->browser_trackpad_last_step_ms > 0 ?
             state->browser_trackpad_last_step_ms +
