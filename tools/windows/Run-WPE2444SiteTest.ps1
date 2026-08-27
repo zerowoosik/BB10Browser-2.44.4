@@ -772,6 +772,7 @@ function Get-ProcessAttributionSummary {
                     } else { -1 })
                     sample = -1
                     event_sample = -1
+                    evidence_generation = -1
                     settled_after_samples = -1
                     ui_pids = @()
                     active_ui_pids = @()
@@ -889,9 +890,10 @@ function Get-ProcessAttributionSummary {
         $phaseMaps.Add([pscustomobject][ordered]@{
                 phase = $spec.Name
                 run_token = $snapshot.run_token
-                generation = [int64]$snapshot.generation
+                generation = [int64]$eventSnapshot.generation
                 sample = [int64]$snapshot.sample
                 event_sample = [int64]$eventSnapshot.sample
+                evidence_generation = [int64]$snapshot.generation
                 settled_after_samples = [int64]$settledAfterSamples
                 ui_pids = $uiPids
                 active_ui_pids = $activeUiPids
@@ -1007,7 +1009,7 @@ function Get-ProcessAttributionSummary {
     $siteWebPids = [int64[]]@($phaseMaps.ToArray() |
         Where-Object {
             $_.phase -in @(
-                'nav-start', 'nav-commit', 'nav-load-finished')
+                'nav-start', 'nav-commit', 'nav-load-finished', 'final')
         } |
         ForEach-Object { $_.site_web_pids } | Sort-Object -Unique)
     $cachedWebPids = [int64[]]@($snapshots |
