@@ -18,6 +18,7 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-loading-wait-4',
         'production-frame-60',
         'production-prepaint-246',
         'production-prepaint-3610',
@@ -364,6 +365,7 @@ function Get-ProfileSettings {
         'keyboard-metrics' = 'off'
         'large-image-async-visible' = 'off'
         'loading-frame-ms' = '16'
+        'loading-main-loop-wait-ms' = '16'
         'fcp-image-admission' = 'off'
         'image-decoder-priority-boost' = 'off'
         'image-decode-telemetry' = 'off'
@@ -456,6 +458,10 @@ function Get-ProfileSettings {
         }
         'production-baseline' {
             $values['webprocess-prewarm'] = 'on'
+        }
+        'production-loading-wait-4' {
+            $values['webprocess-prewarm'] = 'on'
+            $values['loading-main-loop-wait-ms'] = '4'
         }
         'production-image-subsampling-0' {
             $values['webprocess-prewarm'] = 'on'
