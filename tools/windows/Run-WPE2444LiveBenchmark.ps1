@@ -14,6 +14,8 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
+        'production-font-preload-full',
+        'production-font-preload-head-scan',
         'production-frame-60',
         'production-prepaint-246',
         'production-prepaint-3610',
@@ -1528,6 +1530,7 @@ $profileValues = [ordered]@{
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
+    'font-preload-head-scan' = 'off'
     'fcp-image-admission' = 'off'
     'image-decoder-priority-boost' = 'off'
     'image-decode-telemetry' = 'off'
@@ -1589,6 +1592,14 @@ switch ($TestProfile) {
     }
     'production-baseline' {
         $profileValues['webprocess-prewarm'] = 'on'
+    }
+    'production-font-preload-full' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['font-preload-head-scan'] = 'off'
+    }
+    'production-font-preload-head-scan' {
+        $profileValues['webprocess-prewarm'] = 'on'
+        $profileValues['font-preload-head-scan'] = 'on'
     }
     'production-image-subsampling-0' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1778,6 +1789,7 @@ $requiredSettings = [ordered]@{
     'jsc-ram' = '768'
     'keyboard-metrics' = 'off'
     'large-image-async-visible' = $profileValues['large-image-async-visible']
+    'font-preload-head-scan' = $profileValues['font-preload-head-scan']
     'loading-frame-ms' = '16'
     'loading-style-frame-coalesce' =
         $profileValues['loading-style-frame-coalesce']

@@ -9444,6 +9444,9 @@ static bool browser_live_benchmark_profile_is_clean(void)
                 "webfont-block", boolean_values,
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
+                "font-preload-head-scan", boolean_values,
+                sizeof(boolean_values) / sizeof(boolean_values[0])) ||
+            !browser_live_benchmark_setting_is_one_of(
                 "dom-cache-preserve-hits", boolean_values,
                 sizeof(boolean_values) / sizeof(boolean_values[0])) ||
             !browser_live_benchmark_setting_is_one_of(
@@ -14227,7 +14230,9 @@ static void browser_install_document_start_policy(void)
         "function update(){if(pending)return;pending=setTimeout(paint,0);}"
         "addEventListener('wheel',update,true);addEventListener('scroll',update,true);addEventListener('resize',update,false);"
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',update,false);update();})();";
-    static const char *font_preload_script =
+    /* Rollback profile for the same-binary A/B. It scans every added DOM
+     * subtree even though valid preload links live in the document head. */
+    static const char *font_preload_full_scan_script =
         "(function(){'use strict';"
         "function isFontPreload(n){if(!n||String(n.tagName).toLowerCase()!=='link')return false;"
         "var r=String(n.rel||'').toLowerCase(),a=String(n.getAttribute('as')||'').toLowerCase(),h=String(n.href||'').toLowerCase();"
@@ -14236,6 +14241,23 @@ static void browser_install_document_start_policy(void)
         "if(n&&n.querySelectorAll){var q=n.querySelectorAll(\"link[rel~='preload'][as='font'],link[rel~='preload'][href$='.woff'],link[rel~='preload'][href$='.woff2']\");"
         "for(var i=0;i<q.length;i++)if(q[i].parentNode)q[i].parentNode.removeChild(q[i]);}}"
         "drop(document);var o=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++)for(var j=0;j<ms[i].addedNodes.length;j++)drop(ms[i].addedNodes[j]);});"
+        "o.observe(document,{childList:true,subtree:true});function stop(){try{o.disconnect();}catch(e){}}"
+        "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){setTimeout(stop,500);});setTimeout(stop,3000);})();";
+    /* Font preload removal semantics stay intact: the initial document is
+     * scanned once and a directly added preload link is removed anywhere.
+     * Only recursive scans of arbitrary BODY hydration subtrees are skipped;
+     * HEAD insertions (including fragments/subtrees) retain the legacy scan. */
+    static const char *font_preload_head_scan_script =
+        "(function(){'use strict';"
+        "function isFontPreload(n){if(!n||String(n.tagName).toLowerCase()!=='link')return false;"
+        "var r=String(n.rel||'').toLowerCase(),a=String(n.getAttribute('as')||'').toLowerCase(),h=String(n.href||'').toLowerCase();"
+        "return r.indexOf('preload')>=0&&(a==='font'||/\\.(woff2?|ttf|otf)([?#]|$)/.test(h));}"
+        "function scan(n){if(n&&n.querySelectorAll){var q=n.querySelectorAll(\"link[rel~='preload'][as='font'],link[rel~='preload'][href$='.woff'],link[rel~='preload'][href$='.woff2']\");"
+        "for(var i=0;i<q.length;i++)if(q[i].parentNode)q[i].parentNode.removeChild(q[i]);}}"
+        "function added(n,t){if(isFontPreload(n)){if(n.parentNode)n.parentNode.removeChild(n);return;}"
+        "var a=String(n&&n.tagName||'').toLowerCase(),b=String(t&&t.tagName||'').toLowerCase();"
+        "if(a==='head'||b==='head')scan(n);}"
+        "scan(document);var o=new MutationObserver(function(ms){for(var i=0;i<ms.length;i++)for(var j=0;j<ms[i].addedNodes.length;j++)added(ms[i].addedNodes[j],ms[i].target);});"
         "o.observe(document,{childList:true,subtree:true});function stop(){try{o.disconnect();}catch(e){}}"
         "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){setTimeout(stop,500);});setTimeout(stop,3000);})();";
     static const char *naver_preconnect_script =
@@ -14771,6 +14793,8 @@ static void browser_install_document_start_policy(void)
     const char *recaptcha_handshake_timeout_source = NULL;
     const char *slack_probe_source = NULL;
     bool policy_enabled = true;
+    bool font_preload_head_scan =
+        e1_boolean_setting("font-preload-head-scan", true);
     bool preconnect_naver = false;
     bool naver_static_enabled = true;
     bool performance_probe_enabled = false;
@@ -15615,12 +15639,15 @@ static void browser_install_document_start_policy(void)
             g_webkit_user_content_manager_add_style_sheet_fn(manager, content);
             g_webkit_user_style_sheet_unref_fn(content);
         }
-        content = g_webkit_user_script_new_fn(font_preload_script, 1, 0, NULL, NULL);
+        content = g_webkit_user_script_new_fn(font_preload_head_scan ?
+                font_preload_head_scan_script :
+                font_preload_full_scan_script, 1, 0, NULL, NULL);
         if (content) {
             g_webkit_user_content_manager_add_script_fn(manager, content);
             g_webkit_user_script_unref_fn(content);
         }
-        app_log("GATE6_DOCUMENT_START_POLICY enabled=1 font=MalgunGothic motion=site-default font_preload=remove source=%s",
+        app_log("GATE6_DOCUMENT_START_POLICY enabled=1 font=MalgunGothic motion=site-default font_preload=remove observer_scan=%s source=%s",
+                font_preload_head_scan ? "head-subtrees" : "all-subtrees",
                 policy_source ? policy_source : "default-on");
     } else {
         app_log("GATE6_DOCUMENT_START_POLICY enabled=0 source=%s",
