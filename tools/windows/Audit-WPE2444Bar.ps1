@@ -10376,7 +10376,9 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaGeneratedBytes = 2748
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
-        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 275) {
+            [long]1333291
+        } elseif ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
             [long]1333468
@@ -10387,7 +10389,9 @@ if ($ExpectedBuildId -ge 262) {
         } else {
             [long]1268938
         }
-        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 275) {
+            '43601b80cc8816b61fb5bf5317c264fe54b29acd8fe76255a09a6c378387ac1d'
+        } elseif ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
             '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
