@@ -692,6 +692,38 @@ function Convert-ProcessLifecycleEvidence {
     }
 }
 
+function Test-CoreProcessSnapshotReady {
+    param(
+        [AllowNull()][object]$Snapshot,
+        [switch]$LaunchOnly
+    )
+
+    if ($null -eq $Snapshot) { return $false }
+    $ui = @($Snapshot.processes | Where-Object {
+            $_.role -ceq 'ui'
+        })
+    $activeUi = @($ui | Where-Object { $_.state -ceq 'active' })
+    if ($ui.Count -ne 1 -or $activeUi.Count -ne 1) {
+        return $false
+    }
+    if ($LaunchOnly) { return $true }
+
+    $network = @($Snapshot.processes | Where-Object {
+            $_.role -ceq 'network'
+        })
+    $activeNetwork = @($network | Where-Object {
+            $_.state -ceq 'active'
+        })
+    $activeWeb = @($Snapshot.processes | Where-Object {
+            $_.role -ceq 'web' -and $_.state -ceq 'active'
+        })
+    $unknownWeb = @($Snapshot.processes | Where-Object {
+            $_.role -ceq 'web' -and $_.state -ceq 'unknown'
+        })
+    return $network.Count -eq 1 -and $activeNetwork.Count -eq 1 -and
+        $activeWeb.Count -ge 1 -and $unknownWeb.Count -eq 0
+}
+
 function Get-ProcessAttributionSummary {
     param(
         [Parameter(Mandatory = $true)][object]$LifecycleEvidence,
@@ -729,8 +761,8 @@ function Get-ProcessAttributionSummary {
                 (-not $spec.GenerationScoped -or
                     $_.generation -eq $NavigationGeneration)
             })
-        $snapshot = $matches | Select-Object -Last 1
-        if ($null -eq $snapshot) {
+        $eventSnapshot = $matches | Select-Object -Last 1
+        if ($null -eq $eventSnapshot) {
             $errors.Add("phase-snapshot-missing:$($spec.Name)")
             $phaseMaps.Add([pscustomobject][ordered]@{
                     phase = $spec.Name
@@ -739,11 +771,14 @@ function Get-ProcessAttributionSummary {
                         $NavigationGeneration
                     } else { -1 })
                     sample = -1
+                    event_sample = -1
+                    settled_after_samples = -1
                     ui_pids = @()
                     active_ui_pids = @()
                     stopped_ui_pids = @()
                     unknown_ui_pids = @()
                     site_web_pids = @()
+                    active_web_pids = @()
                     cached_web_pids = @()
                     unknown_web_pids = @()
                     network_pids = @()
@@ -751,8 +786,29 @@ function Get-ProcessAttributionSummary {
                     stopped_network_pids = @()
                     unknown_network_pids = @()
                     complete = $false
-                })
+            })
             continue
+        }
+        $snapshot = $eventSnapshot
+        $settledAfterSamples = 0L
+        if ($spec.Name -cne 'launch' -and
+                -not (Test-CoreProcessSnapshotReady -Snapshot $snapshot)) {
+            # NAV_* is emitted by the UI process before QNX necessarily shows
+            # the newly spawned Network/Web process in `pidin ar`. Accept only
+            # a bounded, same-run lifecycle snapshot after the event. Exact
+            # DName image matching and the final inventory/CPU checks below
+            # still prevent a sibling package from satisfying this gate.
+            $settledSnapshot = $snapshots | Where-Object {
+                    $_.phase -ceq 'lifecycle' -and
+                    $_.sample -ge $eventSnapshot.sample -and
+                    $_.sample -le $eventSnapshot.sample + 5 -and
+                    (Test-CoreProcessSnapshotReady -Snapshot $_)
+                } | Sort-Object sample | Select-Object -First 1
+            if ($null -ne $settledSnapshot) {
+                $snapshot = $settledSnapshot
+                $settledAfterSamples =
+                    [int64]$snapshot.sample - [int64]$eventSnapshot.sample
+            }
         }
         $phaseSnapshotByName[$spec.Name] = $snapshot
         $uiPids = [int64[]]@($snapshot.processes |
@@ -800,8 +856,12 @@ function Get-ProcessAttributionSummary {
         $siteWebPids = if ($spec.Name -ceq 'launch') {
             [int64[]]@()
         }
-        elseif ($activeWebPids.Count -eq 1) {
-            [int64[]]@($activeWebPids[0])
+        elseif ($activeWebPids.Count -ge 1) {
+            # A single page can legitimately own more than one exact
+            # WPEWebProcess (for example YouTube's chrome/page split). Keep
+            # the complete same-package cluster instead of turning a healthy
+            # run into an attribution failure.
+            [int64[]]@($activeWebPids)
         }
         else {
             [int64[]]@()
@@ -813,7 +873,7 @@ function Get-ProcessAttributionSummary {
             $uiPids.Count -eq 1 -and $activeUiPids.Count -eq 1 -and
                 $networkPids.Count -eq 1 -and
                 $activeNetworkPids.Count -eq 1 -and
-                $activeWebPids.Count -eq 1 -and
+                $activeWebPids.Count -ge 1 -and
                 $unknownWebPids.Count -eq 0
         }
         foreach ($process in @($snapshot.processes | Where-Object {
@@ -831,11 +891,14 @@ function Get-ProcessAttributionSummary {
                 run_token = $snapshot.run_token
                 generation = [int64]$snapshot.generation
                 sample = [int64]$snapshot.sample
+                event_sample = [int64]$eventSnapshot.sample
+                settled_after_samples = [int64]$settledAfterSamples
                 ui_pids = $uiPids
                 active_ui_pids = $activeUiPids
                 stopped_ui_pids = $stoppedUiPids
                 unknown_ui_pids = $unknownUiPids
                 site_web_pids = $siteWebPids
+                active_web_pids = $activeWebPids
                 cached_web_pids = $cachedWebPids
                 unknown_web_pids = $unknownWebPids
                 network_pids = $networkPids
@@ -1161,6 +1224,52 @@ if ($AttributionSelfTest) {
                 0.000001) {
         throw 'Attribution self-test complete summary mismatch'
     }
+    $multiWebLifecycleLines = @(
+        "PROCESS_WATCHER_BEGIN run_token=$fixtureRunToken poll_ms=1000",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=0 phase=launch generation=-1",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=0",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=1 phase=nav-start generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=1",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=1 phase=nav-commit generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=1",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=2 phase=lifecycle generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=web pid=102 state=active image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=2",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=3 phase=nav-load-finished generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=web pid=102 state=active image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=3",
+        "PROCESS_SNAPSHOT_BEGIN run_token=$fixtureRunToken sample=4 phase=final generation=7",
+        "PROCESS_PID role=ui pid=100 state=active image=$deviceUiImage",
+        "PROCESS_PID role=web pid=101 state=active image=$deviceWebImage",
+        "PROCESS_PID role=web pid=102 state=active image=$deviceWebImage",
+        "PROCESS_PID role=network pid=103 state=active image=$deviceNetworkImage",
+        "PROCESS_SNAPSHOT_END run_token=$fixtureRunToken sample=4",
+        "PROCESS_WATCHER_END run_token=$fixtureRunToken samples=5 reason=stop-file"
+    )
+    $multiWebLifecycle = Convert-ProcessLifecycleEvidence `
+        -Lines $multiWebLifecycleLines `
+        -ExpectedRunToken $fixtureRunToken -ProcessDName $DName
+    $multiWebSummary = Get-ProcessAttributionSummary `
+        -LifecycleEvidence $multiWebLifecycle -CpuEvidence $fixtureCpu `
+        -FinalInventory $fixtureInventory -NavigationGeneration 7 `
+        -ExpectedRunToken $fixtureRunToken
+    $multiWebNavStart = @($multiWebSummary.phase_pid_map |
+        Where-Object { $_.phase -ceq 'nav-start' })[0]
+    if (-not $multiWebSummary.complete -or
+            $multiWebSummary.site_web_pids.Count -ne 2 -or
+            $multiWebNavStart.settled_after_samples -ne 1 -or
+            $multiWebNavStart.active_web_pids.Count -ne 2) {
+        throw 'Attribution self-test multi-WebProcess settlement mismatch'
+    }
     $incompleteCpu = Convert-CpuUsageEvidence `
         -Lines @($fixtureCpuLines | Select-Object -Skip 1) `
         -Inventory $fixtureInventory
@@ -1244,7 +1353,7 @@ if ($AttributionSelfTest) {
                 }).Count -ne 1) {
         throw 'Attribution self-test stopped UI acceptance mismatch'
     }
-    "WPE2444_SITE_TEST_ATTRIBUTION_SELF_TEST_OK inventory=$($fixtureInventory.Count) cpu=$($fixtureCpu.Records.Count) phases=$($fixtureSummary.phase_pid_map.Count) negative_cases=6"
+    "WPE2444_SITE_TEST_ATTRIBUTION_SELF_TEST_OK inventory=$($fixtureInventory.Count) cpu=$($fixtureCpu.Records.Count) phases=$($fixtureSummary.phase_pid_map.Count) positive_cases=2 negative_cases=6"
     return
 }
 
