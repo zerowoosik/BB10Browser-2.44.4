@@ -14,7 +14,6 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
-        'production-loading-wait-4',
         'production-frame-60',
         'production-prepaint-246',
         'production-prepaint-3610',
@@ -1529,7 +1528,6 @@ $profileValues = [ordered]@{
     'jsc-baseline-threshold' = '1000'
     'jsc-dfg-threshold' = 'default'
     'large-image-async-visible' = 'off'
-    'loading-main-loop-wait-ms' = '16'
     'fcp-image-admission' = 'off'
     'image-decoder-priority-boost' = 'off'
     'image-decode-telemetry' = 'off'
@@ -1591,10 +1589,6 @@ switch ($TestProfile) {
     }
     'production-baseline' {
         $profileValues['webprocess-prewarm'] = 'on'
-    }
-    'production-loading-wait-4' {
-        $profileValues['webprocess-prewarm'] = 'on'
-        $profileValues['loading-main-loop-wait-ms'] = '4'
     }
     'production-image-subsampling-0' {
         $profileValues['webprocess-prewarm'] = 'on'
@@ -1785,8 +1779,6 @@ $requiredSettings = [ordered]@{
     'keyboard-metrics' = 'off'
     'large-image-async-visible' = $profileValues['large-image-async-visible']
     'loading-frame-ms' = '16'
-    'loading-main-loop-wait-ms' =
-        $profileValues['loading-main-loop-wait-ms']
     'loading-style-frame-coalesce' =
         $profileValues['loading-style-frame-coalesce']
     'loading-visible-tiles-only' = $profileValues['loading-visible-tiles-only']
