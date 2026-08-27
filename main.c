@@ -13136,6 +13136,13 @@ static bool content_filter_is_naver_telemetry(
         strcmp(install->identifier, NAVER_TELEMETRY_FILTER_IDENTIFIER) == 0;
 }
 
+static bool content_filter_is_strong(
+        const content_filter_install_t *install)
+{
+    return install && install->identifier &&
+        strcmp(install->identifier, CONTENT_FILTER_STRONG_IDENTIFIER) == 0;
+}
+
 static void content_filter_install_cleanup(content_filter_install_t *install)
 {
     if (!install) {
@@ -13159,6 +13166,7 @@ static void content_filter_install_complete(content_filter_install_t *install,
 {
     bool general;
     bool naver_telemetry;
+    bool strong;
     bool installed;
     bool reload_after_install;
 
@@ -13167,6 +13175,7 @@ static void content_filter_install_complete(content_filter_install_t *install,
     }
     general = content_filter_is_general(install);
     naver_telemetry = content_filter_is_naver_telemetry(install);
+    strong = content_filter_is_strong(install);
     installed = filter && install->manager && !install->cancelled;
     reload_after_install = install->reload_after_install;
     if (filter) {
@@ -13205,11 +13214,16 @@ static void content_filter_install_complete(content_filter_install_t *install,
     }
     if (naver_telemetry)
         g_naver_telemetry_filter_active = installed;
+    if (strong) {
+        g_content_filter_strong_active = installed;
+        browser_mark_native_chrome_dirty();
+    }
     content_filter_install_cleanup(install);
-    if (general && installed && reload_after_install &&
+    if ((general || strong) && installed && reload_after_install &&
             g_state.browser_ready) {
         set_browser_status(&g_state, "Ad blocking on - reloading");
-        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on active=1 action=reload");
+        app_log("GATE6_CONTENT_FILTER_TOGGLE requested=on active=1 layer=%s action=reload",
+                strong ? "strong" : "general");
         browser_reload(&g_state);
     }
 }
@@ -13225,6 +13239,10 @@ static void content_filter_install_abort(content_filter_install_t *install)
             g_content_filter_active = false;
             g_content_filter_failed = true;
         }
+        browser_mark_native_chrome_dirty();
+    }
+    if (content_filter_is_strong(install)) {
+        g_content_filter_strong_active = false;
         browser_mark_native_chrome_dirty();
     }
     content_filter_install_cleanup(install);
@@ -13442,6 +13460,7 @@ static void browser_install_content_filters(void *manager)
         content_enabled && naver_telemetry_enabled;
     g_naver_telemetry_filter_active = false;
     g_content_filter_active = false;
+    g_content_filter_strong_active = false;
     g_content_filter_failed = false;
     g_content_filter_toggle_pending = content_enabled;
     browser_mark_native_chrome_dirty();
@@ -13500,9 +13519,11 @@ static void content_filter_apply_strong_layer(bool wanted, bool reload)
     if (wanted == g_content_filter_strong_active)
         return;
     if (wanted) {
-        if (g_content_filter_installs[2].active)
+        if (g_content_filter_installs[2].active) {
+            if (reload)
+                g_content_filter_installs[2].reload_after_install = true;
             return;
-        g_content_filter_strong_active = true;
+        }
         browser_start_content_filter(g_content_filter_manager,
                 &g_content_filter_installs[2], "first-party-analytics",
                 CONTENT_FILTER_STRONG_IDENTIFIER,
