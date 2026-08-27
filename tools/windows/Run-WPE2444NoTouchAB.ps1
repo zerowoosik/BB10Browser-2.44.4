@@ -18,8 +18,6 @@ param(
         'cache-384',
         'webprocess-prewarm',
         'production-baseline',
-        'production-font-preload-full',
-        'production-font-preload-head-scan',
         'production-frame-60',
         'production-prepaint-246',
         'production-prepaint-3610',
@@ -365,7 +363,6 @@ function Get-ProfileSettings {
         'jsc-ram' = '768'
         'keyboard-metrics' = 'off'
         'large-image-async-visible' = 'off'
-        'font-preload-head-scan' = 'off'
         'loading-frame-ms' = '16'
         'fcp-image-admission' = 'off'
         'image-decoder-priority-boost' = 'off'
@@ -459,14 +456,6 @@ function Get-ProfileSettings {
         }
         'production-baseline' {
             $values['webprocess-prewarm'] = 'on'
-        }
-        'production-font-preload-full' {
-            $values['webprocess-prewarm'] = 'on'
-            $values['font-preload-head-scan'] = 'off'
-        }
-        'production-font-preload-head-scan' {
-            $values['webprocess-prewarm'] = 'on'
-            $values['font-preload-head-scan'] = 'on'
         }
         'production-image-subsampling-0' {
             $values['webprocess-prewarm'] = 'on'
