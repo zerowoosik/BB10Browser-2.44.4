@@ -98,9 +98,7 @@ $expectedE3DepsVolume =
     'bb10browser-2444-deps-e1-integrated-r3'
 $expectedE3JitPolicy =
     'hot-baseline-threshold-1000-concurrent-off-v1'
-$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 274) {
-    '6da6f03253d4e4e542b3a8bd603815cf680194e72b6316ae3a0f8a7d225b3753'
-} elseif ($ExpectedBuildId -ge 270) {
+$expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 270) {
     'c5a4ba730f7db71184eb5a072555153139fa1ffe56982d6ecf5b3584cd086886'
 } elseif ($ExpectedBuildId -ge 260) {
     'e57144c470b8e6b134b826bc9842dc120ee5290a903a2d67cef8c367b54e0c95'
@@ -159,9 +157,7 @@ $expectedHotBaselineSettingsSha256 = if ($ExpectedBuildId -ge 274) {
 } else {
     '84d16f8e901edfd2b43253ca00010eaecaf4986286f205846f34f5ccb612db24'
 }
-$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 274) {
-    [long]4806
-} elseif ($ExpectedBuildId -ge 270) {
+$expectedHotBaselineSettingsBytes = if ($ExpectedBuildId -ge 270) {
     [long]4780
 } elseif ($ExpectedBuildId -ge 260) {
     [long]4802
@@ -10380,9 +10376,7 @@ if ($ExpectedBuildId -ge 262) {
         $b264RecaptchaGeneratedBytes = 2748
         $b264RecaptchaBufferBytes = 5200
         $b264RecaptchaHeadroomBytes = 2451
-        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 274) {
-            [long]1334902
-        } elseif ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceBytes = if ($ExpectedBuildId -ge 270) {
             [long]1332004
         } elseif ($ExpectedBuildId -ge 269) {
             [long]1333468
@@ -10393,9 +10387,7 @@ if ($ExpectedBuildId -ge 262) {
         } else {
             [long]1268938
         }
-        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 274) {
-            '7359b2a8ea56e06cf8eec57550ce8e4863de2b95d2a28e89db4ef36da8f87c5e'
-        } elseif ($ExpectedBuildId -ge 270) {
+        $b266ExpectedMainSourceSha256 = if ($ExpectedBuildId -ge 270) {
             'e8193ec84a83899d3243ea8aa39379ef22982a1ddb1b7e0cef42e9cd38d5c735'
         } elseif ($ExpectedBuildId -ge 269) {
             '4ddf576b61118e6bbe458f5f91f1c7f8a68ed898bfa9d23c47f14a53f83bf949'
