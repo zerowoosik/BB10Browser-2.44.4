@@ -59,7 +59,7 @@ Replace-Required 'e32-qnx-native-media-alpha-clear-r1' 'e33-qnx-native-media-int
 Replace-Required '304a2ae43560bd1cdcc62c0f0a7505e0767fe61a57abd6a4103cf1f220258422' `
     '459a904ae8ce8e519786f97925dc6986b9afaac0e0499c03a0cc860372d60069'
 # E33's inherited schema label is historical. Audit the new manifest explicitly.
-$schemaLine = 'grep -Fxq schema=wpe2444-e33-qnx-media-renderer-recreate-engine-r1 "$manifest"'
+$schemaLine = 'grep -Fxq schema=wpe2444-e33-qnx-native-media-intermediate-hole-engine-r1 "$manifest"'
 $newSchemaLine = 'grep -Fxq schema=wpe2444-e35-monomorphic-call-ic-engine-r1 "$manifest"'
 Replace-Required $schemaLine $newSchemaLine
 $auditAnchor = 'grep -Fxq status=pass "$manifest"'
