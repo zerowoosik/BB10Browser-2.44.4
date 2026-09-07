@@ -21,10 +21,11 @@ foreach ($directory in @(Get-ChildItem (Join-Path $root '.device\site-tests') -D
         success = [bool]($r.success -and -not $releaseTimingUnavailable)
         harness_reported_success = $r.success
         exclusion_reason = if ($releaseTimingUnavailable) { 'Release forces timing off; old harness consumed stale Debug timing' } else { '' }
-        committed = $r.committed
-        load_finished = $r.load_finished
-        navigation_generation = $r.navigation_generation
-        process_attribution_ready = $r.process_attribution_ready
+        committed = [bool]($r.committed -and -not $releaseTimingUnavailable)
+        load_finished = [bool]($r.load_finished -and -not $releaseTimingUnavailable)
+        navigation_generation = [int]$generation
+        timing_session_fresh = if ($r.PSObject.Properties.Name -contains 'timing_session_fresh') { $r.timing_session_fresh } elseif ($releaseTimingUnavailable) { $false } else { $null }
+        process_attribution_ready = [bool]($r.process_attribution_ready -and -not $releaseTimingUnavailable)
         fatal_marker = $r.fatal_marker
         child_log_isolation = $r.child_log_isolation
         clean_timing_sample = [bool](-not $releaseTimingUnavailable -and $r.success -and $r.process_attribution_ready -and
