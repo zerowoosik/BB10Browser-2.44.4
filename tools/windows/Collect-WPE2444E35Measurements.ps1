@@ -9,7 +9,8 @@ foreach ($directory in @(Get-ChildItem (Join-Path $root '.device\site-tests') -D
     if (-not (Test-Path -LiteralPath $resultFile -PathType Leaf)) { continue }
     $r = Get-Content -Raw -LiteralPath $resultFile | ConvertFrom-Json
     $timing = [IO.File]::ReadAllText((Join-Path $directory.FullName 'timing.log'))
-    $generation = [string]$r.navigation_generation
+    $releaseTimingUnavailable = $r.name -like '*release-smoke'
+    $generation = if ($releaseTimingUnavailable) { '-1' } else { [string]$r.navigation_generation }
     $commit = [regex]::Match($timing, 'event=NAV_COMMIT generation='+$generation+' nav_ms=(\d+)')
     $finish = [regex]::Match($timing, 'event=NAV_LOAD_FINISHED generation='+$generation+' nav_ms=(\d+)')
     $page = [regex]::Match($timing, 'event=PAGE_TIMING generation='+$generation+' current_generation='+$generation+' data=(\{[^\r\n]*\})')
@@ -17,14 +18,16 @@ foreach ($directory in @(Get-ChildItem (Join-Path $root '.device\site-tests') -D
     $rows += [pscustomobject]@{
         name = $r.name
         host = $r.expected_host
-        success = $r.success
+        success = [bool]($r.success -and -not $releaseTimingUnavailable)
+        harness_reported_success = $r.success
+        exclusion_reason = if ($releaseTimingUnavailable) { 'Release forces timing off; old harness consumed stale Debug timing' } else { '' }
         committed = $r.committed
         load_finished = $r.load_finished
         navigation_generation = $r.navigation_generation
         process_attribution_ready = $r.process_attribution_ready
         fatal_marker = $r.fatal_marker
         child_log_isolation = $r.child_log_isolation
-        clean_timing_sample = [bool]($r.success -and $r.process_attribution_ready -and
+        clean_timing_sample = [bool](-not $releaseTimingUnavailable -and $r.success -and $r.process_attribution_ready -and
             $r.dom_probe -eq 'off' -and $r.webcore_phase_telemetry -eq 'off' -and
             $r.slow_script_telemetry -eq 'off' -and $r.jsc_gc_telemetry -eq 'off' -and
             $r.setting_overrides.'app-diagnostics' -eq 'off' -and $page.Success -and

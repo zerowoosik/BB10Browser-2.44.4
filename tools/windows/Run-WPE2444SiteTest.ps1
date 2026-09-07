@@ -93,6 +93,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $settingsHelper = Join-Path $root 'tools\device\SettingsFile.ps1'
+$timingHelper = Join-Path $root 'tools\device\TimingSession.ps1'
+. $timingHelper
+$timingHelperSha256 = (Get-FileHash -LiteralPath $timingHelper -Algorithm SHA256).Hash.ToLowerInvariant()
 $plink = Join-Path $PuttyDir 'PLINK.EXE'
 $pscp = Join-Path $PuttyDir 'PSCP.EXE'
 $target = "$DeviceUser@$DeviceHost"
@@ -190,9 +193,8 @@ if ($CleanPerformance -and
          -not [string]::IsNullOrWhiteSpace($RequiredDomText))) {
     throw 'CleanPerformance cannot be combined with DOM, capability, trace, telemetry, or CAPTCHA diagnostics'
 }
-if ($CleanPerformance -and
-        $DName -notmatch '^com\.example\.BB10Browser44Debug\.') {
-    throw 'CleanPerformance requires the Debug package because Release forces startup timing off'
+if ($DName -notmatch '^com\.example\.BB10Browser44Debug\.') {
+    throw 'SiteTest requires the Debug package because Release forces startup timing off; use a separate Release launch smoke check'
 }
 
 function Invoke-Device {
@@ -1842,6 +1844,8 @@ $childLogIsolation = 'not-reached'
 $childLogBaseline = @{}
 $cpuUsage = @()
 $cpuEvidence = [pscustomobject]@{ Records = @(); Errors = @('not-collected') }
+$timingSessionBeforeLaunch = @()
+$timingSessionFresh = $false
 $processLifecycleWatcherStarted = $false
 $processLifecycleWatcherStopped = $false
 $requiredTextFoundInRawEvidence =
@@ -2143,6 +2147,9 @@ try {
         $childLogIsolation = 'leftover-detected'
         "SITE_TEST_CHILD_LOG_LEFTOVER name=$safeOutputName files=$($childLogLeftover -join ',')"
     }
+    # Snapshot after preservation/cleanup and before any new process is launched.
+    $timingSessionBeforeLaunch = @(Invoke-Device (
+        'sed -n ''/event=SESSION_START /p'' /dev/shmem/bb10browser44-timing.log 2>/dev/null') -AllowFailure)
     $processLifecycleWatcherStarted = $true
     Invoke-Device (
         # `on -d` is the QNX-native detach path. A plain shell `&` keeps the
@@ -2269,6 +2276,7 @@ try {
     $debug = Invoke-Device "cat $remoteDir/debug.log 2>/dev/null" -AllowFailure
     $stderr = Invoke-Device "cat $remoteDir/stderr.log 2>/dev/null" -AllowFailure
     $timing = Invoke-Device 'cat /dev/shmem/bb10browser44-timing.log 2>/dev/null' -AllowFailure
+    $timingSessionFresh = Test-WpeTimingSessionFreshness -Before $timingSessionBeforeLaunch -After $timing
     if ($NoDeviceDeletion) {
         $childPaths = @(Invoke-Device (
             "for f in $remoteChildLogPattern; do " +
@@ -2604,6 +2612,13 @@ $navLoadEvents =
     @(Get-TimingNavigationEvents -Lines $timing -Event 'NAV_LOAD_FINISHED')
 $navStartEvents =
     @(Get-TimingNavigationEvents -Lines $timing -Event 'NAV_START')
+if (-not $timingSessionFresh) {
+    $navStartEvents = @()
+    $navCommitEvents = @()
+    $navLoadEvents = @()
+    $genericCommitted = $false
+    $genericLoadFinished = $false
+}
 $lastStartEvent = $navStartEvents | Select-Object -Last 1
 $lastCommitEvent = $navCommitEvents | Select-Object -Last 1
 $lastLoadEvent = $navLoadEvents | Select-Object -Last 1
@@ -2781,7 +2796,9 @@ $captchaEvidenceSatisfied = -not $RequireCaptchaResponse -or
     ($captchaProbeLogPresent -and $captchaResponsePresent)
 $domEvidenceSatisfied = $slackPublicRedirectMode -or
     $effectiveDomProbe -eq 'off' -or $domSubstantial
-$cleanTimingReady = if ($slackPublicRedirectMode) {
+$cleanTimingReady = if (-not $timingSessionFresh) {
+    $false
+} elseif ($slackPublicRedirectMode) {
     $finalHttpsNavigationReady
 } else {
     -not $CleanPerformance -or
@@ -2802,7 +2819,7 @@ $processAttribution = Get-ProcessAttributionSummary `
     -NavigationGeneration $navigationGeneration `
     -ExpectedRunToken $runToken
 $processAttributionReady = [bool]$processAttribution.complete
-$success = $committed -and $loadFinished -and $domEvidenceSatisfied -and
+$success = $timingSessionFresh -and $committed -and $loadFinished -and $domEvidenceSatisfied -and
     $telegramReady -and $requiredTextFound -and $wasmReady -and
     $captchaEvidenceSatisfied -and $cleanTimingReady -and
     $processAlive -and $processAttributionReady -and -not $fatal
@@ -2902,6 +2919,8 @@ $result = [ordered]@{
     committed = $committed
     load_finished = $loadFinished
     clean_timing_ready = $cleanTimingReady
+    timing_session_fresh = $timingSessionFresh
+    timing_freshness_helper_sha256 = $timingHelperSha256
     dom_probe_count = $domLines.Count
     dom_substantial = $domSubstantial
     telegram_ui_ready = $telegramReady
