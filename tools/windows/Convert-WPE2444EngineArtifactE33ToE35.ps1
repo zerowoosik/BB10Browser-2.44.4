@@ -64,6 +64,7 @@ $newSchemaLine = 'grep -Fxq schema=wpe2444-e35-monomorphic-call-ic-engine-r1 "$m
 Replace-Required $schemaLine $newSchemaLine
 $auditAnchor = 'grep -Fxq status=pass "$manifest"'
 $audits = @'
+grep -Fxq engine_sha256=e8cc4f58948959940f5d552641946389c62eb60ef5775411c72fe9c2aaa12577 "$manifest"
 grep -Fxq changed_objects=1 "$manifest"
 grep -Fxq other_object_compiles=0 "$manifest"
 grep -Fxq call_ic_default=off "$manifest"

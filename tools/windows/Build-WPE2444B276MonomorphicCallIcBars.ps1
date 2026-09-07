@@ -20,7 +20,7 @@ $expectedB270LineageSha256 =
 $converter = Join-Path $AppRoot `
     'tools\windows\Convert-WPE2444EngineArtifactE33ToE35.ps1'
 $expectedConverterSha256 =
-    'aa8dce964bd83d1f612c1cf13381d289a8c8d86eb6fdd258c3f9463df4976fd1'
+    'f4b30b68c351375d1f29fc160cdc4a30402b613987940d4b736da6b271184f6e'
 $generated = Join-Path $AppRoot `
     '.device\Build-WPE2444B276NaverStartupCleanup.generated.ps1'
 $innerGenerated = Join-Path $AppRoot `
